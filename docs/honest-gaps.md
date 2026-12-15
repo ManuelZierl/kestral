@@ -14,7 +14,8 @@ hidden fallback behavior.
 
 - Windows and Linux packages are built by CI, but this first alpha has limited
   clean-machine and distribution coverage. macOS artifacts are not produced.
-- Every native alpha artifact is unsigned. Windows SmartScreen can show
+- `v0.1.0-alpha.1` is unsigned. The release workflow now provides detached
+  signatures only. Windows SmartScreen can show
   **Unknown publisher**, and managed application-control policy can block the
   installer, portable executable, application, or uninstaller completely.
   Signing trust and administrator rights are separate; the current-user NSIS

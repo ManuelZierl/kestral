@@ -237,6 +237,29 @@ and uninstall result in the release notes or release checklist. Code signing
 changes SmartScreen reputation but does not change this per-user privilege
 model.
 
+## Release signing
+
+For Windows and Linux, the signing identity is the `ManuelZierl/kestral`
+GitHub Actions workflow `.github/workflows/release.yml` at the exact `v*`
+tag. Repository maintainers control the workflow, tags and release access.
+The signing job uses GitHub OIDC (`https://token.actions.githubusercontent.com`)
+to obtain a short-lived Sigstore certificate for an ephemeral key. No maintainer
+stores a reusable signing key. Public attestations are transparency logged.
+Protect workflow changes and tag creation as signing authority.
+
+Only tag pushes sign. The release commit must belong to `main`. After assembly,
+the signing job creates one detached SLSA provenance bundle covering the NSIS
+installer, portable ZIP, extracted Kestral executables, AppImage, deb, server
+archive, browser client, metadata and checksum list. The publication job
+checks the downloaded hashes and verifies each subject against that bundle,
+workflow, tag, commit and GitHub-hosted runner policy before uploading.
+`RELEASE.sigstore.json` is the signature itself, outside `SHA256SUMS.txt`.
+Manual builds remain unsigned and unpublished.
+
+See [independent verification]({{ internal_link_prefix }}{% link getting-started.md %}#verify-the-release-signature).
+These signatures authenticate release bytes; they do not establish Windows
+publisher reputation or configure Linux package-manager trust.
+
 ## Alpha testing checklist
 
 Reports should identify the exact artifact, version, commit when source-built,
