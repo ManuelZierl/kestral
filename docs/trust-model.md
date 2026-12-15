@@ -162,11 +162,14 @@ surface does not sandbox its backend.
   allowlist: Chat intersects them with its active grants on every plain or
   delegated turn. Missing, expired, or revoked grants remain unavailable, and
   an empty allowlist supplies no tools.
-- **No credential widening through profiles:** credential-free local model
-  profiles may be selected directly. A credential-bearing model profile is
-  usable only while it is the active Chat default, because each invocation
-  receives only that profile's broker-authorized synthetic credential alias.
-  Neither Chat nor Model Profiles reads a different saved credential.
+- **No credential widening through profiles:** each configured provider
+  profile's credential is held by the broker under an LLM Provider-owned
+  per-profile name (`llm_profile:<profile>:api_key` or `:oauth`). Only the LLM
+  Provider's handlers resolve those names; Chat and Model Profiles never read a
+  saved credential. Local profiles may be selected directly. A cloud profile
+  that is not the Chat default must first carry the owner's data-egress
+  acknowledgement, so selecting it through a model profile cannot bypass that
+  decision.
 
 Trusted chrome is technically outside app frames at all times. Apps cannot
 render approvals, identity, secret prompts, permission warnings, or data-access
