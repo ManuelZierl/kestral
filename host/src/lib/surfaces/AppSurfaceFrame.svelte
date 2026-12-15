@@ -61,15 +61,22 @@
     /// The frame published slot-specific state for its extension point owner.
     /// Untrusted: validate against the extension point's contract before use.
     onExtensionState?: (payload: JsonObject) => void;
+    /// Host-observed lifecycle of the frame: `ready` only after the frame's
+    /// `ready` handshake, `error` after a failed load or a hang. Extension
+    /// owners use this to honour slot state only from a frame that is live.
+    onStatus?: (status: "loading" | "ready" | "error") => void;
     /// How long to wait for the frame's `ready` before declaring it hung. A
     /// frame that never responds is isolated as an error — it never blocks or
     /// crashes the host.
     handshakeTimeoutMs?: number;
   }
 
-  let { app, surface, bundle, extensionContext = {}, fill = false, onOutcome, onExtensionState, handshakeTimeoutMs = 10000 }: Props = $props();
+  let { app, surface, bundle, extensionContext = {}, fill = false, onOutcome, onExtensionState, onStatus, handshakeTimeoutMs = 10000 }: Props = $props();
 
   let status = $state<"loading" | "ready" | "error">("loading");
+  $effect(() => {
+    onStatus?.(status);
+  });
   let errorMessage = $state<string | null>(null);
   let appNotice = $state<string | null>(null);
   let documentUrl = $state<string>("");

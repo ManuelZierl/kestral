@@ -396,9 +396,15 @@ async fn install_kernel_app_phased(
 ) -> Result<(), String> {
     let prepared = with_kernel_blocking(host.clone(), move |kernel| {
         let expected_manifest = manifest.clone();
-        if let Ok(installed) = kernel.installed_app(&expected_manifest.manifest.app_id) {
-            if (installed.manifest != expected_manifest.manifest
-                || installed.content_hash != expected_manifest.content_hash)
+        // Only a live app is upgraded directly. A dormant registration restored
+        // from durable state goes through prepare_install, where the kernel
+        // picks rebind, compatible in-place upgrade, or replacement and
+        // re-requests any manifest grant that went missing while dormant.
+        let app_id = &expected_manifest.manifest.app_id;
+        if let Ok(installed) = kernel.installed_app(app_id) {
+            if kernel.is_app_live(app_id)
+                && (installed.manifest != expected_manifest.manifest
+                    || installed.content_hash != expected_manifest.content_hash)
                 && installed
                     .manifest
                     .has_same_upgrade_contract(&expected_manifest.manifest)
@@ -4272,7 +4278,7 @@ fn build_host_with_lock(
     let kernel = Arc::new(Mutex::new(kernel));
     let config = Arc::new(Mutex::new(config));
     let kernel_invoker =
-        agent_worker::KernelInvokerClient::spawn_with_config(kernel.clone(), Some(config.clone()));
+        agent_worker::KernelInvokerClient::spawn(kernel.clone(), Some(config.clone()));
     let surface_ui = Arc::new(Mutex::new(SurfaceUiRegistry::new()));
     {
         let mut kernel_guard = kernel

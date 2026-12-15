@@ -31,6 +31,9 @@ import * as api from "$lib/api";
 // through the slot's props instead of mounting sandboxed iframes.
 const slotMock = vi.hoisted(() => ({
   props: null as Record<string, any> | null,
+  // Props per extension point, so tests can drive the presentation slot and
+  // the annotation slot independently when both are mounted.
+  byPoint: {} as Record<string, Record<string, any>>,
   // Returns whether a live frame received the event, matching the real slot.
   // `true` is the default so tests exercise the delivered path unless they
   // explicitly simulate a missing/removed extension frame.
@@ -40,6 +43,7 @@ const slotMock = vi.hoisted(() => ({
 vi.mock("./ChatExtensionSlot.svelte", () => ({
   default: (_anchor: unknown, props: Record<string, any>) => {
     slotMock.props = props;
+    slotMock.byPoint[props.pointName] = props;
     return { sendExtensionEvent: slotMock.sendExtensionEvent };
   },
 }));
@@ -109,6 +113,7 @@ beforeEach(() => {
   artifactTarget.set(null);
   currentTab.set("chat");
   slotMock.props = null;
+  slotMock.byPoint = {};
   slotMock.sendExtensionEvent.mockClear();
 });
 
@@ -1001,5 +1006,129 @@ describe("ChatMessage text marks", () => {
     await tick();
 
     expect(container.querySelector("mark[data-chat-text-mark]")).toBeNull();
+  });
+});
+
+describe("ChatMessage presentation", () => {
+  const KEY = "org.example.presenter/presenter";
+  const ANSWER = "The canonical answer.";
+  const handled = { kind: "message-presentation", contract: 1, handled: true };
+
+  function presentation(): Record<string, any> {
+    const props = slotMock.byPoint["message-presentation"];
+    expect(props).toBeTruthy();
+    return props;
+  }
+
+  function renderCompleted() {
+    return render(ChatMessage, { message: message({ text: ANSWER, status: "completed" }) });
+  }
+
+  async function publish(payload: Record<string, unknown>) {
+    presentation().onExtensionState(KEY, "org.example.presenter", "Presenter", payload);
+    await tick();
+  }
+
+  async function status(next: "loading" | "ready" | "error") {
+    presentation().onExtensionStatus(KEY, next);
+    await tick();
+  }
+
+  function nativeVisible(): boolean {
+    return screen.queryByText(ANSWER) !== null;
+  }
+
+  it("mounts a single presenter slot only for a completed response", () => {
+    renderCompleted();
+    expect(presentation().single).toBe(true);
+    expect(presentation().context.assistant_response_text).toBe(ANSWER);
+  });
+
+  it("keeps native Markdown while a frame that claimed the message is not ready", async () => {
+    renderCompleted();
+    await status("loading");
+    await publish(handled);
+    expect(nativeVisible()).toBe(true);
+    expect(screen.queryByRole("button", { name: "Show original" })).toBeNull();
+  });
+
+  it("hands the visual representation to a ready frame that claims the message", async () => {
+    renderCompleted();
+    await publish(handled);
+    await status("ready");
+    expect(nativeVisible()).toBe(false);
+    expect(screen.getByRole("button", { name: "Show original" })).toBeTruthy();
+  });
+
+  it("ignores invalid presentation state", async () => {
+    renderCompleted();
+    await status("ready");
+    for (const payload of [
+      { kind: "message-presentation", contract: 2, handled: true },
+      { kind: "message-presentation", contract: 1, handled: "yes" },
+      { kind: "other", contract: 1, handled: true },
+    ]) {
+      await publish(payload);
+      expect(nativeVisible()).toBe(true);
+    }
+  });
+
+  it("restores native Markdown when the claim is withdrawn or becomes invalid", async () => {
+    renderCompleted();
+    await status("ready");
+    await publish(handled);
+    expect(nativeVisible()).toBe(false);
+    await publish({ kind: "message-presentation", contract: 1, handled: false });
+    expect(nativeVisible()).toBe(true);
+    await publish(handled);
+    expect(nativeVisible()).toBe(false);
+    await publish({ kind: "message-presentation", contract: 7 });
+    expect(nativeVisible()).toBe(true);
+  });
+
+  it("restores native Markdown when the frame fails or hangs after claiming", async () => {
+    renderCompleted();
+    await status("ready");
+    await publish(handled);
+    expect(nativeVisible()).toBe(false);
+    await status("error");
+    expect(nativeVisible()).toBe(true);
+    expect(screen.queryByRole("button", { name: "Show original" })).toBeNull();
+    // A retried frame must claim the message again; the old claim is gone.
+    await status("ready");
+    expect(nativeVisible()).toBe(true);
+  });
+
+  it("restores native Markdown when the presenter is removed", async () => {
+    renderCompleted();
+    await status("ready");
+    await publish(handled);
+    presentation().onExtensionRemoved(KEY);
+    await tick();
+    expect(nativeVisible()).toBe(true);
+    expect(screen.queryByRole("button", { name: /original/ })).toBeNull();
+  });
+
+  it("shows the original on request and notifies the presenter", async () => {
+    renderCompleted();
+    await status("ready");
+    await publish(handled);
+
+    const toggle = screen.getByRole("button", { name: "Show original" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    await fireEvent.click(toggle);
+
+    expect(nativeVisible()).toBe(true);
+    const hide = screen.getByRole("button", { name: "Hide original" });
+    expect(hide.getAttribute("aria-expanded")).toBe("true");
+    expect(slotMock.sendExtensionEvent).toHaveBeenCalledWith(KEY, {
+      kind: "message-source-revealed",
+      contract: 1,
+    });
+
+    slotMock.sendExtensionEvent.mockClear();
+    await fireEvent.click(hide);
+    expect(nativeVisible()).toBe(false);
+    expect(slotMock.sendExtensionEvent).not.toHaveBeenCalled();
   });
 });

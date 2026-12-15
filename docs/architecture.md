@@ -580,10 +580,14 @@ validates their profile-scoped references instead.
 
 Executable handlers are not durable, but bundled declarations can evolve
 without destructive uninstall/reinstall. A declaration-only kernel upgrade
-allows version and top-level presentation changes while requiring every
-capability, schema, effect, surface, grant, connector, config, artifact,
-extension, and subscription contract to remain identical. It preserves grants,
-revocations, Runs, ledger history, and artifacts atomically.
+allows version and top-level presentation changes and may append new extension
+points after the existing ones, while requiring every capability, schema,
+effect, surface, grant, connector, config, artifact, existing extension point,
+contribution, and subscription contract to remain identical. It preserves
+grants, revocations, Runs, ledger history, and artifacts atomically. A dormant
+app restored at startup takes the same upgrade while it rebinds, and any of its
+manifest grants that has no active grant behind it is re-requested through
+trusted chrome, exactly as a plain rebind does.
 
 ## Architectural acceptance criteria
 

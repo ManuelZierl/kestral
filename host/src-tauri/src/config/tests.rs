@@ -414,6 +414,12 @@ fn cloud_policy_covers_all_provider_kinds_and_generic_loopback_is_local() {
         secret_refs: BTreeMap::new(),
     };
 
+    // Ollama follows the same endpoint classification as OpenAI-compatible
+    // profiles: a loopback endpoint is local, a remote host is cloud egress.
+    assert!(!connector_is_cloud(&connector(
+        ConnectorKind::Ollama,
+        "http://127.0.0.1:11434"
+    )));
     assert!(connector_is_cloud(&connector(
         ConnectorKind::Ollama,
         "https://remote.example"
