@@ -452,7 +452,7 @@ fn dispatch_invocation(
     request: ChildInvocation,
 ) -> Result<InvocationResult, String> {
     let ChildInvocation {
-        app_id,
+        app_id: _agent_app_id,
         parent_run_id,
         capability,
         input,
@@ -460,6 +460,16 @@ fn dispatch_invocation(
         progress,
         cancellation,
     } = request;
+    // The agent runtime is only an execution adapter. Child work belongs to
+    // the principal that initiated the delegated agent run, not to the
+    // runtime's own app installation.
+    let app_id = kernel
+        .lock()
+        .map_err(|_| "kernel lock poisoned".to_string())?
+        .run_view(&parent_run_id)
+        .map_err(|error| error.to_string())?
+        .initiating_app()
+        .clone();
     let llm_target = if capability.provider == crate::llm_provider::llm_provider_app_id() {
         host_config
             .and_then(Weak::upgrade)
