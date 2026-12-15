@@ -12,8 +12,9 @@ Kestral → Hindsight Memory example**).
 - An `mcp-stdio` backend with a versioned app-data file and a migration command.
   The backend contract (`src/backend/tools.mjs`) is the single source for both
   the advertised MCP tools and the manifest's capabilities.
-- Opt-in external processing: nothing but a health check reaches the server
-  until the owner states where Hindsight processes data and confirms.
+- Opt-in external processing: nothing but health and version checks reach the
+  server until the owner states where Hindsight processes data and confirms.
+  Consent names one exact address; redirects are refused.
 - Import adapters for ChatGPT, Claude, and Gemini exports, plus plain-text
   memories and instructions (`src/backend/adapters.mjs`). The dashboard inlines
   the same source at build time, so preview and backend validation agree.
@@ -25,9 +26,9 @@ Kestral → Hindsight Memory example**).
   model-chosen namespace.
 - A Chat `thread-actions` contribution for opt-in automatic capture and recall,
   with a per-conversation off switch. Host-managed config holds the switches.
-  The strip injects context through `chat.inject_user_context`, and a
-  completed-message fingerprint prevents its own context update from causing a
-  sync loop.
+  The strip injects context through `chat.inject_user_context`, withdraws it
+  when recall stops applying, and saves a completed-message fingerprint before
+  each context update so its own update cannot cause a sync loop.
 - Inspect, correct, forget, reindex, retention, and namespace deletion, each
   with a truthful capability effect and grant condition.
 
