@@ -143,6 +143,10 @@ sandboxed app surface does not sandbox its backend.
   permissions were separately reviewed. Every other authority or behavioral
   declaration must remain identical. Removing, reordering, or changing an
   existing point is rejected before the installed manifest or grants change.
+  At startup a dormant app takes this upgrade while it rebinds; a manifest
+  grant that is missing (for example, revoked because its provider was
+  replaced in the same startup) is re-requested through trusted chrome, never
+  reissued silently.
 - **Bounded event feed:** apps receive minimized host event views, not the raw
   trusted ledger and not cross-app RPC. `run-event` and `app-data-changed` are
   tagged envelopes with bounded, lossy delivery semantics; inbox overflow drops
