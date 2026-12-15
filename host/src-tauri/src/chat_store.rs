@@ -174,6 +174,7 @@ pub struct ChatThreadRef {
     pub revision: u64,
     pub created_at: String,
     pub updated_at: String,
+    pub identity_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -224,6 +225,7 @@ pub struct ChatThreadSummary {
     pub created_at: String,
     pub updated_at: String,
     pub message_count: usize,
+    pub identity_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -328,6 +330,8 @@ pub struct ChatThread {
     pub title: String,
     pub created_at: String,
     pub updated_at: String,
+    #[serde(default)]
+    pub identity_id: Option<String>,
     messages: Vec<ChatMessage>,
     pub prompt_receipts: BTreeMap<String, ChatCompositionReceipt>,
     pub contributions: Vec<ChatContribution>,
@@ -573,6 +577,9 @@ impl ChatStore {
                     created_at: thread.created_at,
                     updated_at: thread.updated_at,
                     message_count,
+                    identity_id: self
+                        .find_thread_by_resource_id(&thread.resource_id)
+                        .and_then(|stored| stored.identity_id.clone()),
                 }
             })
             .collect()
@@ -636,6 +643,7 @@ impl ChatStore {
             title: "New chat".into(),
             created_at: now.clone(),
             updated_at: now,
+            identity_id: None,
             messages: vec![],
             prompt_receipts: BTreeMap::new(),
             contributions: vec![],
@@ -651,6 +659,27 @@ impl ChatStore {
         };
         self.document.threads.push(thread.clone());
         Ok(thread)
+    }
+
+    pub fn bind_identity(
+        &mut self,
+        thread_id: &str,
+        identity_id: Option<String>,
+    ) -> Result<ChatThread, String> {
+        let mut candidate = self.document.clone();
+        let snapshot = {
+            let thread = candidate
+                .threads
+                .iter_mut()
+                .find(|thread| thread.id == thread_id)
+                .ok_or_else(|| format!("unknown chat thread: {thread_id}"))?;
+            thread.identity_id = identity_id;
+            thread.updated_at = now_iso();
+            thread.revision += 1;
+            thread.clone()
+        };
+        self.commit(candidate)?;
+        Ok(snapshot)
     }
 
     pub fn rename_thread(&mut self, thread_id: &str, title: &str) -> Result<ChatThread, String> {
@@ -1335,6 +1364,7 @@ impl From<&ChatThread> for ChatThreadRef {
             revision: thread.revision,
             created_at: thread.created_at.clone(),
             updated_at: thread.updated_at.clone(),
+            identity_id: thread.identity_id.clone(),
         }
     }
 }

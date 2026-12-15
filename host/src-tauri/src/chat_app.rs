@@ -1501,6 +1501,7 @@ pub enum ChatStep {
 /// and finalizes the parent run when Chat settles on a reply.
 pub struct ChatSession {
     parent_run_id: RunId,
+    consumer_app_id: AppId,
     mode: ChatMode,
     prompt_preview: ChatPromptPreview,
     assistant_profile_ref: String,
@@ -1635,7 +1636,7 @@ impl ChatSession {
                 let child_run_id = kernel
                     .start_run(
                         Initiator::Run {
-                            app_id: chat_app_id(),
+                            app_id: self.consumer_app_id.clone(),
                             parent_run_id: self.parent_run_id.clone(),
                         },
                         "chat delegation",
@@ -1705,7 +1706,7 @@ impl ChatSession {
                     let child_run_id = kernel
                         .start_run(
                             Initiator::Run {
-                                app_id: chat_app_id(),
+                                app_id: self.consumer_app_id.clone(),
                                 parent_run_id: self.parent_run_id.clone(),
                             },
                             &format!("Invoke {}", tool_call.capability.qualified_name()),
@@ -1713,7 +1714,7 @@ impl ChatSession {
                         .map_err(|error| error.to_string())?;
                     let data_scope = crate::tool_mapping::invocation_data_scope(
                         kernel,
-                        &chat_app_id(),
+                        &self.consumer_app_id,
                         &tool_call.capability,
                         &tool_call.arguments,
                     );
@@ -1804,7 +1805,7 @@ impl ChatSession {
                 let child_run_id = kernel
                     .start_run(
                         Initiator::Run {
-                            app_id: chat_app_id(),
+                            app_id: self.consumer_app_id.clone(),
                             parent_run_id: self.parent_run_id.clone(),
                         },
                         "chat fallback",
@@ -1817,7 +1818,7 @@ impl ChatSession {
                 );
                 let data_scope = crate::llm_provider::invocation_data_scope_for_target(
                     kernel,
-                    &chat_app_id(),
+                    &self.consumer_app_id,
                     &capability,
                     state.model_settings.provider_profile_ref.as_deref(),
                     state.model_settings.provider_egress_zone,
@@ -2218,6 +2219,49 @@ pub(crate) fn prepare_chat_message_with_prompt(
     model_settings: ChatModelSettings,
     execution_engine: ChatExecutionEngine,
 ) -> Result<ChatStart, String> {
+    prepare_chat_message_with_prompt_for_consumer(
+        kernel,
+        history,
+        message,
+        current_thread_id,
+        assistant_profile_ref,
+        assistant_profile_digest,
+        assistant_capability_refs,
+        assistant_profile_skills,
+        contributions,
+        injected_context,
+        prompt_config,
+        runtime,
+        prompt_override,
+        max_iterations,
+        agent_timeout,
+        model_settings,
+        execution_engine,
+        chat_app_id(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare_chat_message_with_prompt_for_consumer(
+    kernel: &mut Kernel,
+    history: &[LlmChatMessage],
+    message: &str,
+    current_thread_id: &str,
+    assistant_profile_ref: String,
+    assistant_profile_digest: String,
+    assistant_capability_refs: Vec<String>,
+    assistant_profile_skills: Vec<ChatSkillSelection>,
+    contributions: Vec<ChatContribution>,
+    injected_context: Option<PreparedChatInjectedContext>,
+    prompt_config: &ChatPromptConfig,
+    runtime: &ChatPromptRuntimeInput,
+    prompt_override: Option<&crate::chat_model_profiles::ChatModelProfilePrompt>,
+    max_iterations: usize,
+    agent_timeout: Duration,
+    model_settings: ChatModelSettings,
+    execution_engine: ChatExecutionEngine,
+    consumer_app_id: AppId,
+) -> Result<ChatStart, String> {
     let message = message.trim();
     if current_thread_id.is_empty() {
         return Err("current chat thread id is required".into());
@@ -2233,7 +2277,7 @@ pub(crate) fn prepare_chat_message_with_prompt(
     }
 
     let mut available = kernel
-        .available_capabilities_for(&chat_app_id())
+        .available_capabilities_for(&consumer_app_id)
         .map_err(|error| format!("capability introspection failed: {error}"))?;
     crate::permissions_app::contextualize_tools(kernel, &chat_app_id(), &mut available)?;
     crate::artifacts_app::contextualize_tools(kernel, &mut available);
@@ -2267,7 +2311,7 @@ pub(crate) fn prepare_chat_message_with_prompt(
     let parent_run_id = kernel
         .start_run(
             Initiator::App {
-                app_id: chat_app_id(),
+                app_id: consumer_app_id.clone(),
                 reason: "chat message".into(),
             },
             message,
@@ -2345,6 +2389,7 @@ pub(crate) fn prepare_chat_message_with_prompt(
         );
         ChatSession {
             parent_run_id,
+            consumer_app_id,
             mode: ChatMode::Agent {
                 timeout: agent_timeout,
                 capability,
@@ -2386,6 +2431,7 @@ pub(crate) fn prepare_chat_message_with_prompt(
         let (tool_lookup, tool_definitions) = available_tools;
         ChatSession {
             parent_run_id,
+            consumer_app_id,
             mode: ChatMode::Plain(Box::new(PlainChatState {
                 transcript: plain_llm_transcript(
                     &model_history,
