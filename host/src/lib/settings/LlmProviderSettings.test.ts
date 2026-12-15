@@ -214,6 +214,28 @@ describe("LlmProviderSettings default profile", () => {
     });
   });
 
+  it("lets a saved non-default cloud profile accept egress without becoming the default", async () => {
+    connectorConfigs.set(providers);
+    render(LlmProviderSettings);
+
+    await fireEvent.click(await screen.findByRole("button", { name: "Accept data sharing" }));
+
+    expect(updateHostConfig).toHaveBeenCalledWith({
+      host: { cloud_llm_egress_accepted_profiles: ["llm-provider/work-openai"] },
+    });
+  });
+
+  it("does not offer separate egress acceptance once a cloud profile is acknowledged", () => {
+    const current = config();
+    current.host.cloud_llm_egress_accepted_profiles = ["llm-provider/work-openai"];
+    hostConfig.set(current);
+    connectorConfigs.set(providers);
+
+    render(LlmProviderSettings);
+
+    expect(screen.queryByRole("button", { name: "Accept data sharing" })).toBeNull();
+  });
+
   it("keeps accepted cloud egress visible for the active default", () => {
     const current = config();
     current.host.default_llm_profile = "work-openai";

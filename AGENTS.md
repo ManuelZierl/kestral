@@ -300,6 +300,10 @@ npm run tauri:dev:mcp
 ```
 
 This command uses `src-tauri/tauri.mcp.conf.json` and the `dev-mcp` feature.
+The agent-side MCP server is not a `host` dependency (its pinned zod 3 tree
+fails the frontend dependency audit). Configure the MCP client to launch the
+version that matches the Rust `tauri-plugin-mcp-bridge` pin, for example
+`npx -y @hypothesi/tauri-mcp-server@0.12.0`.
 The expected bridge log is:
 
 ```text
@@ -334,8 +338,10 @@ Likewise, if verification must rebuild `target/debug/host.exe`, tell the user
 that the running app locks that executable on Windows and ask them to stop it;
 never terminate their process yourself.
 
-CI branch model: `main` is the integration and release branch. PRs against
-`main` and pushes to `main` run the Linux and Windows matrices, including
+CI branch model: `main` is the release branch and `develop` is the staging
+branch before it; feature and fix PRs target `develop`, which is promoted to
+`main` for release. PRs against and pushes to `develop` or `main` run the Linux
+and Windows matrices, including
 frontend checks/tests, distribution reproducibility, `cargo test
 --all-features`, native credential integration, and installer builds. A `v*`
 tag on `main` publishes a GitHub Release with the per-user NSIS installer
@@ -497,8 +503,11 @@ version, non-empty defaults, active profile exists, connector shapes.
 
 Secret lifecycle: `bootstrap_secrets` pushes all persisted secrets into the
 kernel broker at startup. `put_secret`/`clear_secret` write both the
-on-disk store and the kernel broker. The active LLM API key is mapped to a
-synthetic `active_api_key` secret name via `sync_active_llm_secret`.
+on-disk store and the kernel broker. Each configured LLM profile's credential
+is synced to a per-profile broker secret (`llm_profile:<connector_id>:api_key`
+or `:oauth`, authorized via `ConnectorDeclaration.secret_prefixes`), while the
+active LLM profile also stays mirrored to `active_api_key` via
+`sync_active_llm_secret`.
 
 **Startup flow**:
 

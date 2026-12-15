@@ -242,6 +242,31 @@
     void refreshOAuthStatus(key);
   }
 
+  function offersCloudAcceptance(card: ConnectorProfileCard): boolean {
+    const connector = card.persistedConnector;
+    return !!connector
+      && connector.id !== defaultConnectorId
+      && connectorIsCloud(connector)
+      && !($hostConfig?.host.cloud_llm_egress_accepted_profiles.includes(connector.id) ?? false);
+  }
+
+  async function acceptCloudProfile(connectorId: string) {
+    if (!$hostConfig) return;
+    policyMessage = null;
+    try {
+      await saveHostPatch({
+        host: {
+          cloud_llm_egress_accepted_profiles: acknowledgeCloudLlmProfile(
+            $hostConfig.host.cloud_llm_egress_accepted_profiles,
+            connectorId,
+          ),
+        },
+      });
+    } catch (error) {
+      policyMessage = String(error);
+    }
+  }
+
   function requiresCloudAcceptance(card: ConnectorProfileCard): boolean {
     return card.persistedConnector?.id === defaultConnectorId
       && connectorIsCloud(card.draft)
@@ -475,6 +500,8 @@
       {card}
       isDefault={card.persistedConnector?.id === defaultConnectorId}
       requiresCloudAcceptance={requiresCloudAcceptance(card)}
+      offersCloudAcceptance={offersCloudAcceptance(card)}
+      onAcceptCloud={() => card.persistedConnector && acceptCloudProfile(card.persistedConnector.id)}
       onBeginEdit={() => editCard(card.key)}
       onDraftChange={(draft) => changeDraft(card.key, draft)}
       onSave={(makeDefault) => saveCard(card.key, false, makeDefault)}
