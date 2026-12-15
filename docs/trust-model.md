@@ -140,7 +140,10 @@ surface does not sandbox its backend.
 - **Bounded event feed:** apps receive minimized host event views, not the raw
   trusted ledger and not cross-app RPC. `run-event` and `app-data-changed` are
   tagged envelopes with bounded, lossy delivery semantics; inbox overflow drops
-  old events and records the loss.
+  old events and records the loss. A live surface of an approved subscriber
+  can inspect and drain only its app's shared queue. The shell checks for
+  pending events outside the frame and sends a payload-free wake-up. A
+  subscription does not grant access to referenced content.
 - **Bounded progress:** transient progress requires a typed `kind`, is limited
   to 64 KiB and 120 events per second, is never persisted, and cancellation is
   requested if the host reports that its consumer disappeared.

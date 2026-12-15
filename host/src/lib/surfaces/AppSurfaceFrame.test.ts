@@ -43,6 +43,8 @@ vi.mock("$lib/api", async (importOriginal) => {
     updateAppConfig: vi.fn(async (_id: string, config: unknown) => config),
     listAppArtifacts: vi.fn(async () => []),
     appSurfaceEvents: vi.fn(async () => []),
+    eventInboxStatus: vi.fn(async () => ({ queued_events: 1, dropped_events: 3 })),
+    drainEventInbox: vi.fn(async () => []),
   };
 });
 
@@ -153,6 +155,33 @@ afterEach(() => {
 });
 
 describe("AppSurfaceFrame sandboxing", () => {
+  it("wakes a subscribed frame without consuming events and stops on teardown", async () => {
+    const subscriber = app();
+    subscriber.manifest.event_subscriptions = ["run-ended"];
+    const view = render(AppSurfaceFrame, props({ app: subscriber }));
+    const source = (await frame()).contentWindow!;
+    const post = vi.spyOn(source, "postMessage");
+    vi.useFakeTimers();
+    vi.mocked(api.eventInboxStatus).mockRejectedValueOnce("kernel busy");
+    window.dispatchEvent(readyEventFrom(source));
+    window.dispatchEvent(readyEventFrom(source));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(api.eventInboxStatus).toHaveBeenCalledTimes(2);
+    expect(post).toHaveBeenCalledWith(expect.objectContaining({ type: "inbox-ready" }), "*");
+    expect(api.drainEventInbox).not.toHaveBeenCalled();
+    window.dispatchEvent(requestEventFrom(source, 1, { kind: "drain-inbox", appId: "other" }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.drainEventInbox).not.toHaveBeenCalled();
+    window.dispatchEvent(requestEventFrom(source, 2, { kind: "drain-inbox" }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.drainEventInbox).toHaveBeenCalledWith({
+      app_id: "weather", surface: "panel", instance_id: "i-1",
+    });
+    await view.unmount();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(api.eventInboxStatus).toHaveBeenCalledTimes(2);
+  });
+
   it("renders a script-only sandbox with no same-origin access and no Tauri", async () => {
     render(AppSurfaceFrame, props());
     const iframe = await frame();
