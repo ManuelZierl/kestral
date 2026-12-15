@@ -311,10 +311,10 @@ fn watching_is_opt_in_and_only_applies_to_directories() {
 
     let updated = service.set_watch_enabled(&folder_id, true).unwrap();
     assert!(updated.resource.watch_enabled);
-    let snapshot = service.watched_directory_snapshots().unwrap();
+    let snapshot = service.watched_directory_snapshots();
     assert_eq!(snapshot.len(), 1);
     assert_eq!(snapshot[0].0, folder_id);
-    assert!(snapshot[0].1.contains_key("export.csv"));
+    assert!(snapshot[0].1.as_ref().unwrap().contains_key("export.csv"));
     let error = service.set_watch_enabled(&file_id, true).unwrap_err();
     assert!(error.contains("requires a directory"));
 }
@@ -353,9 +353,40 @@ fn disabling_watch_removes_resource_from_the_next_snapshot() {
         .resource
         .resource_id;
     service.set_watch_enabled(&resource_id, true).unwrap();
-    assert_eq!(service.watched_directory_snapshots().unwrap().len(), 1);
+    assert_eq!(service.watched_directory_snapshots().len(), 1);
     service.set_watch_enabled(&resource_id, false).unwrap();
-    assert!(service.watched_directory_snapshots().unwrap().is_empty());
+    assert!(service.watched_directory_snapshots().is_empty());
+}
+
+#[test]
+fn one_unreadable_watched_folder_does_not_hide_other_folders() {
+    let temp = temp_dir("watch-isolation");
+    let gone = temp.path().join("gone");
+    let kept = temp.path().join("kept");
+    fs::create_dir(&gone).unwrap();
+    fs::create_dir(&kept).unwrap();
+    write_file(&kept.join("export.csv"), "id\n1\n");
+
+    let mut service = registry_service(temp.path());
+    for folder in [&gone, &kept] {
+        let resource_id = service
+            .register_resource(folder)
+            .unwrap()
+            .resource
+            .resource_id;
+        service.set_watch_enabled(&resource_id, true).unwrap();
+    }
+    fs::remove_dir(&gone).unwrap();
+
+    let snapshots = service.watched_directory_snapshots();
+    assert_eq!(snapshots.len(), 2);
+    assert_eq!(
+        snapshots.iter().filter(|(_, scan)| scan.is_err()).count(),
+        1
+    );
+    assert!(snapshots.iter().any(|(_, scan)| scan
+        .as_ref()
+        .is_ok_and(|snapshot| snapshot.contains_key("export.csv"))));
 }
 
 #[test]
