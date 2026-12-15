@@ -723,6 +723,14 @@ async fn dispatch(
             state!(),
             argument(&arguments, "appId")?
         )),
+        "event_inbox_status" => done!(crate::event_inbox_status(
+            state!(),
+            argument(&arguments, "binding")?
+        )),
+        "drain_event_inbox" => done!(crate::drain_event_inbox(
+            state!(),
+            argument(&arguments, "binding")?
+        )),
         "app_surface_events" => done!(crate::app_surface_events(
             state!(),
             argument(&arguments, "appId")?

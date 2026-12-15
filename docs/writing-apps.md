@@ -1332,6 +1332,41 @@ writing. Merge against `current` and retry with that exact object as the next
 expected value. The host validates every proposed configuration against the
 app's declared schema before comparing or persisting it.
 
+### Subscribed event inbox
+
+Declare `event_subscriptions` in the manifest, for example
+`["run-ended", "app-data-changed"]`. Installation requires trusted approval.
+Run topics are `run-started`, `run-ended`, `capability-invoked`,
+`capability-completed`, `capability-failed`, `invocation-refused`,
+`invocation-cancelled`, `approval-requested`, `approval-granted`,
+`approval-denied` and `artifact-produced`. These subscriptions can include
+other apps' activity. They do not authorize any capability or content read.
+
+On desktop and in the remote browser shell, a subscribed custom surface uses
+the following `window.appHost` methods. The host checks the live binding;
+there is no caller-supplied app ID.
+
+- `inboxStatus()` resolves to `{ queued_events, dropped_events }` without
+  consuming anything. The queue holds the newest 256 events. Overflow drops
+  the oldest and increments the cumulative counter, which survives drains.
+- `onInboxReady(callback)` registers a wake-up with no payload. After
+  `ready()`, the host checks immediately and roughly once per second while
+  the frame is open. Notifications repeat while work remains. Designate one
+  consumer per app and avoid overlapping drains or triggering new Runs in
+  response to your own activity.
+- `drainInbox()` takes all queued events in order. All surfaces of the same
+  app share one queue, so an empty array after a wake-up is possible.
+  `kind: "run-event"` carries `topic`, `run_id`, `actor` and nullable
+  `capability`, `artifact_id`, `terminal_state`. `kind: "app-data-changed"`
+  carries `provider_app_id`, `resource_ref`, `revision` and `change_kind`.
+  Neither contains content, goals or raw ledger entries. `listEvents()` is
+  a separate, non-consuming history of the app's own Runs.
+
+Events queue even with no surface open. Wake-ups do not launch a backend.
+Delivery is best effort: a lost drain response is not replayed. Reconcile
+from authorized state after a gap. Restart, uninstall or provider replacement
+of the subscribing app discards its queue and loss counter.
+
 ### Colors and Appearance
 
 The bridge injects Kestral's resolved workspace and status palette into the frame
