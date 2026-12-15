@@ -414,7 +414,13 @@ fn cloud_policy_covers_all_provider_kinds_and_generic_loopback_is_local() {
         secret_refs: BTreeMap::new(),
     };
 
+    // Ollama follows the same endpoint classification as OpenAI-compatible
+    // profiles: a loopback endpoint is local, a remote host is cloud egress.
     assert!(!connector_is_cloud(&connector(
+        ConnectorKind::Ollama,
+        "http://127.0.0.1:11434"
+    )));
+    assert!(connector_is_cloud(&connector(
         ConnectorKind::Ollama,
         "https://remote.example"
     )));
@@ -422,6 +428,27 @@ fn cloud_policy_covers_all_provider_kinds_and_generic_loopback_is_local() {
         ConnectorKind::OpenAiCompatible,
         "http://127.0.0.1:8080/v1"
     )));
+    for base_url in [
+        "http://10.1.2.3:8080/v1",
+        "http://172.16.0.1:8080/v1",
+        "http://192.168.1.2:8080/v1",
+        "http://[::1]:8080/v1",
+    ] {
+        assert!(
+            !connector_is_cloud(&connector(ConnectorKind::OpenAiCompatible, base_url)),
+            "{base_url}"
+        );
+    }
+    for base_url in [
+        "https://10.attacker.example/v1",
+        "https://172.16.attacker.example/v1",
+        "https://192.168.attacker.example/v1",
+    ] {
+        assert!(
+            connector_is_cloud(&connector(ConnectorKind::OpenAiCompatible, base_url)),
+            "{base_url}"
+        );
+    }
     assert!(connector_is_cloud(&connector(
         ConnectorKind::OpenAiCompatible,
         "https://remote.example/v1"
@@ -491,7 +518,7 @@ fn llm_profile_resolves_by_connector_id_and_rejects_unknown() {
 }
 
 #[test]
-fn chat_model_profiles_cannot_select_an_inactive_cloud_credential() {
+fn chat_model_profiles_allow_acknowledged_inactive_credentials_and_reject_unacknowledged_cloud() {
     let mut service = HostConfigService::default();
     configure_local_ollama(&mut service);
     service
@@ -512,7 +539,116 @@ fn chat_model_profiles_cannot_select_an_inactive_cloud_credential() {
     let error = service
         .selectable_chat_llm_profile("llm-provider/work-openai")
         .unwrap_err();
-    assert!(error.contains("must be selected as Default for Chat"));
+    assert!(error.contains("requires data-egress acknowledgement"));
+
+    service
+        .upsert_connector_config_with_egress_acknowledgement(ConnectorConfigView {
+            id: "llm-provider/work-openai".into(),
+            kind: ConnectorKind::OpenAiCompatible,
+            base_url: "https://example.test/v1".into(),
+            default_model: "gpt-4.1".into(),
+            default_variant: None,
+            default_text_verbosity: None,
+            secret_refs: BTreeMap::from([("api_key".into(), "work-key".into())]),
+        })
+        .unwrap();
+    assert!(service
+        .selectable_chat_llm_profile("llm-provider/work-openai")
+        .is_ok());
+}
+
+#[test]
+fn per_profile_broker_secrets_resolve_concurrently_without_changing_default() {
+    let mut service = HostConfigService::default();
+    configure_local_ollama(&mut service);
+    service
+        .upsert_connector_config_with_egress_acknowledgement(ConnectorConfigView {
+            id: "llm-provider/work-openai".into(),
+            kind: ConnectorKind::Openai,
+            base_url: "https://api.openai.com/v1".into(),
+            default_model: "gpt-4.1".into(),
+            default_variant: None,
+            default_text_verbosity: None,
+            secret_refs: BTreeMap::from([("api_key".into(), "work-openai-key".into())]),
+        })
+        .unwrap();
+    service
+        .upsert_connector_config_with_egress_acknowledgement(ConnectorConfigView {
+            id: "llm-provider/personal-anthropic".into(),
+            kind: ConnectorKind::Anthropic,
+            base_url: "https://api.anthropic.com/v1".into(),
+            default_model: "claude-sonnet-4-5".into(),
+            default_variant: None,
+            default_text_verbosity: None,
+            secret_refs: BTreeMap::from([("api_key".into(), "personal-anthropic-key".into())]),
+        })
+        .unwrap();
+
+    let mut kernel = Kernel::new(Arc::new(SilentChrome));
+    let owner = llm_provider_id();
+    crate::llm_provider::install_llm_provider(
+        &mut kernel,
+        Arc::new(std::sync::Mutex::new(HostConfigService::default())),
+    )
+    .unwrap();
+    service
+        .put_secret(&mut kernel, &owner, "work-openai-key", "sk-work".into())
+        .unwrap();
+    service
+        .put_secret(
+            &mut kernel,
+            &owner,
+            "personal-anthropic-key",
+            "sk-personal".into(),
+        )
+        .unwrap();
+
+    let resolver = kernel.secret_resolver_for(&owner).unwrap();
+    assert_eq!(
+        resolver
+            .resolve(&llm_profile_api_key_secret("llm-provider/work-openai"))
+            .unwrap(),
+        "sk-work"
+    );
+    assert_eq!(
+        resolver
+            .resolve(&llm_profile_api_key_secret(
+                "llm-provider/personal-anthropic"
+            ))
+            .unwrap(),
+        "sk-personal"
+    );
+
+    HostConfigService::clear_llm_profile_secrets(&mut kernel, "llm-provider/work-openai");
+    let resolver = kernel.secret_resolver_for(&owner).unwrap();
+    assert!(resolver
+        .resolve(&llm_profile_api_key_secret("llm-provider/work-openai"))
+        .is_err());
+    assert_eq!(
+        resolver
+            .resolve(&llm_profile_api_key_secret(
+                "llm-provider/personal-anthropic"
+            ))
+            .unwrap(),
+        "sk-personal"
+    );
+}
+
+#[test]
+fn local_endpoint_classification_rejects_deceptive_private_ip_hostnames() {
+    assert!(is_local_base_url("http://127.0.0.1:11434"));
+    assert!(is_local_base_url("http://10.0.0.5:8000/v1"));
+    assert!(is_local_base_url("http://172.16.0.1:8000/v1"));
+    assert!(is_local_base_url("http://192.168.1.20:8000/v1"));
+    assert!(is_local_base_url("http://[::1]:11434"));
+    assert!(is_local_base_url("http://[fd00::1]:8000/v1"));
+    assert!(is_local_base_url("http://localhost:11434"));
+    assert!(is_local_base_url("http://workstation.local:11434"));
+
+    assert!(!is_local_base_url("https://10.evil.com/v1"));
+    assert!(!is_local_base_url("https://192.168.evil.com/v1"));
+    assert!(!is_local_base_url("https://172.16.evil.com/v1"));
+    assert!(!is_local_base_url("https://api.openai.com/v1"));
 }
 
 #[test]
@@ -541,6 +677,36 @@ fn selecting_cloud_default_requires_acknowledgement() {
         .unwrap_err();
 
     assert!(error.contains("acknowledge the data-egress policy"));
+}
+
+#[test]
+fn private_ip_prefix_hostname_requires_cloud_acknowledgement() {
+    let mut service = HostConfigService::default();
+    service
+        .upsert_connector_config(ConnectorConfigView {
+            id: "llm-provider/remote-openai".into(),
+            kind: ConnectorKind::OpenAiCompatible,
+            base_url: "https://10.attacker.example/v1".into(),
+            default_model: "model".into(),
+            default_variant: None,
+            default_text_verbosity: None,
+            secret_refs: BTreeMap::from([("api_key".into(), "remote-key".into())]),
+        })
+        .unwrap();
+    write_secret(&mut service, "remote-key", "secret-value");
+
+    let error = service
+        .update_host_config(
+            serde_json::from_value(json!({
+                "host": { "default_llm_profile": "remote-openai" }
+            }))
+            .unwrap(),
+        )
+        .unwrap_err();
+    assert!(
+        error.contains("acknowledge the data-egress policy"),
+        "{error}"
+    );
 }
 
 #[test]

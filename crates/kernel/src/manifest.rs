@@ -106,6 +106,8 @@ pub struct ConnectorDeclaration {
     pub name: String,
     pub description: String,
     pub secret_names: Vec<SecretName>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secret_prefixes: Vec<String>,
     #[serde(default)]
     pub config_schema: Option<JsonObject>,
 }
@@ -183,12 +185,28 @@ pub struct AppManifest {
 impl AppManifest {
     /// Compare declarations for the in-place upgrade boundary.
     ///
-    /// Only the app's version and top-level presentation text may change. All
-    /// capability, surface, data, grant, schema, and other contribution
-    /// fields remain part of the authority or behavioral contract.
+    /// Version and top-level presentation text may change. New extension
+    /// points may be appended: advertising an additional UI integration slot
+    /// does not issue a grant or change an existing capability. Existing
+    /// extension points (including their schemas and order), all other
+    /// declarations, and all authority must remain byte-for-byte equivalent.
+    ///
+    /// This is deliberately append-only: deleting, reordering, or changing an
+    /// existing contract is a breaking upgrade, not a presentation update.
+    /// Callers must still validate the candidate manifest for unique names.
     pub fn has_same_upgrade_contract(&self, candidate: &Self) -> bool {
+        if !candidate
+            .extension_points
+            .starts_with(&self.extension_points)
+        {
+            return false;
+        }
+
         let mut current = self.clone();
         let mut candidate = candidate.clone();
+        candidate
+            .extension_points
+            .truncate(current.extension_points.len());
         for manifest in [&mut current, &mut candidate] {
             manifest.version.clear();
             manifest.display_name.clear();
@@ -296,6 +314,22 @@ impl AppManifest {
             "connector",
             self.connectors.iter().map(|c| c.name.as_str()),
         )?;
+        for connector in &self.connectors {
+            for prefix in &connector.secret_prefixes {
+                if prefix.is_empty() || prefix.chars().any(char::is_whitespace) {
+                    return Err(KernelError::ManifestContributionInvalid {
+                        app: self.app_id.clone(),
+                        contribution: "connector secret prefix",
+                        names: vec![prefix.clone()],
+                    });
+                }
+            }
+            require_unique(
+                &self.app_id,
+                "connector secret prefix",
+                connector.secret_prefixes.iter().map(String::as_str),
+            )?;
+        }
         require_unique(
             &self.app_id,
             "config declaration",
@@ -348,6 +382,13 @@ impl AppManifest {
         self.connectors
             .iter()
             .flat_map(|connector| connector.secret_names.iter().cloned())
+            .collect()
+    }
+
+    pub fn declared_secret_prefixes(&self) -> Vec<String> {
+        self.connectors
+            .iter()
+            .flat_map(|connector| connector.secret_prefixes.iter().cloned())
             .collect()
     }
 }
