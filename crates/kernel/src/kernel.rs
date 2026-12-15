@@ -1100,6 +1100,29 @@ impl Kernel {
                 });
             }
         }
+        if let Initiator::DelegatedRun {
+            app_id,
+            parent_run_id,
+            delegated_by,
+        } = &initiator
+        {
+            let parent = self.ledger.run_view(parent_run_id)?;
+            if !parent.is_active() {
+                return Err(KernelError::RunAlreadyEnded(parent_run_id.clone()));
+            }
+            if app_id == delegated_by {
+                return Err(KernelError::DelegatedRunSameApp {
+                    app_id: app_id.clone(),
+                });
+            }
+            if parent.initiating_app() != delegated_by {
+                return Err(KernelError::ChildRunAttributionMismatch {
+                    expected: parent.initiating_app().clone(),
+                    got: delegated_by.clone(),
+                });
+            }
+            self.registry.app(app_id)?;
+        }
         let run_id = new_run_id();
         self.record(LedgerEvent::RunStarted {
             run_id: run_id.clone(),
