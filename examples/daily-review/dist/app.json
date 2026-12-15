@@ -305,7 +305,11 @@
           "capability": "llm.generate"
         },
         "data_scope": {
-          "kind": "none"
+          "kind": "resources",
+          "resource_ids": [
+            "llm-zone:local",
+            "llm-zone:cloud"
+          ]
         },
         "condition": "requires-approval",
         "reason": "Send only the tasks and today's note that are visible in Daily Review when you explicitly ask for an AI review.",

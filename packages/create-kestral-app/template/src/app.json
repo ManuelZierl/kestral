@@ -36,7 +36,8 @@
           "capability": "llm.generate"
         },
         "data_scope": {
-          "kind": "none"
+          "kind": "resources",
+          "resource_ids": ["llm-zone:local", "llm-zone:cloud"]
         },
         "condition": "requires-approval",
         "reason": "Send only the visible item titles and completion status when you explicitly ask for a suggested next step.",

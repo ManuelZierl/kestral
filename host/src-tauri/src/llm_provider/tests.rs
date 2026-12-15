@@ -549,7 +549,8 @@ fn llm_zone_and_profile_grants_block_cloud_egress_for_local_only_apps() {
     assert_eq!(cloud_profile.egress_zone, LlmEgressZone::Cloud);
 
     let mut kernel = Kernel::new(Arc::new(ApproveAll));
-    install_llm_provider(&mut kernel, Arc::new(Mutex::new(config_service))).unwrap();
+    let config = Arc::new(Mutex::new(config_service));
+    install_llm_provider(&mut kernel, config.clone()).unwrap();
 
     let local_app = AppId::new("finance-local");
     let local_manifest = AppManifest {
@@ -677,4 +678,42 @@ fn llm_zone_and_profile_grants_block_cloud_egress_for_local_only_apps() {
     assert!(enforce_authorized_profile_scope(&local_scope, &local_profile).is_ok());
     let mismatch = enforce_authorized_profile_scope(&local_scope, &cloud_profile).unwrap_err();
     assert!(mismatch.0.contains("does not permit LLM profile"));
+
+    // An unscoped surface invoke is resolved to the exact target profile or
+    // zone, so a legacy unscoped grant cannot satisfy it and a zone grant can.
+    let intent =
+        |profile: &str, data_scope: DataScope| app_host_kernel::primitives::surface::ActionIntent {
+            capability: llm_cap.clone(),
+            input: object(json!({
+                "profile": profile,
+                "messages": [{"role": "user", "content": "hi"}]
+            })),
+            data_scope,
+            goal: "suggest".into(),
+        };
+    let resolved = crate::surface_intent_with_llm_scope(
+        &kernel,
+        &config,
+        &local_app,
+        intent("llm-provider/local-ollama", DataScope::None),
+    )
+    .unwrap();
+    assert_eq!(resolved.data_scope, local_scope);
+    let resolved = crate::surface_intent_with_llm_scope(
+        &kernel,
+        &config,
+        &legacy_app,
+        intent("llm-provider/cloud-openai", DataScope::None),
+    )
+    .unwrap();
+    assert_eq!(
+        resolved.data_scope,
+        DataScope::Resources {
+            resource_ids: vec![llm_profile_resource_id("llm-provider/cloud-openai")]
+        }
+    );
+    let explicit = intent("llm-provider/cloud-openai", local_scope.clone());
+    let resolved =
+        crate::surface_intent_with_llm_scope(&kernel, &config, &local_app, explicit).unwrap();
+    assert_eq!(resolved.data_scope, local_scope);
 }
