@@ -19,6 +19,7 @@ import type {
   AppEventView,
   CapabilityRef,
   CompareAppConfigResult,
+  EventInboxStatus,
   JsonObject,
   JsonValue,
   ManagedDataCommand,
@@ -59,6 +60,8 @@ export interface SurfaceBridgeActions {
   managedData(request: ManagedDataCommand): Promise<JsonValue>;
   listArtifacts(): Promise<Artifact[]>;
   listEvents(): Promise<AppEventView[]>;
+  inboxStatus(): Promise<EventInboxStatus>;
+  drainInbox(): Promise<AppEventView[]>;
 }
 
 export interface CreateSurfaceBridgeOptions {
@@ -158,6 +161,10 @@ export function createSurfaceBridge(options: CreateSurfaceBridgeOptions): Surfac
         return (await actions.listArtifacts()) as unknown as JsonValue;
       case "list-events":
         return (await actions.listEvents()) as unknown as JsonValue;
+      case "inbox-status":
+        return { ...await actions.inboxStatus() };
+      case "drain-inbox":
+        return (await actions.drainInbox()) as unknown as JsonValue;
     }
   }
 

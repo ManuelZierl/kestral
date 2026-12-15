@@ -99,7 +99,7 @@ use app_host_kernel::schema::{validate_against_schema, SchemaViolation};
 use app_host_kernel::services::broker::{GrantCheck, IssueResult};
 use app_host_kernel::services::ledger::{LedgerEvent, LedgerRecord};
 use app_host_kernel::services::registry::InstalledApp;
-use app_host_kernel::services::router::{AppDataChangeKind, AppEventEnvelope};
+use app_host_kernel::services::router::{AppDataChangeKind, AppEventEnvelope, EventInboxStatus};
 use app_host_kernel::services::surfaces::SurfaceBinding;
 use app_host_kernel::JsonObject;
 
@@ -2545,6 +2545,47 @@ fn list_app_artifacts(host: HostState<'_>, app_id: AppId) -> Result<Vec<Artifact
     })
 }
 
+// Validate the live instance and access its queue under the same lock.
+// A stale frame must not consume a later installation's inbox.
+fn require_subscriber(kernel: &Kernel, binding: &SurfaceBinding) -> Result<(), String> {
+    kernel
+        .require_open_surface(binding)
+        .map_err(|error| error.to_string())?;
+    let app = kernel
+        .installed_app(&binding.app_id)
+        .map_err(|error| error.to_string())?;
+    if app.manifest.event_subscriptions.is_empty() {
+        return Err("this app has no event subscriptions".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn event_inbox_status(
+    host: HostState<'_>,
+    binding: SurfaceBinding,
+) -> Result<EventInboxStatus, String> {
+    with_kernel_now(host.inner(), |kernel| {
+        require_subscriber(kernel, &binding)?;
+        kernel
+            .inbox_status(&binding.app_id)
+            .map_err(|error| error.to_string())
+    })
+}
+
+#[tauri::command]
+fn drain_event_inbox(
+    host: HostState<'_>,
+    binding: SurfaceBinding,
+) -> Result<Vec<AppEventEnvelope>, String> {
+    with_kernel_now(host.inner(), |kernel| {
+        require_subscriber(kernel, &binding)?;
+        kernel
+            .drain_inbox(&binding.app_id)
+            .map_err(|error| error.to_string())
+    })
+}
+
 /// Minimized event views for an app's own runs: topic,
 /// attribution, and stable ids only — never raw ledger records. Computed
 /// read-only from the ledger and scoped to runs the app initiated, so a
@@ -4405,6 +4446,8 @@ pub fn run() {
             list_artifacts,
             list_app_artifacts,
             app_surface_events,
+            event_inbox_status,
+            drain_event_inbox,
             get_surface_ui,
             get_surface_state,
             managed_data_request,

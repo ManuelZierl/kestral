@@ -84,7 +84,7 @@ export interface SurfaceResponseMessage {
 export interface SurfaceEventMessage {
   protocol: typeof SURFACE_BRIDGE_PROTOCOL;
   v: number;
-  type: "event";
+  type: "event" | "inbox-ready";
 }
 
 export interface SurfaceProgressMessage {
@@ -151,7 +151,9 @@ export type SurfaceOp =
   | { kind: "data-v1"; request: ManagedDataRequest }
   | { kind: "data-v2"; request: ManagedDataV2Request }
   | { kind: "list-artifacts" }
-  | { kind: "list-events" };
+  | { kind: "list-events" }
+  | { kind: "inbox-status" }
+  | { kind: "drain-inbox" };
 
 export type SurfaceOpKind = SurfaceOp["kind"];
 
@@ -637,6 +639,12 @@ function parseOp(value: unknown): { ok: true; op: SurfaceOp } | { ok: false; rea
       return { ok: true, op: { kind: "list-artifacts" } };
     case "list-events":
       return { ok: true, op: { kind: "list-events" } };
+    case "inbox-status":
+    case "drain-inbox":
+      if (!hasOnlyKeys(value, ["kind"])) {
+        return { ok: false, reason: "inbox op contains unknown fields" };
+      }
+      return { ok: true, op: { kind: value.kind } };
     default:
       return { ok: false, reason: `unknown op kind: ${value.kind}` };
   }
@@ -817,11 +825,11 @@ export function errorResponse(requestId: number, error: string): SurfaceResponse
   };
 }
 
-export function eventMessage(): SurfaceEventMessage {
+export function eventMessage(type: SurfaceEventMessage["type"] = "event"): SurfaceEventMessage {
   return {
     protocol: SURFACE_BRIDGE_PROTOCOL,
     v: SURFACE_BRIDGE_VERSION,
-    type: "event",
+    type,
   };
 }
 
