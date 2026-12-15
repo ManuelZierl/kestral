@@ -3740,13 +3740,47 @@ async fn fail_started_run(host: Arc<Host>, run_id: RunId, error: String) -> Stri
     }
 }
 
+/// Model providers no longer accept unscoped authority. A surface that asks
+/// for `llm-provider` work without naming a resource is resolved here to the
+/// exact profile (or its egress zone) the provider will use, exactly like Chat
+/// and agent model calls, so the kernel checks the grant for that endpoint.
+/// An explicit app-supplied scope is left for the kernel and handler to check.
+fn surface_intent_with_llm_scope(
+    kernel: &Kernel,
+    config: &Mutex<HostConfigService>,
+    holder: &AppId,
+    mut intent: ActionIntent,
+) -> Result<ActionIntent, String> {
+    if intent.capability.provider != llm_provider::llm_provider_app_id()
+        || intent.data_scope != DataScope::None
+    {
+        return Ok(intent);
+    }
+    let (profile, zone) = {
+        let config = config
+            .lock()
+            .map_err(|_| "config lock poisoned".to_string())?;
+        llm_provider::resolve_target_profile_and_zone(&intent.input, &config)
+    };
+    intent.data_scope = llm_provider::invocation_data_scope_for_target(
+        kernel,
+        holder,
+        &intent.capability,
+        profile.as_deref(),
+        zone,
+    );
+    Ok(intent)
+}
+
 async fn submit_action_inner(
     host_state: Arc<Host>,
     binding: SurfaceBinding,
     intent: ActionIntent,
     progress: app_host_kernel::ProgressReporter,
 ) -> Result<SurfaceActionOutcome, String> {
+    let config = host_state.config.clone();
     let (run_id, prepared) = with_kernel_blocking(host_state.clone(), move |kernel| {
+        let intent = surface_intent_with_llm_scope(kernel, &config, &binding.app_id, intent)?;
         kernel
             .prepare_surface_action(&binding, intent)
             .map_err(|error| error.to_string())

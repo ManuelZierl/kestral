@@ -209,7 +209,11 @@ grant and deadline. This is a pending decision, never saved consent.
 An interrupted routine is paused rather than replaying uncertain effects.
 Identity and routine files default to empty when absent. Existing threads
 without `identity_id` remain unbound; missing folder `watch_enabled` is false.
-Unscoped model grants are not converted to wider authority.
+Unscoped model grants are not converted to wider authority. They stay stored
+but no longer authorize a model profile: Chat asks for its exact profile on the
+next interactive send, and an installed app holding only an unscoped
+`llm-provider` grant receives a visible `no-grant` refusal until the owner adds
+a profile or zone permission or installs an update that requests one.
 
 App package format 1 defines an optional `icon` as either an
 integrity-covered package image path or a validated name from Kestral's built-in

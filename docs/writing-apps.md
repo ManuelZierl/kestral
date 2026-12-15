@@ -83,7 +83,8 @@ the SHA-256 asset declarations after UI changes. Install `dist/` through
 The starter remains useful when model access is denied or unconfigured. Its UI
 has no direct network origin and it runs no backend process; pressing the model
 button is the only path that requests the exact
-`llm-provider/llm.generate` capability. The returned text stays visibly staged
+`llm-provider/llm.generate` capability. Its grant names the local and cloud
+model zones and asks for approval on every use. The returned text stays visibly staged
 until the person chooses **Add suggestion**. The generated safety test makes
 those defaults explicit so later authority changes are visible in code review.
 
@@ -1186,6 +1187,13 @@ and future resources under the requested capability; it is valid only for a
 grant, never as an invocation data scope. State that breadth in `reason`.
 Prefer exact capabilities and `requires-approval` for external writes or
 destructive effects.
+
+Model access through `llm-provider` capabilities must be resource-scoped. Name
+the egress zones the app may use (`llm-zone:local`, `llm-zone:cloud`) or, for a
+known profile, `llm-profile:<connector_id>`. An unscoped `none` grant does not
+authorize any model profile. A surface `invoke` without a data scope is resolved
+by the host to the profile the provider will use, so the grant must cover that
+profile or its zone.
 
 Grant interaction conditions are delegation policy. A declared capability
 invoked by a person from that provider's live surface remains grant-checked and
