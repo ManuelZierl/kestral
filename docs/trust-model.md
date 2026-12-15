@@ -116,6 +116,18 @@ sandboxed app surface does not sandbox its backend.
   on replacement, disable, or uninstall. The iframe remains opaque-origin and
   communicates only through the source-, instance-, schema-, and binding-checked
   surface bridge.
+- **Chat message presenters:** a `message-presentation` surface renders
+  app-authored content *in place of* the assistant answer. Kestral does not
+  check that this content faithfully represents the answer: a presenter can
+  omit, reword, or invent text, and can draw its own controls that imitate
+  host ones, including a fake **Show original** link or fake "original" text
+  inside its frame. Only the host identity strip above the frame and the
+  host-rendered **Show original** control below it are trustworthy; that
+  control always reveals the unchanged stored answer, which remains the text
+  Chat keeps and replays to the model. Chat hands the message to a presenter
+  only after its frame completes the ready handshake and claims the message,
+  restores its own rendering on a reload, failure, hang, withdrawal, or
+  removal, and does not let the presenter hide its own frame.
 - **Observable native downloads:** a custom surface may request a download but
   cannot choose its path or read the resulting file. In native desktop mode the
   host resolves and creates the owner's download directory, chooses a
