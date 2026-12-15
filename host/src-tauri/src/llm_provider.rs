@@ -466,6 +466,8 @@ pub fn llm_provider_manifest() -> AppManifest {
             .into(),
         capabilities: vec![
             CapabilityDeclaration {
+                output_data_class: None,
+                projection: false,
                 name: CapabilityName::new("llm.generate"),
                 description: "Send a chat completion request to an LLM with optional tool calls."
                     .into(),
@@ -474,6 +476,8 @@ pub fn llm_provider_manifest() -> AppManifest {
                 output_schema: Some(llm_response_schema()),
             },
             CapabilityDeclaration {
+                output_data_class: None,
+                projection: false,
                 name: CapabilityName::new("llm.models.list"),
                 description: "List models known to an LLM provider profile.".into(),
                 input_schema: models_input_schema(),
@@ -481,6 +485,8 @@ pub fn llm_provider_manifest() -> AppManifest {
                 output_schema: Some(models_output_schema()),
             },
             CapabilityDeclaration {
+                output_data_class: None,
+                projection: false,
                 name: CapabilityName::new("llm.models.refresh"),
                 description: "Refresh and list models for an LLM provider profile.".into(),
                 input_schema: models_input_schema(),

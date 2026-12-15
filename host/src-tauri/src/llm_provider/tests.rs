@@ -488,11 +488,9 @@ fn resolve_profile_allows_non_default_authenticated_local_and_acknowledged_cloud
 
 #[test]
 fn llm_zone_and_profile_grants_block_cloud_egress_for_local_only_apps() {
-    use app_host_kernel::primitives::grant::{
-        GrantCondition, GrantDuration, GrantRequest, GrantScope,
-    };
+    use app_host_kernel::manifest::GrantRequest;
+    use app_host_kernel::primitives::grant::{GrantCondition, GrantDuration, GrantScope};
     use app_host_kernel::primitives::run::Initiator;
-    use app_host_kernel::services::chrome::SilentChrome;
 
     let mut config_service = HostConfigService::default();
     config_service
@@ -527,7 +525,7 @@ fn llm_zone_and_profile_grants_block_cloud_egress_for_local_only_apps() {
     assert_eq!(local_profile.egress_zone, LlmEgressZone::Local);
     assert_eq!(cloud_profile.egress_zone, LlmEgressZone::Cloud);
 
-    let mut kernel = Kernel::new(Arc::new(SilentChrome));
+    let mut kernel = Kernel::new(Arc::new(crate::tests::StartupTestChrome));
     install_llm_provider(&mut kernel, Arc::new(Mutex::new(config_service))).unwrap();
 
     let local_app = AppId::new("finance-local");
@@ -561,16 +559,18 @@ fn llm_zone_and_profile_grants_block_cloud_egress_for_local_only_apps() {
         }],
         event_subscriptions: vec![],
     };
-    kernel
-        .install(seal(local_manifest.clone()), BTreeMap::new())
+    let install = kernel
+        .prepare_install(seal(local_manifest.clone()), BTreeMap::new())
         .unwrap();
+    kernel.commit_install(install.await_approval()).unwrap();
     let legacy_app = AppId::new("legacy-unscoped-llm");
     let mut legacy_manifest = local_manifest.clone();
     legacy_manifest.app_id = legacy_app.clone();
     legacy_manifest.grant_requests[0].data_scope = DataScope::None;
-    kernel
-        .install(seal(legacy_manifest), BTreeMap::new())
+    let install = kernel
+        .prepare_install(seal(legacy_manifest), BTreeMap::new())
         .unwrap();
+    kernel.commit_install(install.await_approval()).unwrap();
 
     let llm_cap = CapabilityRef {
         provider: llm_provider_app_id(),

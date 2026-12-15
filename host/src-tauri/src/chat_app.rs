@@ -242,6 +242,37 @@ impl ChatPromptConfig {
         }
         Ok(self)
     }
+
+    pub(crate) fn with_identity_context(
+        mut self,
+        instructions: &str,
+        skills: &[String],
+    ) -> Result<Self, String> {
+        let mut content = instructions.trim().to_string();
+        if skills.iter().any(|skill| skill.trim().is_empty()) {
+            return Err("identity skills must not be empty".into());
+        }
+        if !skills.is_empty() {
+            if !content.is_empty() {
+                content.push_str("\n\n");
+            }
+            content.push_str("Identity-enabled skills (prompt guidance only):\n");
+            for skill in skills {
+                content.push_str("- ");
+                content.push_str(skill.trim());
+                content.push('\n');
+            }
+        }
+        if content.chars().count() > MAX_CUSTOM_INSTRUCTIONS_CHARS {
+            return Err(format!(
+                "identity instructions and skills must be at most {MAX_CUSTOM_INSTRUCTIONS_CHARS} characters"
+            ));
+        }
+        if !content.is_empty() {
+            self.custom_instructions = content;
+        }
+        Ok(self)
+    }
 }
 
 fn parse_skill_selections(value: Option<&Value>) -> Result<Vec<ChatSkillSelection>, String> {
@@ -810,6 +841,8 @@ fn chat_manifest() -> AppManifest {
             .into(),
         capabilities: vec![
             CapabilityDeclaration {
+                output_data_class: None,
+                projection: false,
                 name: CapabilityName::new("chat.propose_draft"),
                 description:
                     "Accept bounded draft proposals into the exact Chat thread without sending"
@@ -852,6 +885,8 @@ fn chat_manifest() -> AppManifest {
                 effect: CapabilityEffect::LocalWrite,
             },
             CapabilityDeclaration {
+                output_data_class: None,
+                projection: false,
                 name: CapabilityName::new(CHAT_INJECT_USER_CONTEXT),
                 description: "Add or remove bounded text that Chat will treat as supplemental user-level model context in exact authorized conversations".into(),
                 input_schema: obj(json!({
@@ -904,6 +939,8 @@ fn chat_manifest() -> AppManifest {
                 effect: CapabilityEffect::LocalWrite,
             },
             CapabilityDeclaration {
+                output_data_class: None,
+                projection: false,
                 name: CapabilityName::new("chat.list_threads"),
                 description: "List metadata for exact authorized Chat thread resources".into(),
                 input_schema: obj(json!({
@@ -926,6 +963,8 @@ fn chat_manifest() -> AppManifest {
                 effect: CapabilityEffect::ReadOnly,
             },
             CapabilityDeclaration {
+                output_data_class: None,
+                projection: false,
                 name: CapabilityName::new("chat.read_thread"),
                 description:
                     "Read a paginated canonical transcript for one authorized Chat thread resource"
@@ -2279,7 +2318,7 @@ pub(crate) fn prepare_chat_message_with_prompt_for_consumer(
     let mut available = kernel
         .available_capabilities_for(&consumer_app_id)
         .map_err(|error| format!("capability introspection failed: {error}"))?;
-    crate::permissions_app::contextualize_tools(kernel, &chat_app_id(), &mut available)?;
+    crate::permissions_app::contextualize_tools(kernel, &consumer_app_id, &mut available)?;
     crate::artifacts_app::contextualize_tools(kernel, &mut available);
     let compatible_agent_engines = compatible_granted_agent_engines(kernel, &available);
     let has_granted_agent_engine = !compatible_agent_engines.is_empty();
@@ -2288,11 +2327,17 @@ pub(crate) fn prepare_chat_message_with_prompt_for_consumer(
             (compatible_agent_engines.len() == 1).then(|| compatible_agent_engines[0].clone())
         }
         ChatExecutionEngine::PlainLlm => None,
-        ChatExecutionEngine::Selected(selected) => compatible_agent_engines
+        ChatExecutionEngine::Selected(ref selected) => compatible_agent_engines
             .iter()
-            .find(|available| *available == &selected)
+            .find(|available| *available == selected)
             .cloned(),
     };
+    if matches!(execution_engine, ChatExecutionEngine::Selected(_)) && agent_capability.is_none() {
+        return Err(
+            "the selected Agent Engine is unavailable or no longer granted; select another engine or restore its permission"
+                .into(),
+        );
+    }
     let agent_available = agent_capability.is_some();
     let llm_available = available.iter().any(|view| {
         view.provider_app_id == AppId::new(LLM_PROVIDER)
@@ -2822,6 +2867,14 @@ pub fn resolve_chat_agent_engine_selection(
     kernel: &Kernel,
     app_id: &str,
 ) -> Result<crate::chat_store::ChatAgentEngineReceipt, String> {
+    resolve_engine_for(kernel, app_id, &chat_app_id())
+}
+
+pub(crate) fn resolve_engine_for(
+    kernel: &Kernel,
+    app_id: &str,
+    holder: &AppId,
+) -> Result<crate::chat_store::ChatAgentEngineReceipt, String> {
     let app_id = app_host_kernel::ids::AppId::new(app_id);
     let app = kernel
         .installed_app(&app_id)
@@ -2844,7 +2897,7 @@ pub fn resolve_chat_agent_engine_selection(
         ));
     }
     let granted = kernel
-        .available_capabilities_for(&chat_app_id())
+        .available_capabilities_for(holder)
         .map_err(|error| format!("capability introspection failed: {error}"))?
         .iter()
         .any(|view| {
@@ -2853,7 +2906,7 @@ pub fn resolve_chat_agent_engine_selection(
         });
     if !granted {
         return Err(format!(
-            "Chat does not have an active agent.run grant for this engine: {}",
+            "{holder} does not have an active agent.run grant for this engine: {}",
             app.manifest.app_id
         ));
     }

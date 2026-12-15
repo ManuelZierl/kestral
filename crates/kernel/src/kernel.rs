@@ -98,18 +98,6 @@ fn refusal_for(denial: DenialReason) -> RefusalReason {
     }
 }
 
-fn grant_is_cloud_bound(scope: &DataScope) -> bool {
-    match scope {
-        DataScope::Resources { resource_ids } => resource_ids
-            .iter()
-            .any(|id| id.as_str() == "llm-zone:cloud"),
-        // An all-resource grant gives no safe proof that cloud data is
-        // excluded. Treat it as cloud-bound for egress purposes.
-        DataScope::AllResources => true,
-        DataScope::None => false,
-    }
-}
-
 /// Best-effort text of a caught handler panic; payloads are conventionally
 /// `&str` or `String`, anything else is reported as opaque.
 fn panic_message(panic: &(dyn std::any::Any + Send)) -> &str {
@@ -540,6 +528,7 @@ pub struct Kernel {
     router: MessageRouter,
     leases: LeaseManager,
     artifacts: ArtifactStore,
+    local_egress_resources: BTreeMap<AppId, Vec<ResourceId>>,
     handlers: BTreeMap<AppId, BTreeMap<CapabilityName, Arc<CapabilityHandler>>>,
     pending_invocations: BTreeMap<u64, PendingInvocation>,
     // Only running work has a budget. A parked root has no executing
@@ -565,12 +554,45 @@ impl Kernel {
             router: MessageRouter::new(),
             leases: LeaseManager::new(clock),
             artifacts: ArtifactStore::new(),
+            local_egress_resources: BTreeMap::new(),
             handlers: BTreeMap::new(),
             pending_invocations: BTreeMap::new(),
             child_limits: BTreeMap::new(),
             state_store: None,
             recovery_required: AtomicBool::new(false),
         }
+    }
+
+    /// Host-configured egress providers. Unknown destinations on these
+    /// providers are external until the host proves otherwise.
+    pub fn set_egress_provider(&mut self, provider: AppId, local: Vec<ResourceId>) {
+        self.local_egress_resources.insert(provider, local);
+    }
+
+    pub fn has_external_access(&self, holder: &AppId) -> bool {
+        self.broker.grants_for(holder).iter().any(|grant| {
+            let Some(local) = self.local_egress_resources.get(grant.scope.provider()) else {
+                return false;
+            };
+            match &grant.data_scope {
+                DataScope::None => false,
+                DataScope::AllResources => true,
+                DataScope::Resources { resource_ids } => {
+                    resource_ids.iter().any(|id| !local.contains(id))
+                }
+            }
+        })
+    }
+
+    fn needs_release(&self, holder: &AppId, scope: &DataScope) -> bool {
+        let DataScope::Resources { resource_ids } = scope else {
+            return false;
+        };
+        resource_ids.iter().any(|id| {
+            self.artifacts
+                .get(&ArtifactId::new(id.as_str()))
+                .is_ok_and(|artifact| artifact.data_class == ArtifactDataClass::LocalOnly)
+        }) && self.has_external_access(holder)
     }
 
     pub fn with_state_store(
@@ -642,6 +664,12 @@ impl Kernel {
                 kernel.validate_grant_requests(manifest, AbsentProvider::Tolerate)?;
             }
             kernel.validate_recovered_state()?;
+            // A valid request can outlive its grant. Close it through normal
+            // interruption recovery instead of refusing the whole profile.
+            kernel.pending_invocations.retain(|_, pending| {
+                matches!(kernel.broker.check(&pending.acting_app, &pending.capability, &pending.requested_data_scope),
+                    GrantCheck::ApprovalRequired(grant) if grant == pending.grant)
+            });
 
             let parked_runs: std::collections::BTreeSet<_> = kernel
                 .pending_invocations
@@ -656,6 +684,7 @@ impl Kernel {
                 .collect::<Vec<_>>();
             if !active.is_empty() {
                 let mut events = kernel.ledger.incomplete_invocation_cancellations()?;
+                events.retain(|event| !parked_runs.contains(event.run_id()));
                 events.extend(active.into_iter().map(|run_id| LedgerEvent::RunEnded {
                     run_id,
                     terminal_state: RunTerminalState::Interrupted,
@@ -1183,22 +1212,6 @@ impl Kernel {
                     got: app_id.clone(),
                 });
             }
-            if !self.child_limits.is_empty() {
-                let mut ancestor = parent;
-                loop {
-                    if let Some((remaining, hit)) = self.child_limits.get_mut(&ancestor.run_id) {
-                        if *remaining == 0 {
-                            *hit = true;
-                            return Err(KernelError::ChildBudgetExhausted(ancestor.run_id));
-                        }
-                        *remaining -= 1;
-                    }
-                    let Initiator::Run { parent_run_id, .. } = ancestor.initiator else {
-                        break;
-                    };
-                    ancestor = self.ledger.run_view(&parent_run_id)?;
-                }
-            }
         }
         if let Initiator::DelegatedRun {
             app_id,
@@ -1221,7 +1234,39 @@ impl Kernel {
                     got: delegated_by.clone(),
                 });
             }
-            self.registry.app(app_id)?;
+            if !self.pending_invocations.values().any(|p| {
+                &p.run_id == parent_run_id
+                    && &p.acting_app == delegated_by
+                    && &p.capability.provider == app_id
+                    && matches!(p.state, PendingInvocationState::AuthorizedForExecution)
+                    && matches!(p.grant.scope, GrantScope::ExactCapability { .. })
+                    && p.approval_prompt.is_some()
+                    && self.revalidate_pending(p).is_ok()
+            }) {
+                return Err(KernelError::DelegationNotAuthorized);
+            }
+        }
+        if let Initiator::Run { parent_run_id, .. }
+        | Initiator::DelegatedRun { parent_run_id, .. } = &initiator
+        {
+            if !self.child_limits.is_empty() {
+                let mut ancestor = self.ledger.run_view(parent_run_id)?;
+                loop {
+                    if let Some((remaining, hit)) = self.child_limits.get_mut(&ancestor.run_id) {
+                        if *remaining == 0 {
+                            *hit = true;
+                            return Err(KernelError::ChildBudgetExhausted(ancestor.run_id));
+                        }
+                        *remaining -= 1;
+                    }
+                    let (Initiator::Run { parent_run_id, .. }
+                    | Initiator::DelegatedRun { parent_run_id, .. }) = ancestor.initiator
+                    else {
+                        break;
+                    };
+                    ancestor = self.ledger.run_view(&parent_run_id)?;
+                }
+            }
         }
         let run_id = new_run_id();
         self.record(LedgerEvent::RunStarted {
@@ -1320,7 +1365,10 @@ impl Kernel {
         // This is an interaction policy, not malicious-app containment: the
         // provider declares the effect and a SurfaceAction does not attest a
         // physical user gesture.
+        let release =
+            self.needs_release(&acting_app, &request.data_scope) || declaration.projection;
         let direct_surface_action_counts_as_approval = direct_provider_surface_action
+            && !release
             && matches!(
                 declaration.effect,
                 CapabilityEffect::ReadOnly | CapabilityEffect::LocalWrite
@@ -1352,28 +1400,7 @@ impl Kernel {
             GrantCheck::Allowed(grant) => grant,
         };
 
-        if declaration.projection
-            && declaration.output_data_class == Some(ArtifactDataClass::Standard)
-            && grant.condition != GrantCondition::RequiresApproval
-        {
-            self.record(LedgerEvent::InvocationRefused {
-                run_id: run_id.clone(),
-                capability: capability.clone(),
-                reason: DenialReason::DataEgressBlocked,
-                data_scope: request.data_scope.clone(),
-            })?;
-            return Ok(PrepareInvocation::Refused(InvocationResult::Refused {
-                reason: RefusalReason::DataEgressBlocked,
-            }));
-        }
-        if grant_is_cloud_bound(&grant.data_scope)
-            && request.data_scope.artifact_ids().iter().any(|id| {
-                self.artifacts
-                    .get(&ArtifactId::new(id.as_str().to_string()))
-                    .is_ok_and(|artifact| artifact.data_class == ArtifactDataClass::LocalOnly)
-            })
-            && grant.condition != GrantCondition::RequiresApproval
-        {
+        if release && grant.condition != GrantCondition::RequiresApproval {
             self.record(LedgerEvent::InvocationRefused {
                 run_id: run_id.clone(),
                 capability: capability.clone(),
@@ -1597,7 +1624,12 @@ impl Kernel {
         let ids: Vec<_> = self
             .pending_invocations
             .iter()
-            .filter(|(_, pending)| pending.parked && self.clock.now() >= pending.deadline_at)
+            .filter(|(_, pending)| {
+                pending.parked
+                    && (self.clock.now() >= pending.deadline_at
+                        || pending.cancelled.load(Ordering::Acquire)
+                        || pending.grant.is_expired(self.clock.now()))
+            })
             .map(|(id, _)| *id)
             .collect();
         let mut expired = Vec::new();
@@ -1948,6 +1980,13 @@ impl Kernel {
                 return Err(KernelError::PreparedInvocationDenied(reason));
             }
         }
+        if pending.approval_prompt.is_none()
+            && self.needs_release(&pending.acting_app, &pending.requested_data_scope)
+        {
+            return Err(KernelError::PreparedInvocationDenied(
+                DenialReason::DataEgressBlocked,
+            ));
+        }
         if self.clock.now() >= pending.deadline_at {
             pending.cancelled.store(true, Ordering::Release);
         }
@@ -2117,8 +2156,17 @@ impl Kernel {
             (true, Some(ArtifactDataClass::Standard)) => ArtifactDataClass::Standard,
             _ => ArtifactDataClass::LocalOnly,
         };
-        let derived_from = data_scope
-            .artifact_ids()
+        let mut sources = data_scope.artifact_ids();
+        if declaration.projection {
+            for record in self.ledger.records_for_run(run_id) {
+                if let LedgerEvent::CapabilityCompleted { data_scope, .. } = &record.event {
+                    sources.extend(data_scope.artifact_ids());
+                }
+            }
+            sources.sort();
+            sources.dedup();
+        }
+        let derived_from = sources
             .into_iter()
             .map(|id| ArtifactId::new(id.as_str().to_string()))
             .filter(|id| self.artifacts.get(id).is_ok())
@@ -2783,10 +2831,13 @@ impl Kernel {
                 .iter()
                 .filter(|(_, pending)| {
                     pending.parked
-                        && ledger.run_view(&pending.run_id).is_ok_and(|run| run.is_active())
+                        && ledger
+                            .run_view(&pending.run_id)
+                            .is_ok_and(|run| run.is_active())
                         && registry.app(&pending.acting_app).is_ok()
-                        && registry.app(&pending.capability.provider).is_ok_and(|app|
-                            app.content_hash == pending.provider_content_hash)
+                        && registry
+                            .app(&pending.capability.provider)
+                            .is_ok_and(|app| app.content_hash == pending.provider_content_hash)
                 })
                 .filter_map(|(id, pending)| {
                     Some(DurablePendingApproval {
@@ -2942,7 +2993,13 @@ impl Kernel {
                     pending.run_id
                 )));
             }
-            if pending.grant.holder != pending.acting_app
+            if self.ledger.run_view(&pending.run_id)?.initiating_app() != &pending.acting_app
+                || pending.grant.condition != GrantCondition::RequiresApproval
+                || pending.grant.holder != pending.acting_app
+                || !pending
+                    .grant
+                    .data_scope
+                    .covers(&pending.requested_data_scope)
                 || !pending.grant.scope.covers(&pending.capability)
             {
                 return Err(KernelError::Durability(
@@ -2988,18 +3045,16 @@ impl Kernel {
                     "pending approval prompt disagrees with its validated invocation".into(),
                 ));
             }
-            match self.broker.check(
-                &pending.acting_app,
-                &pending.capability,
-                &pending.requested_data_scope,
-            ) {
-                GrantCheck::Allowed(grant) | GrantCheck::ApprovalRequired(grant)
-                    if grant.grant_id == pending.grant.grant_id => {}
-                _ => {
-                    return Err(KernelError::Durability(
-                        "pending approval grant is not currently valid".into(),
-                    ))
-                }
+            if declaration.output_schema != pending.output_schema
+                || !self
+                    .broker
+                    .grant_statuses_for(&pending.acting_app)
+                    .iter()
+                    .any(|status| status.grant == pending.grant)
+            {
+                return Err(KernelError::Durability(
+                    "pending approval grant or output contract changed".into(),
+                ));
             }
         }
         Ok(())
@@ -3045,7 +3100,9 @@ impl Kernel {
             .pending_invocations
             .iter()
             .filter(|(_, pending)| {
-                pending.cancelled.load(Ordering::Acquire) || Instant::now() >= pending.deadline
+                !pending.parked
+                    && (pending.cancelled.load(Ordering::Acquire)
+                        || Instant::now() >= pending.deadline)
             })
             .map(|(id, pending)| {
                 (

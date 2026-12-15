@@ -85,8 +85,46 @@ pub fn list(host: &Host) -> Result<Vec<Routine>, String> {
     Ok(store(host)?.all().to_vec())
 }
 
+fn validate_identity(host: &Host, request: &RoutineSpec) -> Result<(), String> {
+    if let Some(identity_id) = &request.identity_id {
+        let identity = host
+            .identities
+            .lock()
+            .map_err(|_| "identity store lock poisoned".to_string())?
+            .get(identity_id.as_str())
+            .ok_or_else(|| format!("unknown routine identity: {identity_id}"))?;
+        let config = host
+            .config
+            .lock()
+            .map_err(|_| "config lock poisoned".to_string())?;
+        let profile = config
+            .selectable_chat_llm_profile(&identity.spec.profile_id)
+            .map_err(|error| {
+                format!(
+                    "routine identity '{}' has an unavailable LLM profile: {error}",
+                    identity_id
+                )
+            })?;
+        if profile.egress_zone.as_str() != identity.zone {
+            return Err("The identity's model zone has changed".into());
+        }
+        let agent = request.capability.capability.as_str() == "agent.run";
+        if agent && request.capability.provider.as_str() != identity.spec.agent_app_id {
+            return Err("Routine must use the identity's selected agent".into());
+        }
+        if (agent || request.capability.provider == crate::llm_provider::llm_provider_app_id())
+            && request.input.get("profile").and_then(|v| v.as_str())
+                != Some(identity.spec.profile_id.as_str())
+        {
+            return Err("Specify the identity's pinned profile in the routine input".into());
+        }
+    }
+    Ok(())
+}
+
 pub async fn create(host: Arc<Host>, request: RoutineSpec) -> Result<(), String> {
     request.validate()?;
+    validate_identity(&host, &request)?;
     let target = request.clone();
     crate::with_kernel_blocking(host.clone(), move |kernel| {
         kernel
@@ -136,14 +174,39 @@ fn notify(host: &Host, name: String, run_id: Option<RunId>, message: String) -> 
 }
 
 pub fn pause(host: &Host, id: &str, paused: bool) -> Result<(), String> {
-    store(host)?.update(id, |r| {
+    let active = {
+        let mut state = store(host)?;
+        state.update(id, |r| {
+            if paused {
+                r.pause("Paused by owner");
+                Ok(())
+            } else {
+                r.resume()
+            }
+        })?;
         if paused {
-            r.pause("Paused by owner");
-            Ok(())
+            state.get(id)?.active.iter().cloned().collect::<Vec<_>>()
         } else {
-            r.resume()
+            Vec::new()
         }
-    })
+    };
+    if paused {
+        let mut k = kernel(host)?;
+        for run_id in &active {
+            k.cancel_pending_invocations_for_run(run_id);
+            k.end_run(run_id, RunTerminalState::Cancelled)
+                .map_err(|e| e.to_string())?;
+        }
+        drop(k);
+        store(host)?.update(id, |r| {
+            r.active.clear();
+            if !active.is_empty() {
+                r.record(None, "Cancelled active Runs because the routine was paused");
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
 }
 
 enum Dispatch {
@@ -165,6 +228,7 @@ fn execute(host: &Host, authorization: AuthorizeInvocation) -> Result<Dispatch, 
 }
 
 fn invoke(host: &Host, spec: &RoutineSpec, run_id: &RunId) -> Result<Dispatch, String> {
+    validate_identity(host, spec)?;
     let prepared = {
         let mut kernel = kernel(host)?;
         let scope = crate::tool_mapping::invocation_data_scope(
@@ -312,6 +376,9 @@ pub fn resolve(host: &Host, run_id: RunId, approved: bool) -> Result<(), String>
         .find(|r| r.active.contains(&run_id))
         .ok_or("Unknown routine Run")?;
     let id = r.id.clone();
+    if approved {
+        validate_identity(host, &r.spec)?;
+    }
     let mut k = kernel(host)?;
     let pending = k
         .waiting_approvals()
@@ -363,6 +430,11 @@ fn tick(host: &Arc<Host>) -> Result<(), String> {
             }
         }
         if r.paused {
+            continue;
+        }
+        // Do not drain an event while no slot is available: the event must
+        // remain available for the next scheduler pass.
+        if r.active.len() >= r.spec.budget.max_concurrent {
             continue;
         }
         if r.next_at.is_some_and(|at| at <= now) {
@@ -463,9 +535,26 @@ pub fn fire(host: &Host, id: &str, manual: bool) -> Result<(), String> {
         return Ok(());
     }
     let spec = r.spec.clone();
+    let active_for_holder: usize = state
+        .all()
+        .iter()
+        .filter(|other| other.spec.holder() == spec.holder())
+        .map(|other| other.active.len())
+        .sum();
+    if active_for_holder >= 8 {
+        return if manual {
+            Err("This identity already has eight active routine Runs".into())
+        } else {
+            Ok(())
+        };
+    }
     let mut started = None;
+    let mut skipped = false;
     let result = state.update(id, |r| {
-        r.reserve(now, manual)?;
+        if !r.reserve(now, manual)? {
+            skipped = true;
+            return Ok(());
+        }
         if r.paused {
             return Ok(());
         }
@@ -496,6 +585,10 @@ pub fn fire(host: &Host, id: &str, manual: bool) -> Result<(), String> {
                 .map_err(|e| e.to_string())?;
         }
         return Err(error);
+    }
+    if skipped {
+        drop(state);
+        return Ok(());
     }
     let Some(run) = started else {
         let reason = state

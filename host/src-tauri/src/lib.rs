@@ -27,6 +27,7 @@ mod chat_runtime;
 pub mod chat_store;
 mod chrome;
 pub mod config;
+mod egress;
 mod file_resources;
 mod git_source;
 pub(crate) mod host_paths;
@@ -861,6 +862,27 @@ async fn issue_grant_phased_result(
     holder: AppId,
     request: GrantRequest,
 ) -> Result<IssueResult, String> {
+    if identities::valid_id(holder.as_str())
+        && request.scope.provider() == &llm_provider::llm_provider_app_id()
+    {
+        let identity = identities::get(&host, holder.as_str())?;
+        let pinned = DataScope::Resources {
+            resource_ids: vec![llm_provider::llm_profile_resource_id(
+                &identity.spec.profile_id,
+            )],
+        };
+        if request.data_scope != pinned {
+            return Err("Named identities can only use their pinned model profile".into());
+        }
+    }
+    if identities::valid_id(request.scope.provider().as_str())
+        && (!matches!(request.scope, GrantScope::ExactCapability { .. })
+            || request.condition != GrantCondition::RequiresApproval)
+    {
+        return Err(
+            "Identity handoffs require an exact capability and approval on each use".into(),
+        );
+    }
     let prepared = with_kernel_blocking(host.clone(), move |kernel| {
         kernel
             .prepare_grant(&holder, request)
@@ -1035,6 +1057,7 @@ async fn bootstrap_startup_apps(host: HostState<'_>) -> Result<(), String> {
             .map_err(|_| "app manager lock poisoned".to_string())?
             .pending_uninstall_ids();
         for id in pending_uninstalls {
+            remove_agent_identities(&bootstrap_host, &id).await?;
             let secret_names = manager_state
                 .lock()
                 .map_err(|_| "app manager lock poisoned".to_string())?
@@ -1088,6 +1111,7 @@ async fn bootstrap_startup_apps(host: HostState<'_>) -> Result<(), String> {
         }
     }
     if result.is_ok() {
+        identities::rebind(host_state.clone()).await?;
         start_file_resource_watcher(HostState::direct(&host_state))?;
         routines::start(&host_state)?;
         startup_claim.complete();
@@ -1154,6 +1178,9 @@ async fn attach_chat_artifact(
         Ok((artifact, source_app))
     })
     .await?;
+    if artifact.data_class == app_host_kernel::primitives::artifact::ArtifactDataClass::LocalOnly {
+        egress::check_attachment(host.inner(), &thread_id)?;
+    }
     let content_digest = format!(
         "{:x}",
         Sha256::digest(
@@ -2142,12 +2169,24 @@ async fn upsert_connector_config(
         let mut config = config
             .lock()
             .map_err(|_| "config lock poisoned".to_string())?;
+        // A previously local profile must never transfer its exact grants to
+        // a different endpoint. Require explicit removal and re-authorization.
+        if let Some(old) = config.list_connector_configs().iter().find(|c| c.id == connector.id) {
+            if (old.kind != connector.kind || old.base_url != connector.base_url)
+                && kernel.installed_apps().any(|app| kernel.grants_for(&app.manifest.app_id).iter().any(|grant|
+                    grant.scope.provider() == &llm_provider::llm_provider_app_id()
+                    && matches!(&grant.data_scope, DataScope::Resources { resource_ids }
+                        if resource_ids.contains(&llm_provider::llm_profile_resource_id(&connector.id))))) {
+                return Err("Revoke exact profile permissions before changing the provider endpoint.".into());
+            }
+        }
         let connector = if acknowledge_data_egress {
             config.upsert_connector_config_with_egress_acknowledgement(connector)?
         } else {
             config.upsert_connector_config(connector)?
         };
         config.refresh_active_llm_secret(kernel);
+        egress::refresh(kernel, &config);
         Ok(connector)
     })
     .await
@@ -2170,9 +2209,13 @@ async fn delete_connector_config(host: HostState<'_>, connector_id: String) -> R
         let mut config = config
             .lock()
             .map_err(|_| "config lock poisoned".to_string())?;
+        kernel
+            .revoke_grants_for_resource(&llm_provider::llm_profile_resource_id(&connector_id))
+            .map_err(|error| error.to_string())?;
         config.delete_connector_config(&connector_id)?;
         HostConfigService::clear_llm_profile_secrets(kernel, &connector_id);
         config.refresh_active_llm_secret(kernel);
+        egress::refresh(kernel, &config);
         Ok(())
     })
     .await
@@ -3078,6 +3121,7 @@ async fn connect_mcp_server_for_host(
     // Dial + handshake + tool discovery with no host lock held.
     let dialed = {
         let server_config = server_config.clone();
+        let server_id = server_id.clone();
         tauri::async_runtime::spawn_blocking(move || {
             mcp::dial_server(
                 &server_id,
@@ -3357,6 +3401,15 @@ async fn set_app_enabled(
 }
 
 /// Uninstall a managed app, purging secrets / app data per the user's choice.
+async fn remove_agent_identities(host: &Arc<Host>, app_id: &str) -> Result<(), String> {
+    for identity in identities::list(host)? {
+        if identity.spec.agent_app_id == app_id {
+            identities::delete(host.clone(), identity.id).await?;
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 async fn uninstall_app(
     host: HostState<'_>,
@@ -3372,6 +3425,7 @@ async fn uninstall_app(
         .lock()
         .map_err(|_| "app manager lock poisoned".to_string())?
         .begin_uninstall(&app_id, purge_secrets, purge_data)?;
+    remove_agent_identities(host.inner(), &app_id).await?;
     let runtime_app_id = app_id.clone();
     let runtime_manager = manager.clone();
     let runtime_surface_ui = surface_ui.clone();
@@ -3639,6 +3693,7 @@ async fn send_chat_message_with_progress(
     request_id: String,
     on_event: Arc<dyn Fn(ChatStreamEvent) + Send + Sync>,
 ) -> Result<SendChatMessageResult, String> {
+    egress::request_chat_profile(host.inner(), &thread_id).await?;
     chat_runtime::send_chat_message_with_progress(
         host.inner().clone(),
         thread_id,
@@ -4185,6 +4240,19 @@ fn build_host_with_lock(
         kernel_state::FileKernelStateStore::open_with_lock(paths.kernel_state_path(), profile_lock);
     let mut kernel =
         Kernel::with_state_store(chrome.clone(), state_store).map_err(|error| error.to_string())?;
+    egress::refresh(&mut kernel, &config);
+    // A crash between kernel install and identity-store commit must not
+    // strand durable authority. Only the reserved UUID namespace is ours.
+    let orphaned: Vec<_> = kernel
+        .installed_apps()
+        .map(|app| app.manifest.app_id.clone())
+        .filter(|id| identities::valid_id(id.as_str()) && identities.get(id.as_str()).is_none())
+        .collect();
+    for id in orphaned {
+        kernel
+            .uninstall(&id)
+            .map_err(|e| format!("remove incomplete identity {id}: {e}"))?;
+    }
     // MCP connections are explicitly user-initiated and their handlers are
     // process-local. Remove durable bridged principals on restart instead of
     // exposing a stale app with grants but no live transport.

@@ -174,7 +174,6 @@ pub struct ChatThreadRef {
     pub revision: u64,
     pub created_at: String,
     pub updated_at: String,
-    pub identity_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -225,7 +224,6 @@ pub struct ChatThreadSummary {
     pub created_at: String,
     pub updated_at: String,
     pub message_count: usize,
-    pub identity_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -577,9 +575,6 @@ impl ChatStore {
                     created_at: thread.created_at,
                     updated_at: thread.updated_at,
                     message_count,
-                    identity_id: self
-                        .find_thread_by_resource_id(&thread.resource_id)
-                        .and_then(|stored| stored.identity_id.clone()),
                 }
             })
             .collect()
@@ -673,6 +668,9 @@ impl ChatStore {
                 .iter_mut()
                 .find(|thread| thread.id == thread_id)
                 .ok_or_else(|| format!("unknown chat thread: {thread_id}"))?;
+            if thread.identity_id != identity_id && !thread.messages.is_empty() {
+                return Err("chat identity cannot be changed after the first message".into());
+            }
             thread.identity_id = identity_id;
             thread.updated_at = now_iso();
             thread.revision += 1;
@@ -1364,7 +1362,6 @@ impl From<&ChatThread> for ChatThreadRef {
             revision: thread.revision,
             created_at: thread.created_at.clone(),
             updated_at: thread.updated_at.clone(),
-            identity_id: thread.identity_id.clone(),
         }
     }
 }

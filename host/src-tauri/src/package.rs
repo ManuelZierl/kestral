@@ -911,6 +911,14 @@ fn read_bounded_utf8(path: &Path, label: &str, max_bytes: usize) -> Result<Strin
 /// Validate the format-independent structural rules a package must satisfy
 /// before it can be installed. Returns a blocking error string if any fail.
 pub(crate) fn structural_error(document: &PackageDocument) -> Option<String> {
+    if document
+        .manifest
+        .capabilities
+        .iter()
+        .any(|c| c.projection || c.output_data_class.is_some())
+    {
+        return Some("artifact release policy is reserved for host-reviewed providers".into());
+    }
     if document.format_version != SUPPORTED_FORMAT_VERSION {
         return Some(format!(
             "unsupported package format version {} (this host supports {SUPPORTED_FORMAT_VERSION})",
@@ -1770,7 +1778,12 @@ const RESERVED_HOST_APP_IDS: [&str; 5] = [
 /// Reverse-DNS id that cannot impersonate a bundled app or a bridged MCP
 /// server (`mcp-*`). Mirrors the app.json JSON Schema.
 pub fn id_is_valid(id: &str) -> bool {
-    if id.starts_with("mcp-") || !id.contains('.') || RESERVED_HOST_APP_IDS.contains(&id) {
+    if id.starts_with("mcp-")
+        || id.starts_with("identity.")
+        || id.starts_with("routines.feed.")
+        || !id.contains('.')
+        || RESERVED_HOST_APP_IDS.contains(&id)
+    {
         return false;
     }
     id.chars()

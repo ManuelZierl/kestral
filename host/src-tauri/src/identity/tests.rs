@@ -1,47 +1,200 @@
 use super::*;
-use app_host_kernel::ids::AppId;
-use app_host_kernel::primitives::grant::GrantCondition;
-
-fn summary() -> Arc<CuratedIdentitySummary> {
-    Arc::new(CuratedIdentitySummary {
-        display_name: Some("Ada".into()),
-        pronouns: Some("she/her".into()),
-        locale: Some("en-GB".into()),
-        timezone: Some("Europe/London".into()),
-        availability: Some("busy".into()),
-    })
-}
+use crate::{
+    agent_worker,
+    config::{ConnectorConfigView, ConnectorKind},
+    identities::IdentitySpec,
+    test_app,
+    tests::{build_test_host, startup_test_dir},
+};
+use app_host_kernel::primitives::grant::GrantCondition::{RequiresApproval, Silent};
 
 #[test]
-fn manifest_is_a_virtual_identity_provider() {
-    let manifest = identity_manifest("abc", "Ada");
-    assert_eq!(manifest.app_id, AppId::new("identity.abc"));
-    assert_eq!(
-        manifest.capabilities[0].name,
-        CapabilityName::new(IDENTITY_ASK)
-    );
-    assert_eq!(manifest.capabilities[0].effect, CapabilityEffect::ReadOnly);
-}
-
-#[test]
-fn grant_is_exact_and_requires_approval() {
-    let request = identity_ask_grant_request("abc", &AppId::new("caller"));
-    assert_eq!(request.condition, GrantCondition::RequiresApproval);
-    assert!(matches!(request.scope, GrantScope::ExactCapability { .. }));
-    assert!(matches!(request.data_scope, DataScope::Resources { .. }));
-}
-
-#[test]
-fn handler_returns_only_requested_curated_fields() {
-    let result = curated_summary(
-        &summary(),
-        &[IdentityField::DisplayName, IdentityField::Timezone],
-    );
-    assert_eq!(
-        json!(result),
-        json!({
-            "display_name": "Ada", "timezone": "Europe/London"
+fn local_handoff_reads_only_with_target_permission_and_releases_a_linked_summary() {
+    let path = startup_test_dir("identity-handoff");
+    let host = build_test_host(path.clone()).unwrap();
+    let profile = "llm-provider/local-ollama";
+    host.config
+        .lock()
+        .unwrap()
+        .upsert_connector_config(ConnectorConfigView {
+            id: profile.into(),
+            kind: ConnectorKind::Ollama,
+            base_url: "http://127.0.0.1:11434".into(),
+            default_model: "test".into(),
+            default_variant: None,
+            default_text_verbosity: None,
+            secret_refs: BTreeMap::new(),
         })
+        .unwrap();
+    let target = Identity {
+        id: "identity.finance".into(),
+        zone: "local".into(),
+        spec: IdentitySpec {
+            display_name: "Finance".into(),
+            agent_app_id: agent_worker::test_agent_app_id().to_string(),
+            profile_id: profile.into(),
+            instructions: String::new(),
+            skills: vec![],
+        },
+    };
+    let mut caller = target.clone();
+    caller.id = "identity.general".into();
+    caller.zone = "cloud".into();
+    caller.spec.profile_id = "llm-provider/cloud".into();
+    let local = AppId::new(&target.id);
+    let cloud = AppId::new(&caller.id);
+    let create = test_app::test_capability_ref("create");
+    let recorded = Arc::new(std::sync::Mutex::new(vec![]));
+    let run = {
+        let mut kernel = host.kernel.lock().unwrap();
+        crate::egress::refresh(&mut kernel, &host.config.lock().unwrap());
+        llm_provider::install_fake_llm_provider_recording(
+            &mut kernel,
+            vec![json!({
+                "message":{"role":"assistant","content":"Total: 42"},"finish_reason":"stop"
+            })],
+            Some(recorded.clone()),
+        )
+        .unwrap();
+        let stub: CapabilityHandler =
+            Box::new(|_, _| panic!("handoff must not delegate raw data to the agent engine"));
+        for (app, handlers) in [
+            test_app::test_app_install_parts(Default::default()),
+            (
+                seal(artifacts_app::artifacts_manifest()),
+                artifacts_app::artifacts_handlers(),
+            ),
+            (
+                agent_worker::test_agent_sealed_manifest(),
+                BTreeMap::from([(CapabilityName::new("agent.run"), stub)]),
+            ),
+            install_parts(&host, &target),
+            install_parts(&host, &caller),
+        ] {
+            let token = kernel.prepare_install(app, handlers).unwrap();
+            kernel.commit_install(token.await_approval()).unwrap();
+        }
+        kernel
+            .issue_grant(
+                &local,
+                &grant(
+                    create.provider.clone(),
+                    "create",
+                    DataScope::None,
+                    Silent,
+                    "create fixture",
+                ),
+            )
+            .unwrap();
+        kernel
+            .issue_grant(
+                &cloud,
+                &grant(
+                    local.clone(),
+                    IDENTITY_ASK,
+                    DataScope::None,
+                    RequiresApproval,
+                    "ask for summary",
+                ),
+            )
+            .unwrap();
+        kernel
+            .start_run(
+                Initiator::App {
+                    app_id: local.clone(),
+                    reason: "fixture".into(),
+                },
+                "private source",
+            )
+            .unwrap()
+    };
+    invoke(
+        &host,
+        &run,
+        create.provider,
+        "create",
+        json!({"title":"Account","body":"Private transactions"}),
+        DataScope::None,
+    )
+    .unwrap();
+    let (parent, source) = {
+        let mut k = host.kernel.lock().unwrap();
+        k.end_run(&run, RunTerminalState::Completed).unwrap();
+        let source = k.artifacts().next().unwrap().artifact_id.clone();
+        let parent = k
+            .start_run(
+                Initiator::App {
+                    app_id: cloud.clone(),
+                    reason: "test".into(),
+                },
+                "ask",
+            )
+            .unwrap();
+        (parent, source)
+    };
+    let question = json!({"artifact_id":source,"question":"What was the total?"});
+    assert!(invoke(
+        &host,
+        &parent,
+        local.clone(),
+        IDENTITY_ASK,
+        question.clone(),
+        DataScope::None
+    )
+    .is_err());
+    assert!(recorded.lock().unwrap().is_empty());
+    let scope = DataScope::Resources {
+        resource_ids: vec![ResourceId::new(source.as_str())],
+    };
+    host.kernel
+        .lock()
+        .unwrap()
+        .issue_grant(
+            &local,
+            &grant(
+                artifacts_app::artifacts_app_id(),
+                "artifacts.read",
+                scope.clone(),
+                Silent,
+                "read private data",
+            ),
+        )
+        .unwrap();
+    let answer = invoke(
+        &host,
+        &parent,
+        local.clone(),
+        IDENTITY_ASK,
+        question,
+        DataScope::None,
+    )
+    .unwrap();
+    assert_eq!(answer, json!({"summary":"Total: 42"}));
+    assert!(invoke(
+        &host,
+        &parent,
+        artifacts_app::artifacts_app_id(),
+        "artifacts.read",
+        json!({"artifact_id":source}),
+        scope
+    )
+    .is_err());
+    let k = host.kernel.lock().unwrap();
+    let released = k
+        .artifacts()
+        .find(|a| a.data_class == ArtifactDataClass::Standard)
+        .unwrap();
+    assert_eq!(released.derived_from, vec![source]);
+    assert_eq!(released.content, answer);
+    assert_eq!(
+        k.run_view(&released.provenance.run_id).unwrap().initiator,
+        Initiator::DelegatedRun {
+            app_id: local,
+            parent_run_id: parent,
+            delegated_by: cloud
+        }
     );
-    assert!(!json!(result).to_string().contains("she/her"));
+    drop(k);
+    drop(host);
+    std::fs::remove_dir_all(path).unwrap();
 }

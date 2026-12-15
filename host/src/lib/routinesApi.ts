@@ -98,8 +98,6 @@ export function validateRoutineSpec(spec: RoutineSpec): string | null {
   if (!Number.isInteger(spec.approval_ttl_seconds) || spec.approval_ttl_seconds < 1) {
     return "Approval expiry must be a positive whole number of seconds.";
   }
-  return null;
-}
   if (spec.data_scope.kind === "all-resources") {
     return "Routines may use no resource scope or an exact list of resources.";
   }
@@ -107,3 +105,5 @@ export function validateRoutineSpec(spec: RoutineSpec): string | null {
       (spec.data_scope.resource_ids.length === 0 || spec.data_scope.resource_ids.some((id) => !id.trim()))) {
     return "Enter at least one exact resource ID.";
   }
+  return null;
+}

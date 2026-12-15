@@ -278,6 +278,8 @@ fn default_limit() -> usize {
 
 fn query_capability() -> CapabilityDeclaration {
     CapabilityDeclaration {
+        output_data_class: None,
+        projection: false,
         name: CapabilityName::new(ARTIFACTS_QUERY),
         description: "List authorized artifact metadata without content".into(),
         input_schema: serde_json::from_value(json!({
@@ -341,6 +343,8 @@ fn query_capability() -> CapabilityDeclaration {
 
 fn read_capability() -> CapabilityDeclaration {
     CapabilityDeclaration {
+        output_data_class: None,
+        projection: false,
         name: CapabilityName::new(ARTIFACTS_READ),
         description: "Read one authorized artifact by exact id".into(),
         input_schema: serde_json::from_value(json!({

@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use uuid::Uuid;
 
-struct StartupTestChrome;
+pub(super) struct StartupTestChrome;
 
 impl TrustedChrome for StartupTestChrome {
     fn confirm_grant(&self, _prompt: GrantIssuancePrompt) -> ApprovalDecision {
@@ -615,6 +615,8 @@ fn submitted_permission_proposal_issues_an_exact_approval_required_grant() {
                     display_name: "Notes".into(),
                     description: "Permission proposal fixture".into(),
                     capabilities: vec![CapabilityDeclaration {
+                        output_data_class: None,
+                        projection: false,
                         name: notes_capability.clone(),
                         description: "Create a note".into(),
                         input_schema: serde_json::json!({

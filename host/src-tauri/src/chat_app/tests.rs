@@ -11,6 +11,7 @@ use crate::test_app::{install_test_app, TestAppStore, TEST_APP_ID as TEST_PROVID
 use app_host_kernel::clock::FixedClock;
 use app_host_kernel::ids::ResourceId;
 use app_host_kernel::invocation::ProgressReporter;
+use app_host_kernel::manifest::GrantRequest;
 use app_host_kernel::primitives::grant::{DataScope, GrantScope};
 use app_host_kernel::services::chrome::{
     ApprovalDecision, CapabilityApprovalPrompt, ChromeNotice, ChromeNoticeError,
@@ -189,6 +190,8 @@ fn install_agent_provider(kernel: &mut Kernel, app_id: AppId) {
         description: "Test agent provider".into(),
         capabilities: vec![
             app_host_kernel::primitives::capability::CapabilityDeclaration {
+                output_data_class: None,
+                projection: false,
                 name: CapabilityName::new("agent.run"),
                 description: "Run the test agent.".into(),
                 input_schema: crate::agent_worker::supported_agent_run_input_schema()
@@ -1044,6 +1047,8 @@ fn plain_chat_hides_and_injects_current_thread_tool_input() {
         description: "Test scoped reads".into(),
         capabilities: vec![
             app_host_kernel::primitives::capability::CapabilityDeclaration {
+                output_data_class: None,
+                projection: false,
                 name: capability.capability.clone(),
                 description: "Query current conversation records".into(),
                 input_schema: obj(json!({
@@ -1479,6 +1484,24 @@ fn phased_chat_pins_the_llm_profile_for_every_llm_call() {
     )
     .unwrap();
     install_chat_app(&mut kernel).unwrap();
+    kernel
+        .issue_grant(
+            &chat_app_id(),
+            &GrantRequest {
+                scope: GrantScope::ExactCapability {
+                    provider: AppId::new(LLM_PROVIDER),
+                    capability: CapabilityName::new(LLM_GENERATE),
+                },
+                data_scope: DataScope::resources(vec![
+                    crate::llm_provider::llm_profile_resource_id("llm-provider/local-ollama"),
+                ])
+                .unwrap(),
+                condition: GrantCondition::Silent,
+                reason: "Pinned profile fixture".into(),
+                duration: GrantDuration::NonExpiring,
+            },
+        )
+        .unwrap();
 
     let start = prepare_chat_message(
         &mut kernel,
@@ -1942,6 +1965,8 @@ fn agent_run_refusal_is_fed_back() {
             description: "Weather forecast provider".into(),
             capabilities: vec![
                 app_host_kernel::primitives::capability::CapabilityDeclaration {
+                    output_data_class: None,
+                    projection: false,
                     name: CapabilityName::new("get_forecast"),
                     description: "Get weather forecast for a city".into(),
                     input_schema: {

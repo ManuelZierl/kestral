@@ -185,6 +185,25 @@ fn parked_approval_denial_is_terminal_and_revoke_is_revalidated() {
 }
 
 #[test]
+fn restart_interrupts_unrelated_runs_without_losing_parked_authority_or_reviving_revoked_grants() {
+    let clock = FixedClock::new(start_time());
+    let store = MemoryKernelStateStore::shared();
+    let (mut kernel, waiting, _) =
+        park_chat_approval(FakeChrome::new(), clock.clone(), store.clone());
+    let unrelated = chat_message_run(&mut kernel, "unrelated");
+    drop(kernel);
+    let mut kernel = persistent_kernel(FakeChrome::new(), clock.clone(), store.clone());
+    assert!(!kernel.run_view(&unrelated).unwrap().is_active());
+    assert!(kernel.run_view(&waiting).unwrap().waiting_for_approval);
+    let grant = kernel.grants_for(&chat_app())[0].grant_id.clone();
+    kernel.revoke_grant(&grant).unwrap();
+    drop(kernel);
+    let kernel = persistent_kernel(FakeChrome::new(), clock, store);
+    assert!(kernel.waiting_approvals().is_empty());
+    assert!(!kernel.run_view(&waiting).unwrap().is_active());
+}
+
+#[test]
 fn expired_parked_approval_never_authorizes_or_runs_handler() {
     let clock = FixedClock::new(start_time());
     let store = MemoryKernelStateStore::shared();
