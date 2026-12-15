@@ -562,7 +562,14 @@ fn llm_zone_and_profile_grants_block_cloud_egress_for_local_only_apps() {
         event_subscriptions: vec![],
     };
     kernel
-        .install(seal(local_manifest), BTreeMap::new())
+        .install(seal(local_manifest.clone()), BTreeMap::new())
+        .unwrap();
+    let legacy_app = AppId::new("legacy-unscoped-llm");
+    let mut legacy_manifest = local_manifest.clone();
+    legacy_manifest.app_id = legacy_app.clone();
+    legacy_manifest.grant_requests[0].data_scope = DataScope::None;
+    kernel
+        .install(seal(legacy_manifest), BTreeMap::new())
         .unwrap();
 
     let llm_cap = CapabilityRef {
@@ -584,6 +591,22 @@ fn llm_zone_and_profile_grants_block_cloud_egress_for_local_only_apps() {
             resource_ids: vec![llm_zone_resource_id(LlmEgressZone::Local)]
         }
     );
+    // A legacy unscoped grant must not become authority over every provider
+    // profile after scoped LLM grants are introduced.
+    let legacy_scope = invocation_data_scope_for_target(
+        &kernel,
+        &legacy_app,
+        &llm_cap,
+        Some("llm-provider/local-ollama"),
+        Some(LlmEgressZone::Local),
+    );
+    assert_eq!(
+        legacy_scope,
+        DataScope::Resources {
+            resource_ids: vec![llm_profile_resource_id("llm-provider/local-ollama")]
+        }
+    );
+    assert!(enforce_authorized_profile_scope(&DataScope::None, &local_profile).is_err());
 
     // Cloud profile resolves to llm-profile:llm-provider/cloud-openai and is refused by the kernel.
     let cloud_scope = invocation_data_scope_for_target(
