@@ -152,6 +152,7 @@ pub(crate) async fn send_chat_message_with_progress(
         runtime_input,
         selected_prompt,
         model_profile_stale,
+        chat_llm_profile,
     ) = {
         let config = host
             .config
@@ -316,13 +317,18 @@ pub(crate) async fn send_chat_message_with_progress(
             runtime_input,
             selected_prompt,
             pinned_model_profile.is_some() && !selected_is_usable,
+            llm_profile,
         )
     };
     crate::egress::check_thread(
         &host,
         &thread_id,
         model_settings.provider_egress_zone == Some(crate::config::LlmEgressZone::Cloud),
-    )?;
+    )
+    .await?;
+    if let (None, Some(profile)) = (&identity, &chat_llm_profile) {
+        crate::egress::request_chat_profile(&host, &thread_id, profile).await?;
+    }
 
     if model_profile_stale {
         host.chat_store
