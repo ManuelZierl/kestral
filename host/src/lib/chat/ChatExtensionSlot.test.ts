@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { InstalledApp, SurfaceUiBundle } from "$lib/api";
 import { apps } from "$lib/stores/apps";
-import { SURFACE_BRIDGE_VERSION } from "$lib/surfaces/surfaceBridgeProtocol";
+import { SURFACE_BRIDGE_PROTOCOL, SURFACE_BRIDGE_VERSION } from "$lib/surfaces/surfaceBridgeProtocol";
 import ChatExtensionSlot from "./ChatExtensionSlot.svelte";
 
 vi.mock("$lib/api", async (importOriginal) => {
@@ -165,5 +165,123 @@ describe("ChatExtensionSlot", () => {
       () => expect(screen.getByRole("status").textContent).toContain("did not register"),
       { timeout: 5_000 },
     );
+  });
+
+  describe("single presentation slot", () => {
+    const context = {
+      thread_id: "thread-1",
+      message_id: "message-1",
+      assistant_message_number: 1,
+      assistant_response_excerpt: "Hello",
+      assistant_response_text: "Hello",
+      created_at: "2026-07-31T10:00:00.000Z",
+      completed_at: "2026-07-31T10:00:01.000Z",
+      part_count: 1,
+      parts: [{ index: 0, excerpt: "Hello", plain_text: "Hello" }],
+      role: "assistant",
+    };
+
+    function chatWithPresentation(): InstalledApp {
+      const chat = app("chat");
+      chat.manifest.extension_points = [{
+        name: "message-presentation",
+        contract_version: 1,
+        context_schema: {},
+      }];
+      return chat;
+    }
+
+    function presenter(id: string, displayName: string): InstalledApp {
+      const presenterApp = app(id);
+      presenterApp.manifest.display_name = displayName;
+      presenterApp.manifest.extension_contributions = [{
+        target_app: "chat",
+        extension_point: "message-presentation",
+        contract_version: 1,
+        surface: "message-annotation",
+      }];
+      return presenterApp;
+    }
+
+    function frameEvent(source: Window | null, data: Record<string, unknown>): MessageEvent {
+      const envelope = {
+        protocol: SURFACE_BRIDGE_PROTOCOL,
+        v: SURFACE_BRIDGE_VERSION,
+        instanceId: "surface-1",
+        ...data,
+      };
+      try {
+        return new MessageEvent("message", { data: envelope, origin: "null", source });
+      } catch {
+        const event = new MessageEvent("message", { data: envelope, origin: "null" });
+        Object.defineProperty(event, "source", { value: source });
+        return event;
+      }
+    }
+
+    it("selects the presenter by app ID, not by its chosen display name", async () => {
+      getSurfaceUi.mockResolvedValue(bundle);
+      apps.set([
+        chatWithPresentation(),
+        presenter("org.zeta.presenter", "AAA Presenter"),
+        presenter("org.alpha.presenter", "Zed Presenter"),
+      ]);
+
+      render(ChatExtensionSlot, {
+        props: { pointName: "message-presentation", context, single: true },
+      });
+
+      await screen.findByTitle("Zed Presenter: Message annotation");
+      expect(screen.queryByTitle("AAA Presenter: Message annotation")).toBeNull();
+    });
+
+    it("reports readiness and keeps its frame visible despite surface_visible false", async () => {
+      getSurfaceUi.mockResolvedValue(bundle);
+      apps.set([chatWithPresentation(), presenter("org.alpha.presenter", "Presenter")]);
+      const onExtensionStatus = vi.fn();
+      const onExtensionState = vi.fn();
+
+      const { container } = render(ChatExtensionSlot, {
+        props: {
+          pointName: "message-presentation",
+          context,
+          single: true,
+          onExtensionStatus,
+          onExtensionState,
+        },
+      });
+
+      const frame = (await screen.findByTitle("Presenter: Message annotation")) as HTMLIFrameElement;
+      await waitFor(() => expect(api.openSurface).toHaveBeenCalled());
+      window.dispatchEvent(frameEvent(frame.contentWindow, { type: "ready" }));
+      await waitFor(() => expect(onExtensionStatus).toHaveBeenCalledWith(
+        "org.alpha.presenter/message-annotation",
+        "ready",
+      ));
+      window.dispatchEvent(frameEvent(frame.contentWindow, {
+        type: "extension-state",
+        payload: { kind: "message-presentation", contract: 1, handled: true, surface_visible: false },
+      }));
+      await waitFor(() => expect(onExtensionState).toHaveBeenCalled());
+      expect(container.querySelector(".extension-slot.hidden")).toBeNull();
+    });
+
+    it("reports a failed load as an error status", async () => {
+      getSurfaceUi.mockResolvedValue(null);
+      apps.set([chatWithPresentation(), presenter("org.alpha.presenter", "Presenter")]);
+      const onExtensionStatus = vi.fn();
+
+      render(ChatExtensionSlot, {
+        props: { pointName: "message-presentation", context, single: true, onExtensionStatus },
+      });
+
+      await waitFor(
+        () => expect(onExtensionStatus).toHaveBeenCalledWith(
+          "org.alpha.presenter/message-annotation",
+          "error",
+        ),
+        { timeout: 5_000 },
+      );
+    });
   });
 });
