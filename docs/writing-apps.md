@@ -899,20 +899,32 @@ context as `message-actions` v6, including `thread_id`, `resource_id`,
 
 An app contributes a `card` surface normally, with
 `extension_point: "message-presentation"` and `contract_version: 1`.
-Only the first compatible presenter (deterministic installed-app name ordering)
-is mounted for a message. The app may publish:
+Only one compatible presenter is mounted for a message: the contribution with
+the lowest app ID, then surface name, compared by code unit. The display name
+does not affect selection. The app may publish:
 
 ```json
 { "kind": "message-presentation", "contract": 1, "handled": true }
 ```
 
-Until the exact valid state is received, Chat keeps rendering its own Markdown.
-Once received, the presenter's iframe becomes the visual representation and
-Chat offers **Show original** to inspect/copy the unchanged canonical answer.
+Chat keeps rendering its own Markdown until both of these hold: the frame has
+completed the `window.appHost.ready()` handshake, and its latest
+`extension-state` is exactly that object. State published before `ready()` is
+remembered and takes effect once the frame is ready. Then the presenter's
+iframe becomes the visual representation and Chat offers **Show original** to
+inspect or copy the unchanged canonical answer. Publishing
+`"handled": false`, or any state that does not match the contract, hands the
+message back to Chat. So does a frame that reloads, fails to load, or misses
+the ready deadline; after a reload the frame must claim the message again.
+`surface_visible: false` is ignored for presenters, because hiding the frame
+would leave the message blank.
+
 The original text remains in the durable Chat transcript and is the text
 replayed to the LLM. A missing, disabled, incompatible, or uninstalled app
 cannot prevent native rendering. The app's UI is sandboxed; it never receives
-credentials or trusted-chrome authority through this display contract.
+credentials or trusted-chrome authority through this display contract. See the
+[trust model]({{ internal_link_prefix }}{% link trust-model.md %}) for what a presenter can still
+misrepresent.
 
 When the user chooses **Show original**, Chat sends the presenter an event
 `{ "kind": "message-source-revealed", "contract": 1 }`. A presenter

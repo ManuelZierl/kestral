@@ -100,14 +100,23 @@
   >();
 
   // The host owns the original text. A compatible, explicitly installed
-  // presenter may replace its *visual* rendering only after it reports ready.
-  // Uninstall, invalid state, and failed loading all restore native Markdown.
-  let presentationActive = $state(false);
-  let presentationKey = $state<string | null>(null);
+  // presenter may replace its *visual* rendering only while its frame has
+  // completed the ready handshake and its latest valid state claims the
+  // message. Uninstall, invalid state, a reload, a failed load, and a hung
+  // frame all restore native Markdown.
+  let presentationClaimKey = $state<string | null>(null);
+  let presentationReadyKey = $state<string | null>(null);
   let originalVisible = $state(false);
+  const presentationActive = $derived(
+    presentationClaimKey !== null && presentationClaimKey === presentationReadyKey,
+  );
   let presentationSlot = $state<
     { sendExtensionEvent: (extensionKey: string, payload: JsonObject) => boolean } | undefined
   >();
+
+  function isPresentationClaim(payload: JsonObject): boolean {
+    return payload.kind === "message-presentation" && payload.contract === 1 && payload.handled === true;
+  }
 
   function handlePresentationState(
     key: string,
@@ -115,31 +124,42 @@
     _appName: string,
     payload: JsonObject,
   ): void {
-    if (payload.kind !== "message-presentation" || payload.contract !== 1 || typeof payload.handled !== "boolean") {
-      handlePresentationRemoved(key);
-      return;
-    }
-    if (payload.handled) {
-      presentationKey = key;
-      presentationActive = true;
+    if (isPresentationClaim(payload)) {
+      // Remembered, but honoured only once this frame is ready.
+      presentationClaimKey = key;
     } else {
-      handlePresentationRemoved(key);
+      // `handled: false` and anything this contract cannot read both withdraw
+      // a previous claim; the frame itself stays live.
+      withdrawPresentationClaim(key);
     }
   }
 
-  function handlePresentationRemoved(key: string): void {
-    if (presentationKey !== key) return;
-    presentationActive = false;
-    presentationKey = null;
+  function handlePresentationStatus(key: string, status: "loading" | "ready" | "error"): void {
+    if (status === "ready") {
+      presentationReadyKey = key;
+      return;
+    }
+    // A reloading or failed frame is no longer the one that made a claim.
+    handlePresentationRemoved(key);
+  }
+
+  function withdrawPresentationClaim(key: string): void {
+    if (presentationClaimKey !== key) return;
+    presentationClaimKey = null;
     originalVisible = false;
+  }
+
+  function handlePresentationRemoved(key: string): void {
+    if (presentationReadyKey === key) presentationReadyKey = null;
+    withdrawPresentationClaim(key);
   }
 
   function toggleOriginal(): void {
     originalVisible = !originalVisible;
-    if (originalVisible && presentationKey) {
+    if (originalVisible && presentationClaimKey) {
       // The extension must not continue claiming details were definitely
       // hidden if the canonical uncollapsed response is revealed.
-      presentationSlot?.sendExtensionEvent(presentationKey, {
+      presentationSlot?.sendExtensionEvent(presentationClaimKey, {
         kind: "message-source-revealed", contract: 1,
       });
     }
@@ -710,6 +730,7 @@
             }}
             onExtensionState={handlePresentationState}
             onExtensionRemoved={handlePresentationRemoved}
+            onExtensionStatus={handlePresentationStatus}
           />
         {/if}
         {#if !presentationActive || originalVisible}
@@ -741,7 +762,12 @@
         {/if}
         {/if}
         {#if presentationActive}
-          <button type="button" class="source-toggle" onclick={toggleOriginal}>
+          <button
+            type="button"
+            class="source-toggle"
+            aria-expanded={originalVisible}
+            onclick={toggleOriginal}
+          >
             {originalVisible ? "Hide original" : "Show original"}
           </button>
         {/if}

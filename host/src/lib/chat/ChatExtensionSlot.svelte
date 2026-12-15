@@ -7,13 +7,15 @@
   } from "$lib/api";
   import AppSurfaceFrame from "$lib/surfaces/AppSurfaceFrame.svelte";
   import { apps } from "$lib/stores/apps";
-  import { resolveChatExtensions } from "$lib/chat/chatExtensions";
+  import { compareExtensionIdentity, resolveChatExtensions } from "$lib/chat/chatExtensions";
   import LoadingIndicator from "$lib/shell/LoadingIndicator.svelte";
 
   interface Props {
     pointName: string;
     context: JsonObject;
-    /** A message has at most one active presentation surface. */
+    /// A message has at most one active presentation surface. The single
+    /// contribution is chosen by app ID, then surface name — never by the
+    /// app-chosen display name — and it cannot hide its own host frame.
     single?: boolean;
     /// An extension surface published slot state (untrusted, already
     /// bridge-validated as an object). Keyed by the extension's slot key so
@@ -25,14 +27,20 @@
       payload: JsonObject,
     ) => void;
     onExtensionRemoved?: (extensionKey: string) => void;
+    /// Host-observed frame lifecycle per extension. `ready` is reported only
+    /// after the frame's ready handshake; `error` after a failed load or hang.
+    onExtensionStatus?: (extensionKey: string, status: "loading" | "ready" | "error") => void;
   }
 
   interface ExtensionFrameHandle {
     sendExtensionEvent: (payload: JsonObject) => void;
   }
 
-  let { pointName, context, single = false, onExtensionState, onExtensionRemoved }: Props = $props();
-  const extensions = $derived(resolveChatExtensions($apps, pointName).slice(0, single ? 1 : undefined));
+  let { pointName, context, single = false, onExtensionState, onExtensionRemoved, onExtensionStatus }: Props = $props();
+  const extensions = $derived.by(() => {
+    const resolved = resolveChatExtensions($apps, pointName);
+    return single ? [...resolved].sort(compareExtensionIdentity).slice(0, 1) : resolved;
+  });
   let bundles = $state<Record<string, SurfaceUiBundle>>({});
   let failures = $state<Record<string, string>>({});
   let frames = $state<Record<string, ExtensionFrameHandle | undefined>>({});
@@ -56,7 +64,9 @@
     appName: string,
     payload: JsonObject,
   ): void {
-    hidden = { ...hidden, [key]: payload.surface_visible === false };
+    // A single presentation surface replaces the native rendering, so it must
+    // stay visible: hiding its frame would leave the message blank.
+    hidden = { ...hidden, [key]: !single && payload.surface_visible === false };
     onExtensionState?.(key, appId, appName, payload);
   }
 
@@ -116,6 +126,9 @@
             return { key, bundle: null, failure };
           }));
       if (cancelled) return;
+      for (const entry of resolved) {
+        if (entry.failure !== null) onExtensionStatus?.(entry.key, "error");
+      }
       bundles = Object.fromEntries(
         resolved
           .filter((entry): entry is typeof entry & { bundle: SurfaceUiBundle } => entry.bundle !== null)
@@ -143,6 +156,7 @@
         surface={extension.surface}
         bundle={bundles[key]}
         extensionContext={context}
+        onStatus={(status) => onExtensionStatus?.(key, status)}
         onExtensionState={(payload) => handleExtensionState(
           key,
           extension.app.manifest.app_id,
