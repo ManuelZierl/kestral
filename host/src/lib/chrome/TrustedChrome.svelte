@@ -33,6 +33,13 @@
     registerOAuthSession,
     type OAuthSessionState,
   } from "$lib/chrome/oauthChromeState";
+  import {
+    listRoutineApprovals,
+    resolveRoutineApproval,
+    type PendingRoutineApproval,
+  } from "$lib/routinesApi";
+  import { capabilityLabel } from "$lib/system/capabilityLabel";
+  import { dataScopeLabel } from "$lib/system/dataScopeLabel";
 
   interface Props {
     onReady: () => void;
@@ -63,6 +70,10 @@
   let oauthBusy = $state(false);
   let oauthError = $state<string | null>(null);
   let activeInteraction = $state<"approval" | "oauth" | null>(null);
+  let routineApprovals = $state<PendingRoutineApproval[]>([]);
+  let routineApprovalBusy = $state(false);
+  let routineApprovalError = $state<string | null>(null);
+  let routinePoller: ReturnType<typeof setInterval> | null = null;
   let dialog = $state<HTMLElement | null>(null);
   let denyButton = $state<HTMLButtonElement | null>(null);
   let oauthCancelButton = $state<HTMLButtonElement | null>(null);
@@ -74,6 +85,9 @@
 
   const current = $derived(activeInteraction === "approval" ? queue[0] : undefined);
   const currentOAuth = $derived(activeInteraction === "oauth" ? oauthQueue[0] : undefined);
+  const currentRoutineApproval = $derived(
+    activeInteraction === null && !current && !currentOAuth ? routineApprovals[0] : undefined,
+  );
   const scope = $derived(
     current?.kind === "grant-issuance" ? scopeSummary(current.prompt.scope) : null,
   );
@@ -159,7 +173,11 @@
       unlistenExpired,
       unlistenOAuth,
       unlistenDownload,
-    ]).then(() => onReady());
+    ]).then(() => {
+      onReady();
+      void refreshRoutineApprovals();
+      routinePoller = setInterval(() => void refreshRoutineApprovals(), 5000);
+    });
     return () => {
       unlistenRequest.then((unlisten) => unlisten());
       unlistenNotice.then((unlisten) => unlisten());
@@ -167,8 +185,34 @@
       unlistenOAuth.then((unlisten) => unlisten());
       unlistenDownload.then((unlisten) => unlisten());
       unsubscribeStarted();
+      if (routinePoller !== null) clearInterval(routinePoller);
     };
   });
+
+  async function refreshRoutineApprovals() {
+    try {
+      routineApprovals = await listRoutineApprovals();
+      routineApprovalError = null;
+    } catch (failure) {
+      // The inbox is an optional bundled-app view; do not replace the
+      // authoritative trusted-chrome queue when the routine endpoint is busy.
+      routineApprovalError = String(failure);
+    }
+  }
+
+  async function decideRoutine(approved: boolean) {
+    if (!currentRoutineApproval || routineApprovalBusy) return;
+    routineApprovalBusy = true;
+    routineApprovalError = null;
+    try {
+      await resolveRoutineApproval(currentRoutineApproval.run_id, approved);
+      routineApprovals = routineApprovals.slice(1);
+    } catch (failure) {
+      routineApprovalError = String(failure);
+    } finally {
+      routineApprovalBusy = false;
+    }
+  }
 
   async function decide(approved: boolean) {
     if (!current || deciding) return;
@@ -330,6 +374,8 @@
         void (current.kind === "install-approval" ? decideInstall(false) : decide(false));
       } else if (currentOAuth?.status === "completed" || currentOAuth?.status === "failed") {
         closeOAuth(currentOAuth.sessionId);
+      } else if (currentRoutineApproval) {
+        void decideRoutine(false);
       } else {
         void cancelOAuth();
       }
@@ -518,6 +564,41 @@
   </div>
 {/if}
 
+{#if currentRoutineApproval}
+  <div class="chrome-backdrop">
+    <div
+      class="chrome-dialog"
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="routine-approval-title"
+      bind:this={dialog}
+      onkeydown={handleKeydown}
+      tabindex="-1"
+    >
+      <div class="chrome-top">
+        <div class="chrome-badge">Routine approval inbox</div>
+        {#if routineApprovals.length > 1}<span class="queue-count">Request 1 of {routineApprovals.length}</span>{/if}
+      </div>
+      <div id="routine-approval-body">
+        <h2 id="routine-approval-title">Allow this routine action?</h2>
+        <p><strong>{currentRoutineApproval.routine_name}</strong> wants to run <code>{capabilityLabel(currentRoutineApproval.capability)}</code>.</p>
+        <p class="detail">Data scope: {dataScopeLabel(currentRoutineApproval.data_scope)}</p>
+        <section class="approval-input" aria-label="Routine action input">
+          <strong>Exact inputs</strong>
+          <pre>{JSON.stringify(currentRoutineApproval.input, null, 2)}</pre>
+        </section>
+        <p class="detail">Expires: <time datetime={currentRoutineApproval.expires_at}>{currentRoutineApproval.expires_at}</time></p>
+        {#if routineApprovalError}<p class="decision-error" role="alert">{routineApprovalError}</p>{/if}
+      </div>
+      <p class="timeout-note">This request expires automatically if unanswered.</p>
+      <div class="chrome-actions">
+        <button class="deny" onclick={() => void decideRoutine(false)} disabled={routineApprovalBusy}>Deny</button>
+        <button class="approve" onclick={() => void decideRoutine(true)} disabled={routineApprovalBusy}>{routineApprovalBusy ? "Working…" : "Allow once"}</button>
+      </div>
+    </div>
+  </div>
+{/if}
+
 {#if currentOAuth}
   <div class="chrome-backdrop">
     <div
@@ -660,6 +741,11 @@
               <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-2.86 2.86-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 .6 1.7 1.7 0 0 0-.4 1.1V21H9.5v-.1A1.7 1.7 0 0 0 8.4 19.4a1.7 1.7 0 0 0-1.88.34l-.06.06-2.86-2.86.06-.06A1.7 1.7 0 0 0 4 15a1.7 1.7 0 0 0-.6-1 1.7 1.7 0 0 0-1.1-.4H2V9.5h.3A1.7 1.7 0 0 0 4 8.4a1.7 1.7 0 0 0-.34-1.88l-.06-.06L6.46 3.6l.06.06A1.7 1.7 0 0 0 8.4 4a1.7 1.7 0 0 0 1-.6A1.7 1.7 0 0 0 9.8 2H14v.3A1.7 1.7 0 0 0 15 4a1.7 1.7 0 0 0 1.88-.34l.06-.06 2.86 2.86-.06.06A1.7 1.7 0 0 0 19.4 8.4a1.7 1.7 0 0 0 .6 1 1.7 1.7 0 0 0 1.1.4h.1V14h-.1a1.7 1.7 0 0 0-1.7 1Z" />
             </svg>
           </button>
+      {:else if notice.notice.kind === "routine-status"}
+        <span>
+          <strong>{notice.notice.routine_name}</strong>: {notice.notice.message}
+          {#if notice.notice.run_id} <code>Run {notice.notice.run_id}</code>{/if}
+        </span>
       {:else}
         Lease conflict on {notice.notice.resource}
       {/if}

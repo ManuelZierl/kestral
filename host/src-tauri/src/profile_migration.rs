@@ -501,6 +501,7 @@ pub(crate) fn validate_profile_contents(
         &root.join("kernel-state-v1.json"),
     )?;
     crate::chat_store::ChatStore::validate_persisted(&root.join("chat-threads.json"))?;
+    crate::routines::Store::open(root)?;
     let update_journal = if allow_legacy && root.join(LEGACY_UPDATE_JOURNAL).exists() {
         root.join(LEGACY_UPDATE_JOURNAL)
     } else {

@@ -19,6 +19,7 @@
   import { grants } from "$lib/stores/grants";
   import { activeAppId, hostInitialized } from "$lib/stores/hostState";
   import { openAppPermissions } from "$lib/stores/navigation";
+  import RoutinesSurface from "$lib/routines/RoutinesSurface.svelte";
 
   const developerGuideUrl = "https://manuelzierl.github.io/kestral/writing-apps.html";
 
@@ -170,9 +171,13 @@
         {missing.length} permission{missing.length === 1 ? "" : "s"} needed — review this app under Apps.
       </p>
     {/if}
-    {#each activeSurfaces as surface (surface.name)}
-      <SurfaceRenderer app={activeApp} {surface} fill onOutcome={refreshHost} />
-    {/each}
+    {#if $activeAppId === "routines"}
+      <RoutinesSurface />
+    {:else}
+      {#each activeSurfaces as surface (surface.name)}
+        <SurfaceRenderer app={activeApp} {surface} fill onOutcome={refreshHost} />
+      {/each}
+    {/if}
   </section>
 {:else}
   <section class="stack">

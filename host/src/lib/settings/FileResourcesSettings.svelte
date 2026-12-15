@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { open } from "@tauri-apps/plugin-dialog";
   import { isRemoteTransport } from "$lib/hostTransport";
+  import { setFileResourceWatch } from "$lib/api";
   import { apps } from "$lib/stores/apps";
   import { grants, refreshGrants } from "$lib/stores/grants";
   import {
@@ -131,6 +132,19 @@
       busyResourceId = null;
     }
   }
+
+  async function toggleWatch(resource: TrustedFileResourceView) {
+    error = null;
+    busyResourceId = resource.resource_id;
+    try {
+      await setFileResourceWatch(resource.resource_id, !resource.watch_enabled);
+      await refreshFileResources();
+    } catch (failure) {
+      error = String(failure);
+    } finally {
+      busyResourceId = null;
+    }
+  }
 </script>
 
 <div class="file-resources">
@@ -209,6 +223,7 @@
             <strong>App access</strong>
             <span>{resourceGrants(resource).length} grant(s)</span>
           </div>
+
           {#each resourceGrants(resource) as grant (grant.grant_id)}
             <div class="grant-row">
               <span>{holderName(grant.holder)}</span>
@@ -217,7 +232,24 @@
           {:else}
             <p class="empty">No app has access yet.</p>
           {/each}
-        </div>
+         </div>
+
+        {#if resource.kind === "directory"}
+          <div class="watch-actions">
+            <div>
+              <strong>Watch for new or modified files</strong>
+              <p class="watch-hint">Only metadata is reported, using this exact resource ID.</p>
+            </div>
+            <button
+              type="button"
+              aria-pressed={resource.watch_enabled}
+              disabled={busyResourceId === resource.resource_id}
+              onclick={() => void toggleWatch(resource)}
+            >
+              {resource.watch_enabled ? "Watching" : "Start watching"}
+            </button>
+          </div>
+        {/if}
 
         <div class="grant-actions">
           <label class="grant-label" for={`holder-${resource.resource_id}`}>
@@ -406,6 +438,23 @@
   .grant-actions {
     display: grid;
     gap: 0.5rem;
+  }
+  .watch-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    border: 1px solid var(--color-border-subtle);
+    border-radius: 12px;
+    padding: 0.65rem 0.75rem;
+  }
+  .watch-actions p {
+    margin: 0.2rem 0 0;
+  }
+  .watch-hint {
+    color: var(--color-text-muted);
+    font-size: 0.82rem;
   }
   .grant-label {
     color: var(--color-text-muted);

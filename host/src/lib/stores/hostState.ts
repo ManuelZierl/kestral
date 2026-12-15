@@ -1,5 +1,9 @@
 import { get, writable } from "svelte/store";
-import { bootstrapStartupApps, ledgerRecords, type LedgerRecord } from "$lib/api";
+import {
+  bootstrapStartupApps,
+  ledgerRecords,
+  type LedgerRecord,
+} from "$lib/api";
 import { listenHostEvent } from "$lib/hostTransport";
 import { ensureChatThread, refreshChatThreads } from "$lib/stores/chatThreads";
 import { refreshApps } from "$lib/stores/apps";

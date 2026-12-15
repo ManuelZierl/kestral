@@ -104,6 +104,8 @@ pub struct RunView {
     pub approvals: Vec<ApprovalRecord>,
     pub artifacts_produced: Vec<ArtifactId>,
     pub terminal_state: Option<RunTerminalState>,
+    #[serde(default)]
+    pub waiting_for_approval: bool,
 }
 
 impl RunView {
