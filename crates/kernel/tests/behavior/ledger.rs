@@ -1,5 +1,5 @@
 use crate::helpers::*;
-use app_host_kernel::ids::RunId;
+use app_host_kernel::ids::{AppId, RunId};
 
 #[test]
 fn records_are_sequenced() {
@@ -137,4 +137,52 @@ fn child_run_requires_active_parent() {
         )
         .unwrap_err();
     assert!(matches!(error, KernelError::RunAlreadyEnded(_)));
+}
+
+#[test]
+fn delegated_child_preserves_caller_and_runs_as_target() {
+    let (mut kernel, _, _) = test_kernel();
+    install_chat(&mut kernel);
+    install_notes(&mut kernel, GrantCondition::Silent);
+    let parent = chat_message_run(&mut kernel, "ask identity");
+    let child = kernel
+        .start_run(
+            Initiator::DelegatedRun {
+                app_id: notes_app(),
+                parent_run_id: parent.clone(),
+                delegated_by: chat_app(),
+            },
+            "delegated operation",
+        )
+        .unwrap();
+    assert_eq!(
+        kernel.run_view(&child).unwrap().initiator,
+        Initiator::DelegatedRun {
+            app_id: notes_app(),
+            parent_run_id: parent,
+            delegated_by: chat_app(),
+        }
+    );
+}
+
+#[test]
+fn delegated_child_cannot_claim_an_unrelated_caller() {
+    let (mut kernel, _, _) = test_kernel();
+    install_chat(&mut kernel);
+    install_notes(&mut kernel, GrantCondition::Silent);
+    let parent = chat_message_run(&mut kernel, "ask identity");
+    let error = kernel
+        .start_run(
+            Initiator::DelegatedRun {
+                app_id: notes_app(),
+                parent_run_id: parent,
+                delegated_by: AppId::new("other-caller"),
+            },
+            "launder caller",
+        )
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        KernelError::ChildRunAttributionMismatch { .. }
+    ));
 }

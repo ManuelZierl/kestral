@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn support_probe_reports_windows_appcontainer_or_unsupported_elsewhere() {
+fn support_probe_reports_platform_isolation_availability() {
     let support = native_backend_sandbox_support();
 
     #[cfg(windows)]
@@ -21,7 +21,28 @@ fn support_probe_reports_windows_appcontainer_or_unsupported_elsewhere() {
         ));
     }
 
-    #[cfg(unix)]
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    {
+        assert_eq!(support.filesystem, support.network);
+        if let Some(reason) = support.filesystem.reason() {
+            assert!(reason.contains("Bubblewrap"));
+        }
+        assert_eq!(
+            support.process_cleanup,
+            ProcessTreeCleanupSupport::UnixProcessGroupKill
+        );
+    }
+
+    #[cfg(all(
+        unix,
+        not(all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))
+    ))]
     {
         assert!(!support.supports_sandboxed_execution());
         assert!(matches!(
@@ -81,4 +102,18 @@ fn sandboxed_policy_fails_closed_before_spawn() {
                 && message.contains("filesystem=")
                 && message.contains("network=")
     ));
+}
+
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[test]
+fn configured_sandbox_rejects_relative_script_paths() {
+    let data_dir = std::env::temp_dir();
+    let error = linux_sandbox::prepare_stdio("node", &["server.mjs"], &data_dir)
+        .expect_err("relative scripts must not silently escape the sandbox");
+    assert!(error
+        .to_string()
+        .contains("requires absolute script and asset paths"));
 }

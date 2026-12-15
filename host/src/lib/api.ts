@@ -164,6 +164,7 @@ export interface ConnectorDeclaration {
   name: string;
   description: string;
   secret_names: string[];
+  secret_prefixes?: string[];
   config_schema: JsonObject | null;
 }
 
@@ -887,8 +888,12 @@ export type ManagedDataCommand =
   | ManagedDataRequest
   | { contractVersion: 2; request: ManagedDataV2Request };
 
-// Minimized event view for an app's own runs: topic, attribution,
-// and stable ids only — never raw ledger records.
+export interface EventInboxStatus {
+  queued_events: number;
+  dropped_events: number;
+}
+
+// Minimized metadata for subscribed events and the app's own run history.
 export type AppDataChangeKind = "created" | "updated" | "deleted" | "completed" | "availability-changed";
 
 export type AppEventView =
@@ -1378,6 +1383,20 @@ export interface ChatThread {
   chat_agent_engine_ref?: string | null;
   chat_agent_engine_receipt?: ChatAgentEngineReceipt | null;
   chat_agent_engine_state?: { status: string; fallback_reason?: string | null } | null;
+  identity_id?: string | null;
+}
+
+export interface IdentitySpec {
+  display_name: string;
+  agent_app_id: string;
+  profile_id: string;
+  instructions: string;
+  skills: string[];
+}
+
+export interface Identity extends IdentitySpec {
+  id: string;
+  zone: "local" | "cloud";
 }
 
 export interface ChatThreadRef {
@@ -1587,6 +1606,12 @@ export const importPortableProfile = (archivePath: string, target: PortableImpor
 export const getPortableRecoveryStatus = () =>
   invoke<PortableRecoveryStatus | null>("get_portable_recovery_status");
 export const listChatThreads = () => invoke<ChatThreadSummary[]>("list_chat_threads");
+export const listIdentities = () => invoke<Identity[]>("list_identities");
+export const createIdentity = (request: IdentitySpec) =>
+  invoke<void>("create_identity", { request });
+export const deleteIdentity = (id: string) => invoke<void>("delete_identity", { id });
+export const bindThreadIdentity = (threadId: string, identityId: string) =>
+  invoke<void>("bind_thread_identity", { threadId, identityId });
 export const getChatThread = (threadId: string) => invoke<ChatThread>("get_chat_thread", { threadId });
 export const getChatPromptPreview = (candidateConfig?: JsonObject, threadId?: string) =>
   (candidateConfig
@@ -1716,8 +1741,8 @@ export const clearMcpHttpAuthSecret = (serverId: string) =>
   invoke<void>("clear_mcp_http_auth_secret", { serverId });
 export const hasMcpHttpAuthSecret = (serverId: string) =>
   invoke<boolean>("has_mcp_http_auth_secret", { serverId });
-export const connectMcpServer = (serverId: string) =>
-  invoke<void>("connect_mcp_server", { serverId });
+export const connectMcpServer = (serverId: string, allowUnsafeStdio = false) =>
+  invoke<void>("connect_mcp_server", { serverId, allowUnsafeStdio });
 export const disconnectMcpServer = (serverId: string) =>
   invoke<void>("disconnect_mcp_server", { serverId });
 export const listMcpExportProfiles = () => invoke<McpExportProfileView[]>("list_mcp_export_profiles");
@@ -1768,6 +1793,10 @@ export const listAppArtifacts = (appId: string) =>
   invoke<Artifact[]>("list_app_artifacts", { appId });
 export const appSurfaceEvents = (appId: string) =>
   invoke<AppEventView[]>("app_surface_events", { appId });
+export const eventInboxStatus = (binding: SurfaceBinding) =>
+  invoke<EventInboxStatus>("event_inbox_status", { binding });
+export const drainEventInbox = (binding: SurfaceBinding) =>
+  invoke<AppEventView[]>("drain_event_inbox", { binding });
 export const getSurfaceUi = async (appId: string, surface: string) => {
   const bundle = await invoke<SurfaceUiBundle | null>("get_surface_ui", {
     appId,

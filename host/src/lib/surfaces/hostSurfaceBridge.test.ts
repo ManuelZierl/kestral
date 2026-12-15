@@ -43,6 +43,8 @@ function stubActions(overrides: Partial<SurfaceBridgeActions> = {}): SurfaceBrid
     managedData: vi.fn(async () => ({ id: RECORD_ID })),
     listArtifacts: vi.fn(async () => [] as Artifact[]),
     listEvents: vi.fn(async () => [] as AppEventView[]),
+    inboxStatus: vi.fn(async () => ({ queued_events: 2, dropped_events: 1 })),
+    drainInbox: vi.fn(async () => [] as AppEventView[]),
     ...overrides,
   };
 }

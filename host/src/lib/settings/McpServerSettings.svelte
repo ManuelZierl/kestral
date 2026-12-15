@@ -32,6 +32,7 @@
   let busyServerId = $state<string | null>(null);
   let error = $state<string | null>(null);
   let connectionErrors = $state<Record<string, string>>({});
+  let unsafeConfirmId = $state<string | null>(null);
   let deleteConfirmId = $state<string | null>(null);
 
   onMount(() => void refreshServers());
@@ -105,13 +106,24 @@
     busyServerId = server.id;
     error = null;
     try {
-      await connectMcpServer(server.id);
+      await connectMcpServer(server.id, unsafeConfirmId === server.id);
       const nextErrors = { ...connectionErrors };
       delete nextErrors[server.id];
       connectionErrors = nextErrors;
+      unsafeConfirmId = null;
       await refreshHost();
     } catch (failure) {
-      connectionErrors = { ...connectionErrors, [server.id]: connectionErrorMessage(failure) };
+      const message = connectionErrorMessage(failure);
+      if (message.includes("MCP stdio sandbox unavailable")) {
+        unsafeConfirmId = server.id;
+        connectionErrors = {
+          ...connectionErrors,
+          [server.id]:
+            "OS isolation is unavailable on this platform or host. Connecting without filesystem and network isolation requires an explicit owner confirmation.",
+        };
+      } else {
+        connectionErrors = { ...connectionErrors, [server.id]: message };
+      }
     } finally {
       busyServerId = null;
       await refreshServers();
@@ -192,8 +204,20 @@
             disabled={busyServerId !== null}
             onclick={() => void connect(server)}
           >
-            {busyServerId === server.id ? "Connecting…" : connectionErrors[server.id] ? "Retry connection" : "Connect"}
+            {busyServerId === server.id
+              ? "Connecting…"
+              : unsafeConfirmId === server.id
+                ? "Connect without isolation"
+                : connectionErrors[server.id]
+                  ? "Retry connection"
+                  : "Connect"}
           </button>
+          {#if unsafeConfirmId === server.id}
+            <p class="unsafe-warning" role="alert">
+              This local process can read files and use the network as your OS account. Continue only
+              if you trust this command.
+            </p>
+          {/if}
           <button type="button" disabled={busyServerId !== null} onclick={() => startEdit(server)}>
             Edit
           </button>
@@ -367,6 +391,12 @@
     color: var(--color-danger-text);
     font-size: 0.82rem;
     overflow-wrap: anywhere;
+  }
+  .unsafe-warning {
+    flex-basis: 100%;
+    margin: 0;
+    color: var(--color-warning-text);
+    font-size: 0.88rem;
   }
   .chip {
     border-radius: 999px;

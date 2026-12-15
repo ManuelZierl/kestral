@@ -47,6 +47,37 @@ jobs:
           cargo install cargo-audit --version 0.22.2 --locked
           cargo audit --file examples/action-script/Cargo.lock
 
+  linux-backend-sandbox:
+    name: Packaged Linux backend isolation
+    runs-on: ubuntu-24.04
+    env:
+      KESTRAL_REQUIRE_LINUX_SANDBOX_TEST: "1"
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Bubblewrap
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+      # ubuntu-24.04 sets kernel.apparmor_restrict_unprivileged_userns=1, so an
+      # unconfined bwrap gets no capabilities in its new user namespace. Grant
+      # userns to /usr/bin/bwrap the way an Ubuntu 24.04+ host must.
+      - name: Allow Bubblewrap user namespaces under AppArmor
+        run: |
+          sudo tee /etc/apparmor.d/bwrap >/dev/null <<'EOF'
+          abi <abi/4.0>,
+          include <tunables/global>
+
+          profile bwrap /usr/bin/bwrap flags=(unconfined) {
+            userns,
+          }
+          EOF
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap
+          sysctl kernel.apparmor_restrict_unprivileged_userns
+      - name: Verify sandbox enforcement
+        run: cargo test --locked -p mcp-adapter --test linux_sandbox -- --nocapture
+
   test-linux:
     name: Core tests + packages (Linux)
     runs-on: ubuntu-22.04

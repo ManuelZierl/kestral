@@ -30,6 +30,8 @@ pub mod config;
 mod file_resources;
 mod git_source;
 pub(crate) mod host_paths;
+pub mod identities;
+pub mod identity;
 mod kernel_state;
 mod llm_client;
 pub mod llm_provider;
@@ -100,7 +102,7 @@ use app_host_kernel::schema::{validate_against_schema, SchemaViolation};
 use app_host_kernel::services::broker::{GrantCheck, IssueResult};
 use app_host_kernel::services::ledger::{LedgerEvent, LedgerRecord};
 use app_host_kernel::services::registry::InstalledApp;
-use app_host_kernel::services::router::{AppDataChangeKind, AppEventEnvelope};
+use app_host_kernel::services::router::{AppDataChangeKind, AppEventEnvelope, EventInboxStatus};
 use app_host_kernel::services::surfaces::SurfaceBinding;
 use app_host_kernel::JsonObject;
 
@@ -138,6 +140,7 @@ pub(crate) struct Host {
     kernel_invoker: agent_worker::KernelInvokerClient,
     config: Arc<Mutex<HostConfigService>>,
     chat_store: Arc<Mutex<ChatStore>>,
+    pub(crate) identities: Arc<Mutex<identities::Store>>,
     active_chat_sends: Arc<Mutex<std::collections::HashMap<String, ActiveChatSend>>>,
     pending: Arc<PendingApprovals>,
     oauth: Arc<PendingOAuthSessions>,
@@ -393,8 +396,11 @@ async fn install_kernel_app_phased(
     let prepared = with_kernel_blocking(host.clone(), move |kernel| {
         let expected_manifest = manifest.clone();
         if let Ok(installed) = kernel.installed_app(&expected_manifest.manifest.app_id) {
-            if installed.manifest != expected_manifest.manifest
-                || installed.content_hash != expected_manifest.content_hash
+            if (installed.manifest != expected_manifest.manifest
+                || installed.content_hash != expected_manifest.content_hash)
+                && installed
+                    .manifest
+                    .has_same_upgrade_contract(&expected_manifest.manifest)
             {
                 kernel
                     .upgrade_app(expected_manifest, handlers)
@@ -2148,20 +2154,28 @@ async fn upsert_connector_config(
 }
 
 #[tauri::command]
-fn delete_connector_config(host: HostState<'_>, connector_id: String) -> Result<(), String> {
-    let active_sends = host
+async fn delete_connector_config(host: HostState<'_>, connector_id: String) -> Result<(), String> {
+    let has_active_sends = !host
         .active_chat_sends
         .lock()
-        .map_err(|_| "chat execution lock poisoned".to_string())?;
-    if !active_sends.is_empty() {
+        .map_err(|_| "chat execution lock poisoned".to_string())?
+        .is_empty();
+    if has_active_sends {
         return Err(
             "cancel or finish running Chat messages before changing provider settings".into(),
         );
     }
-    host.config
-        .lock()
-        .map_err(|_| "config lock poisoned".to_string())?
-        .delete_connector_config(&connector_id)
+    let config = host.config.clone();
+    with_kernel_blocking(host.inner().clone(), move |kernel| {
+        let mut config = config
+            .lock()
+            .map_err(|_| "config lock poisoned".to_string())?;
+        config.delete_connector_config(&connector_id)?;
+        HostConfigService::clear_llm_profile_secrets(kernel, &connector_id);
+        config.refresh_active_llm_secret(kernel);
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2622,6 +2636,47 @@ fn list_app_artifacts(host: HostState<'_>, app_id: AppId) -> Result<Vec<Artifact
     })
 }
 
+// Validate the live instance and access its queue under the same lock.
+// A stale frame must not consume a later installation's inbox.
+fn require_subscriber(kernel: &Kernel, binding: &SurfaceBinding) -> Result<(), String> {
+    kernel
+        .require_open_surface(binding)
+        .map_err(|error| error.to_string())?;
+    let app = kernel
+        .installed_app(&binding.app_id)
+        .map_err(|error| error.to_string())?;
+    if app.manifest.event_subscriptions.is_empty() {
+        return Err("this app has no event subscriptions".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn event_inbox_status(
+    host: HostState<'_>,
+    binding: SurfaceBinding,
+) -> Result<EventInboxStatus, String> {
+    with_kernel_now(host.inner(), |kernel| {
+        require_subscriber(kernel, &binding)?;
+        kernel
+            .inbox_status(&binding.app_id)
+            .map_err(|error| error.to_string())
+    })
+}
+
+#[tauri::command]
+fn drain_event_inbox(
+    host: HostState<'_>,
+    binding: SurfaceBinding,
+) -> Result<Vec<AppEventEnvelope>, String> {
+    with_kernel_now(host.inner(), |kernel| {
+        require_subscriber(kernel, &binding)?;
+        kernel
+            .drain_inbox(&binding.app_id)
+            .map_err(|error| error.to_string())
+    })
+}
+
 /// Minimized event views for an app's own runs: topic,
 /// attribution, and stable ids only — never raw ledger records. Computed
 /// read-only from the ledger and scoped to runs the app initiated, so a
@@ -2983,11 +3038,19 @@ fn has_mcp_http_auth_secret(host: HostState<'_>, server_id: String) -> Result<bo
 }
 
 #[tauri::command]
-async fn connect_mcp_server(host: HostState<'_>, server_id: String) -> Result<(), String> {
-    connect_mcp_server_for_host(host.inner().clone(), server_id).await
+async fn connect_mcp_server(
+    host: HostState<'_>,
+    server_id: String,
+    allow_unsafe_stdio: bool,
+) -> Result<(), String> {
+    connect_mcp_server_for_host(host.inner().clone(), server_id, allow_unsafe_stdio).await
 }
 
-async fn connect_mcp_server_for_host(host: Arc<Host>, server_id: String) -> Result<(), String> {
+async fn connect_mcp_server_for_host(
+    host: Arc<Host>,
+    server_id: String,
+    allow_unsafe_stdio: bool,
+) -> Result<(), String> {
     let connections = host.mcp_connections.clone();
     connections.begin(&server_id)?;
     let config_snapshot = {
@@ -3016,7 +3079,12 @@ async fn connect_mcp_server_for_host(host: Arc<Host>, server_id: String) -> Resu
     let dialed = {
         let server_config = server_config.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            mcp::dial_server(&server_config, http_auth_header)
+            mcp::dial_server(
+                &server_id,
+                &server_config,
+                http_auth_header,
+                allow_unsafe_stdio,
+            )
         })
         .await
         .map_err(|error| format!("MCP dial task failed: {error}"))
@@ -3434,6 +3502,44 @@ async fn create_chat_thread(host: HostState<'_>) -> Result<ChatThread, String> {
     )
     .await;
     Ok(thread)
+}
+
+#[tauri::command]
+fn list_identities(host: HostState<'_>) -> Result<Vec<identities::Identity>, String> {
+    identities::list(host.inner())
+}
+
+#[tauri::command]
+async fn create_identity(
+    host: HostState<'_>,
+    request: identities::IdentitySpec,
+) -> Result<(), String> {
+    identities::create(host.inner().clone(), request)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+async fn delete_identity(host: HostState<'_>, id: String) -> Result<(), String> {
+    identities::delete(host.inner().clone(), id).await
+}
+
+#[tauri::command]
+fn bind_thread_identity(
+    host: HostState<'_>,
+    thread_id: String,
+    identity_id: String,
+) -> Result<(), String> {
+    let identity = if identity_id.is_empty() {
+        None
+    } else {
+        Some(identities::get(host.inner(), &identity_id)?.id)
+    };
+    host.chat_store
+        .lock()
+        .map_err(|_| "chat store lock poisoned".to_string())?
+        .bind_identity(&thread_id, identity)
+        .map(|_| ())
 }
 
 #[tauri::command]
@@ -4064,6 +4170,7 @@ fn build_host_with_lock(
         paths.profile_id().to_string(),
     )?;
     let chat_store = ChatStore::new(paths.chat_store_path().to_path_buf())?;
+    let identities = identities::Store::open(paths.root().join("identities.json"))?;
     let file_resources = Arc::new(Mutex::new(FileResourceRegistryService::new(
         file_resource_registry_path(paths.root()).to_path_buf(),
     )?));
@@ -4095,7 +4202,9 @@ fn build_host_with_lock(
             .map_err(|error| format!("remove stale MCP app '{}': {error}", app_id))?;
     }
     let kernel = Arc::new(Mutex::new(kernel));
-    let kernel_invoker = agent_worker::KernelInvokerClient::spawn(kernel.clone());
+    let config = Arc::new(Mutex::new(config));
+    let kernel_invoker =
+        agent_worker::KernelInvokerClient::spawn_with_config(kernel.clone(), Some(config.clone()));
     let surface_ui = Arc::new(Mutex::new(SurfaceUiRegistry::new()));
     {
         let mut kernel_guard = kernel
@@ -4111,8 +4220,9 @@ fn build_host_with_lock(
         routine_chrome: chrome,
         kernel,
         kernel_invoker,
-        config: Arc::new(Mutex::new(config)),
+        config,
         chat_store: Arc::new(Mutex::new(chat_store)),
+        identities: Arc::new(Mutex::new(identities)),
         active_chat_sends: Arc::new(Mutex::new(std::collections::HashMap::new())),
         pending,
         oauth: Arc::new(PendingOAuthSessions::default()),
@@ -4446,6 +4556,10 @@ pub fn run() {
             clear_secret,
             connect_mcp_server,
             create_chat_thread,
+            list_identities,
+            create_identity,
+            delete_identity,
+            bind_thread_identity,
             create_kestral_profile,
             cancel_chat_message,
             cancel_llm_oauth,
@@ -4492,6 +4606,8 @@ pub fn run() {
             list_artifacts,
             list_app_artifacts,
             app_surface_events,
+            event_inbox_status,
+            drain_event_inbox,
             get_surface_ui,
             get_surface_state,
             managed_data_request,

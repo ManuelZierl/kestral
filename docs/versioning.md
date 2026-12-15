@@ -347,6 +347,12 @@ input/result bodies. Every invocation, result, refusal, cancellation, and
 approval event includes its requested data-scope field. Missing digest or scope
 fields are invalid.
 
+Artifact egress classification is alpha-compatible: old artifact records omit
+`data_class` and `derived_from`, and deserialize as `local-only` with no source
+links. New local-only records omit both default fields when serialized, keeping
+the existing checksum projection stable. Only the kernel stamps `standard` and
+source links; artifact proposals cannot supply either.
+
 Startup first acquires the global profile-registry lock, resolves the selected
 identity, and acquires the selected profile lock. The profile migration
 coordinator then runs before reset recovery and before config, Chat, app,
