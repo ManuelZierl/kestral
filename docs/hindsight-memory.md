@@ -80,8 +80,12 @@ you trust instead of putting a key in plain configuration.
    server sends content to local or external models, describe its setup, tick
    the confirmation, and choose **Save server settings**.
 
-Until you confirm, the app sends nothing except a health check. Changing the
-server address withdraws the confirmation.
+Until you confirm, the app sends nothing except health and version checks.
+Changing the server address withdraws the confirmation, and editing the address
+in the dashboard clears the confirmation box, so you confirm again for the new
+server. The address cannot contain a user name, password, query, or fragment.
+The app refuses HTTP redirects, so content goes only to the address you
+confirmed.
 
 Kestral confirmations depend on the action:
 
@@ -100,8 +104,10 @@ Kestral confirmations depend on the action:
 
 A namespace is a named memory space, such as *Personal* or *Work*, mapped to its
 own Hindsight bank. Hindsight never mixes banks during recall. As a second
-guard, every stored item is stamped with its namespace, and recall drops and
-counts any result carrying another namespace's stamp.
+guard, every stored item is stamped and tagged with its namespace. Recall keeps
+a result only with positive evidence that it belongs to the namespace: its
+stamp, its tag, or a source recorded in that namespace's ledger. It drops and
+counts every other result.
 
 - One namespace is the default. Chat conversations use it unless you bind a
   conversation to another namespace with **Change namespace** in that
@@ -128,6 +134,9 @@ Automatic memory is off by default. It has two switches, under the dashboard's
 - **Capture Chat conversations** stores the conversation you are viewing after
   each update. Only completed user and assistant messages are captured. The
   conversation is stored as one Hindsight document and replaced when it grows.
+  A long conversation is stored from its newest 500 messages, each cut to
+  20,000 characters, and a transcript over 600,000 characters keeps its newest
+  part.
 - **Add recalled memories to Chat** recalls memories related to the latest
   exchange and adds them, with their sources, as context for your *next*
   message. Recall does not see a draft you have not sent yet. Ask Chat to use
@@ -138,6 +147,11 @@ each Chat conversation. The strip runs only while that conversation is open.
 **Turn memory off for this chat** is a temporary-chat switch: that conversation
 is not read, captured, or given recalled context, and Chat's memory tools refuse
 it. Earlier captures stay until you forget them in the dashboard.
+
+Turning memory off for a conversation, or choosing another namespace for it,
+withdraws recalled context that the strip added earlier at once. After you turn
+off **Add recalled memories to Chat** or make the namespace unavailable to
+Chat, the strip withdraws it the next time it runs in that conversation.
 
 ## Import history
 
@@ -224,6 +238,10 @@ both gone.
   available to Chat.
 - Hindsight API-key authentication is not supported.
 - Recalled context reflects the conversation up to its last completed message.
+- The Memory strip remembers each conversation's switch and sync progress in
+  Kestral's per-app surface state, which holds at most 2,000 entries. After
+  about 2,000 conversations, the strip reports that limit for new conversations
+  instead of syncing them; the backend's own off switch still applies.
 - Retention runs only on request.
 - Attachment contents are not imported.
 - The source ledger is one JSON file, which suits thousands of sources but not
