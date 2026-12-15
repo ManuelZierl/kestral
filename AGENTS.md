@@ -702,9 +702,10 @@ settings, trusted chrome, and shell behavior.
 
 - Manifest seals are content hashes (tamper evidence), not publisher-key
   signatures (`manifest.rs`).
-- Event subscribers receive minimized `AppEventView` records after
-  trusted-chrome install consent; subscriptions are a bounded, lossy event feed
-  and the host does not yet expose an inbox-drain API (`services/router.rs`).
+- Event subscribers receive minimized `AppEventEnvelope` records after
+  trusted-chrome install consent. Open custom surfaces share a bounded,
+  lossy app inbox with status, drain and wake-ups (`services/router.rs`,
+  `AppSurfaceFrame.svelte`); there is no headless wake-up.
 - Kernel declaration-only app upgrades preserve authority and history only when
   version/top-level presentation metadata changed and every behavioral contract
   is identical (`services/registry.rs`). Managed package updates remain a

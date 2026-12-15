@@ -5,6 +5,8 @@
     appSurfaceEvents,
     compareAndUpdateAppConfig,
     closeSurface,
+    drainEventInbox,
+    eventInboxStatus,
     getAppConfig,
     getSurfaceState,
     listAppArtifacts,
@@ -31,6 +33,7 @@
   } from "$lib/surfaces/hostSurfaceBridge";
   import {
     SURFACE_BRIDGE_VERSION,
+    eventMessage,
     extensionEventMessage,
     initMessage,
     themeMessage,
@@ -98,6 +101,7 @@
   let bridge: SurfaceBridge | null = null;
   let listener: ((event: MessageEvent) => void) | null = null;
   let handshakeTimer: ReturnType<typeof setTimeout> | null = null;
+  let inboxTimer: ReturnType<typeof setTimeout> | null = null;
   let startRetryTimer: ReturnType<typeof setTimeout> | null = null;
   let initPayload: SurfaceInitMessage | null = null;
   let destroyed = false;
@@ -192,6 +196,22 @@
   onMount(() => {
     void start();
   });
+
+  // Level-triggered wake-up: never drain on behalf of a frame. A lost
+  // notification or a busy kernel gets another chance on the next tick.
+  async function watchInbox(opened: SurfaceBinding): Promise<void> {
+    try {
+      const { queued_events } = await eventInboxStatus(opened);
+      if (binding === opened && queued_events > 0) postToFrame(eventMessage("inbox-ready"));
+    } catch (failure) {
+      if (binding === opened && !String(failure).includes("kernel busy")) {
+        appNotice = `Event inbox unavailable: ${String(failure)}`;
+      }
+    }
+    if (binding === opened) {
+      inboxTimer = setTimeout(() => void watchInbox(opened), 1000);
+    }
+  }
 
   async function start(): Promise<void> {
     const myAttempt = ++attempt;
@@ -306,12 +326,17 @@
         managedData: (request) => retryKernelBusy(() => requestManagedData(binding!, request)),
         listArtifacts: () => listAppArtifacts(appId),
         listEvents: () => appSurfaceEvents(appId),
+        inboxStatus: () => retryKernelBusy(() => eventInboxStatus(openedBinding)),
+        drainInbox: () => retryKernelBusy(() => drainEventInbox(openedBinding)),
       },
       post: postToFrame,
       // Origin + source gate: only messages from THIS frame's window with an
       // opaque (sandbox) origin are trusted.
       isTrustedSource: trustedSourceGuard(() => iframeEl?.contentWindow ?? null),
       onReady: () => {
+        if (status !== "ready" && app.manifest.event_subscriptions.length > 0) {
+          void watchInbox(openedBinding);
+        }
         status = "ready";
         clearHandshakeTimer();
       },
@@ -400,6 +425,8 @@
 
   // Idempotent: safe to run from both the hang guard and unmount.
   function teardown(): void {
+    if (inboxTimer !== null) clearTimeout(inboxTimer);
+    inboxTimer = null;
     if (listener) {
       window.removeEventListener("message", listener);
       listener = null;
