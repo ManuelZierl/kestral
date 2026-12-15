@@ -376,6 +376,10 @@ export function summarize(items) {
   };
 }
 
+function optionalString(value) {
+  return value === undefined || value === null || typeof value === "string";
+}
+
 // Validate one normalized item at the backend boundary. Returns an error
 // string, or null when the item is acceptable.
 export function validateItem(item) {
@@ -392,8 +396,15 @@ export function validateItem(item) {
     if (item.messages.length === 0) return "conversation has no readable messages";
     for (const entry of item.messages) {
       if (!isObject(entry) || !ROLES.includes(entry.role) || typeof entry.text !== "string" || typeof entry.source_id !== "string") return "invalid message";
+      if (!optionalString(entry.author_name)) return "invalid message author_name";
       if (entry.created_at !== null && isoTime(entry.created_at) === null) return "invalid message created_at";
       if (!Array.isArray(entry.attachments)) return "invalid message attachments";
+      for (const attachment of entry.attachments) {
+        if (!isObject(attachment) || !optionalString(attachment.name) || !optionalString(attachment.kind)) return "invalid message attachment";
+      }
+    }
+    if (item.omitted_branch_messages !== undefined && !(Number.isInteger(item.omitted_branch_messages) && item.omitted_branch_messages >= 0)) {
+      return "invalid omitted_branch_messages";
     }
     return null;
   }

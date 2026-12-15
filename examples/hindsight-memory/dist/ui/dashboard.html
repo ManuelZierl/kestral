@@ -527,6 +527,10 @@ function summarize(items) {
   };
 }
 
+function optionalString(value) {
+  return value === undefined || value === null || typeof value === "string";
+}
+
 // Validate one normalized item at the backend boundary. Returns an error
 // string, or null when the item is acceptable.
 function validateItem(item) {
@@ -543,8 +547,15 @@ function validateItem(item) {
     if (item.messages.length === 0) return "conversation has no readable messages";
     for (const entry of item.messages) {
       if (!isObject(entry) || !ROLES.includes(entry.role) || typeof entry.text !== "string" || typeof entry.source_id !== "string") return "invalid message";
+      if (!optionalString(entry.author_name)) return "invalid message author_name";
       if (entry.created_at !== null && isoTime(entry.created_at) === null) return "invalid message created_at";
       if (!Array.isArray(entry.attachments)) return "invalid message attachments";
+      for (const attachment of entry.attachments) {
+        if (!isObject(attachment) || !optionalString(attachment.name) || !optionalString(attachment.kind)) return "invalid message attachment";
+      }
+    }
+    if (item.omitted_branch_messages !== undefined && !(Number.isInteger(item.omitted_branch_messages) && item.omitted_branch_messages >= 0)) {
+      return "invalid omitted_branch_messages";
     }
     return null;
   }
@@ -659,6 +670,20 @@ function editNamespace(ns) {
 }
 
 $("#refresh").addEventListener("click", () => guarded("Loading status", refresh));
+
+// Consent names one server. Editing the address clears the confirmation so a
+// save cannot silently carry the old decision over to a new server.
+$("#server-url").addEventListener("input", () => {
+  const saved = snapshot?.settings.server_url;
+  if (saved !== undefined && $("#server-url").value.trim().replace(/\/+$/, "") === saved) {
+    $("#acknowledged").checked = snapshot.settings.processing.acknowledged;
+    return;
+  }
+  if ($("#acknowledged").checked) {
+    $("#acknowledged").checked = false;
+    say("The server address changed. Confirm where the new server processes data before saving.", "warn");
+  }
+});
 
 $("#setup").addEventListener("submit", (event) => {
   event.preventDefault();
@@ -928,7 +953,7 @@ $("#delete-ns").addEventListener("click", () => guarded("Deleting namespace", as
   say(`Namespace ${namespace} deleted.`);
 }));
 
-window.appHost.onInit(() => say("Choose Load status to connect. Kestral asks you to confirm each dashboard action."));
+window.appHost.onInit(() => say("Choose Load status to connect. Kestral asks you to confirm most dashboard actions; imports run without a prompt for each batch."));
 window.appHost.ready();
 </script>
 </body>

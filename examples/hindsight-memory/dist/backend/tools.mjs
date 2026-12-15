@@ -166,7 +166,7 @@ export const TOOLS = [
   },
   {
     name: "sync_thread",
-    description: "Store the current Chat conversation (capture) and return recalled context for its next turn (recall), unless memory is off for that conversation.",
+    description: "Store the current Chat conversation (capture) and return recalled context for its next turn (recall), unless memory is off for that conversation. With retract_context, return a newer context revision for withdrawing earlier recalled context when recall does not run.",
     effect: "external-write",
     input_schema: strict(
       {
@@ -175,6 +175,7 @@ export const TOOLS = [
         capture: { type: "boolean" },
         recall: { type: "boolean" },
         messages: { type: "array", maxItems: 500, items: CHAT_MESSAGE },
+        retract_context: { type: "boolean" },
       },
       ["thread_id", "title", "capture", "recall", "messages"],
     ),

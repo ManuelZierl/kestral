@@ -73,7 +73,7 @@ async function launch(file, host) {
   return { elements, radios, init: () => init?.({ extensionContext: host.extensionContext ?? {} }), $: (selector) => elements.get(selector) };
 }
 
-function chatHost({ config, messages, syncResult, state = new Map(), calls = [] }) {
+function chatHost({ config, messages, syncResult, state = new Map(), calls = [], pageSize = 2, putState }) {
   const completed = (outcome) => ({ run_id: "run", result: { kind: "completed", result: outcome, artifacts: [] } });
   return {
     calls,
@@ -81,13 +81,13 @@ function chatHost({ config, messages, syncResult, state = new Map(), calls = [] 
     extensionContext: { thread_id: "thread-1", resource_id: "chat-thread-1", revision: 3 },
     getConfig: async () => config,
     getState: async (key) => state.get(key) ?? { revision: 0, value: null },
-    putState: async (key, expected, value) => {
+    putState: putState ?? (async (key, expected, value) => {
       const current = state.get(key) ?? { revision: 0, value: null };
       assert.equal(expected, current.revision, "state writes use the current revision");
       const next = { revision: current.revision + 1, value };
       state.set(key, next);
       return next;
-    },
+    }),
     invoke: async (capability, rawInput) => {
       const input = plain(rawInput);
       calls.push({ capability: capability.capability, input });
@@ -103,7 +103,8 @@ function chatHost({ config, messages, syncResult, state = new Map(), calls = [] 
       assert.deepEqual(scope, { kind: "resources", resource_ids: ["chat-thread-1"] }, "Chat calls request the exact thread resource");
       if (capability.capability === "chat.read_thread") {
         const start = input.cursor ?? 0;
-        return completed({ thread: { title: "Packing" }, messages: messages.slice(start, start + 2), next_cursor: start + 2 < messages.length ? start + 2 : null });
+        const end = start + Math.min(pageSize, input.limit);
+        return completed({ thread: { title: "Packing" }, messages: messages.slice(start, end), next_cursor: end < messages.length ? end : null });
       }
       if (capability.capability === "chat.inject_user_context") return completed({ accepted_operations: 1 });
       throw new Error(`unexpected ${capability.capability}`);
@@ -169,6 +170,60 @@ test("turning memory off removes injected context and stops reading the conversa
   assert.match(remount.$("#summary").textContent, /off for this conversation/);
 });
 
+test("turning automatic recall off withdraws context that an earlier sync injected", async () => {
+  const messages = [message(0, "user", "Pack for Yosemite"), message(1, "assistant", "Layers")];
+  const state = new Map();
+  const first = chatHost({ config: { auto_capture: true, auto_recall: true }, messages, state, syncResult: () => ({ thread_id: "thread-1", namespace: "personal", excluded: false, capture: { status: "retained" }, recall: { status: "ok", revision: 4, result_count: 1, context: "ctx" } }) });
+  const ui = await launch("../dist/ui/conversation.html", first);
+  await ui.init();
+  await flush();
+
+  for (const config of [{ auto_capture: true, auto_recall: false }, { auto_capture: false, auto_recall: false }]) {
+    const calls = [];
+    const host = chatHost({ config, messages: [...messages, message(calls.length + 2, "user", "more")], state, calls, syncResult: (input) => {
+      assert.equal(input.retract_context, true, "the card asks for a withdrawal revision while context is injected");
+      return { thread_id: "thread-1", namespace: "personal", excluded: false, capture: { status: config.auto_capture ? "updated" : "off" }, recall: { status: "off", retract_revision: 7 } };
+    } });
+    const remount = await launch("../dist/ui/conversation.html", host);
+    await remount.init();
+    await flush();
+    const inject = calls.find((call) => call.capability === "chat.inject_user_context");
+    if (config.auto_capture) {
+      assert.deepEqual(inject.input.operations, [{ kind: "remove", item_id: "hindsight-memory-recall", revision: 7 }]);
+    } else {
+      assert.equal(inject, undefined, "context withdrawn earlier is not withdrawn again");
+      assert.deepEqual(calls, [], "nothing runs once nothing is injected and both switches are off");
+    }
+  }
+});
+
+test("a failed state save never injects, so the card cannot remount into a sync loop", async () => {
+  const messages = [message(0, "user", "Pack for Yosemite"), message(1, "assistant", "Layers")];
+  const host = chatHost({
+    config: { auto_capture: true, auto_recall: true },
+    messages,
+    syncResult: () => ({ thread_id: "thread-1", namespace: "personal", excluded: false, capture: { status: "retained" }, recall: { status: "ok", revision: 4, result_count: 1, context: "ctx" } }),
+    putState: async () => { throw new Error("surface state exceeds its 2000-entry limit"); },
+  });
+  const ui = await launch("../dist/ui/conversation.html", host);
+  await ui.init();
+  await flush();
+  assert.ok(!host.calls.some((call) => call.capability === "chat.inject_user_context"));
+  assert.match(ui.$("#summary").textContent, /2000-entry limit/);
+});
+
+test("a long conversation is read to its end and the newest 500 messages are synced", async () => {
+  const messages = Array.from({ length: 730 }, (_, index) => message(index, index % 2 ? "assistant" : "user", `turn ${index}`));
+  const host = chatHost({ config: { auto_capture: true, auto_recall: false }, messages, pageSize: 100, syncResult: (input) => ({ thread_id: input.thread_id, namespace: "personal", excluded: false, capture: { status: "retained" }, recall: { status: "off" } }) });
+  const ui = await launch("../dist/ui/conversation.html", host);
+  await ui.init();
+  await flush();
+  const sync = host.calls.find((call) => call.capability === "sync_thread");
+  assert.equal(sync.input.messages.length, 500);
+  assert.equal(sync.input.messages[0].message_id, "m230");
+  assert.equal(sync.input.messages.at(-1).message_id, "m729");
+});
+
 test("the dashboard previews an export and imports it in bounded batches only after consent", async () => {
   const chatgpt = await readFile(new URL("./fixtures/chatgpt-conversations.json", import.meta.url), "utf8");
   const conversations = JSON.parse(chatgpt);
@@ -210,4 +265,14 @@ test("the dashboard previews an export and imports it in bounded batches only af
   assert.deepEqual(batches.map((call) => call.input.items.length), [25, 5]);
   assert.ok(batches.every((call) => call.input.import_id === batches[0].input.import_id && call.input.total_items === 30));
   assert.match(ui.$("#import-report").text(), /30 of 30 processed: 30 stored/);
+
+  // Editing the server address clears the confirmation, so a save cannot
+  // carry consent for one server over to another.
+  assert.equal(ui.$("#acknowledged").checked, true);
+  ui.$("#server-url").value = "http://192.0.2.10:8888";
+  await ui.$("#server-url").fire("input");
+  assert.equal(ui.$("#acknowledged").checked, false);
+  ui.$("#server-url").value = "http://127.0.0.1:8888/";
+  await ui.$("#server-url").fire("input");
+  assert.equal(ui.$("#acknowledged").checked, true, "returning to the confirmed address restores its saved decision");
 });

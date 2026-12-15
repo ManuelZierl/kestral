@@ -27,6 +27,7 @@ button:focus-visible, select:focus-visible { outline: .2rem solid var(--color-fo
 const CONTEXT_ITEM = "hindsight-memory-recall";
 const MAX_MESSAGES = 500;
 const MAX_MESSAGE_CHARS = 20000;
+const MAX_PAGES = 200;
 const $ = (selector) => document.querySelector(selector);
 let context = null;
 let saved = { revision: 0, value: null };
@@ -60,10 +61,13 @@ async function saveState(value) {
   saved = { revision: result?.revision ?? saved.revision + 1, value };
 }
 
+// Pages run oldest first. Read to the end and keep the newest messages, so a
+// long conversation keeps updating instead of freezing at its first pages.
 async function readTranscript() {
-  const messages = [];
+  let messages = [];
   let cursor;
   let title = "";
+  let pages = 0;
   do {
     const page = await invoke("chat", "chat.read_thread", { resource_id: context.resource_id, limit: 100, ...(cursor === undefined ? {} : { cursor }) }, "Read this conversation for Hindsight Memory", threadScope());
     title = page.thread.title;
@@ -71,18 +75,38 @@ async function readTranscript() {
       if (message.status !== "completed" || message.text.trim() === "") continue;
       messages.push({ message_id: message.message_id, sequence: message.sequence, role: message.role, text: message.text.slice(0, MAX_MESSAGE_CHARS), created_at: message.completed_at || message.created_at });
     }
+    if (messages.length > MAX_MESSAGES) messages = messages.slice(-MAX_MESSAGES);
     cursor = page.next_cursor ?? undefined;
-  } while (cursor !== undefined && messages.length < MAX_MESSAGES);
-  return { title, messages: messages.slice(-MAX_MESSAGES) };
+    pages += 1;
+  } while (cursor !== undefined && pages < MAX_PAGES);
+  if (cursor !== undefined) throw new Error(`this conversation is longer than ${MAX_PAGES * 100} messages`);
+  return { title, messages };
 }
 
-async function updateInjected(recall) {
-  if (recall.status !== "ok") return;
-  const operation = recall.context
-    ? { kind: "upsert", item_id: CONTEXT_ITEM, revision: recall.revision, content: recall.context }
-    : { kind: "remove", item_id: CONTEXT_ITEM, revision: recall.revision };
-  if (!recall.context && !saved.value?.injected) return;
-  await invoke("chat", "chat.inject_user_context", { resource_id: context.resource_id, operations: [operation] }, "Add recalled memories to this conversation", threadScope());
+// The context operation a sync result calls for, or null. Recall that did not
+// run (switch off, namespace closed to Chat, memory off) withdraws earlier
+// context with the newer revision the backend returned for that purpose.
+function contextOperation(recall, injected) {
+  if (recall.status === "ok" && recall.context) return { kind: "upsert", item_id: CONTEXT_ITEM, revision: recall.revision, content: recall.context };
+  if (!injected) return null;
+  if (recall.status === "ok") return { kind: "remove", item_id: CONTEXT_ITEM, revision: recall.revision };
+  if (Number.isInteger(recall.retract_revision)) return { kind: "remove", item_id: CONTEXT_ITEM, revision: recall.retract_revision };
+  return null;
+}
+
+function applyContext(operation) {
+  const goal = operation.kind === "upsert" ? "Add recalled memories to this conversation" : "Remove recalled memories from this conversation";
+  return invoke("chat", "chat.inject_user_context", { resource_id: context.resource_id, operations: [operation] }, goal, threadScope());
+}
+
+// Every context change bumps the thread revision and remounts this card, so
+// the fingerprint is saved first: a remount must find it, and a failed save
+// must never be followed by an injection that would remount into a new sync.
+async function finishSync(result, fingerprint, summary) {
+  const injected = saved.value?.injected === true;
+  const operation = contextOperation(result.recall, injected);
+  await saveState({ ...saved.value, excluded: result.excluded, fingerprint, summary, injected: operation ? operation.kind === "upsert" : injected });
+  if (operation) await applyContext(operation);
 }
 
 function describe(result) {
@@ -116,7 +140,14 @@ async function sync() {
   const excluded = saved.value?.excluded === true;
   renderToggle(excluded);
   if (excluded) return show("Memory is off for this conversation.");
-  if (!capture && !recall) return show("Automatic memory is off. Turn it on in Hindsight Memory.", "muted");
+  if (!capture && !recall) {
+    // Recalled context from before the switch was turned off must not stay.
+    if (saved.value?.injected) {
+      const result = await own("sync_thread", { thread_id: context.thread_id, title: "", capture: false, recall: false, messages: [], retract_context: true }, "Remove recalled memories from this conversation");
+      await finishSync(result, null, "Automatic memory is off. Turn it on in Hindsight Memory.");
+    }
+    return show("Automatic memory is off. Turn it on in Hindsight Memory.", "muted");
+  }
   const { title, messages } = await readTranscript();
   const last = messages[messages.length - 1];
   // Injecting context bumps the thread revision and remounts this card; the
@@ -125,10 +156,9 @@ async function sync() {
   if (saved.value?.fingerprint === fingerprint) return show(saved.value.summary ?? "Memory is up to date.", "muted");
   if (messages.length === 0) return show("Memory will start after the first reply.", "muted");
   show("Updating memory…", "muted");
-  const result = await own("sync_thread", { thread_id: context.thread_id, title, capture, recall, messages }, "Update memory for this conversation");
-  await updateInjected(result.recall);
+  const result = await own("sync_thread", { thread_id: context.thread_id, title, capture, recall, messages, retract_context: saved.value?.injected === true }, "Update memory for this conversation");
   const summary = describe(result);
-  await saveState({ ...saved.value, excluded: result.excluded, fingerprint, summary, injected: result.recall.status === "ok" ? Boolean(result.recall.context) : saved.value?.injected === true });
+  await finishSync(result, fingerprint, summary);
   renderToggle(result.excluded);
   show(summary, result.capture.status === "failed" || result.recall.status === "failed" ? "warn" : "");
 }
@@ -138,10 +168,9 @@ $("#toggle").addEventListener("click", async () => {
   $("#toggle").disabled = true;
   try {
     const policy = await own("set_thread_policy", { thread_id: context.thread_id, excluded }, excluded ? "Turn memory off for this conversation" : "Turn memory on for this conversation");
-    if (excluded && saved.value?.injected) {
-      await invoke("chat", "chat.inject_user_context", { resource_id: context.resource_id, operations: [{ kind: "remove", item_id: CONTEXT_ITEM, revision: policy.context_revision }] }, "Remove recalled memories from this conversation", threadScope());
-    }
-    await saveState({ ...saved.value, excluded, injected: excluded ? false : saved.value?.injected === true, fingerprint: null });
+    const removeContext = excluded && saved.value?.injected === true;
+    await saveState({ ...saved.value, excluded, injected: removeContext ? false : saved.value?.injected === true, fingerprint: null });
+    if (removeContext) await applyContext({ kind: "remove", item_id: CONTEXT_ITEM, revision: policy.context_revision });
     renderToggle(excluded);
     show(excluded ? "Memory is off for this conversation. Earlier captures stay until you forget them in Hindsight Memory." : "Memory is on for this conversation.");
   } catch (error) {
@@ -166,7 +195,10 @@ $("#namespace").addEventListener("click", async () => {
 $("#namespace-select").addEventListener("change", async (event) => {
   try {
     const policy = await own("set_thread_policy", { thread_id: context.thread_id, namespace: event.target.value }, "Use another memory namespace for this conversation");
-    await saveState({ ...saved.value, fingerprint: null });
+    const injected = saved.value?.injected === true;
+    await saveState({ ...saved.value, fingerprint: null, injected: false });
+    // Context recalled from the previous namespace must not outlive the switch.
+    if (injected) await applyContext({ kind: "remove", item_id: CONTEXT_ITEM, revision: policy.context_revision });
     $("#namespace-select").hidden = true;
     show(`This conversation now uses the ${policy.namespace} namespace from its next update.`);
   } catch (error) {

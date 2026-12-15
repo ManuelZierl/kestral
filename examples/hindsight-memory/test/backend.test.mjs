@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createServer as createHttpServer } from "node:http";
 import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -68,6 +69,62 @@ test("nothing reaches the server before the owner confirms processing", async (t
   assert.equal((await h.call("status")).settings.processing.acknowledged, true, "the same address keeps consent");
   await h.call("configure", { server_url: "http://127.0.0.1:1" });
   assert.equal((await h.call("status")).settings.processing.acknowledged, false, "a new server needs a new decision");
+});
+
+test("the server address is exact and a redirect cannot carry content to another server", async (t) => {
+  const h = await harness(t);
+  for (const address of ["http://user:pw@127.0.0.1:8888", "http://127.0.0.1:8888/?bank=x", "http://127.0.0.1:8888/#x"]) {
+    await assert.rejects(h.call("configure", { server_url: address }), /server address/);
+  }
+  await h.call("configure", { server_url: "HTTP://LOCALHOST:80/hindsight//" });
+  assert.equal((await h.call("status")).settings.server_url, "http://localhost/hindsight");
+
+  const redirector = createHttpServer((request, response) => {
+    response.writeHead(307, { location: `${h.fake.url}${request.url}` });
+    response.end();
+  });
+  await new Promise((resolve) => redirector.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => redirector.close(resolve)));
+  await h.call("configure", { server_url: `http://127.0.0.1:${redirector.address().port}`, processing: { acknowledged: true, location: "local", description: "Redirecting proxy." } });
+  const outcome = await importFixtures(h);
+  assert.match(outcome.server_unavailable, /unexpected redirect/);
+  assert.equal(h.fake.requests.length, 0, "the redirect target never receives content");
+});
+
+test("inherited object names are never namespaces, and an import cannot switch namespace mid-way", async (t) => {
+  const h = await harness(t);
+  await setUp(h);
+  for (const namespace of ["constructor"]) {
+    await assert.rejects(h.call("search", { namespace, query: "anything" }), /Unknown memory namespace/);
+    await assert.rejects(h.call("set_thread_policy", { thread_id: "t", namespace }), /Unknown memory namespace/);
+  }
+  await h.call("set_thread_policy", { thread_id: "__proto__", excluded: true });
+  assert.equal((await h.call("sync_thread", { thread_id: "__proto__", title: "x", capture: true, recall: true, messages: [] })).excluded, true);
+  assert.equal((await h.call("sync_thread", { thread_id: "other", title: "x", capture: false, recall: false, messages: [] })).excluded, false);
+  h.restart();
+  assert.equal((await h.call("status")).threads.excluded, 1, "an unusual thread ID is stored as an ordinary key");
+
+  await h.call("configure_namespace", { namespace: "work", title: "Work", bank_id: "kestral-work", chat_access: true, retention_days: null, bank_config: {} });
+  const items = readTextExport("first fact", "memory-text", "manual").items;
+  await h.call("import_items", { import_id: "import-switch", namespace: "personal", format: "memory-text", total_items: 2, items });
+  const before = h.fake.retainCalls().length;
+  await assert.rejects(
+    h.call("import_items", { import_id: "import-switch", namespace: "work", format: "memory-text", total_items: 2, items: readTextExport("second fact", "memory-text", "manual").items }),
+    /another namespace/,
+  );
+  assert.equal(h.fake.retainCalls().length, before, "the refused batch was never sent");
+});
+
+test("a malformed normalized item fails alone instead of aborting its batch", async (t) => {
+  const h = await harness(t);
+  await setUp(h);
+  const valid = readJsonExport(await fixture("claude-conversations.json")).items[0];
+  const broken = structuredClone(valid);
+  broken.source_id = "broken";
+  broken.messages[0].attachments = [null];
+  const outcome = await h.call("import_items", { import_id: "import-attach", namespace: "personal", format: "claude-conversations", total_items: 2, items: [broken, valid] });
+  assert.deepEqual(outcome.results.map((result) => result.status), ["failed", "retained"]);
+  assert.match(outcome.results[0].error, /attachment/);
 });
 
 test("imports synthetic ChatGPT and Claude history and recalls it with provenance in a new chat", async (t) => {
@@ -231,9 +288,21 @@ test("automatic capture respects opt-in switches, exclusion, and recall context"
   await assert.rejects(h.call("recall", { thread_id: "t-temp", query: "hiking" }), /turned off for this conversation/);
   await assert.rejects(h.call("remember", { thread_id: "t-temp", text: "x" }), /turned off/);
 
+  const retracted = await h.call("sync_thread", { thread_id: "t-live", title: "Packing", capture: true, recall: false, messages, retract_context: true });
+  assert.equal(retracted.recall.status, "off");
+  assert.ok(retracted.recall.retract_revision > unchanged.recall.revision, "earlier context can be withdrawn when recall is off");
+  const quiet = await h.call("sync_thread", { thread_id: "t-live", title: "Packing", capture: false, recall: false, messages: [], retract_context: true });
+  assert.ok(quiet.recall.retract_revision > retracted.recall.retract_revision);
+  assert.equal((await h.call("sync_thread", { thread_id: "t-temp", title: "x", capture: true, recall: true, messages, retract_context: true })).recall.status, "excluded");
+
+  const long = Array.from({ length: 40 }, (_, index) => ({ message_id: `l${index}`, sequence: index, role: index % 2 ? "assistant" : "user", text: `${"x".repeat(19980)} turn ${index}`, created_at: "2026-01-10T11:00:00Z" }));
+  await h.call("sync_thread", { thread_id: "t-long", title: "Long", capture: true, recall: false, messages: long });
+  const stored = h.fake.retainCalls().at(-1).body.items[0].content;
+  assert.match(stored, /turn 39$/, "a transcript over the size limit keeps its newest messages");
+  assert.match(stored, /^Kestral Chat conversation: Long\n\[earlier messages truncated/);
+
   const captured = (await h.call("list_sources", { namespace: "personal", origin: "chat-capture" })).sources;
-  assert.equal(captured.length, 1);
-  assert.equal(captured[0].thread_id, "t-live");
+  assert.deepEqual(captured.map((source) => source.thread_id).sort(), ["t-live", "t-long"]);
 });
 
 test("a server outage is reported, preserves progress, and the import resumes", async (t) => {
