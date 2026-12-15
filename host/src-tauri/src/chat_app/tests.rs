@@ -56,6 +56,31 @@ fn release_extension_contracts_match_the_chat_manifest() {
 }
 
 #[test]
+fn chat_declares_non_privileged_message_presentation_contract() {
+    let manifest = chat_manifest();
+    let presentation = manifest
+        .extension_points
+        .iter()
+        .find(|point| point.name.as_str() == "message-presentation")
+        .expect("Chat must expose a generic presenter extension point");
+    let annotations = manifest
+        .extension_points
+        .iter()
+        .find(|point| point.name.as_str() == "message-actions")
+        .expect("Chat must still expose the established annotation contract");
+
+    assert_eq!(presentation.contract_version, 1);
+    assert_eq!(annotations.contract_version, MESSAGE_ACTIONS_CONTRACT);
+    assert_eq!(presentation.context_schema, annotations.context_schema);
+    assert_eq!(presentation.context_schema["additionalProperties"], false);
+    assert!(presentation.context_schema["required"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|field| field == "assistant_response_text"));
+}
+
+#[test]
 fn chat_declares_resource_bound_thread_actions() {
     let manifest = chat_manifest();
     let point = manifest
@@ -131,7 +156,7 @@ fn install_fake_agent_engine(
     kernel: Arc<Mutex<Kernel>>,
     engine: Arc<dyn crate::agent_worker::AgentEngine>,
 ) {
-    let invoker = crate::agent_worker::KernelInvokerClient::spawn(kernel.clone());
+    let invoker = crate::agent_worker::KernelInvokerClient::spawn(kernel.clone(), None);
     let handlers = crate::agent_worker::agent_worker_handlers(
         crate::agent_worker::test_agent_app_id(),
         invoker.clone(),
@@ -448,7 +473,7 @@ fn chat_installs_as_ordinary_app() {
 
     let app = kernel.installed_app(&chat_app_id()).unwrap();
     assert_eq!(app.manifest.app_id, chat_app_id());
-    assert_eq!(app.manifest.version, "0.7.0");
+    assert_eq!(app.manifest.version, "0.7.1");
     assert_eq!(
         app.manifest
             .capabilities
@@ -1259,6 +1284,213 @@ fn cancelled_llm_call_returns_a_clear_cancellation_reply() {
     let reply = reply.unwrap();
     assert_eq!(reply.text, "Request cancelled.");
     assert!(!session.failed());
+}
+
+#[test]
+fn empty_length_truncated_reasoning_reply_fails_with_clear_message_and_keeps_reasoning() {
+    let (mut kernel, _) = setup_chat_with_fake_llm(vec![serde_json::json!({
+        "message": {"role": "assistant", "content": ""},
+        "reasoning": "Working through the prompt until cut off",
+        "finish_reason": "length"
+    })]);
+    let ChatStart::Active(mut session) = prepare_chat_message(
+        &mut kernel,
+        &[],
+        "put this in my notes",
+        "test-thread",
+        DEFAULT_MAX_LLM_ITERATIONS,
+        Duration::from_secs(crate::agent_worker::DEFAULT_MAX_DURATION_SECS),
+        None,
+    )
+    .unwrap() else {
+        panic!("expected an active chat session");
+    };
+    let ChatStep::Execute(mut invocation) = session.prepare_next(&mut kernel).unwrap() else {
+        panic!("expected llm invocation");
+    };
+    let approval = invocation
+        .prepared
+        .take()
+        .expect("prepared invocation")
+        .await_approval();
+    let app_host_kernel::AuthorizeInvocation::Authorized(authorized) =
+        kernel.authorize_invocation(approval).unwrap()
+    else {
+        panic!("expected llm authorization");
+    };
+    let result = kernel.finalize_invocation(authorized.execute()).unwrap();
+    let reply = session
+        .finalize_next(&mut kernel, *invocation, result)
+        .unwrap()
+        .expect("expected final reply");
+
+    assert!(session.failed());
+    assert!(!reply.truncated);
+    assert!(reply.run_id.is_some());
+    assert!(reply.text.contains("length limit while thinking"));
+    assert_eq!(
+        reply.reasoning.as_deref(),
+        Some("Working through the prompt until cut off")
+    );
+}
+
+#[test]
+fn empty_stop_llm_reply_fails_instead_of_returning_blank_text() {
+    let (mut kernel, _) = setup_chat_with_fake_llm(vec![llm_reply("   ")]);
+    let ChatStart::Active(mut session) = prepare_chat_message(
+        &mut kernel,
+        &[],
+        "hello",
+        "test-thread",
+        DEFAULT_MAX_LLM_ITERATIONS,
+        Duration::from_secs(crate::agent_worker::DEFAULT_MAX_DURATION_SECS),
+        None,
+    )
+    .unwrap() else {
+        panic!("expected an active chat session");
+    };
+    let ChatStep::Execute(mut invocation) = session.prepare_next(&mut kernel).unwrap() else {
+        panic!("expected llm invocation");
+    };
+    let approval = invocation
+        .prepared
+        .take()
+        .expect("prepared invocation")
+        .await_approval();
+    let app_host_kernel::AuthorizeInvocation::Authorized(authorized) =
+        kernel.authorize_invocation(approval).unwrap()
+    else {
+        panic!("expected llm authorization");
+    };
+    let result = kernel.finalize_invocation(authorized.execute()).unwrap();
+    let reply = session
+        .finalize_next(&mut kernel, *invocation, result)
+        .unwrap()
+        .expect("expected final reply");
+
+    assert!(session.failed());
+    assert!(!reply.truncated);
+    assert!(reply.text.contains("empty reply"));
+}
+
+#[test]
+fn partial_length_truncated_llm_reply_preserves_text_and_marks_truncated() {
+    let (mut kernel, _) = setup_chat_with_fake_llm(vec![serde_json::json!({
+        "message": {"role": "assistant", "content": "Partial summary cut off mid-sentence"},
+        "reasoning": "Initial outline",
+        "finish_reason": "length"
+    })]);
+    let ChatStart::Active(mut session) = prepare_chat_message(
+        &mut kernel,
+        &[],
+        "summarize this lore",
+        "test-thread",
+        DEFAULT_MAX_LLM_ITERATIONS,
+        Duration::from_secs(crate::agent_worker::DEFAULT_MAX_DURATION_SECS),
+        None,
+    )
+    .unwrap() else {
+        panic!("expected an active chat session");
+    };
+    let ChatStep::Execute(mut invocation) = session.prepare_next(&mut kernel).unwrap() else {
+        panic!("expected llm invocation");
+    };
+    let approval = invocation
+        .prepared
+        .take()
+        .expect("prepared invocation")
+        .await_approval();
+    let app_host_kernel::AuthorizeInvocation::Authorized(authorized) =
+        kernel.authorize_invocation(approval).unwrap()
+    else {
+        panic!("expected llm authorization");
+    };
+    let result = kernel.finalize_invocation(authorized.execute()).unwrap();
+    let reply = session
+        .finalize_next(&mut kernel, *invocation, result)
+        .unwrap()
+        .expect("expected final reply");
+
+    assert!(!session.failed());
+    assert!(reply.truncated);
+    assert_eq!(reply.text, "Partial summary cut off mid-sentence");
+    assert_eq!(reply.reasoning.as_deref(), Some("Initial outline"));
+}
+
+#[test]
+fn empty_agent_reply_fails_instead_of_returning_blank_text() {
+    struct EmptyAgentEngine;
+    impl crate::agent_worker::AgentEngine for EmptyAgentEngine {
+        fn run(
+            &self,
+            _job: AgentJob,
+            _bridge: &dyn AgentHostBridge,
+            _progress: &ProgressReporter,
+            _cancellation: &app_host_kernel::invocation::CancellationHandle,
+        ) -> Result<AgentResult, String> {
+            Ok(AgentResult {
+                text: "   ".into(),
+                reasoning: Some("Ran out of room".into()),
+                finish_reason: AgentFinishReason::Stop,
+                turns: 1,
+                transcript: vec![],
+            })
+        }
+    }
+
+    let (mut kernel, _) = make_kernel();
+    install_fake_llm_provider(&mut kernel, vec![]).unwrap();
+    install_chat_app(&mut kernel).unwrap();
+    let kernel = Arc::new(Mutex::new(kernel));
+    install_fake_agent_engine(kernel.clone(), Arc::new(EmptyAgentEngine));
+    issue_test_agent_grant_to_chat(&mut kernel.lock().unwrap());
+
+    let start = {
+        let mut kernel = kernel.lock().unwrap();
+        prepare_chat_message(
+            &mut kernel,
+            &[],
+            "delegate this",
+            "test-thread",
+            DEFAULT_MAX_LLM_ITERATIONS,
+            Duration::from_secs(crate::agent_worker::DEFAULT_MAX_DURATION_SECS),
+            None,
+        )
+        .unwrap()
+    };
+    let ChatStart::Active(mut session) = start else {
+        panic!("expected an active chat session");
+    };
+    let ChatStep::Execute(mut invocation) =
+        session.prepare_next(&mut kernel.lock().unwrap()).unwrap()
+    else {
+        panic!("expected agent invocation");
+    };
+    let approval = invocation
+        .prepared
+        .take()
+        .expect("prepared invocation")
+        .await_approval();
+    let app_host_kernel::AuthorizeInvocation::Authorized(authorized) = kernel
+        .lock()
+        .unwrap()
+        .authorize_invocation(approval)
+        .unwrap()
+    else {
+        panic!("expected agent authorization");
+    };
+    let executed = authorized.execute();
+    let mut kernel_guard = kernel.lock().unwrap();
+    let result = kernel_guard.finalize_invocation(executed).unwrap();
+    let reply = session
+        .finalize_next(&mut kernel_guard, *invocation, result)
+        .unwrap()
+        .expect("expected final reply");
+
+    assert!(session.failed());
+    assert!(!reply.truncated);
+    assert!(reply.text.contains("Agent Engine returned an empty reply"));
+    assert_eq!(reply.reasoning.as_deref(), Some("Ran out of room"));
 }
 
 #[test]
@@ -2132,6 +2364,7 @@ fn plain_and_delegated_inputs_use_the_exact_composed_prompt() {
 fn model_settings_reach_plain_and_delegated_provider_calls() {
     let settings = ChatModelSettings {
         provider_profile_ref: Some("llm-provider/research".into()),
+        provider_egress_zone: None,
         model: Some("model-a".into()),
         reasoning: Some("high".into()),
         temperature: Some(0.3),

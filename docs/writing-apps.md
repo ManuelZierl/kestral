@@ -888,6 +888,56 @@ by an API key or OAuth credential is available only while it is the host's
 synthetic broker alias to an invocation; the companion app and Chat do not read
 another profile's stored credential to make a selection work.
 
+### Chat message presentation (v1)
+
+Chat offers a distinct `message-presentation` extension point at contract
+version 1. This is for an optional, installed app that presents a completed
+assistant response **inside the existing Chat message**, rather than displaying
+an additional annotation card. It receives the same bounded completed-response
+context as `message-actions` v6, including `thread_id`, `resource_id`,
+`message_id`, `assistant_response_text`, and timestamped canonical parts.
+
+An app contributes a `card` surface normally, with
+`extension_point: "message-presentation"` and `contract_version: 1`.
+Only one compatible presenter is mounted for a message: the contribution with
+the lowest app ID, then surface name, compared by code unit. The display name
+does not affect selection. The app may publish:
+
+```json
+{ "kind": "message-presentation", "contract": 1, "handled": true }
+```
+
+Chat keeps rendering its own Markdown until both of these hold: the frame has
+completed the `window.appHost.ready()` handshake, and its latest
+`extension-state` is exactly that object. State published before `ready()` is
+remembered and takes effect once the frame is ready. Then the presenter's
+iframe becomes the visual representation and Chat offers **Show original** to
+inspect or copy the unchanged canonical answer. Publishing
+`"handled": false`, or any state that does not match the contract, hands the
+message back to Chat. So does a frame that reloads, fails to load, or misses
+the ready deadline; after a reload the frame must claim the message again.
+`surface_visible: false` is ignored for presenters, because hiding the frame
+would leave the message blank.
+
+The original text remains in the durable Chat transcript and is the text
+replayed to the LLM. A missing, disabled, incompatible, or uninstalled app
+cannot prevent native rendering. The app's UI is sandboxed; it never receives
+credentials or trusted-chrome authority through this display contract. See the
+[trust model]({{ internal_link_prefix }}{% link trust-model.md %}) for what a presenter can still
+misrepresent.
+
+When the user chooses **Show original**, Chat sends the presenter an event
+`{ "kind": "message-source-revealed", "contract": 1 }`. A presenter
+tracking which details were expanded should account for the original having
+become visible before asserting any details were hidden. The contract does
+**not** grant the plugin access to `llm.generate` or Chat injection:
+these require separately declared surface intents and approved grants.
+Presenters do not alter Chat generation or replace the stored message; a
+structured-output pass is a separately attributable capability invocation.
+
+This is a new extension point, not an expansion of the stable
+`message-actions` v6 annotation contract.
+
 ### Chat message text marks
 
 Chat's `message-actions` extension point uses contract version 6. Its context
@@ -1169,10 +1219,21 @@ destructive work as `local-write`.
 See [Agent workers]({{ internal_link_prefix }}{% link agent-workers.md %}) for the complete version 1
 message contract, limits, callback mediation, progress, and cancellation rules.
 
-Native backend kinds declare `authority_mode`. In the 0.1 series,
-OS sandboxing is not proven and production packages using unsandboxed native
-backends require the host's explicit unsafe-backend opt-in. Do not describe a
-backend as sandboxed unless the target host reports that support.
+Native backend kinds declare `authority_mode`. On Linux x86-64 and ARM64,
+`"sandboxed"` is available for packaged `mcp-stdio` and `executable` backends
+and their app-data migration commands. The host requires the distribution's
+Bubblewrap 0.8 or newer at `/usr/bin/bwrap`, Linux 5.11 or newer, and a system
+policy that permits the required user namespaces and syscall filtering. Commands
+and their interpreters must be in the payload or available under `/usr/bin` or
+`/bin`; bring any runtime assets not
+present in the standard system binary/library directories in the payload. Use
+`APP_HOST_PAYLOAD_DIR` and `APP_HOST_DATA_DIR` for the read-only payload and
+writable app data (the working directory). `/tmp` is private scratch space.
+Do not rely on the host home directory, ambient credentials, or direct sockets,
+even for localhost. Missing sandbox support refuses activation, with no fallback.
+Production packages using `"unsandboxed"` still require the host's explicit
+unsafe-backend opt-in. Agent workers and standalone stdio tool servers do not
+use the Linux sandbox in this release.
 
 At activation, MCP-backed packages must advertise tools matching their static
 capability declarations. A mismatch blocks activation.
@@ -1489,5 +1550,5 @@ host-mediated capabilities rather than bypassing the boundary.
 
 Kestral 0.1 accepts package directories and public HTTPS Git repositories.
 The `.ahpkg` archive form is a reserved transport design, not an implemented
-install source. Runtime restart policies and full native process sandboxing are
-also outside the current package guarantee.
+install source. Runtime restart policies and a cross-platform native process
+sandbox are also outside the current package guarantee.

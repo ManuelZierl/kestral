@@ -190,11 +190,13 @@ pub(crate) async fn send_chat_message_with_progress(
         let selected_is_usable = selected.is_some();
         let (llm_profile, model_settings) = if let Some(receipt) = selected {
             let llm_profile = config.selectable_chat_llm_profile(&receipt.connector_id)?;
+            let egress_zone = llm_profile.egress_zone;
             let allowed_tool_refs = receipt.tool_refs.iter().cloned().collect();
             (
                 Some(llm_profile),
                 chat_app::ChatModelSettings {
                     provider_profile_ref: Some(receipt.connector_id.clone()),
+                    provider_egress_zone: Some(egress_zone),
                     model: Some(receipt.model.clone()),
                     reasoning: receipt.reasoning.clone(),
                     temperature: receipt.temperature,
@@ -210,6 +212,7 @@ pub(crate) async fn send_chat_message_with_progress(
                 llm_profile
                     .map(|profile| chat_app::ChatModelSettings {
                         provider_profile_ref: Some(profile.connector_id),
+                        provider_egress_zone: Some(profile.egress_zone),
                         ..chat_app::ChatModelSettings::default()
                     })
                     .unwrap_or_default(),
@@ -1014,6 +1017,7 @@ pub(crate) fn build_assistant_messages(
         .as_ref()
         .map(|run_id| run_id.as_str().to_string());
     let status = derive_run_status(records, run_id.as_deref());
+    let truncated = reply.truncated;
     let assistant = ChatMessage {
         message_id: String::new(),
         role: ChatMessageRole::Assistant,
@@ -1031,7 +1035,8 @@ pub(crate) fn build_assistant_messages(
         completed_at: None,
     };
     // Chronological order: an optional permission/status note, then the tool
-    // activity that ran during the turn, then the assistant's final reply.
+    // activity that ran during the turn, then the assistant's final reply,
+    // followed by a system notice if the reply was cut off by a length limit.
     // (Previously the tool feedback was appended after the reply, inverting the
     // narrative it exists to convey.)
     let mut messages = Vec::new();
@@ -1042,6 +1047,21 @@ pub(crate) fn build_assistant_messages(
         messages.extend(tool_feedback(records, run_id));
     }
     messages.push(assistant);
+    if truncated {
+        messages.push(ChatMessage {
+            message_id: String::new(),
+            role: ChatMessageRole::System,
+            status: Some(ChatMessageStatus::Completed),
+            text: "This reply was cut off because the model reached its context or output length limit."
+                .into(),
+            reasoning: None,
+            run_id,
+            artifact_ids: vec![],
+            client_request_id: None,
+            created_at: chrono::Utc::now().to_rfc3339(),
+            completed_at: None,
+        });
+    }
     messages
 }
 
