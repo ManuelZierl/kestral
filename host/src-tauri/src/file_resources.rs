@@ -138,25 +138,25 @@ impl FileResourceWatcher {
                 let mut revisions = HashMap::<ResourceId, u64>::new();
                 while !stop_thread.load(Ordering::Acquire) {
                     let resources = match registry.lock() {
-                        Ok(registry) => match registry.watched_directory_snapshots() {
-                            Ok(resources) => resources,
-                            Err(error) => {
-                                eprintln!("file resource watcher scan failed: {error}");
-                                // A failed directory scan may be incomplete.
-                                // Re-baseline after recovery instead of
-                                // publishing a synthetic change.
-                                known.clear();
-                                revisions.clear();
-                                thread::park_timeout(WATCH_INTERVAL);
-                                continue;
-                            }
-                        },
+                        Ok(registry) => registry.watched_directory_snapshots(),
                         Err(_) => {
                             thread::park_timeout(WATCH_INTERVAL);
                             continue;
                         }
                     };
                     for (resource_id, snapshot) in &resources {
+                        let snapshot = match snapshot {
+                            Ok(snapshot) => snapshot,
+                            Err(error) => {
+                                eprintln!("file resource watcher scan failed: {error}");
+                                // A failed directory scan may be incomplete.
+                                // Re-baseline this folder after recovery
+                                // instead of publishing a synthetic change;
+                                // other watched folders keep their events.
+                                known.remove(resource_id);
+                                continue;
+                            }
+                        };
                         let previous = known.insert(resource_id.clone(), snapshot.clone());
                         if let Some(previous) = previous {
                             if previous != *snapshot {
@@ -424,7 +424,9 @@ impl FileResourceRegistryService {
         })
     }
 
-    fn watched_directory_snapshots(&self) -> Result<Vec<(ResourceId, FolderSnapshot)>, String> {
+    /// One unreadable folder (for example an unplugged drive) must not hide
+    /// changes in the other opted-in folders, so each scan result is separate.
+    fn watched_directory_snapshots(&self) -> Vec<(ResourceId, Result<FolderSnapshot, String>)> {
         self.document
             .resources
             .iter()
@@ -437,54 +439,61 @@ impl FileResourceRegistryService {
                         .contains(&resource.resource_id)
             })
             .map(|resource| {
-                let root = Path::new(&resource.canonical_path);
-                resolve_existing_within_root(root, root)?;
-                let entries = fs::read_dir(root).map_err(|error| {
-                    format!(
-                        "read watched directory '{}' failed: {error}",
-                        root.display()
-                    )
-                })?;
-                let mut snapshot = BTreeMap::new();
-                for (index, entry) in entries.enumerate() {
-                    if index == MAX_WATCH_ENTRIES {
-                        return Err(format!(
-                            "watched directory '{}' contains more than {MAX_WATCH_ENTRIES} entries",
-                            root.display()
-                        ));
-                    }
-                    let entry = entry.map_err(|error| {
-                        format!(
-                            "read watched directory entry in '{}' failed: {error}",
-                            root.display()
-                        )
-                    })?;
-                    let metadata = fs::symlink_metadata(entry.path()).map_err(|error| {
-                        format!(
-                            "inspect watched file '{}' failed: {error}",
-                            entry.path().display()
-                        )
-                    })?;
-                    if !metadata.file_type().is_file() {
-                        continue;
-                    }
-                    let modified = metadata.modified().map_err(|error| {
-                        format!(
-                            "inspect modification time for watched file '{}' failed: {error}",
-                            entry.path().display()
-                        )
-                    })?;
-                    snapshot.insert(
-                        entry.file_name().to_string_lossy().into_owned(),
-                        WatchedFileState {
-                            size: metadata.len(),
-                            modified: Some(modified),
-                        },
-                    );
-                }
-                Ok((resource.resource_id.clone(), snapshot))
+                (
+                    resource.resource_id.clone(),
+                    Self::watched_directory_snapshot(resource),
+                )
             })
             .collect()
+    }
+
+    fn watched_directory_snapshot(resource: &FileResourceRecord) -> Result<FolderSnapshot, String> {
+        let root = Path::new(&resource.canonical_path);
+        resolve_existing_within_root(root, root)?;
+        let entries = fs::read_dir(root).map_err(|error| {
+            format!(
+                "read watched directory '{}' failed: {error}",
+                root.display()
+            )
+        })?;
+        let mut snapshot = BTreeMap::new();
+        for (index, entry) in entries.enumerate() {
+            if index == MAX_WATCH_ENTRIES {
+                return Err(format!(
+                    "watched directory '{}' contains more than {MAX_WATCH_ENTRIES} entries",
+                    root.display()
+                ));
+            }
+            let entry = entry.map_err(|error| {
+                format!(
+                    "read watched directory entry in '{}' failed: {error}",
+                    root.display()
+                )
+            })?;
+            let metadata = fs::symlink_metadata(entry.path()).map_err(|error| {
+                format!(
+                    "inspect watched file '{}' failed: {error}",
+                    entry.path().display()
+                )
+            })?;
+            if !metadata.file_type().is_file() {
+                continue;
+            }
+            let modified = metadata.modified().map_err(|error| {
+                format!(
+                    "inspect modification time for watched file '{}' failed: {error}",
+                    entry.path().display()
+                )
+            })?;
+            snapshot.insert(
+                entry.file_name().to_string_lossy().into_owned(),
+                WatchedFileState {
+                    size: metadata.len(),
+                    modified: Some(modified),
+                },
+            );
+        }
+        Ok(snapshot)
     }
 
     pub fn active_resource(&self, resource_id: &ResourceId) -> Result<&FileResourceRecord, String> {
