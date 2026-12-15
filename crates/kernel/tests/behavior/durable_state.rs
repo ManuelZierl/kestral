@@ -415,9 +415,12 @@ fn recovered_app_with_changed_manifest_reinstalls_instead_of_erroring() {
     let mut recovered = persistent_kernel(chrome, clock, store);
     assert_eq!(recovered.installed_apps().count(), 1);
 
-    // A new build ships a changed manifest under the same app id.
+    let v1_grant_id = recovered.grants_for(&notes_app())[0].grant_id.clone();
+
+    // A new build ships a behaviorally changed manifest under the same app id.
     let mut drifted = notes_manifest(GrantCondition::Silent);
     drifted.display_name = "Notes (v2)".into();
+    drifted.capabilities[0].description = "Create a note from text, differently".into();
     recovered
         .install(seal(drifted), notes_handlers())
         .expect("changed manifest reinstalls rather than erroring");
@@ -427,7 +430,132 @@ fn recovered_app_with_changed_manifest_reinstalls_instead_of_erroring() {
     assert_ne!(installed.content_hash, v1_hash);
     // Grants were re-consented from scratch, not inherited across the code
     // change (same rule as a same-id reinstall after uninstall).
+    let grants = recovered.grants_for(&notes_app());
+    assert_eq!(grants.len(), 1);
+    assert_ne!(grants[0].grant_id, v1_grant_id);
+}
+
+#[test]
+fn recovered_app_with_compatible_manifest_upgrades_in_place_and_keeps_grants() {
+    let chrome = FakeChrome::new();
+    let clock = FixedClock::new(start_time());
+    let store = MemoryKernelStateStore::shared();
+
+    let mut kernel = persistent_kernel(chrome.clone(), clock.clone(), store.clone());
+    install_notes(&mut kernel, GrantCondition::Silent);
+    let grant_id = kernel.grants_for(&notes_app())[0].grant_id.clone();
+    let installed_at = kernel.installed_app(&notes_app()).unwrap().installed_at;
+    drop(kernel);
+
+    let restart_chrome = FakeChrome::new();
+    let mut recovered = persistent_kernel(restart_chrome.clone(), clock.clone(), store.clone());
+    let record_count = recovered.records().len();
+    let mut compatible = notes_manifest(GrantCondition::Silent);
+    compatible.version = "2.0.0".into();
+    compatible.display_name = "Notes 2".into();
+    recovered
+        .install(seal(compatible), notes_handlers())
+        .expect("a compatible declaration upgrades a dormant app in place");
+
+    let installed = recovered.installed_app(&notes_app()).unwrap();
+    assert_eq!(installed.manifest.version, "2.0.0");
+    assert_eq!(installed.installed_at, installed_at);
     assert_eq!(recovered.grants_for(&notes_app()).len(), 1);
+    assert_eq!(recovered.grants_for(&notes_app())[0].grant_id, grant_id);
+    assert_eq!(recovered.records().len(), record_count);
+    assert!(
+        restart_chrome.grant_prompts.lock().unwrap().is_empty(),
+        "intact authority asks trusted chrome nothing"
+    );
+    drop(recovered);
+
+    let after = persistent_kernel(FakeChrome::new(), clock, store);
+    assert_eq!(
+        after.installed_app(&notes_app()).unwrap().manifest.version,
+        "2.0.0"
+    );
+    assert_eq!(after.grants_for(&notes_app())[0].grant_id, grant_id);
+}
+
+#[test]
+fn compatible_upgrade_of_a_dormant_app_re_requests_a_grant_revoked_while_dormant() {
+    // Regression: a provider replaced during the same startup revokes the
+    // grants its consumers held over it. A consumer whose own declaration
+    // changed compatibly must still have its missing manifest grants
+    // re-requested, exactly like a rebind, instead of silently losing them.
+    let chrome = FakeChrome::new();
+    let clock = FixedClock::new(start_time());
+    let store = MemoryKernelStateStore::shared();
+
+    let mut kernel = persistent_kernel(chrome.clone(), clock.clone(), store.clone());
+    install_notes(&mut kernel, GrantCondition::Silent);
+    let grant_id = kernel.grants_for(&notes_app())[0].grant_id.clone();
+    drop(kernel);
+
+    let restart_chrome = FakeChrome::new();
+    let mut recovered = persistent_kernel(restart_chrome.clone(), clock.clone(), store.clone());
+    recovered.revoke_grant(&grant_id).unwrap();
+    assert!(recovered.grants_for(&notes_app()).is_empty());
+
+    let mut compatible = notes_manifest(GrantCondition::Silent);
+    compatible.version = "2.0.0".into();
+    recovered
+        .install(seal(compatible), notes_handlers())
+        .expect("compatible upgrade succeeds");
+
+    assert_eq!(
+        restart_chrome.grant_prompts.lock().unwrap().len(),
+        1,
+        "the missing manifest grant is re-requested through trusted chrome"
+    );
+    let grants = recovered.grants_for(&notes_app());
+    assert_eq!(grants.len(), 1);
+    assert_ne!(grants[0].grant_id, grant_id);
+    assert_eq!(
+        recovered
+            .installed_app(&notes_app())
+            .unwrap()
+            .manifest
+            .version,
+        "2.0.0"
+    );
+    drop(recovered);
+
+    let after = persistent_kernel(FakeChrome::new(), clock, store);
+    assert_eq!(after.grants_for(&notes_app()).len(), 1);
+}
+
+#[test]
+fn compatible_upgrade_of_a_dormant_app_issues_nothing_when_the_re_request_is_denied() {
+    let chrome = FakeChrome::new();
+    let clock = FixedClock::new(start_time());
+    let store = MemoryKernelStateStore::shared();
+
+    let mut kernel = persistent_kernel(chrome.clone(), clock.clone(), store.clone());
+    install_notes(&mut kernel, GrantCondition::Silent);
+    let grant_id = kernel.grants_for(&notes_app())[0].grant_id.clone();
+    drop(kernel);
+
+    let denying = FakeChrome::new();
+    denying.set_grant_decision(ApprovalDecision::Denied);
+    let mut recovered = persistent_kernel(denying.clone(), clock, store);
+    recovered.revoke_grant(&grant_id).unwrap();
+    let mut compatible = notes_manifest(GrantCondition::Silent);
+    compatible.version = "2.0.0".into();
+    recovered
+        .install(seal(compatible), notes_handlers())
+        .expect("a denied re-request still upgrades the declaration");
+
+    assert_eq!(denying.grant_prompts.lock().unwrap().len(), 1);
+    assert!(recovered.grants_for(&notes_app()).is_empty());
+    assert_eq!(
+        recovered
+            .installed_app(&notes_app())
+            .unwrap()
+            .manifest
+            .version,
+        "2.0.0"
+    );
 }
 
 #[test]

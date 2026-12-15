@@ -491,6 +491,29 @@ fn llm_zone_and_profile_grants_block_cloud_egress_for_local_only_apps() {
     use app_host_kernel::manifest::GrantRequest;
     use app_host_kernel::primitives::grant::{GrantCondition, GrantDuration, GrantScope};
     use app_host_kernel::primitives::run::Initiator;
+    use app_host_kernel::services::chrome::{
+        ApprovalDecision, CapabilityApprovalPrompt, ChromeNotice, ChromeNoticeError,
+        EventSubscriptionPrompt, GrantIssuancePrompt, TrustedChrome,
+    };
+
+    struct ApproveAll;
+    impl TrustedChrome for ApproveAll {
+        fn confirm_grant(&self, _prompt: GrantIssuancePrompt) -> ApprovalDecision {
+            ApprovalDecision::Approved
+        }
+        fn approve_capability(&self, _prompt: CapabilityApprovalPrompt) -> ApprovalDecision {
+            ApprovalDecision::Approved
+        }
+        fn confirm_event_subscriptions(
+            &self,
+            _prompt: EventSubscriptionPrompt,
+        ) -> ApprovalDecision {
+            ApprovalDecision::Approved
+        }
+        fn show_notice(&self, _notice: ChromeNotice) -> Result<(), ChromeNoticeError> {
+            Ok(())
+        }
+    }
 
     let mut config_service = HostConfigService::default();
     config_service
@@ -525,7 +548,7 @@ fn llm_zone_and_profile_grants_block_cloud_egress_for_local_only_apps() {
     assert_eq!(local_profile.egress_zone, LlmEgressZone::Local);
     assert_eq!(cloud_profile.egress_zone, LlmEgressZone::Cloud);
 
-    let mut kernel = Kernel::new(Arc::new(crate::tests::StartupTestChrome));
+    let mut kernel = Kernel::new(Arc::new(ApproveAll));
     install_llm_provider(&mut kernel, Arc::new(Mutex::new(config_service))).unwrap();
 
     let local_app = AppId::new("finance-local");
