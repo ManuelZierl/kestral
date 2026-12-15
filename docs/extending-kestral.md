@@ -37,6 +37,11 @@ hashes, and one narrow model action whose result remains reviewable before it
 changes app state. [Writing app packages]({{ internal_link_prefix }}{% link writing-apps.md %})
 explains how to turn that starter into a specific product.
 
+For a backend-driven example, see the
+[Hindsight Memory example]({{ internal_link_prefix }}{% link hindsight-memory.md %}). It pairs an
+MCP stdio backend with a dashboard, a Chat conversation strip, Chat tools bound
+to the current conversation, and a versioned app-data file.
+
 Kestral can also act as an MCP provider. See
 [Serving capabilities over MCP]({{ internal_link_prefix }}{% link mcp-provider.md %}) when a remote MCP
 client should call a narrow set of capabilities already installed in Kestral.
