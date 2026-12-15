@@ -146,6 +146,8 @@ new candidate and new external evidence.
 | Browser custom color profiles | v2 |
 | Browser sidebar layout | v2 |
 | Browser pending-send recovery | v1 |
+| Named identities (`identities.json`) | v1 |
+| Routine definitions, budgets and history (`routines-v1.json`) | v1 |
 | Private surface state | v2 |
 | Host-managed app data | v1 records; v2 records, receipts, staged batches, and content-addressed document blobs |
 | App package | format 1 |
@@ -164,6 +166,7 @@ One owner parses and evolves each durable representation:
 | Secret-reference index and derived vault account identities | `config` | Profile root and OS credential vault |
 | Checksummed kernel projection | `kernel_state` with the kernel durable types | Profile root |
 | Chat threads and pending backend send markers | `chat_store` | Profile root |
+| Named identities and routine state | `identities`, `routines` | Profile root |
 | Installed-app registry, revision records, payloads, and update journal | `app_manager` | Profile root |
 | App-data active revision and backup index | `app_data` | Profile root |
 | Opaque records inside an app-data revision | Its app publisher; host copies bytes only | Profile root |
@@ -192,11 +195,21 @@ is refused rather than converted to an empty retry map.
 
 Runtime authority is not a migration input. Restart recreates invocation and
 app workers; disconnects MCP sessions until an explicit reconnect; denies or
-abandons pending approvals, pairing/OAuth/WebAuthn ceremonies, and live owner
+abandons transient approvals, pairing/OAuth/WebAuthn ceremonies, and live owner
 sessions; rebuilds declared surfaces; discards leases and event inboxes; and
 interrupts transient progress and live streams. Kernel recovery closes active
-durable Runs once as `interrupted`, but does not restore the process, handler,
+durable Runs other than parked approvals once as `interrupted`, but does not restore the process, handler,
 approval, lease, stream, or session that had been executing them.
+
+The kernel snapshot's optional `pending_approvals` list defaults to empty.
+An explicitly parked request retains its validated input, exact scope, grant,
+provider seal, prompt and UTC deadline. Recovery rechecks consistency before
+opening the profile. Dispatch requires a rebound handler and revalidates the
+grant and deadline. This is a pending decision, never saved consent.
+An interrupted routine is paused rather than replaying uncertain effects.
+Identity and routine files default to empty when absent. Existing threads
+without `identity_id` remain unbound; missing folder `watch_enabled` is false.
+Unscoped model grants are not converted to wider authority.
 
 App package format 1 defines an optional `icon` as either an
 integrity-covered package image path or a validated name from Kestral's built-in

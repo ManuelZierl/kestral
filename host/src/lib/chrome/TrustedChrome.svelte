@@ -74,6 +74,7 @@
   let routineApprovalBusy = $state(false);
   let routineApprovalError = $state<string | null>(null);
   let routinePoller: ReturnType<typeof setInterval> | null = null;
+  let deferred = $state(false);
   let dialog = $state<HTMLElement | null>(null);
   let denyButton = $state<HTMLButtonElement | null>(null);
   let oauthCancelButton = $state<HTMLButtonElement | null>(null);
@@ -86,7 +87,7 @@
   const current = $derived(activeInteraction === "approval" ? queue[0] : undefined);
   const currentOAuth = $derived(activeInteraction === "oauth" ? oauthQueue[0] : undefined);
   const currentRoutineApproval = $derived(
-    activeInteraction === null && !current && !currentOAuth ? routineApprovals[0] : undefined,
+    !deferred && activeInteraction === null && !current && !currentOAuth ? routineApprovals[0] : undefined,
   );
   const scope = $derived(
     current?.kind === "grant-issuance" ? scopeSummary(current.prompt.scope) : null,
@@ -98,6 +99,7 @@
   onMount(() => {
     const unlistenRequest = listenHostEvent<ChromeRequest>("trusted-chrome:request", (request) => {
       queue = [...queue, request];
+      deferred = false;
       activeInteraction ??= "approval";
     });
     const unlistenNotice = listenHostEvent<TrustedNoticeRecord>("trusted-chrome:notice", (notice) => {
@@ -121,6 +123,7 @@
         });
       }
       activeInteraction ??= "oauth";
+      deferred = false;
     });
     const unlistenDownload = listenHostEvent<HostDownloadEvent>("host-download:event", (event) => {
       const id = ++nextDownloadNoticeId;
@@ -189,24 +192,46 @@
     };
   });
 
+  let inboxVersion = 0;
   async function refreshRoutineApprovals() {
+    if (routineApprovalBusy) return;
+    const version = ++inboxVersion;
     try {
-      routineApprovals = await listRoutineApprovals();
-      routineApprovalError = null;
+      const pending = await listRoutineApprovals();
+      if (version !== inboxVersion) return;
+      const previous = routineApprovals[0]?.run_id;
+      const selected = pending.find((item) => item.run_id === previous);
+      routineApprovals = selected ? [selected, ...pending.filter((item) => item !== selected)] : pending;
+      if (!selected) routineApprovalError = null;
     } catch (failure) {
+      if (version !== inboxVersion) return;
       // The inbox is an optional bundled-app view; do not replace the
       // authoritative trusted-chrome queue when the routine endpoint is busy.
       routineApprovalError = String(failure);
     }
   }
 
+  function deferCurrent() {
+    // Keep the request pending. The owner can reopen it from the visible inbox
+    // banner without accidentally denying it or losing keyboard context.
+    deferred = true;
+    activeInteraction = null;
+  }
+
+  function reviewPending() {
+    deferred = false;
+    activeInteraction = queue.length > 0 ? "approval" : oauthQueue.length > 0 ? "oauth" : null;
+  }
+
   async function decideRoutine(approved: boolean) {
     if (!currentRoutineApproval || routineApprovalBusy) return;
+    const runId = currentRoutineApproval.run_id;
+    ++inboxVersion;
     routineApprovalBusy = true;
     routineApprovalError = null;
     try {
-      await resolveRoutineApproval(currentRoutineApproval.run_id, approved);
-      routineApprovals = routineApprovals.slice(1);
+      await resolveRoutineApproval(runId, approved);
+      routineApprovals = routineApprovals.filter((item) => item.run_id !== runId);
     } catch (failure) {
       routineApprovalError = String(failure);
     } finally {
@@ -272,7 +297,13 @@
   });
 
   $effect(() => {
-    setPendingChromeRequests(queue.length + oauthQueue.length);
+    if (!currentRoutineApproval) return;
+    currentRoutineApproval.run_id;
+    void tick().then(() => denyButton?.focus());
+  });
+
+  $effect(() => {
+    setPendingChromeRequests(queue.length + oauthQueue.length + routineApprovals.length);
   });
 
   $effect(() => {
@@ -544,6 +575,9 @@
       <p class="timeout-note">Left unanswered, this is denied automatically after 5 minutes.</p>
 
       <div class="chrome-actions">
+        <button class="defer" type="button" onclick={deferCurrent} disabled={deciding}>
+          Review later
+        </button>
         <button
           class="deny"
           bind:this={denyButton}
@@ -565,6 +599,7 @@
 {/if}
 
 {#if currentRoutineApproval}
+  {#key currentRoutineApproval.run_id}
   <div class="chrome-backdrop">
     <div
       class="chrome-dialog"
@@ -582,6 +617,9 @@
       <div id="routine-approval-body">
         <h2 id="routine-approval-title">Allow this routine action?</h2>
         <p><strong>{currentRoutineApproval.routine_name}</strong> wants to run <code>{capabilityLabel(currentRoutineApproval.capability)}</code>.</p>
+        <p class="detail">Permission holder: <code>{currentRoutineApproval.holder}</code></p>
+        <p class="detail">{currentRoutineApproval.description}</p>
+        <p class="detail">Provider-declared effect: {capabilityEffectSummary(currentRoutineApproval.effect)}</p>
         <p class="detail">Data scope: {dataScopeLabel(currentRoutineApproval.data_scope)}</p>
         <section class="approval-input" aria-label="Routine action input">
           <strong>Exact inputs</strong>
@@ -592,10 +630,24 @@
       </div>
       <p class="timeout-note">This request expires automatically if unanswered.</p>
       <div class="chrome-actions">
-        <button class="deny" onclick={() => void decideRoutine(false)} disabled={routineApprovalBusy}>Deny</button>
+        <button class="defer" type="button" onclick={deferCurrent} disabled={routineApprovalBusy}>
+          Review later
+        </button>
+        <button bind:this={denyButton} class="deny" onclick={() => void decideRoutine(false)} disabled={routineApprovalBusy}>Deny</button>
         <button class="approve" onclick={() => void decideRoutine(true)} disabled={routineApprovalBusy}>{routineApprovalBusy ? "Working…" : "Allow once"}</button>
       </div>
     </div>
+  </div>
+  {/key}
+{/if}
+
+{#if deferred && (queue.length > 0 || oauthQueue.length > 0 || routineApprovals.length > 0)}
+  <div class="pending-inbox" role="status" aria-live="polite">
+    <span>
+      {queue.length + oauthQueue.length + routineApprovals.length}
+      pending trusted approval{queue.length + oauthQueue.length + routineApprovals.length === 1 ? "" : "s"}
+    </span>
+    <button type="button" class="approve" onclick={reviewPending}>Review pending approvals</button>
   </div>
 {/if}
 
@@ -961,6 +1013,28 @@
   }
   .deny {
     background: var(--color-chrome-deny);
+    color: var(--color-chrome-text);
+  }
+  .defer {
+    margin-right: auto;
+    background: var(--color-chrome-panel-bg);
+    color: var(--color-chrome-text);
+    border: 1px solid var(--color-chrome-panel-border);
+  }
+  .pending-inbox {
+    position: fixed;
+    right: 1rem;
+    bottom: 1rem;
+    z-index: 910;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.75rem;
+    max-width: calc(100vw - 2rem);
+    padding: 0.75rem 1rem;
+    border: 1px solid var(--color-chrome-panel-border);
+    border-radius: 8px;
+    background: var(--color-chrome-panel-bg);
     color: var(--color-chrome-text);
   }
   button:focus-visible {

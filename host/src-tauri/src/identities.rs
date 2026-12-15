@@ -2,7 +2,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use app_host_kernel::ids::AppId;
-use app_host_kernel::manifest::{seal, AppManifest};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -55,6 +54,18 @@ impl Store {
                 document.version
             ));
         }
+        let mut ids = std::collections::BTreeSet::new();
+        for identity in &document.identities {
+            if !valid_id(&identity.id)
+                || !ids.insert(&identity.id)
+                || !matches!(identity.zone.as_str(), "local" | "cloud")
+                || identity.spec.display_name.trim().is_empty()
+                || identity.spec.profile_id.trim().is_empty()
+                || identity.spec.agent_app_id.trim().is_empty()
+            {
+                return Err("invalid persisted identity".into());
+            }
+        }
         Ok(Self {
             path,
             document,
@@ -106,33 +117,17 @@ impl Store {
     }
 }
 
-pub(crate) fn identity_app_id(id: &str) -> AppId {
-    AppId::new(id)
+pub(crate) fn valid_id(id: &str) -> bool {
+    id.strip_prefix("identity.")
+        .is_some_and(|suffix| Uuid::parse_str(suffix).is_ok())
 }
 
-fn manifest(identity: &Identity) -> app_host_kernel::manifest::SealedManifest {
-    seal(AppManifest {
-        app_id: identity_app_id(&identity.id),
-        version: "0.1.0".into(),
-        display_name: identity.spec.display_name.clone(),
-        description: "A named, isolated agent identity.".into(),
-        capabilities: vec![],
-        surfaces: vec![],
-        agents: vec![],
-        skills: vec![],
-        assistant_profiles: vec![],
-        automations: vec![],
-        connectors: vec![],
-        config_declarations: vec![],
-        artifact_types: vec![],
-        extension_points: vec![],
-        extension_contributions: vec![],
-        grant_requests: vec![],
-        event_subscriptions: vec![],
-    })
+pub(crate) fn identity_app_id(id: &str) -> AppId {
+    crate::identity::identity_app_id(id.strip_prefix("identity.").unwrap_or(id))
 }
 
 pub(crate) async fn create(host: Arc<Host>, spec: IdentitySpec) -> Result<Identity, String> {
+    let _guard = host.managed_app_transition.lock().await;
     let display_name = spec.display_name.trim();
     if display_name.is_empty()
         || spec.agent_app_id.trim().is_empty()
@@ -148,7 +143,7 @@ pub(crate) async fn create(host: Arc<Host>, spec: IdentitySpec) -> Result<Identi
         config
             .selectable_chat_llm_profile(&spec.profile_id)
             .map(|profile| profile.egress_zone.as_str().to_string())
-            .unwrap_or_else(|_| "local".into())
+            .map_err(|error| format!("identity model profile is unavailable: {error}"))?
     };
     let identity = Identity {
         id: format!("identity.{}", Uuid::new_v4()),
@@ -162,37 +157,94 @@ pub(crate) async fn create(host: Arc<Host>, spec: IdentitySpec) -> Result<Identi
     with_kernel_blocking(host.clone(), move |kernel| {
         kernel
             .installed_app(&agent_app_id)
-            .map(|_| ())
-            .map_err(|error| format!("identity agent app is unavailable: {error}"))
+            .map(|app| {
+                app.manifest
+                    .capabilities
+                    .iter()
+                    .any(crate::agent_worker::chat_agent_engine_contract_matches)
+            })
+            .map_err(|error| format!("identity agent app is unavailable: {error}"))?
+            .then_some(())
+            .ok_or_else(|| "identity requires a compatible agent.run engine".to_string())
     })
     .await?;
+    let (manifest, handlers) = crate::identity::install_parts(&host, &identity);
     install_kernel_app_phased(
         host.clone(),
-        manifest(&identity),
-        std::collections::BTreeMap::new(),
+        manifest,
+        handlers,
         app_host_kernel::primitives::grant::GrantOrigin::UserAdded,
     )
     .await?;
-    host.identities
+    let persisted = host
+        .identities
+        .lock()
+        .map_err(|_| "identity store lock poisoned".to_string())
+        .and_then(|mut store| store.insert(identity.clone()));
+    if let Err(error) = persisted {
+        let principal = identity_app_id(&identity.id);
+        with_kernel_blocking(host.clone(), move |kernel| {
+            kernel.uninstall(&principal).map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|cleanup| format!("{error}; failed to revoke incomplete identity: {cleanup}"))?;
+        return Err(error);
+    }
+    Ok(identity)
+}
+
+/// Reinstall persisted identities after the kernel has been opened. Installation
+/// remains phased so every identity's declared grants go through trusted chrome.
+pub(crate) async fn rebind(host: Arc<Host>) -> Result<(), String> {
+    let identities = host
+        .identities
         .lock()
         .map_err(|_| "identity store lock poisoned".to_string())?
-        .insert(identity.clone())?;
-    Ok(identity)
+        .list();
+    for identity in identities {
+        let engine = AppId::new(identity.spec.agent_app_id.clone());
+        let principal = identity_app_id(&identity.id);
+        let available = with_kernel_blocking(host.clone(), move |kernel| {
+            Ok(kernel.installed_app(&principal).is_ok() && kernel.installed_app(&engine).is_ok())
+        })
+        .await?;
+        if !available {
+            continue;
+        }
+        let (manifest, handlers) = crate::identity::install_parts(&host, &identity);
+        install_kernel_app_phased(
+            host.clone(),
+            manifest,
+            handlers,
+            app_host_kernel::primitives::grant::GrantOrigin::UserAdded,
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 pub(crate) async fn delete(host: Arc<Host>, id: String) -> Result<(), String> {
     if !id.starts_with("identity.") {
         return Err("invalid identity id".into());
     }
-    with_kernel_blocking(host.clone(), {
-        let app_id = identity_app_id(&id);
-        move |kernel| kernel.uninstall(&app_id).map_err(|error| error.to_string())
-    })
-    .await?;
-    host.identities
+    let identity = host
+        .identities
         .lock()
         .map_err(|_| "identity store lock poisoned".to_string())?
         .remove(&id)?;
+    let app_id = identity_app_id(&id);
+    if let Err(error) = with_kernel_blocking(host.clone(), move |kernel| {
+        kernel.uninstall(&app_id).map_err(|error| error.to_string())
+    })
+    .await
+    {
+        host.identities
+            .lock()
+            .map_err(|_| "identity store lock poisoned".to_string())?
+            .insert(identity)
+            .map_err(|restore| format!("{error}; failed to restore identity record: {restore}"))?;
+        return Err(error);
+    }
     Ok(())
 }
 
@@ -212,31 +264,4 @@ pub(crate) fn get(host: &Arc<Host>, id: &str) -> Result<Identity, String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn identity_store_round_trips_public_shape() {
-        let path = std::env::temp_dir().join(format!("kestral-identities-{}.json", Uuid::new_v4()));
-        let mut store = Store::open(path.clone()).unwrap();
-        let identity = Identity {
-            id: "identity.test".into(),
-            spec: IdentitySpec {
-                display_name: "Finance Local".into(),
-                agent_app_id: "com.example.agent".into(),
-                profile_id: "ollama/local".into(),
-                instructions: "Be concise".into(),
-                skills: vec!["ledger".into()],
-            },
-            zone: "local".into(),
-        };
-        store.insert(identity.clone()).unwrap();
-        assert_eq!(store.list(), vec![identity.clone()]);
-        let wire = serde_json::to_value(store.list().pop().unwrap()).unwrap();
-        assert_eq!(wire["id"], "identity.test");
-        assert_eq!(wire["display_name"], "Finance Local");
-        assert_eq!(wire["zone"], "local");
-        assert_eq!(store.remove("identity.test").unwrap(), identity);
-        let _ = std::fs::remove_file(path);
-    }
-}
+mod tests;

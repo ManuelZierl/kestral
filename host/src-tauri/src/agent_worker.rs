@@ -135,6 +135,8 @@ fn test_agent_manifest() -> app_host_kernel::manifest::AppManifest {
         display_name: "Test agent engine".into(),
         description: "Host-owned agent adapter fixture".into(),
         capabilities: vec![CapabilityDeclaration {
+            output_data_class: None,
+            projection: false,
             name: CapabilityName::new(AGENT_RUN),
             description: "Run a test agent".into(),
             input_schema: object(supported_agent_run_input_schema()),
@@ -293,6 +295,7 @@ struct ChildInvocation {
 }
 
 impl KernelInvokerClient {
+    #[cfg(test)]
     pub(crate) fn spawn(kernel: Arc<Mutex<Kernel>>) -> Self {
         Self::spawn_with_config(kernel, None)
     }
@@ -452,7 +455,7 @@ fn dispatch_invocation(
     request: ChildInvocation,
 ) -> Result<InvocationResult, String> {
     let ChildInvocation {
-        app_id: _agent_app_id,
+        app_id: agent_app_id,
         parent_run_id,
         capability,
         input,
@@ -470,6 +473,12 @@ fn dispatch_invocation(
         .map_err(|error| error.to_string())?
         .initiating_app()
         .clone();
+    if agent_app_id != app_id {
+        return Err(format!(
+            "agent child caller mismatch: {} is not the initiating app {}",
+            agent_app_id, app_id
+        ));
+    }
     let llm_target = if capability.provider == crate::llm_provider::llm_provider_app_id() {
         host_config
             .and_then(Weak::upgrade)

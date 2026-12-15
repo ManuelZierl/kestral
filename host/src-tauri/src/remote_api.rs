@@ -717,7 +717,7 @@ async fn dispatch(
                     arguments
                         .get("allowUnsafeStdio")
                         .cloned()
-                        .map(|value| serde_json::from_value::<bool>(value))
+                        .map(serde_json::from_value::<bool>)
                         .transpose()
                         .map_err(|error| format!("invalid allowUnsafeStdio: {error}"))?
                         .unwrap_or(false),

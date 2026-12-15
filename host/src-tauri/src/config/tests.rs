@@ -414,7 +414,7 @@ fn cloud_policy_covers_all_provider_kinds_and_generic_loopback_is_local() {
         secret_refs: BTreeMap::new(),
     };
 
-    assert!(!connector_is_cloud(&connector(
+    assert!(connector_is_cloud(&connector(
         ConnectorKind::Ollama,
         "https://remote.example"
     )));

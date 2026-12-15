@@ -46,6 +46,7 @@
   });
   let loadingInFlight: Promise<void> | null = null;
   let poller: ReturnType<typeof setInterval> | null = null;
+  const actionBusy = $state(new Set<string>());
 
   async function load() {
     if (loadingInFlight) return loadingInFlight;
@@ -122,20 +123,28 @@
   }
 
   async function pause(routine: Routine) {
+    if (actionBusy.has(routine.id)) return;
+    actionBusy.add(routine.id);
     try {
       await setRoutinePaused(routine.id, !routine.paused);
       await load();
     } catch (failure) {
       error = String(failure);
+    } finally {
+      actionBusy.delete(routine.id);
     }
   }
 
   async function test(routine: Routine) {
+    if (routine.paused || actionBusy.has(routine.id)) return;
+    actionBusy.add(routine.id);
     try {
       await testRoutine(routine.id);
       notice = `Test requested for ${routine.spec.name}.`;
     } catch (failure) {
       error = String(failure);
+    } finally {
+      actionBusy.delete(routine.id);
     }
   }
 </script>
@@ -160,8 +169,14 @@
       <h3>New routine</h3>
       <label>Name <input bind:value={name} placeholder="Morning summary" /></label>
       <label>Run as
-        <select bind:value={identityId}>
-          <option value={null}>Dedicated routines app (ordinary grants)</option>
+        <select
+          value={identityId ?? ""}
+          onchange={(event) => {
+            const value = (event.currentTarget as HTMLSelectElement).value;
+            identityId = value || null;
+          }}
+        >
+          <option value="">Dedicated routines app (ordinary grants)</option>
           {#each identities as identity (identity.id)}
             <option value={identity.id}>{identity.display_name} ({identity.zone})</option>
           {/each}
@@ -224,7 +239,12 @@
           <div class="routine-heading"><div><h3>{routine.spec.name}</h3><p class="muted">{capabilityLabel(routine.spec.capability)}</p></div><strong>{routine.paused ? "Paused" : "Active"}</strong></div>
           <dl><div><dt>Target</dt><dd><code>{capabilityLabel(routine.spec.capability)}</code></dd></div><div><dt>Inputs</dt><dd><pre>{JSON.stringify(routine.spec.input, null, 2)}</pre></dd></div><div><dt>Scope</dt><dd>{dataScopeLabel(routine.spec.data_scope)}</dd></div></dl>
           {#if routine.pause_reason}<p class="muted">Reason: {routine.pause_reason}</p>{/if}
-          <div class="actions"><button type="button" onclick={() => void pause(routine)}>{routine.paused ? "Resume" : "Pause"}</button><button type="button" onclick={() => void test(routine)}>Test now</button></div>
+          <div class="actions">
+            <button type="button" disabled={actionBusy.has(routine.id)} onclick={() => void pause(routine)}>
+              {actionBusy.has(routine.id) ? "Working…" : routine.paused ? "Resume" : "Pause"}
+            </button>
+            <button type="button" disabled={routine.paused || actionBusy.has(routine.id)} onclick={() => void test(routine)}>Test now</button>
+          </div>
           <details><summary>History ({routine.history.length})</summary><ul>{#each routine.history as entry (entry.at)}<li><time datetime={entry.at}>{entry.at}</time> — {entry.message}</li>{/each}</ul></details>
         </article>
       {/each}

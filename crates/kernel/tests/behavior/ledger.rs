@@ -142,9 +142,36 @@ fn child_run_requires_active_parent() {
 #[test]
 fn delegated_child_preserves_caller_and_runs_as_target() {
     let (mut kernel, _, _) = test_kernel();
-    install_chat(&mut kernel);
     install_notes(&mut kernel, GrantCondition::Silent);
+    install_chat_with_grant_condition(&mut kernel, GrantCondition::RequiresApproval);
     let parent = chat_message_run(&mut kernel, "ask identity");
+    let initiator = Initiator::DelegatedRun {
+        app_id: notes_app(),
+        parent_run_id: parent.clone(),
+        delegated_by: chat_app(),
+    };
+    assert!(matches!(
+        kernel.start_run(initiator, "without a grant decision"),
+        Err(KernelError::DelegationNotAuthorized)
+    ));
+    let app_host_kernel::PrepareInvocation::Prepared(token) = kernel
+        .prepare_invocation(
+            &parent,
+            &create_note_ref(),
+            InvocationRequest {
+                input: obj(json!({"text":"test"})),
+                data_scope: DataScope::None,
+            },
+        )
+        .unwrap()
+    else {
+        panic!("expected preparation")
+    };
+    let app_host_kernel::AuthorizeInvocation::Authorized(_invocation) =
+        kernel.authorize_invocation(token.await_approval()).unwrap()
+    else {
+        panic!("expected approval")
+    };
     let child = kernel
         .start_run(
             Initiator::DelegatedRun {

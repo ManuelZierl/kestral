@@ -10,7 +10,6 @@
     type ChatThreadSummary,
     type Provenance,
     type GrantCondition,
-    type Identity,
   } from "$lib/api";
   import { mostInteractiveCondition } from "$lib/apps/capabilityAccess";
   import ChatMessage from "$lib/chat/ChatMessage.svelte";
@@ -112,6 +111,7 @@
   let promptPreviewError = $state<string | null>(null);
   let promptPreviewStatus = $state<"idle" | "loading" | "error" | "ready">("idle");
   let promptPreviewRequestVersion = 0;
+  let promptPreviewThreadId: string | null | undefined = undefined;
   let availableProfiles = $state<import("$lib/api").ChatProfileView[]>([]);
   let availableModelProfiles = $state<import("$lib/api").ChatModelProfileView[]>([]);
   let availableAgentEngines = $state<import("$lib/api").ChatAgentEngineView[]>([]);
@@ -312,6 +312,9 @@
   $effect(() => {
     $grantsRevision;
     $hostConfig;
+    // Prompt context belongs to the selected thread; refresh it when the
+    // selection changes even if the host configuration is unchanged.
+    $activeChatThread?.id;
     if (modelContextOpen) void loadPromptPreview();
   });
 
@@ -324,12 +327,12 @@
     $identities.find((identity) => identity.id === $activeChatThread?.identity_id) ?? null,
   );
 
-  async function bindIdentity(identity: Identity) {
+  async function bindIdentity(identityId: string) {
     const thread = $activeChatThread;
     if (!thread || thread.messages.length > 0) return;
     identityError = null;
     try {
-      await bindThreadIdentity(thread.id, identity.id);
+      await bindThreadIdentity(thread.id, identityId);
       await selectChatThread(thread.id);
       await refreshIdentities();
     } catch (failure) {
@@ -355,7 +358,9 @@
       toolsReloadRequested = false;
       const requestVersion = toolsRequestVersion;
       try {
-        const tools = await retryKernelBusy(() => availableCapabilitiesFor("chat"));
+        const holder = $activeChatThread?.identity_id ?? "chat";
+        const tools = await retryKernelBusy(() => availableCapabilitiesFor(holder));
+        if (holder !== ($activeChatThread?.identity_id ?? "chat")) continue;
         if (requestVersion !== toolsRequestVersion) {
           if (!toolsReloadRequested) return;
           continue;
@@ -375,12 +380,15 @@
   }
 
   async function loadPromptPreview() {
+    const threadId = $activeChatThread?.id;
+    if (promptPreviewThreadId === threadId && promptPreviewStatus === "loading") return;
+    promptPreviewThreadId = threadId;
     const requestVersion = ++promptPreviewRequestVersion;
     promptPreviewStatus = "loading";
     promptPreviewError = null;
     promptPreview = null;
     try {
-      const preview = await getChatPromptPreview(undefined, $activeChatThread?.id);
+      const preview = await getChatPromptPreview(undefined, threadId);
       if (requestVersion !== promptPreviewRequestVersion) return;
       promptPreview = preview;
       promptPreviewStatus = "ready";
@@ -927,8 +935,7 @@
           id="active-identity"
           value={$activeChatThread.identity_id ?? ""}
           onchange={(event) => {
-            const identity = $identities.find((item) => item.id === (event.currentTarget as HTMLSelectElement).value);
-            if (identity) void bindIdentity(identity);
+            void bindIdentity(event.currentTarget.value);
           }}
         >
           <option value="">No identity</option>

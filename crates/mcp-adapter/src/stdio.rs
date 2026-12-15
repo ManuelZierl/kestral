@@ -356,7 +356,7 @@ impl StdioTransport {
         ))]
         {
             let launcher = linux_sandbox::prepare_stdio(command, args, data_dir)?;
-            return Self::spawn_command("sandboxed MCP stdio server (Bubblewrap)", launcher);
+            Self::spawn_command("sandboxed MCP stdio server (Bubblewrap)", launcher)
         }
         #[cfg(not(all(
             target_os = "linux",

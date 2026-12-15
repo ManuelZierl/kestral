@@ -112,3 +112,16 @@ fn cron_uses_five_utc_fields_and_skips_missed_ticks() {
     .next(now)
     .is_err());
 }
+
+#[test]
+fn concurrent_trigger_is_skipped_without_pausing_or_charging_budget() {
+    let mut routine = Routine::new(spec()).unwrap();
+    let active = RunId::new("already-running");
+    routine.active.insert(active);
+    let before = routine.starts.len();
+    let now = Utc::now();
+
+    assert!(!routine.reserve(now, false).unwrap());
+    assert!(!routine.paused);
+    assert_eq!(routine.starts.len(), before);
+}

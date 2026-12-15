@@ -24,7 +24,7 @@
   });
 
   const agentApps = $derived(
-    $apps.filter((app) => app.manifest.agents.length > 0),
+    $apps.filter((app) => app.manifest.capabilities.some((cap) => cap.name === "agent.run")),
   );
 
   onMount(() => {
@@ -112,7 +112,7 @@
         </select>
       </label>
       <label>
-        Assistant profile
+        Model connector
         <select bind:value={draft.profile_id} required>
           <option value="" disabled>Select a profile</option>
           {#each profiles as profile}
@@ -154,12 +154,12 @@
           {#if identity.instructions}<p class="instructions">{identity.instructions}</p>{/if}
           {#if identity.skills.length}<p class="skills">Skills: {identity.skills.join(", ")}</p>{/if}
           <details>
-            <summary>Inspect grants ({grantCount(identity.agent_app_id)})</summary>
+            <summary>Inspect grants ({grantCount(identity.id)})</summary>
             <div class="grant-list">
-              {#each $grants.filter((grant) => grant.holder === identity.agent_app_id || grant.scope.provider === identity.agent_app_id) as grant}
+              {#each $grants.filter((grant) => grant.holder === identity.id || grant.scope.provider === identity.id) as grant}
                 <div><strong>{grant.scope.kind}</strong> · {grant.condition} · {grant.status}</div>
               {:else}
-                <p class="hint">No grants currently visible for this agent app.</p>
+                <p class="hint">No grants currently visible for this identity.</p>
               {/each}
             </div>
           </details>

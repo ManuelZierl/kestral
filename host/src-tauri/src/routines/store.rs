@@ -130,7 +130,7 @@ pub(crate) struct Routine {
     pub history: Vec<Entry>,
     pub next_at: Option<DateTime<Utc>>,
     pub active: BTreeSet<RunId>,
-    starts: Vec<DateTime<Utc>>,
+    pub(super) starts: Vec<DateTime<Utc>>,
     failures: u32,
 }
 
@@ -176,7 +176,9 @@ impl Routine {
         Ok(())
     }
 
-    pub fn reserve(&mut self, now: DateTime<Utc>, manual: bool) -> Result<(), String> {
+    /// Reserve a slot. `false` means the trigger was valid but all slots were
+    /// occupied; that is a normal scheduler outcome, not a routine failure.
+    pub fn reserve(&mut self, now: DateTime<Utc>, manual: bool) -> Result<bool, String> {
         if self.paused {
             return Err("Resume this routine first".into());
         }
@@ -186,14 +188,14 @@ impl Routine {
         if self.starts.len() >= b.max_runs {
             self.pause("Paused: rolling run budget exhausted");
         } else if self.active.len() >= b.max_concurrent {
-            self.pause("Paused: concurrent run limit reached");
+            return Ok(false);
         } else {
             if !manual {
                 self.next_at = self.spec.trigger.next(now)?;
             }
             self.starts.push(now);
         }
-        Ok(())
+        Ok(true)
     }
 
     pub fn finish(&mut self, run_id: &RunId, success: bool, child_limit: bool, message: &str) {

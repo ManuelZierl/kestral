@@ -22,7 +22,7 @@ vi.mock("$lib/api", async (importOriginal) => ({
 }));
 
 function agentApp() {
-  return { manifest: { app_id: "agent-app", display_name: "Agent App", agents: [{}] } } as never;
+  return { manifest: { app_id: "agent-app", display_name: "Agent App", agents: [], capabilities: [{ name: "agent.run" }] } } as never;
 }
 
 const identity: Identity = {
@@ -37,7 +37,7 @@ const identity: Identity = {
 
 const grant = {
   grant_id: "grant-1",
-  holder: "agent-app",
+  holder: "identity-1",
   holder_display_name: "Agent App",
   scope: { kind: "all-provider-capabilities", provider: "agent-app" },
   data_scope: { kind: "none" },
@@ -68,15 +68,17 @@ beforeEach(() => {
 });
 
 describe("IdentitySettings", () => {
-  it("creates an identity and inspects grants held by its agent app", async () => {
+  it("creates an identity and isolates grants from other users of the same engine", async () => {
+    grants.set([grant, { ...grant, grant_id: "other", holder: "identity-2", condition: "silent" }]);
     render(IdentitySettings);
     await waitFor(() => expect(screen.getByText("Researcher")).toBeTruthy());
     await fireEvent.click(screen.getByText(/Inspect grants/));
     expect(screen.getByText(/requires-approval/)).toBeTruthy();
+    expect(screen.queryByText(/silent/)).toBeNull();
 
     await fireEvent.input(screen.getByLabelText("Display name"), { target: { value: "Writer" } });
     await fireEvent.change(screen.getByLabelText("Agent app"), { target: { value: "agent-app" } });
-    await fireEvent.change(screen.getByLabelText("Assistant profile"), { target: { value: "llm:research" } });
+    await fireEvent.change(screen.getByLabelText("Model connector"), { target: { value: "llm:research" } });
     await fireEvent.click(screen.getByRole("button", { name: "Create identity" }));
 
     await waitFor(() => expect(createIdentity).toHaveBeenCalledWith({

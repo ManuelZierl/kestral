@@ -163,6 +163,9 @@ pub enum KernelError {
     #[error("delegated run target must differ from its caller ('{app_id}')")]
     DelegatedRunSameApp { app_id: AppId },
 
+    #[error("delegation requires a live approved invocation of the target provider")]
+    DelegationNotAuthorized,
+
     #[error("no artifact '{0}'")]
     UnknownArtifact(ArtifactId),
 

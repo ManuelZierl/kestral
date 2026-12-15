@@ -90,11 +90,27 @@ pub struct TrustedFileResourceView {
 
 const WATCH_INTERVAL: Duration = Duration::from_secs(2);
 const MAX_WATCH_ENTRIES: usize = MAX_DIRECTORY_ENTRIES;
+type FolderSnapshot = BTreeMap<String, WatchedFileState>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct WatchedFileState {
     size: u64,
     modified: Option<std::time::SystemTime>,
+}
+
+fn folder_change(
+    previous: &BTreeMap<String, WatchedFileState>,
+    current: &BTreeMap<String, WatchedFileState>,
+) -> app_host_kernel::services::router::AppDataChangeKind {
+    use app_host_kernel::services::router::AppDataChangeKind::*;
+    match (
+        current.keys().any(|key| !previous.contains_key(key)),
+        previous.keys().any(|key| !current.contains_key(key)),
+    ) {
+        (true, false) => Created,
+        (false, true) => Deleted,
+        _ => Updated, // Modified files or mixed changes, including renames.
+    }
 }
 
 /// Bounded polling watcher for explicitly opted-in directory resources.
@@ -126,6 +142,11 @@ impl FileResourceWatcher {
                             Ok(resources) => resources,
                             Err(error) => {
                                 eprintln!("file resource watcher scan failed: {error}");
+                                // A failed directory scan may be incomplete.
+                                // Re-baseline after recovery instead of
+                                // publishing a synthetic change.
+                                known.clear();
+                                revisions.clear();
                                 thread::park_timeout(WATCH_INTERVAL);
                                 continue;
                             }
@@ -141,14 +162,7 @@ impl FileResourceWatcher {
                             if previous != *snapshot {
                                 let revision = revisions.entry(resource_id.clone()).or_insert(0);
                                 *revision = revision.saturating_add(1);
-                                let change_kind = if snapshot
-                                    .keys()
-                                    .any(|path| !previous.contains_key(path))
-                                {
-                                    app_host_kernel::services::router::AppDataChangeKind::Created
-                                } else {
-                                    app_host_kernel::services::router::AppDataChangeKind::Updated
-                                };
+                                let change_kind = folder_change(&previous, snapshot);
                                 if let Ok(mut kernel) = kernel.lock() {
                                     if let Err(error) = kernel.publish_app_data_change(
                                         &file_broker_app_id(),
@@ -410,9 +424,7 @@ impl FileResourceRegistryService {
         })
     }
 
-    fn watched_directory_snapshots(
-        &self,
-    ) -> Result<Vec<(ResourceId, BTreeMap<String, WatchedFileState>)>, String> {
+    fn watched_directory_snapshots(&self) -> Result<Vec<(ResourceId, FolderSnapshot)>, String> {
         self.document
             .resources
             .iter()
@@ -424,54 +436,44 @@ impl FileResourceRegistryService {
                         .pending_removals
                         .contains(&resource.resource_id)
             })
-            .filter_map(|resource| {
+            .map(|resource| {
                 let root = Path::new(&resource.canonical_path);
+                resolve_existing_within_root(root, root)?;
                 let entries = fs::read_dir(root).map_err(|error| {
-                    format!("read watched directory '{}' failed: {error}", root.display())
-                });
-                let entries = match entries {
-                    Ok(entries) => entries,
-                    Err(error) => return Some(Err(error)),
-                };
+                    format!(
+                        "read watched directory '{}' failed: {error}",
+                        root.display()
+                    )
+                })?;
                 let mut snapshot = BTreeMap::new();
-                for entry in entries {
-                    let entry = match entry {
-                        Ok(entry) => entry,
-                        Err(error) => {
-                            return Some(Err(format!(
-                                "read watched directory entry in '{}' failed: {error}",
-                                root.display()
-                            )))
-                        }
-                    };
-                    let metadata = match fs::symlink_metadata(entry.path()) {
-                        Ok(metadata) => metadata,
-                        Err(error) => {
-                            return Some(Err(format!(
-                                "inspect watched file '{}' failed: {error}",
-                                entry.path().display()
-                            )))
-                        }
-                    };
+                for (index, entry) in entries.enumerate() {
+                    if index == MAX_WATCH_ENTRIES {
+                        return Err(format!(
+                            "watched directory '{}' contains more than {MAX_WATCH_ENTRIES} entries",
+                            root.display()
+                        ));
+                    }
+                    let entry = entry.map_err(|error| {
+                        format!(
+                            "read watched directory entry in '{}' failed: {error}",
+                            root.display()
+                        )
+                    })?;
+                    let metadata = fs::symlink_metadata(entry.path()).map_err(|error| {
+                        format!(
+                            "inspect watched file '{}' failed: {error}",
+                            entry.path().display()
+                        )
+                    })?;
                     if !metadata.file_type().is_file() {
                         continue;
-                    }
-                    if snapshot.len() == MAX_WATCH_ENTRIES {
-                        return Some(Err(format!(
-                            "watched directory '{}' contains more than {MAX_WATCH_ENTRIES} regular files",
-                            root.display()
-                        )));
                     }
                     let modified = metadata.modified().map_err(|error| {
                         format!(
                             "inspect modification time for watched file '{}' failed: {error}",
                             entry.path().display()
                         )
-                    });
-                    let modified = match modified {
-                        Ok(modified) => modified,
-                        Err(error) => return Some(Err(error)),
-                    };
+                    })?;
                     snapshot.insert(
                         entry.file_name().to_string_lossy().into_owned(),
                         WatchedFileState {
@@ -480,7 +482,7 @@ impl FileResourceRegistryService {
                         },
                     );
                 }
-                Some(Ok((resource.resource_id.clone(), snapshot)))
+                Ok((resource.resource_id.clone(), snapshot))
             })
             .collect()
     }
@@ -1026,6 +1028,8 @@ pub fn file_broker_manifest() -> AppManifest {
 
 fn capability(name: &str, description: &str, effect: CapabilityEffect) -> CapabilityDeclaration {
     CapabilityDeclaration {
+        output_data_class: None,
+        projection: false,
         name: CapabilityName::new(name),
         description: description.into(),
         input_schema: capability_input_schema(name),

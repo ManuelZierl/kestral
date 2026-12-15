@@ -3,6 +3,65 @@ use app_host_kernel::services::artifacts::{ArtifactStore, MAX_ARTIFACT_CONTENT_B
 use app_host_kernel::CapabilityAuthorizationView;
 
 #[test]
+fn separate_cloud_grant_blocks_local_artifact_even_after_preparation() {
+    let (mut kernel, _, _) = test_kernel();
+    install_notes(&mut kernel, GrantCondition::Silent);
+    install_chat(&mut kernel);
+    let run = chat_message_run(&mut kernel, "create private note");
+    let InvocationResult::Completed { artifacts, .. } = kernel
+        .invoke(&run, &create_note_ref(), obj(json!({"text":"private"})))
+        .unwrap()
+    else {
+        panic!("note was not stored")
+    };
+    let scope = resource_scope(&[artifacts[0].artifact_id.as_str()]);
+    let mut read = create_note_request(GrantCondition::Silent, GrantDuration::NonExpiring);
+    read.data_scope = scope.clone();
+    kernel.issue_grant(&chat_app(), &read).unwrap();
+    let request = app_host_kernel::invocation::InvocationRequest {
+        input: obj(json!({"text":"read"})),
+        data_scope: scope.clone(),
+    };
+    let app_host_kernel::PrepareInvocation::Prepared(token) = kernel
+        .prepare_invocation(&run, &create_note_ref(), request)
+        .unwrap()
+    else {
+        panic!("local read should prepare")
+    };
+    let mut provider = chat_manifest(AppId::new("models"), vec![]);
+    provider.grant_requests.clear();
+    provider.capabilities = notes_manifest(GrantCondition::Silent).capabilities;
+    kernel.install(seal(provider), notes_handlers()).unwrap();
+    kernel.set_egress_provider(AppId::new("models"), vec![ResourceId::new("local")]);
+    kernel
+        .issue_grant(
+            &chat_app(),
+            &GrantRequest {
+                scope: GrantScope::ExactCapability {
+                    provider: AppId::new("models"),
+                    capability: create_note(),
+                },
+                data_scope: resource_scope(&["cloud"]),
+                ..read
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        kernel.authorize_invocation(token.await_approval()).unwrap(),
+        app_host_kernel::AuthorizeInvocation::Refused(_)
+    ));
+    let blocked = kernel
+        .invoke_with_data_scope(&run, &create_note_ref(), scope, obj(json!({"text":"read"})))
+        .unwrap();
+    assert!(matches!(
+        blocked,
+        InvocationResult::Refused {
+            reason: RefusalReason::DataEgressBlocked
+        }
+    ));
+}
+
+#[test]
 fn resource_scoped_grant_reaches_the_handler() {
     let (mut kernel, _, _) = test_kernel();
     let seen_scope = Arc::new(Mutex::new(None::<DataScope>));

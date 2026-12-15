@@ -80,13 +80,15 @@ authority. A sandboxed app surface does not sandbox its backend.
 - **Kernel-written provenance:** apps propose content; the kernel stamps the
   producer, capability, Run, grant, and time after validating every artifact.
 - **Artifact egress classes:** artifacts are kernel-stamped `local-only` by
-  default. A capability may declare an explicit projection policy for
+  default. Only host-reviewed providers may declare a projection policy for
   `standard` output, but it must also be marked as a projection and use a
   `requires-approval` grant. The kernel links projected artifacts to exact
   artifact resources read by the producing Run without copying raw content into
   provenance.
-- **Cloud attachment boundary:** a cloud-bound resource (`llm-zone:cloud`) cannot
-  resolve or attach a local-only artifact under a silent or notify grant.
+- **Cloud attachment boundary:** if the holder has any live cloud model
+  permission, including an exact cloud profile, it cannot resolve local-only
+  artifacts under silent or notify grants. Chat refuses direct attachment and
+  checks accepted artifact references again at send time.
   Trusted Chrome approval is the only per-use boundary crossing. Wildcard or
   unknown scopes remain conservative; missing classification is local-only.
 - **Artifact snapshots:** handlers receive only a read-only snapshot resolver
@@ -298,6 +300,21 @@ invoking any provider worker. Ambient AWS profiles, shared credential files,
 Vertex application-default credentials, and arbitrary provider environment
 lookup are disabled. A new multi-field credential form requires an explicit
 host config and secret schema before support is enabled.
+
+The first interactive Chat send without a covering permission asks for a
+grant to the selected profile. Legacy unscoped grants do not authorize a
+configured endpoint. Revoke exact profile grants before changing an endpoint.
+An identity's grants are distinct from Chat's and from the engine's. A local
+summary release requires review of the entire bounded text, source and
+recipient. Review is a human declassification decision, not a guarantee
+that a model removed sensitive details. Labels apply to mediated artifact
+references, not arbitrary pasted text or direct native backend access.
+
+Routine definitions and parked requests include plaintext inputs in the
+profile. Use broker-managed credentials rather than embedding secrets.
+Trigger subscription grants no capability access. A scheduled invocation
+uses the chosen principal's ordinary permissions; approving a parked Run
+cannot restore a revoked grant or extend its deadline.
 
 No provider is selected in a fresh profile. An unconfigured `llm.generate`
 invocation fails visibly without reading a credential, starting the provider
