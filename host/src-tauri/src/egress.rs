@@ -1,5 +1,5 @@
 use crate::chat_store::{ChatContributionKind, ChatContributionLifecycle, ChatThread};
-use crate::config::{HostConfigService, LlmEgressZone};
+use crate::config::{HostConfigService, LlmEgressZone, LlmProfileRuntime};
 use crate::{llm_provider, Host};
 use app_host_kernel::ids::{AppId, ArtifactId};
 use app_host_kernel::primitives::artifact::ArtifactDataClass;
@@ -35,27 +35,19 @@ const BLOCKED: &str =
 
 /// Old unscoped grants are not upgraded. Only an interactive send in an
 /// unbound thread can request a new, exact provider permission for Chat.
-pub async fn request_chat_profile(host: &Arc<Host>, id: &str) -> Result<(), String> {
+/// `profile` must be the profile the send will actually use, after any stale
+/// thread receipt has fallen back to the default.
+pub async fn request_chat_profile(
+    host: &Arc<Host>,
+    thread_id: &str,
+    profile: &LlmProfileRuntime,
+) -> Result<(), String> {
     use app_host_kernel::ids::CapabilityName;
     use app_host_kernel::primitives::capability::CapabilityRef;
     use app_host_kernel::primitives::grant::{
         DataScope, GrantCondition, GrantDuration, GrantScope,
     };
     use app_host_kernel::services::broker::IssueResult;
-    let thread = thread(host, id)?;
-    if thread.identity_id.is_some() {
-        return Ok(());
-    }
-    let profile = {
-        let config = host.config.lock().map_err(|_| "config lock poisoned")?;
-        if let Some(receipt) = thread.model_profile_receipt {
-            config.selectable_chat_llm_profile(&receipt.connector_id)?
-        } else if let Some(active) = config.current_llm_profile()? {
-            active
-        } else {
-            return Ok(());
-        }
-    };
     let holder = crate::chat_app::chat_app_id();
     let capability = CapabilityRef {
         provider: llm_provider::llm_provider_app_id(),
@@ -67,16 +59,25 @@ pub async fn request_chat_profile(host: &Arc<Host>, id: &str) -> Result<(), Stri
     let zone = DataScope::Resources {
         resource_ids: vec![llm_provider::llm_zone_resource_id(profile.egress_zone)],
     };
-    {
-        let kernel = host.kernel.lock().map_err(|_| "kernel lock poisoned")?;
-        if kernel.grants_for(&holder).iter().any(|g| {
-            g.scope.covers(&capability)
-                && (g.data_scope.covers(&scope) || g.data_scope.covers(&zone))
-        }) {
-            return Ok(());
-        }
+    let covered = {
+        let (holder, capability, scope, zone) = (
+            holder.clone(),
+            capability.clone(),
+            scope.clone(),
+            zone.clone(),
+        );
+        crate::with_kernel_blocking(host.clone(), move |kernel| {
+            Ok(kernel.grants_for(&holder).iter().any(|g| {
+                g.scope.covers(&capability)
+                    && (g.data_scope.covers(&scope) || g.data_scope.covers(&zone))
+            }))
+        })
+        .await?
+    };
+    if covered {
+        return Ok(());
     }
-    check_thread(host, id, profile.egress_zone == LlmEgressZone::Cloud)?;
+    check_thread(host, thread_id, profile.egress_zone == LlmEgressZone::Cloud).await?;
     let request = app_host_kernel::manifest::GrantRequest {
         scope: GrantScope::ExactCapability {
             provider: capability.provider,
@@ -97,35 +98,52 @@ pub async fn request_chat_profile(host: &Arc<Host>, id: &str) -> Result<(), Stri
     }
 }
 
-pub fn check_attachment(host: &Arc<Host>, id: &str) -> Result<(), String> {
+pub async fn check_attachment(host: &Arc<Host>, id: &str) -> Result<(), String> {
     let thread = thread(host, id)?;
-    let profile = if let Some(identity) = &thread.identity_id {
-        Some(crate::identities::get(host, identity)?.spec.profile_id)
-    } else {
-        thread
-            .model_profile_receipt
-            .as_ref()
-            .map(|receipt| receipt.connector_id.clone())
+    let identity_profile = match &thread.identity_id {
+        Some(identity) => Some(crate::identities::get(host, identity)?.spec.profile_id),
+        None => None,
     };
     let cloud = {
         let config = host.config.lock().map_err(|_| "config lock poisoned")?;
-        match profile {
-            Some(id) => Some(config.llm_profile(&id)?),
-            None => config.current_llm_profile()?,
-        }
-        .is_some_and(|p| p.egress_zone == LlmEgressZone::Cloud)
+        let profile = if let Some(id) = identity_profile {
+            Some(config.llm_profile(&id)?)
+        } else {
+            // A pinned receipt whose profile is gone falls back to the
+            // default at send time; classify against that same profile.
+            match thread
+                .model_profile_receipt
+                .as_ref()
+                .and_then(|receipt| config.llm_profile(&receipt.connector_id).ok())
+            {
+                Some(profile) => Some(profile),
+                None => config.current_llm_profile()?,
+            }
+        };
+        profile.is_some_and(|p| p.egress_zone == LlmEgressZone::Cloud)
     };
-    let kernel = host.kernel.lock().map_err(|_| "kernel lock poisoned")?;
-    if cloud || external(&kernel, &thread) {
+    if cloud {
         return Err(BLOCKED.into());
     }
-    Ok(())
+    crate::with_kernel_blocking(host.clone(), move |kernel| {
+        if external(kernel, &thread) {
+            return Err(BLOCKED.into());
+        }
+        Ok(())
+    })
+    .await
 }
 
-pub fn check_thread(host: &Arc<Host>, thread_id: &str, cloud: bool) -> Result<(), String> {
+pub async fn check_thread(host: &Arc<Host>, thread_id: &str, cloud: bool) -> Result<(), String> {
     let thread = thread(host, thread_id)?;
-    let kernel = host.kernel.lock().map_err(|_| "kernel lock poisoned")?;
-    if !cloud && !external(&kernel, &thread) {
+    crate::with_kernel_blocking(host.clone(), move |kernel| {
+        check_thread_with(kernel, thread, cloud)
+    })
+    .await
+}
+
+fn check_thread_with(kernel: &Kernel, thread: ChatThread, cloud: bool) -> Result<(), String> {
+    if !cloud && !external(kernel, &thread) {
         return Ok(());
     }
     for item in thread.contributions {

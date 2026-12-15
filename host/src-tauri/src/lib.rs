@@ -1185,7 +1185,7 @@ async fn attach_chat_artifact(
     })
     .await?;
     if artifact.data_class == app_host_kernel::primitives::artifact::ArtifactDataClass::LocalOnly {
-        egress::check_attachment(host.inner(), &thread_id)?;
+        egress::check_attachment(host.inner(), &thread_id).await?;
     }
     let content_digest = format!(
         "{:x}",
@@ -3699,7 +3699,6 @@ async fn send_chat_message_with_progress(
     request_id: String,
     on_event: Arc<dyn Fn(ChatStreamEvent) + Send + Sync>,
 ) -> Result<SendChatMessageResult, String> {
-    egress::request_chat_profile(host.inner(), &thread_id).await?;
     chat_runtime::send_chat_message_with_progress(
         host.inner().clone(),
         thread_id,
