@@ -45,9 +45,11 @@ hidden fallback behavior.
 - Grants, Runs, and provenance cover actions mediated by Kestral. They do not
   observe or constrain direct actions by an unsandboxed native process.
 - Linux OS isolation covers packaged `mcp-stdio` and executable backends that
-  declare `sandboxed`, including their migrations. Other operating systems,
-  agent workers, standalone stdio tool servers, and runtime resource quotas
-  are not covered by this launcher.
+  declare `sandboxed`, their migrations, and configured stdio servers using
+  the default sandboxed connection. Configured stdio servers with relative
+  script/asset paths require an explicit owner choice to run without isolation.
+  Other operating systems, agent workers, and runtime resource quotas are not
+  covered by this launcher.
 - Release builds require a user-level opt-in before any unsandboxed native app
   can activate. The opt-in is host-wide rather than scoped to one package.
 - Custom app UI is sandboxed in an opaque-origin iframe, but OS-level per-frame
