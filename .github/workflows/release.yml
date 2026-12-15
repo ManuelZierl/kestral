@@ -72,6 +72,9 @@ jobs:
       - name: Qualify Daily Review package and behavior
         working-directory: examples/daily-review
         run: npm test
+      - name: Qualify Hindsight Memory package and behavior
+        working-directory: examples/hindsight-memory
+        run: npm test
       - name: Test product budget checker
         run: node --test scripts/check-product-budgets.test.mjs
       - name: Install Tauri system dependencies

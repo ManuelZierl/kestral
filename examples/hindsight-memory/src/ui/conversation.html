@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Memory</title>
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; padding: .4rem .6rem; color: var(--color-text); background: transparent; font: .9rem/1.4 system-ui, sans-serif; }
+.row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+#summary { flex: 1 1 14rem; min-width: 0; overflow-wrap: anywhere; }
+.muted { color: var(--color-text-muted); }
+.warn { color: var(--color-warning-text); }
+button, select { font: inherit; padding: .3rem .6rem; border: 1px solid var(--color-border); border-radius: .4rem; background: var(--color-surface-hover); color: var(--color-text); cursor: pointer; min-height: 1.75rem; }
+button:disabled { opacity: .55; cursor: not-allowed; }
+button:focus-visible, select:focus-visible { outline: .2rem solid var(--color-focus-ring); outline-offset: .1rem; }
+</style>
+</head>
+<body>
+<div class="row">
+  <span id="summary" role="status" aria-live="polite">Memory</span>
+  <button id="toggle" type="button" hidden></button>
+  <button id="namespace" type="button" class="secondary" hidden>Change namespace</button>
+  <select id="namespace-select" aria-label="Memory namespace for this conversation" hidden></select>
+</div>
+<script>
+const CONTEXT_ITEM = "hindsight-memory-recall";
+const MAX_MESSAGES = 500;
+const MAX_MESSAGE_CHARS = 20000;
+const $ = (selector) => document.querySelector(selector);
+let context = null;
+let saved = { revision: 0, value: null };
+
+function show(text, kind = "") {
+  $("#summary").textContent = text;
+  $("#summary").className = kind;
+}
+
+function stateKey() {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < context.thread_id.length; i += 1) hash = Math.imul(hash ^ context.thread_id.charCodeAt(i), 0x01000193) >>> 0;
+  return `thread_${hash.toString(16)}_${context.thread_id.length}`;
+}
+
+async function invoke(provider, capability, input, goal, dataScope) {
+  const response = dataScope
+    ? await window.appHost.invokeScoped({ provider, capability }, input, dataScope, goal)
+    : await window.appHost.invoke({ provider, capability }, input, goal);
+  const outcome = response?.result;
+  if (outcome?.kind === "completed") return outcome.result;
+  if (outcome?.kind === "refused") throw new Error(`not permitted (${outcome.reason})`);
+  throw new Error(outcome?.error || "did not complete");
+}
+
+const own = (capability, input, goal) => invoke(window.appHost.appId, capability, input, goal);
+const threadScope = () => ({ kind: "resources", resource_ids: [context.resource_id] });
+
+async function saveState(value) {
+  const result = await window.appHost.putState(stateKey(), saved.revision, value);
+  saved = { revision: result?.revision ?? saved.revision + 1, value };
+}
+
+async function readTranscript() {
+  const messages = [];
+  let cursor;
+  let title = "";
+  do {
+    const page = await invoke("chat", "chat.read_thread", { resource_id: context.resource_id, limit: 100, ...(cursor === undefined ? {} : { cursor }) }, "Read this conversation for Hindsight Memory", threadScope());
+    title = page.thread.title;
+    for (const message of page.messages) {
+      if (message.status !== "completed" || message.text.trim() === "") continue;
+      messages.push({ message_id: message.message_id, sequence: message.sequence, role: message.role, text: message.text.slice(0, MAX_MESSAGE_CHARS), created_at: message.completed_at || message.created_at });
+    }
+    cursor = page.next_cursor ?? undefined;
+  } while (cursor !== undefined && messages.length < MAX_MESSAGES);
+  return { title, messages: messages.slice(-MAX_MESSAGES) };
+}
+
+async function updateInjected(recall) {
+  if (recall.status !== "ok") return;
+  const operation = recall.context
+    ? { kind: "upsert", item_id: CONTEXT_ITEM, revision: recall.revision, content: recall.context }
+    : { kind: "remove", item_id: CONTEXT_ITEM, revision: recall.revision };
+  if (!recall.context && !saved.value?.injected) return;
+  await invoke("chat", "chat.inject_user_context", { resource_id: context.resource_id, operations: [operation] }, "Add recalled memories to this conversation", threadScope());
+}
+
+function describe(result) {
+  const parts = [];
+  if (result.excluded) return "Memory is off for this conversation.";
+  const capture = { retained: "conversation stored", updated: "conversation updated", unchanged: "conversation already stored", empty: "nothing to store yet", failed: `not stored (${result.capture.error})` }[result.capture.status];
+  if (capture) parts.push(capture);
+  const recall = result.recall.status === "ok"
+    ? `${result.recall.result_count} related memories added as context`
+    : result.recall.status === "failed"
+      ? `recall failed (${result.recall.error})`
+      : result.recall.status === "namespace-not-available-to-chat"
+        ? "this namespace is not available to Chat"
+        : null;
+  if (recall) parts.push(recall);
+  return parts.length ? `Memory (${result.namespace}): ${parts.join("; ")}.` : "Automatic memory is off. Turn it on in Hindsight Memory.";
+}
+
+function renderToggle(excluded) {
+  const toggle = $("#toggle");
+  toggle.hidden = false;
+  toggle.textContent = excluded ? "Turn memory on for this chat" : "Turn memory off for this chat";
+  toggle.dataset.excluded = excluded ? "true" : "false";
+  $("#namespace").hidden = excluded;
+}
+
+async function sync() {
+  const config = await window.appHost.getConfig();
+  const capture = config?.auto_capture === true;
+  const recall = config?.auto_recall === true;
+  const excluded = saved.value?.excluded === true;
+  renderToggle(excluded);
+  if (excluded) return show("Memory is off for this conversation.");
+  if (!capture && !recall) return show("Automatic memory is off. Turn it on in Hindsight Memory.", "muted");
+  const { title, messages } = await readTranscript();
+  const last = messages[messages.length - 1];
+  // Injecting context bumps the thread revision and remounts this card; the
+  // fingerprint of completed messages stops that from syncing again.
+  const fingerprint = `${capture}|${recall}|${messages.length}|${last ? last.message_id : "none"}`;
+  if (saved.value?.fingerprint === fingerprint) return show(saved.value.summary ?? "Memory is up to date.", "muted");
+  if (messages.length === 0) return show("Memory will start after the first reply.", "muted");
+  show("Updating memory…", "muted");
+  const result = await own("sync_thread", { thread_id: context.thread_id, title, capture, recall, messages }, "Update memory for this conversation");
+  await updateInjected(result.recall);
+  const summary = describe(result);
+  await saveState({ ...saved.value, excluded: result.excluded, fingerprint, summary, injected: result.recall.status === "ok" ? Boolean(result.recall.context) : saved.value?.injected === true });
+  renderToggle(result.excluded);
+  show(summary, result.capture.status === "failed" || result.recall.status === "failed" ? "warn" : "");
+}
+
+$("#toggle").addEventListener("click", async () => {
+  const excluded = $("#toggle").dataset.excluded !== "true";
+  $("#toggle").disabled = true;
+  try {
+    const policy = await own("set_thread_policy", { thread_id: context.thread_id, excluded }, excluded ? "Turn memory off for this conversation" : "Turn memory on for this conversation");
+    if (excluded && saved.value?.injected) {
+      await invoke("chat", "chat.inject_user_context", { resource_id: context.resource_id, operations: [{ kind: "remove", item_id: CONTEXT_ITEM, revision: policy.context_revision }] }, "Remove recalled memories from this conversation", threadScope());
+    }
+    await saveState({ ...saved.value, excluded, injected: excluded ? false : saved.value?.injected === true, fingerprint: null });
+    renderToggle(excluded);
+    show(excluded ? "Memory is off for this conversation. Earlier captures stay until you forget them in Hindsight Memory." : "Memory is on for this conversation.");
+  } catch (error) {
+    show(`Could not change memory for this conversation: ${error.message}`, "warn");
+  } finally {
+    $("#toggle").disabled = false;
+  }
+});
+
+$("#namespace").addEventListener("click", async () => {
+  try {
+    const status = await own("status", {}, "List memory namespaces");
+    const select = $("#namespace-select");
+    select.replaceChildren(...status.namespaces.filter((ns) => ns.chat_access).map((ns) => Object.assign(document.createElement("option"), { value: ns.namespace, textContent: ns.title })));
+    select.hidden = false;
+    select.focus();
+  } catch (error) {
+    show(`Could not load namespaces: ${error.message}`, "warn");
+  }
+});
+
+$("#namespace-select").addEventListener("change", async (event) => {
+  try {
+    const policy = await own("set_thread_policy", { thread_id: context.thread_id, namespace: event.target.value }, "Use another memory namespace for this conversation");
+    await saveState({ ...saved.value, fingerprint: null });
+    $("#namespace-select").hidden = true;
+    show(`This conversation now uses the ${policy.namespace} namespace from its next update.`);
+  } catch (error) {
+    show(`Could not change namespace: ${error.message}`, "warn");
+  }
+});
+
+window.appHost.onInit(async (init) => {
+  context = init.extensionContext;
+  try {
+    if (!context?.thread_id || !context?.resource_id) throw new Error("no conversation context");
+    saved = (await window.appHost.getState(stateKey())) ?? { revision: 0, value: null };
+    await sync();
+  } catch (error) {
+    show(`Memory unavailable: ${error.message}`, "warn");
+  }
+});
+window.appHost.ready();
+</script>
+</body>
+</html>

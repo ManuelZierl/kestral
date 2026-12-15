@@ -1,0 +1,80 @@
+// Minimal Hindsight HTTP client for the endpoints this app uses. Every
+// failure becomes a HindsightError with a person-readable message; nothing is
+// retried or masked here.
+
+export class HindsightError extends Error {
+  constructor(message, { status = null, outage = false } = {}) {
+    super(message);
+    this.name = "HindsightError";
+    this.status = status;
+    this.outage = outage;
+  }
+}
+
+const DEFAULT_TIMEOUT_MS = 20000;
+
+function bankPath(bankId) {
+  return `/v1/default/banks/${encodeURIComponent(bankId)}`;
+}
+
+export function createHindsightClient(baseUrl, { fetchImpl = fetch, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+  const root = baseUrl.replace(/\/+$/, "");
+
+  async function request(method, path, { body, query, timeout = timeoutMs } = {}) {
+    const url = new URL(root + path);
+    for (const [key, value] of Object.entries(query ?? {})) {
+      if (value === undefined || value === null) continue;
+      if (Array.isArray(value)) value.forEach((entry) => url.searchParams.append(key, String(entry)));
+      else url.searchParams.set(key, String(value));
+    }
+    let response;
+    try {
+      response = await fetchImpl(url, {
+        method,
+        headers: body === undefined ? { accept: "application/json" } : { accept: "application/json", "content-type": "application/json" },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: AbortSignal.timeout(timeout),
+      });
+    } catch (error) {
+      const reason = error?.name === "TimeoutError" ? `timed out after ${timeout} ms` : error?.cause?.code ?? error?.message ?? String(error);
+      throw new HindsightError(`Hindsight server at ${root} is unreachable (${reason}).`, { outage: true });
+    }
+    const raw = await response.text();
+    let parsed = null;
+    if (raw !== "") {
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        if (response.ok) throw new HindsightError(`Hindsight returned a non-JSON response for ${method} ${path}.`, { status: response.status });
+      }
+    }
+    if (!response.ok) {
+      const detail = typeof parsed?.detail === "string" ? parsed.detail : parsed?.detail ? JSON.stringify(parsed.detail).slice(0, 300) : raw.slice(0, 300);
+      throw new HindsightError(`Hindsight ${method} ${path} failed with HTTP ${response.status}${detail ? `: ${detail}` : ""}.`, {
+        status: response.status,
+        outage: response.status >= 500,
+      });
+    }
+    return parsed;
+  }
+
+  return {
+    baseUrl: root,
+    health: () => request("GET", "/health", { timeout: 5000 }),
+    version: () => request("GET", "/version", { timeout: 5000 }),
+    upsertBank: (bankId, profile) => request("PUT", bankPath(bankId), { body: profile }),
+    deleteBank: (bankId) => request("DELETE", bankPath(bankId)),
+    bankConfig: (bankId) => request("GET", `${bankPath(bankId)}/config`),
+    updateBankConfig: (bankId, updates) => request("PATCH", `${bankPath(bankId)}/config`, { body: { updates } }),
+    llmHealth: (bankId) => request("POST", `${bankPath(bankId)}/health/llm`, { timeout: 60000 }),
+    retain: (bankId, items, { operationId } = {}) =>
+      request("POST", `${bankPath(bankId)}/memories`, { body: { items, async: true, ...(operationId ? { operation_id: operationId } : {}) } }),
+    recall: (bankId, body) => request("POST", `${bankPath(bankId)}/memories/recall`, { body }),
+    reflect: (bankId, body) => request("POST", `${bankPath(bankId)}/reflect`, { body, timeout: 120000 }),
+    listMemories: (bankId, query) => request("GET", `${bankPath(bankId)}/memories/list`, { query }),
+    updateMemory: (bankId, memoryId, body) => request("PATCH", `${bankPath(bankId)}/memories/${encodeURIComponent(memoryId)}`, { body }),
+    deleteDocument: (bankId, documentId) => request("DELETE", `${bankPath(bankId)}/documents/${encodeURIComponent(documentId)}`),
+    reprocessDocument: (bankId, documentId) => request("POST", `${bankPath(bankId)}/documents/${encodeURIComponent(documentId)}/reprocess`),
+    operation: (bankId, operationId) => request("GET", `${bankPath(bankId)}/operations/${encodeURIComponent(operationId)}`),
+  };
+}
