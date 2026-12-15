@@ -882,8 +882,12 @@ export type ManagedDataCommand =
   | ManagedDataRequest
   | { contractVersion: 2; request: ManagedDataV2Request };
 
-// Minimized event view for an app's own runs: topic, attribution,
-// and stable ids only — never raw ledger records.
+export interface EventInboxStatus {
+  queued_events: number;
+  dropped_events: number;
+}
+
+// Minimized metadata for subscribed events and the app's own run history.
 export type AppDataChangeKind = "created" | "updated" | "deleted" | "completed" | "availability-changed";
 
 export type AppEventView =
@@ -1755,6 +1759,10 @@ export const listAppArtifacts = (appId: string) =>
   invoke<Artifact[]>("list_app_artifacts", { appId });
 export const appSurfaceEvents = (appId: string) =>
   invoke<AppEventView[]>("app_surface_events", { appId });
+export const eventInboxStatus = (binding: SurfaceBinding) =>
+  invoke<EventInboxStatus>("event_inbox_status", { binding });
+export const drainEventInbox = (binding: SurfaceBinding) =>
+  invoke<AppEventView[]>("drain_event_inbox", { binding });
 export const getSurfaceUi = async (appId: string, surface: string) => {
   const bundle = await invoke<SurfaceUiBundle | null>("get_surface_ui", {
     appId,
