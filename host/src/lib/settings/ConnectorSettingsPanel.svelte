@@ -25,6 +25,10 @@
     card: ConnectorProfileCard;
     isDefault: boolean;
     requiresCloudAcceptance: boolean;
+    /** A saved, non-default cloud profile may be acknowledged on its own so
+     *  model profiles can select it without making it the Chat default. */
+    offersCloudAcceptance?: boolean;
+    onAcceptCloud?: () => void;
     onBeginEdit: () => void;
     onDraftChange: (draft: ConnectorConfigView) => void;
     onSave: (makeDefault: boolean) => void;
@@ -41,6 +45,8 @@
     card,
     isDefault,
     requiresCloudAcceptance,
+    offersCloudAcceptance = false,
+    onAcceptCloud = () => {},
     onBeginEdit,
     onDraftChange,
     onSave,
@@ -408,7 +414,19 @@
     {/if}
   {/if}
 
+  {#if !card.editing && offersCloudAcceptance}
+    <p class="warning">
+      Cloud profile: chat content and tool results may leave this device. Accept this data sharing
+      before a model profile can use it without making it the Chat default.
+    </p>
+  {/if}
+
   <div class="actions">
+    {#if !card.editing && offersCloudAcceptance}
+      <button type="button" class="secondary" onclick={onAcceptCloud} disabled={card.busy}>
+        Accept data sharing
+      </button>
+    {/if}
     {#if card.editing}
     {#if !isPersisted}
       <label class="default-after-save">
