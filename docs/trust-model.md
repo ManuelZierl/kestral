@@ -91,6 +91,10 @@ authority. A sandboxed app surface does not sandbox its backend.
   checks accepted artifact references again at send time.
   Trusted Chrome approval is the only per-use boundary crossing. Wildcard or
   unknown scopes remain conservative; missing classification is local-only.
+  Only LLM Provider permissions make a holder cloud-bound. Permissions for
+  other apps, bridged tool servers or native backends that can reach the
+  network do not, so a holder with only local model access can still pass
+  local-only content to such a capability under its ordinary grant.
 - **Artifact snapshots:** handlers receive only a read-only snapshot resolver
   scoped to the exact artifact resource IDs authorized for that invocation.
   Query can list only metadata and provenance; read returns bounded content for
