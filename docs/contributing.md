@@ -104,9 +104,10 @@ and recovery cases:
 
 ## Branch and release model
 
-`main` is the integration and release branch. The combined `v-main` candidate
-uses the same CI matrix. Pull requests to either branch and pushes to them run
-Linux and Windows tests, packed creator/example qualification, native Windows
+`main` is the release branch. Feature and fix pull requests target `develop`,
+the staging branch that is promoted to `main` when it is ready for release. The
+combined `v-main` candidate uses the same CI matrix. Pull requests to any of
+these branches and pushes to them run Linux and Windows tests, packed creator/example qualification, native Windows
 credential integration, and package builds with artifact-size budgets.
 A `v*` tag contained in `main` runs the release workflow,
 verifies the tag against every product version, reruns the release gates on
