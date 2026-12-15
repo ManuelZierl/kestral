@@ -40,7 +40,7 @@ use crate::invocation::{
     InvocationRequest, InvocationResult, ProgressReporter, RefusalReason,
 };
 use crate::manifest::{GrantRequest, SealedManifest};
-use crate::primitives::artifact::{Artifact, ArtifactDraft, Provenance};
+use crate::primitives::artifact::{Artifact, ArtifactDataClass, ArtifactDraft, Provenance};
 use crate::primitives::capability::{CapabilityDeclaration, CapabilityEffect, CapabilityRef};
 use crate::primitives::grant::{
     DataScope, DenialReason, Grant, GrantCondition, GrantDuration, GrantOrigin, GrantScope,
@@ -94,6 +94,19 @@ fn refusal_for(denial: DenialReason) -> RefusalReason {
         DenialReason::NoGrant => RefusalReason::NoGrant,
         DenialReason::Expired => RefusalReason::GrantExpired,
         DenialReason::Revoked => RefusalReason::GrantRevoked,
+        DenialReason::DataEgressBlocked => RefusalReason::DataEgressBlocked,
+    }
+}
+
+fn grant_is_cloud_bound(scope: &DataScope) -> bool {
+    match scope {
+        DataScope::Resources { resource_ids } => resource_ids
+            .iter()
+            .any(|id| id.as_str() == "llm-zone:cloud"),
+        // An all-resource grant gives no safe proof that cloud data is
+        // excluded. Treat it as cloud-bound for egress purposes.
+        DataScope::AllResources => true,
+        DataScope::None => false,
     }
 }
 
@@ -1210,6 +1223,39 @@ impl Kernel {
             GrantCheck::Allowed(grant) => grant,
         };
 
+        if declaration.projection
+            && declaration.output_data_class == Some(ArtifactDataClass::Standard)
+            && grant.condition != GrantCondition::RequiresApproval
+        {
+            self.record(LedgerEvent::InvocationRefused {
+                run_id: run_id.clone(),
+                capability: capability.clone(),
+                reason: DenialReason::DataEgressBlocked,
+                data_scope: request.data_scope.clone(),
+            })?;
+            return Ok(PrepareInvocation::Refused(InvocationResult::Refused {
+                reason: RefusalReason::DataEgressBlocked,
+            }));
+        }
+        if grant_is_cloud_bound(&grant.data_scope)
+            && request.data_scope.artifact_ids().iter().any(|id| {
+                self.artifacts
+                    .get(&ArtifactId::new(id.as_str().to_string()))
+                    .is_ok_and(|artifact| artifact.data_class == ArtifactDataClass::LocalOnly)
+            })
+            && grant.condition != GrantCondition::RequiresApproval
+        {
+            self.record(LedgerEvent::InvocationRefused {
+                run_id: run_id.clone(),
+                capability: capability.clone(),
+                reason: DenialReason::DataEgressBlocked,
+                data_scope: request.data_scope.clone(),
+            })?;
+            return Ok(PrepareInvocation::Refused(InvocationResult::Refused {
+                reason: RefusalReason::DataEgressBlocked,
+            }));
+        }
+
         // Establish that the work *can* run before the ledger says it began.
         // This lookup has no side effects, so it belongs with the other
         // validation: recording `ApprovalRequested`/`CapabilityInvoked` first
@@ -1713,7 +1759,7 @@ impl Kernel {
         }
         let stored: Vec<Artifact> = artifacts
             .into_iter()
-            .map(|draft| self.stamp_artifact(run_id, capability, grant, draft))
+            .map(|draft| self.stamp_artifact(run_id, capability, grant, data_scope, draft))
             .collect();
         let mut completion_events: Vec<LedgerEvent> = stored
             .iter()
@@ -1777,8 +1823,23 @@ impl Kernel {
         run_id: &RunId,
         capability: &CapabilityRef,
         grant: &Grant,
+        data_scope: &DataScope,
         draft: ArtifactDraft,
     ) -> Artifact {
+        let declaration = self
+            .registry
+            .capability(capability)
+            .expect("validated capability remains installed");
+        let data_class = match (declaration.projection, declaration.output_data_class) {
+            (true, Some(ArtifactDataClass::Standard)) => ArtifactDataClass::Standard,
+            _ => ArtifactDataClass::LocalOnly,
+        };
+        let derived_from = data_scope
+            .artifact_ids()
+            .into_iter()
+            .map(|id| ArtifactId::new(id.as_str().to_string()))
+            .filter(|id| self.artifacts.get(id).is_ok())
+            .collect();
         Artifact {
             artifact_id: new_artifact_id(),
             artifact_type: draft.artifact_type,
@@ -1791,6 +1852,8 @@ impl Kernel {
                 produced_by: capability.provider.clone(),
                 recorded_at: self.clock.now(),
             },
+            data_class,
+            derived_from,
         }
     }
 

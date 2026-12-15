@@ -79,6 +79,16 @@ authority. A sandboxed app surface does not sandbox its backend.
   invoke with that wildcard; each invocation must still name exact resources.
 - **Kernel-written provenance:** apps propose content; the kernel stamps the
   producer, capability, Run, grant, and time after validating every artifact.
+- **Artifact egress classes:** artifacts are kernel-stamped `local-only` by
+  default. A capability may declare an explicit projection policy for
+  `standard` output, but it must also be marked as a projection and use a
+  `requires-approval` grant. The kernel links projected artifacts to exact
+  artifact resources read by the producing Run without copying raw content into
+  provenance.
+- **Cloud attachment boundary:** a cloud-bound resource (`llm-zone:cloud`) cannot
+  resolve or attach a local-only artifact under a silent or notify grant.
+  Trusted Chrome approval is the only per-use boundary crossing. Wildcard or
+  unknown scopes remain conservative; missing classification is local-only.
 - **Artifact snapshots:** handlers receive only a read-only snapshot resolver
   scoped to the exact artifact resource IDs authorized for that invocation.
   Query can list only metadata and provenance; read returns bounded content for

@@ -474,5 +474,7 @@ fn artifact_with_id(id: &str) -> app_host_kernel::primitives::artifact::Artifact
             produced_by: chat_app(),
             recorded_at: Utc::now(),
         },
+        data_class: Default::default(),
+        derived_from: Vec::new(),
     }
 }
