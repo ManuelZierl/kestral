@@ -79,6 +79,7 @@ pub const CHAT_AGENT_ENGINE_CONTRACT: &str = "agent.run";
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ChatModelSettings {
     pub provider_profile_ref: Option<String>,
+    pub provider_egress_zone: Option<crate::config::LlmEgressZone>,
     pub model: Option<String>,
     pub reasoning: Option<String>,
     pub temperature: Option<f64>,
@@ -800,9 +801,9 @@ fn chat_contribution_schema() -> Value {
 }
 
 fn chat_manifest() -> AppManifest {
-    AppManifest {
+    let mut manifest = AppManifest {
         app_id: chat_app_id(),
-        version: "0.7.0".into(),
+        version: "0.7.1".into(),
         display_name: "Chat".into(),
         description: "Translates your messages into runs — driven by the \
                       LLM provider, with all actions mediated by the kernel"
@@ -1191,7 +1192,23 @@ fn chat_manifest() -> AppManifest {
             },
         ],
         event_subscriptions: vec![],
-    }
+    };
+
+    // The presentation slot is a separate, generic UI contract. It shares
+    // Chat's completed-response context schema without duplicating it.
+    let message_context = manifest
+        .extension_points
+        .iter()
+        .find(|point| point.name == ExtensionPointName::new("message-actions"))
+        .expect("Chat declares message-actions")
+        .context_schema
+        .clone();
+    manifest.extension_points.push(ExtensionPointDeclaration {
+        name: ExtensionPointName::new("message-presentation"),
+        contract_version: 1,
+        context_schema: message_context,
+    });
+    manifest
 }
 
 pub fn chat_manifest_for_kernel(kernel: &Kernel) -> SealedManifest {
@@ -1814,13 +1831,17 @@ impl ChatSession {
                     &state.tool_definitions,
                     &state.model_settings,
                 );
+                let data_scope = crate::llm_provider::invocation_data_scope_for_target(
+                    kernel,
+                    &chat_app_id(),
+                    &capability,
+                    state.model_settings.provider_profile_ref.as_deref(),
+                    state.model_settings.provider_egress_zone,
+                );
                 let prepared = match kernel.prepare_invocation_with_timeout(
                     &child_run_id,
                     &capability,
-                    app_host_kernel::invocation::InvocationRequest {
-                        input,
-                        data_scope: app_host_kernel::primitives::grant::DataScope::None,
-                    },
+                    app_host_kernel::invocation::InvocationRequest { input, data_scope },
                     state.timeout,
                 ) {
                     Err(error) => {

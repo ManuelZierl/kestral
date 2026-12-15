@@ -503,8 +503,11 @@ version, non-empty defaults, active profile exists, connector shapes.
 
 Secret lifecycle: `bootstrap_secrets` pushes all persisted secrets into the
 kernel broker at startup. `put_secret`/`clear_secret` write both the
-on-disk store and the kernel broker. The active LLM API key is mapped to a
-synthetic `active_api_key` secret name via `sync_active_llm_secret`.
+on-disk store and the kernel broker. Each configured LLM profile's credential
+is synced to a per-profile broker secret (`llm_profile:<connector_id>:api_key`
+or `:oauth`, authorized via `ConnectorDeclaration.secret_prefixes`), while the
+active LLM profile also stays mirrored to `active_api_key` via
+`sync_active_llm_secret`.
 
 **Startup flow**:
 
@@ -703,8 +706,10 @@ settings, trusted chrome, and shell behavior.
   trusted-chrome install consent; subscriptions are a bounded, lossy event feed
   and the host does not yet expose an inbox-drain API (`services/router.rs`).
 - Kernel declaration-only app upgrades preserve authority and history only when
-  version/top-level presentation metadata changed and every behavioral contract
-  is identical (`services/registry.rs`). Managed package updates remain a
+  version/top-level presentation metadata changed, new extension points were
+  only appended, and every other behavioral contract is identical
+  (`manifest.rs`, `services/registry.rs`). Dormant apps take that upgrade
+  through `prepare_install`, which also re-requests missing manifest grants. Managed package updates remain a
   separate journaled host-level transition (`app_manager.rs`,
   `app_manager/update_journal.rs`).
 - The ledger's ended-run guard is O(total ledger) per append; needs a
