@@ -3127,10 +3127,10 @@ async fn connect_mcp_server_for_host(
     // Dial + handshake + tool discovery with no host lock held.
     let dialed = {
         let server_config = server_config.clone();
-        let server_id = server_id.clone();
+        let stdio_data_dir = mcp::stdio_data_dir(host.paths.root(), &server_id);
         tauri::async_runtime::spawn_blocking(move || {
             mcp::dial_server(
-                &server_id,
+                &stdio_data_dir,
                 &server_config,
                 http_auth_header,
                 allow_unsafe_stdio,
