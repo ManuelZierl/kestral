@@ -100,7 +100,7 @@ pub(crate) async fn send_chat_message_with_progress(
         thread_id: thread_id.clone(),
     };
 
-    let (pinned_model_profile, selected_agent_engine_receipt) = {
+    let (pinned_model_profile, selected_agent_engine_receipt, identity_id) = {
         let store = host
             .chat_store
             .lock()
@@ -109,7 +109,12 @@ pub(crate) async fn send_chat_message_with_progress(
         (
             thread.model_profile_receipt,
             thread.chat_agent_engine_receipt,
+            thread.identity_id,
         )
+    };
+    let consumer_app_id = match identity_id {
+        Some(id) => crate::identities::identity_app_id(&id),
+        None => chat_app::chat_app_id(),
     };
     let model_profile_source_version = if let Some(receipt) = &pinned_model_profile {
         let source_app_id = receipt.source_app_id.clone();
@@ -393,7 +398,7 @@ pub(crate) async fn send_chat_message_with_progress(
         let current_thread_id = thread_id.clone();
         let model_contributions = contribution_receipt.clone();
         move |kernel| {
-            chat_app::prepare_chat_message_with_prompt(
+            chat_app::prepare_chat_message_with_prompt_for_consumer(
                 kernel,
                 &history,
                 &trimmed,
@@ -411,6 +416,7 @@ pub(crate) async fn send_chat_message_with_progress(
                 Duration::from_secs(agent_timeout_secs),
                 model_settings,
                 execution_engine.clone(),
+                consumer_app_id,
             )
         }
     })

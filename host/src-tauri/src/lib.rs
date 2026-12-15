@@ -30,6 +30,7 @@ pub mod config;
 mod file_resources;
 mod git_source;
 pub(crate) mod host_paths;
+pub mod identities;
 mod kernel_state;
 mod llm_client;
 pub mod llm_provider;
@@ -137,6 +138,7 @@ pub(crate) struct Host {
     kernel_invoker: agent_worker::KernelInvokerClient,
     config: Arc<Mutex<HostConfigService>>,
     chat_store: Arc<Mutex<ChatStore>>,
+    pub(crate) identities: Arc<Mutex<identities::Store>>,
     active_chat_sends: Arc<Mutex<std::collections::HashMap<String, ActiveChatSend>>>,
     pending: Arc<PendingApprovals>,
     oauth: Arc<PendingOAuthSessions>,
@@ -3371,6 +3373,44 @@ async fn create_chat_thread(host: HostState<'_>) -> Result<ChatThread, String> {
 }
 
 #[tauri::command]
+fn list_identities(host: HostState<'_>) -> Result<Vec<identities::Identity>, String> {
+    identities::list(host.inner())
+}
+
+#[tauri::command]
+async fn create_identity(
+    host: HostState<'_>,
+    request: identities::IdentitySpec,
+) -> Result<(), String> {
+    identities::create(host.inner().clone(), request)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+async fn delete_identity(host: HostState<'_>, id: String) -> Result<(), String> {
+    identities::delete(host.inner().clone(), id).await
+}
+
+#[tauri::command]
+fn bind_thread_identity(
+    host: HostState<'_>,
+    thread_id: String,
+    identity_id: String,
+) -> Result<(), String> {
+    let identity = if identity_id.is_empty() {
+        None
+    } else {
+        Some(identities::get(host.inner(), &identity_id)?.id)
+    };
+    host.chat_store
+        .lock()
+        .map_err(|_| "chat store lock poisoned".to_string())?
+        .bind_identity(&thread_id, identity)
+        .map(|_| ())
+}
+
+#[tauri::command]
 fn rename_chat_thread(
     host: HostState<'_>,
     thread_id: String,
@@ -3998,6 +4038,7 @@ fn build_host_with_lock(
         paths.profile_id().to_string(),
     )?;
     let chat_store = ChatStore::new(paths.chat_store_path().to_path_buf())?;
+    let identities = identities::Store::open(paths.root().join("identities.json"))?;
     let file_resources = Arc::new(Mutex::new(FileResourceRegistryService::new(
         file_resource_registry_path(paths.root()).to_path_buf(),
     )?));
@@ -4047,6 +4088,7 @@ fn build_host_with_lock(
         kernel_invoker,
         config,
         chat_store: Arc::new(Mutex::new(chat_store)),
+        identities: Arc::new(Mutex::new(identities)),
         active_chat_sends: Arc::new(Mutex::new(std::collections::HashMap::new())),
         pending,
         oauth: Arc::new(PendingOAuthSessions::default()),
@@ -4373,6 +4415,10 @@ pub fn run() {
             clear_secret,
             connect_mcp_server,
             create_chat_thread,
+            list_identities,
+            create_identity,
+            delete_identity,
+            bind_thread_identity,
             create_kestral_profile,
             cancel_chat_message,
             cancel_llm_oauth,
