@@ -80,6 +80,12 @@ hidden fallback behavior.
 - Packaged MCP backends do not yet receive broker-mediated own secrets,
   initiate child Runs, consume minimized events, or propose multiple typed
   artifacts through the child protocol.
+- The Hindsight Memory example (`examples/hindsight-memory`) isolates memory
+  namespaces with separate Hindsight banks inside the app. Kernel-level
+  identities and identity-scoped grants do not exist yet. It cannot use
+  Hindsight API keys, because packaged backends receive no broker secrets.
+  Automatic recall applies to the next Chat turn, and retention runs only on
+  request.
 
 ## Protocols and remote access
 
