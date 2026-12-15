@@ -130,9 +130,7 @@ pub fn resolve_target_profile_and_zone(
 ///    active grant (including `AllResources`).
 /// 2. Egress zone resource (`llm-zone:local` or `llm-zone:cloud`) if covered
 ///    by an active zone-scoped grant.
-/// 3. Legacy unscoped `DataScope::None` if the holder holds an existing
-///    unscoped grant.
-/// 4. Otherwise request the exact profile resource so the kernel refuses with
+/// 3. Otherwise request the exact profile resource so the kernel refuses with
 ///    `NoGrant` and records the exact refused profile in the ledger.
 pub fn invocation_data_scope_for_target(
     kernel: &Kernel,
@@ -172,12 +170,6 @@ pub fn invocation_data_scope_for_target(
             return zone_scope;
         }
     }
-    if grants
-        .iter()
-        .any(|grant| grant.data_scope.covers(&DataScope::None))
-    {
-        return DataScope::None;
-    }
     profile_scope
 }
 
@@ -186,7 +178,9 @@ fn enforce_authorized_profile_scope(
     profile: &LlmProfileRuntime,
 ) -> Result<(), HandlerFailure> {
     match authorized_scope {
-        DataScope::None | DataScope::AllResources => Ok(()),
+        DataScope::None | DataScope::AllResources => Err(HandlerFailure(
+            "LLM provider invocations require a profile or egress-zone data scope".into(),
+        )),
         DataScope::Resources { resource_ids } => {
             let profile_id = llm_profile_resource_id(&profile.connector_id);
             let zone_id = llm_zone_resource_id(profile.egress_zone);
