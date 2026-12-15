@@ -25,6 +25,15 @@ pub enum Initiator {
     App { app_id: AppId, reason: String },
     /// Run started by another run (on behalf of the same app).
     Run { app_id: AppId, parent_run_id: RunId },
+    /// Run delegated by one app to another app.  The delegated app is the
+    /// acting identity for capability checks; `delegated_by` preserves the
+    /// typed cross-app attribution instead of smuggling the caller through a
+    /// free-form goal or input value.
+    DelegatedRun {
+        app_id: AppId,
+        parent_run_id: RunId,
+        delegated_by: AppId,
+    },
 }
 
 impl Initiator {
@@ -33,6 +42,7 @@ impl Initiator {
             Initiator::SurfaceAction { app_id, .. } => app_id,
             Initiator::App { app_id, .. } => app_id,
             Initiator::Run { app_id, .. } => app_id,
+            Initiator::DelegatedRun { app_id, .. } => app_id,
         }
     }
 }
