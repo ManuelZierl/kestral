@@ -329,6 +329,8 @@ pub fn notes_manifest_with_duration(
             })),
             effect: CapabilityEffect::LocalWrite,
             output_schema: Some(obj(json!({"type": "object", "additionalProperties": true}))),
+            output_data_class: None,
+            projection: false,
         }],
         surfaces: vec![SurfaceDeclaration {
             name: composer_surface(),
