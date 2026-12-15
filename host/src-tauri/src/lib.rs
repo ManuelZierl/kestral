@@ -30,6 +30,7 @@ pub mod config;
 mod file_resources;
 mod git_source;
 pub(crate) mod host_paths;
+pub mod identity;
 mod kernel_state;
 mod llm_client;
 pub mod llm_provider;
