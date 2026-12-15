@@ -388,7 +388,8 @@ it does not retry without the sandbox.
 Configured stdio tool servers use the same Linux Bubblewrap policy by default.
 Because they are not packaged with a declared payload, the launcher mounts only
 the command's explicitly referenced absolute executable/script/asset files
-read-only and gives the process a private writable data directory. Relative
+read-only and gives the process a private writable data directory inside the
+profile, never a shared temporary path. Relative
 script and asset paths cannot be resolved in this mode. If Bubblewrap is
 unavailable, or the command needs that unsupported layout, Kestral refuses the
 normal connection and shows an explicit **Connect without isolation** choice.

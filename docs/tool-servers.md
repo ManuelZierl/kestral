@@ -138,9 +138,13 @@ not silently forward an existing secret to a changed destination.
   Kestral refuses the normal connection when that isolation is unavailable.
   Relative script or asset paths are not available in sandboxed mode; use
   absolute paths or explicitly choose **Connect without isolation**.
+- Each configured stdio server gets a private writable data directory inside
+  the Kestral profile (`mcp-stdio-data`). It starts in that directory.
 - **Connect without isolation** is an explicit owner decision. It runs the
   command as the operating-system account, so the process can read files and
-  use the network directly. Kestral does not claim stdio isolation on Windows
+  use the network directly. Kestral still passes only `PATH` (and the Windows
+  system-root variables) from its own environment, so a server that needs other
+  variables or a relative path must be configured with absolute paths. Kestral does not claim stdio isolation on Windows
   or other unsupported platforms.
 - Use HTTPS for remote servers outside the local machine.
 - Kestral refuses authenticated plain HTTP except for loopback endpoints,
