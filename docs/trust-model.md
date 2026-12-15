@@ -12,10 +12,10 @@ nav_order: 1
 {:toc}
 
 {: .warning }
-Grants, Runs, and provenance constrain actions mediated by Kestral. Native app
-backends and stdio tool servers can act directly with the backend operating-system
-account's filesystem and network authority until process isolation exists. A
-sandboxed app surface does not sandbox its backend.
+Grants, Runs, and provenance constrain actions mediated by Kestral. Unsandboxed
+native app backends and standalone stdio tool servers retain the backend
+operating-system account's filesystem and network authority. A sandboxed app
+surface does not sandbox its backend.
 
 ## Trust zones
 
@@ -116,6 +116,18 @@ sandboxed app surface does not sandbox its backend.
   on replacement, disable, or uninstall. The iframe remains opaque-origin and
   communicates only through the source-, instance-, schema-, and binding-checked
   surface bridge.
+- **Chat message presenters:** a `message-presentation` surface renders
+  app-authored content *in place of* the assistant answer. Kestral does not
+  check that this content faithfully represents the answer: a presenter can
+  omit, reword, or invent text, and can draw its own controls that imitate
+  host ones, including a fake **Show original** link or fake "original" text
+  inside its frame. Only the host identity strip above the frame and the
+  host-rendered **Show original** control below it are trustworthy; that
+  control always reveals the unchanged stored answer, which remains the text
+  Chat keeps and replays to the model. Chat hands the message to a presenter
+  only after its frame completes the ready handshake and claims the message,
+  restores its own rendering on a reload, failure, hang, withdrawal, or
+  removal, and does not let the presenter hide its own frame.
 - **Observable native downloads:** a custom surface may request a download but
   cannot choose its path or read the resulting file. In native desktop mode the
   host resolves and creates the owner's download directory, chooses a
@@ -134,9 +146,19 @@ sandboxed app surface does not sandbox its backend.
   revoked without deleting issued facts, and a matching package must pass the
   normal verification and approval path before it can run again.
 - **Bundled declaration upgrades:** version and top-level presentation metadata
-  may change without uninstalling a bundled app. Every authority and behavioral
-  declaration must remain identical; otherwise the transition fails before the
-  manifest or existing grants change.
+  may change without uninstalling a bundled app. A candidate may additionally
+  **append** new unique extension-point declarations, but must preserve all
+  earlier points exactly (name, version, context schema, order). Advertising
+  another UI slot does not itself invoke a capability, reveal data, or issue a
+  grant. An already-installed, previously dormant contribution could become
+  mountable if its declared target/version matches; its installation and
+  permissions were separately reviewed. Every other authority or behavioral
+  declaration must remain identical. Removing, reordering, or changing an
+  existing point is rejected before the installed manifest or grants change.
+  At startup a dormant app takes this upgrade while it rebinds; a manifest
+  grant that is missing (for example, revoked because its provider was
+  replaced in the same startup) is re-requested through trusted chrome, never
+  reissued silently.
 - **Bounded event feed:** apps receive minimized host event views, not the raw
   trusted ledger and not cross-app RPC. `run-event` and `app-data-changed` are
   tagged envelopes with bounded, lossy delivery semantics; inbox overflow drops
@@ -162,11 +184,14 @@ sandboxed app surface does not sandbox its backend.
   allowlist: Chat intersects them with its active grants on every plain or
   delegated turn. Missing, expired, or revoked grants remain unavailable, and
   an empty allowlist supplies no tools.
-- **No credential widening through profiles:** credential-free local model
-  profiles may be selected directly. A credential-bearing model profile is
-  usable only while it is the active Chat default, because each invocation
-  receives only that profile's broker-authorized synthetic credential alias.
-  Neither Chat nor Model Profiles reads a different saved credential.
+- **No credential widening through profiles:** each configured provider
+  profile's credential is held by the broker under an LLM Provider-owned
+  per-profile name (`llm_profile:<profile>:api_key` or `:oauth`). Only the LLM
+  Provider's handlers resolve those names; Chat and Model Profiles never read a
+  saved credential. Local profiles may be selected directly. A cloud profile
+  that is not the Chat default must first carry the owner's data-egress
+  acknowledgement, so selecting it through a model profile cannot bypass that
+  decision.
 
 Trusted chrome is technically outside app frames at all times. Apps cannot
 render approvals, identity, secret prompts, permission warnings, or data-access
@@ -273,14 +298,21 @@ account eligibility, model availability, quota enforcement, and revocation;
 Kestral does not infer remaining quota or fall back to API-key billing.
 
 Profiles remain explicit authority and policy choices. Cloud profiles require
-the data-egress acknowledgement. OpenAI-compatible endpoints at loopback,
-RFC 1918 IPv4 addresses, or `.local` hosts are treated as local; other DNS
-hosts, including names that begin with private-address-looking labels, require
-acknowledgement. This classification is based on the configured URL, not a
-guarantee about DNS resolution or network routing. Ambient AWS profiles,
-shared credential files, Vertex application-default credentials, and arbitrary
-provider environment lookup are disabled. A new multi-field credential form
-requires an explicit host config and secret schema before support is enabled.
+the data-egress acknowledgement. Ollama and OpenAI-compatible endpoints at
+loopback, private or link-local IPv4 addresses, unique-local or link-local IPv6
+addresses, `localhost`, or `.local` hosts are treated as local. Other DNS
+hosts, including names that begin with private-address-looking labels such as
+`10.example.com`, require acknowledgement. This classification parses the
+configured URL; it is not a guarantee about DNS resolution or network routing.
+Grants for `llm-provider` capabilities (`llm.generate`, `llm.models.list`,
+`llm.models.refresh`) can be scoped through `DataScope::Resources` to exact
+provider profiles (`llm-profile:<connector_id>`) or egress zones
+(`llm-zone:local`, `llm-zone:cloud`). The `llm-provider` handlers re-verify
+`context.authorized_data_scope` against the resolved profile and zone before
+invoking any provider worker. Ambient AWS profiles, shared credential files,
+Vertex application-default credentials, and arbitrary provider environment
+lookup are disabled. A new multi-field credential form requires an explicit
+host config and secret schema before support is enabled.
 
 No provider is selected in a fresh profile. An unconfigured `llm.generate`
 invocation fails visibly without reading a credential, starting the provider
@@ -305,10 +337,23 @@ owner can edit or delete the saved server without contacting it.
 ## Residual native-code authority
 
 {: .warning }
-Native backends and stdio tool servers are trusted backend code in the 0.1
-series. They run as the backend operating-system account. Kernel grants
+Unsandboxed native backends and standalone stdio tool servers run as the backend
+operating-system account. Kernel grants
 constrain actions sent through the host, not direct OS filesystem or network
 access by that process. Sandboxed app UI does not make its backend sandboxed.
+
+On supported Linux x86-64 and ARM64 hosts, a packaged `mcp-stdio` or
+`executable` backend with `authority_mode: "sandboxed"` uses Bubblewrap. It has
+a separate process, mount, IPC, and network view, cannot create network sockets
+or connect to host Unix sockets, cannot use the kernel keyring API, and
+receives no ambient environment or file descriptors. It can read
+its package payload and the host's system binary and library directories, write
+its own app-data directory, and use private scratch space and basic virtual
+devices. This trusts the host kernel, administrator-managed runtime, and the
+filesystem supplied by the host. It does not enforce resource quotas or
+reverse-isolate app data from other unsandboxed processes on the host. If the
+required isolation cannot be established, Kestral refuses to run the backend;
+it does not retry without the sandbox.
 
 Package-declared app-data migration commands are native backend code with the
 same authority mode as their app backend. They are not kernel capabilities and

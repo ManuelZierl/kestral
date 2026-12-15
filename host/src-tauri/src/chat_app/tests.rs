@@ -56,6 +56,31 @@ fn release_extension_contracts_match_the_chat_manifest() {
 }
 
 #[test]
+fn chat_declares_non_privileged_message_presentation_contract() {
+    let manifest = chat_manifest();
+    let presentation = manifest
+        .extension_points
+        .iter()
+        .find(|point| point.name.as_str() == "message-presentation")
+        .expect("Chat must expose a generic presenter extension point");
+    let annotations = manifest
+        .extension_points
+        .iter()
+        .find(|point| point.name.as_str() == "message-actions")
+        .expect("Chat must still expose the established annotation contract");
+
+    assert_eq!(presentation.contract_version, 1);
+    assert_eq!(annotations.contract_version, MESSAGE_ACTIONS_CONTRACT);
+    assert_eq!(presentation.context_schema, annotations.context_schema);
+    assert_eq!(presentation.context_schema["additionalProperties"], false);
+    assert!(presentation.context_schema["required"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|field| field == "assistant_response_text"));
+}
+
+#[test]
 fn chat_declares_resource_bound_thread_actions() {
     let manifest = chat_manifest();
     let point = manifest
@@ -131,7 +156,7 @@ fn install_fake_agent_engine(
     kernel: Arc<Mutex<Kernel>>,
     engine: Arc<dyn crate::agent_worker::AgentEngine>,
 ) {
-    let invoker = crate::agent_worker::KernelInvokerClient::spawn(kernel.clone());
+    let invoker = crate::agent_worker::KernelInvokerClient::spawn(kernel.clone(), None);
     let handlers = crate::agent_worker::agent_worker_handlers(
         crate::agent_worker::test_agent_app_id(),
         invoker.clone(),
@@ -448,7 +473,7 @@ fn chat_installs_as_ordinary_app() {
 
     let app = kernel.installed_app(&chat_app_id()).unwrap();
     assert_eq!(app.manifest.app_id, chat_app_id());
-    assert_eq!(app.manifest.version, "0.7.0");
+    assert_eq!(app.manifest.version, "0.7.1");
     assert_eq!(
         app.manifest
             .capabilities
@@ -2339,6 +2364,7 @@ fn plain_and_delegated_inputs_use_the_exact_composed_prompt() {
 fn model_settings_reach_plain_and_delegated_provider_calls() {
     let settings = ChatModelSettings {
         provider_profile_ref: Some("llm-provider/research".into()),
+        provider_egress_zone: None,
         model: Some("model-a".into()),
         reasoning: Some("high".into()),
         temperature: Some(0.3),
