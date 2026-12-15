@@ -165,6 +165,14 @@ Do not grant an app an arbitrary path. Instead:
 4. Grant only the operation it needs: list, read, create or replace, or delete.
 5. Review the resulting entry under **Settings → Permissions**.
 
+For a registered folder, **Start watching** is an explicit opt-in. Kestral
+polls opted-in folders in the host background (whether the desktop surface is
+open or not) with a bounded metadata-only scan. New or modified regular files
+publish an `app-data-changed` event from File Broker using the exact folder
+resource ID; file names, contents, and paths are not included. Watching does
+not grant an app any additional read or write access, and it can be stopped
+from the same resource card.
+
 The File Broker keeps the canonical path in host-owned settings. Apps receive a
 bounded resource view and must call the broker with the resource ID. Different
 files and folders can be granted to different apps independently.

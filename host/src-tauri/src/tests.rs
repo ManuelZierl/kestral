@@ -39,7 +39,7 @@ impl TrustedChrome for StartupTestChrome {
     }
 }
 
-fn startup_test_dir(label: &str) -> PathBuf {
+pub(super) fn startup_test_dir(label: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!("host-startup-{label}-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&path).unwrap();
     path
@@ -276,7 +276,7 @@ fn seed_stale_mcp_app(path: &std::path::Path) -> Vec<u8> {
     std::fs::read(state_path).unwrap()
 }
 
-fn build_test_host(path: PathBuf) -> Result<Arc<Host>, String> {
+pub(super) fn build_test_host(path: PathBuf) -> Result<Arc<Host>, String> {
     let notices_path = path.join("trusted-notices.json");
     let paths =
         HostPaths::resolve_startup_from(path, std::iter::empty::<std::ffi::OsString>(), |_| None)?;

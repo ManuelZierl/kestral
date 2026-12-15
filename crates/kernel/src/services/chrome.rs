@@ -122,6 +122,11 @@ pub struct InstallApprovalDecision {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum ChromeNotice {
+    RoutineStatus {
+        routine_name: String,
+        message: String,
+        run_id: Option<RunId>,
+    },
     /// A notify-condition grant was exercised.
     GrantUse {
         app_id: AppId,

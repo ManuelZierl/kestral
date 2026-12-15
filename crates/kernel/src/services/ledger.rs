@@ -384,6 +384,7 @@ impl RunLedger {
             approvals: Vec::new(),
             artifacts_produced: Vec::new(),
             terminal_state: None,
+            waiting_for_approval: false,
         };
 
         for record in self.records_for_run(run_id) {

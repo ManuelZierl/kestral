@@ -49,6 +49,200 @@ fn persistent_kernel(
     Kernel::with_clock_and_state_store(chrome, clock, store).unwrap()
 }
 
+fn park_chat_approval(
+    chrome: Arc<FakeChrome>,
+    clock: Arc<FixedClock>,
+    store: Arc<dyn KernelStateStore>,
+) -> (Kernel, app_host_kernel::ids::RunId, u64) {
+    let mut kernel = persistent_kernel(chrome, clock, store);
+    install_notes(&mut kernel, GrantCondition::Silent);
+    install_chat_with_grant_condition(&mut kernel, GrantCondition::RequiresApproval);
+    let run_id = chat_message_run(&mut kernel, "parked approval");
+    let prepared = match kernel
+        .prepare_invocation(
+            &run_id,
+            &create_note_ref(),
+            InvocationRequest {
+                input: obj(json!({"text": "park me"})),
+                data_scope: DataScope::None,
+            },
+        )
+        .unwrap()
+    {
+        app_host_kernel::PrepareInvocation::Prepared(prepared) => prepared,
+        app_host_kernel::PrepareInvocation::Refused(result) => {
+            panic!("unexpected refusal: {result:?}")
+        }
+    };
+    assert!(prepared.requires_approval());
+    let request_id = kernel.park_invocation(prepared).unwrap();
+    (kernel, run_id, request_id)
+}
+
+#[test]
+fn parked_approval_survives_restart_and_resumes_once_without_prompt() {
+    let chrome = FakeChrome::new();
+    let clock = FixedClock::new(start_time());
+    let store = MemoryKernelStateStore::shared();
+    let (kernel, run_id, request_id) =
+        park_chat_approval(chrome.clone(), clock.clone(), store.clone());
+    let waiting = kernel.waiting_approvals();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(
+        waiting[0].prompt.input_summary,
+        serde_json::to_string_pretty(&json!({"text": "park me"})).unwrap()
+    );
+    assert_eq!(waiting[0].prompt.capability, create_note_ref());
+    let durable = store.load().unwrap().unwrap();
+    assert_eq!(durable.pending_approvals.len(), 1);
+    assert_eq!(
+        durable.pending_approvals[0].grant,
+        kernel.grants_for(&chat_app())[0].clone()
+    );
+    assert!(kernel.run_view(&run_id).unwrap().waiting_for_approval);
+    drop(kernel);
+
+    let restart_chrome = FakeChrome::new();
+    let mut recovered = persistent_kernel(restart_chrome.clone(), clock.clone(), store.clone());
+    assert_eq!(recovered.waiting_approvals().len(), 1);
+    assert!(restart_chrome.approval_prompts.lock().unwrap().is_empty());
+    assert!(matches!(
+        recovered.approve_waiting(request_id),
+        Err(KernelError::HandlerNotBound { .. })
+    )); // handlers are not restored
+
+    recovered
+        .install(
+            seal(notes_manifest(GrantCondition::Silent)),
+            notes_handlers(),
+        )
+        .unwrap();
+    let second_run = chat_message_run(&mut recovered, "second parked approval");
+    let second_prepared = match recovered
+        .prepare_invocation(
+            &second_run,
+            &create_note_ref(),
+            InvocationRequest {
+                input: obj(json!({"text": "second"})),
+                data_scope: DataScope::None,
+            },
+        )
+        .unwrap()
+    {
+        app_host_kernel::PrepareInvocation::Prepared(prepared) => prepared,
+        app_host_kernel::PrepareInvocation::Refused(result) => {
+            panic!("unexpected refusal: {result:?}")
+        }
+    };
+    let second_request_id = recovered.park_invocation(second_prepared).unwrap();
+    assert_ne!(request_id, second_request_id);
+    assert_eq!(
+        recovered.deny_waiting(second_request_id).unwrap(),
+        InvocationResult::Refused {
+            reason: RefusalReason::ApprovalDenied
+        }
+    );
+    let authorized = match recovered.approve_waiting(request_id).unwrap() {
+        app_host_kernel::AuthorizeInvocation::Authorized(token) => token,
+        app_host_kernel::AuthorizeInvocation::Refused(result) => {
+            panic!("unexpected refusal: {result:?}")
+        }
+    };
+    let result = recovered.finalize_invocation(authorized.execute()).unwrap();
+    assert!(matches!(result, InvocationResult::Completed { .. }));
+    assert!(recovered.waiting_approvals().is_empty());
+    assert_eq!(recovered.run_view(&run_id).unwrap().invocations.len(), 1);
+    assert!(recovered.approve_waiting(request_id).is_err());
+}
+
+#[test]
+fn parked_approval_denial_is_terminal_and_revoke_is_revalidated() {
+    let clock = FixedClock::new(start_time());
+    let store = MemoryKernelStateStore::shared();
+    let (mut kernel, run_id, request_id) =
+        park_chat_approval(FakeChrome::new(), clock.clone(), store.clone());
+    let denied = kernel.deny_waiting(request_id).unwrap();
+    assert_eq!(
+        denied,
+        InvocationResult::Refused {
+            reason: RefusalReason::ApprovalDenied
+        }
+    );
+    assert!(kernel.waiting_approvals().is_empty());
+    assert!(kernel.approve_waiting(request_id).is_err());
+    assert!(!kernel.run_view(&run_id).unwrap().waiting_for_approval);
+
+    let (mut kernel, _run_id, request_id) = park_chat_approval(FakeChrome::new(), clock, store);
+    let grant_id = kernel.grants_for(&chat_app())[0].grant_id.clone();
+    kernel.revoke_grant(&grant_id).unwrap();
+    let authorized = kernel.approve_waiting(request_id).unwrap();
+    assert!(matches!(
+        authorized,
+        app_host_kernel::AuthorizeInvocation::Refused(InvocationResult::Refused {
+            reason: RefusalReason::GrantRevoked
+        })
+    ));
+}
+
+#[test]
+fn expired_parked_approval_never_authorizes_or_runs_handler() {
+    let clock = FixedClock::new(start_time());
+    let store = MemoryKernelStateStore::shared();
+    let (mut kernel, run_id, request_id) =
+        park_chat_approval(FakeChrome::new(), clock.clone(), store);
+    clock.advance_to(start_time() + Duration::minutes(2));
+    let expired = kernel.expire_waiting().unwrap();
+    assert_eq!(expired, vec![request_id]);
+    assert!(kernel.waiting_approvals().is_empty());
+    assert!(matches!(
+        kernel.approve_waiting(request_id),
+        Err(KernelError::UnknownPendingApproval(_))
+    ));
+    assert!(kernel
+        .records_for_run(&run_id)
+        .any(|record| matches!(record.event, LedgerEvent::InvocationCancelled { .. })));
+}
+
+#[test]
+fn terminal_and_uninstall_cleanup_remove_waiting_requests_and_snapshots_filter_them() {
+    let clock = FixedClock::new(start_time());
+    let store = MemoryKernelStateStore::shared();
+    let (mut kernel, run_id, request_id) =
+        park_chat_approval(FakeChrome::new(), clock.clone(), store);
+    kernel
+        .end_run(&run_id, RunTerminalState::Cancelled)
+        .unwrap();
+    assert!(kernel.waiting_approvals().is_empty());
+    assert!(!kernel.run_view(&run_id).unwrap().waiting_for_approval);
+    assert!(matches!(
+        kernel.approve_waiting(request_id),
+        Err(KernelError::UnknownPendingApproval(_))
+    ));
+
+    let store = MemoryKernelStateStore::shared();
+    let (mut kernel, _run_id, _request_id) = park_chat_approval(FakeChrome::new(), clock, store);
+    kernel.uninstall(&chat_app()).unwrap();
+    assert!(kernel.waiting_approvals().is_empty());
+}
+
+#[test]
+fn tampered_persisted_pending_input_is_rejected_at_restart() {
+    let clock = FixedClock::new(start_time());
+    let store = MemoryKernelStateStore::shared();
+    let (kernel, _run_id, _request_id) =
+        park_chat_approval(FakeChrome::new(), clock.clone(), store.clone());
+    drop(kernel);
+    let mut state = store.load().unwrap().unwrap();
+    state.pending_approvals[0]
+        .input
+        .insert("unexpected".into(), json!(true));
+    assert_eq!(
+        store.commit(&state),
+        app_host_kernel::durable::CommitOutcome::Committed
+    );
+    assert!(Kernel::with_clock_and_state_store(FakeChrome::new(), clock, store).is_err());
+}
+
 #[test]
 fn restart_restores_grants_ledger_artifacts_and_interrupts_active_runs_once() {
     let chrome = FakeChrome::new();

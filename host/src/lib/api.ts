@@ -10,6 +10,10 @@ import {
   resolveHostResourceUrl,
 } from "$lib/hostTransport";
 
+// Bundled app adapters may use the same typed host transport without
+// duplicating the invoke boundary.
+export { invoke };
+
 export type JsonValue =
   | null
   | boolean
@@ -468,6 +472,7 @@ export interface FileResourceView {
   kind: FileResourceKind;
   created_at: string;
   status: FileResourceStatus;
+  watch_enabled: boolean;
 }
 
 export interface TrustedFileResourceView extends FileResourceView {
@@ -1035,6 +1040,12 @@ export type ChromeNotice =
       resource: string;
       holding_run: string;
       requesting_run: string;
+    }
+  | {
+      kind: "routine-status";
+      routine_name: string;
+      message: string;
+      run_id: string | null;
     };
 
 export interface TrustedNoticeRecord {
@@ -1680,6 +1691,8 @@ export const grantFileResourceAccess = (
   resourceId: string,
   operations: FileResourceGrantOperation[],
 ) => invoke<void>("grant_file_resource_access", { holder, resourceId, operations });
+export const setFileResourceWatch = (resourceId: string, enabled: boolean) =>
+  invoke<TrustedFileResourceView>("set_file_resource_watch", { resourceId, enabled });
 export const testConnectorConfig = (connectorId: string) =>
   invoke<ConnectionTestResult>("test_connector_config", { connectorId });
 export const startLlmOAuth = (connectorId: string) =>

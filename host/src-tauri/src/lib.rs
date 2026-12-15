@@ -47,6 +47,7 @@ pub(crate) mod profiles;
 pub mod publisher_trust;
 pub mod remote_api;
 mod remote_auth;
+mod routines;
 mod surface_state;
 pub mod surface_ui;
 mod system_reset;
@@ -67,7 +68,7 @@ use config::{
 use file_resources::{
     file_broker_handlers, file_broker_manifest, file_resource_grant_request,
     file_resource_registry_path, FileResourceGrantOperation, FileResourceRegistryService,
-    FileResourceView, TrustedFileResourceView,
+    FileResourceView, FileResourceWatcher, TrustedFileResourceView,
 };
 use mcp::{McpConnections, McpServerStatusView};
 use mcp_gateway::{AuditLog, BearerProfileAuth, GatewayContext, RunningGateway};
@@ -143,6 +144,8 @@ pub(crate) struct Host {
     notices: Arc<Mutex<TrustedNoticeStore>>,
     profiles: Arc<Mutex<ProfileRegistryService>>,
     startup_apps_installed: Mutex<bool>,
+    routines: Mutex<routines::Store>,
+    routine_chrome: Arc<dyn app_host_kernel::services::chrome::TrustedChrome>,
     mcp_export_transition: tauri::async_runtime::Mutex<()>,
     mcp_connections: Arc<McpConnections>,
     mcp_gateway: Mutex<Option<RunningGateway>>,
@@ -151,6 +154,7 @@ pub(crate) struct Host {
     /// gateway stop/start and can be read by the Settings UI.
     mcp_audit: Arc<AuditLog>,
     file_resources: Arc<Mutex<FileResourceRegistryService>>,
+    file_resource_watcher: Mutex<Option<FileResourceWatcher>>,
     file_resource_transition: tauri::async_runtime::Mutex<()>,
     /// Static custom app-surface UI bundles, served to sandboxed frames. Not
     /// kernel state — pure host presentation over the grant-checked action
@@ -477,6 +481,13 @@ async fn install_bundled_apps_phased(
     )
     .await?;
 
+    install_kernel_app_phased(
+        host.clone(),
+        app_host_kernel::manifest::seal(routines::manifest(None)),
+        BTreeMap::new(),
+        GrantOrigin::SystemBundled,
+    )
+    .await?;
     let chat_manifest = with_kernel_blocking(host.clone(), |kernel| {
         Ok(chat_app::chat_manifest_for_kernel(kernel))
     })
@@ -1071,9 +1082,50 @@ async fn bootstrap_startup_apps(host: HostState<'_>) -> Result<(), String> {
         }
     }
     if result.is_ok() {
+        start_file_resource_watcher(HostState::direct(&host_state))?;
+        routines::start(&host_state)?;
         startup_claim.complete();
     }
     result.map(|_| ())
+}
+
+#[tauri::command]
+async fn list_routines(host: HostState<'_>) -> Result<Vec<routines::Routine>, String> {
+    let host = host.inner().clone();
+    routines::blocking(move || routines::list(&host)).await
+}
+
+#[tauri::command]
+async fn create_routine(host: HostState<'_>, request: routines::RoutineSpec) -> Result<(), String> {
+    routines::create(host.inner().clone(), request).await
+}
+
+#[tauri::command]
+async fn set_routine_paused(host: HostState<'_>, id: String, paused: bool) -> Result<(), String> {
+    let host = host.inner().clone();
+    routines::blocking(move || routines::pause(&host, &id, paused)).await
+}
+
+#[tauri::command]
+async fn test_routine(host: HostState<'_>, id: String) -> Result<(), String> {
+    let host = host.inner().clone();
+    routines::blocking(move || routines::fire(&host, &id, true)).await
+}
+
+#[tauri::command]
+async fn list_routine_approvals(host: HostState<'_>) -> Result<Vec<routines::Pending>, String> {
+    let host = host.inner().clone();
+    routines::blocking(move || routines::approvals(&host)).await
+}
+
+#[tauri::command]
+async fn resolve_routine_approval(
+    host: HostState<'_>,
+    run_id: RunId,
+    approved: bool,
+) -> Result<(), String> {
+    let host = host.inner().clone();
+    routines::blocking(move || routines::resolve(&host, run_id, approved)).await
 }
 
 #[tauri::command]
@@ -2183,6 +2235,31 @@ async fn register_file_resource(
         .lock()
         .map_err(|_| "file resource registry lock poisoned".to_string())?
         .register_resource(Path::new(&path))
+}
+
+#[tauri::command]
+async fn set_file_resource_watch(
+    host: HostState<'_>,
+    resource_id: ResourceId,
+    enabled: bool,
+) -> Result<TrustedFileResourceView, String> {
+    let _transition_guard = host.file_resource_transition.lock().await;
+    host.file_resources
+        .lock()
+        .map_err(|_| "file resource registry lock poisoned".to_string())?
+        .set_watch_enabled(&resource_id, enabled)
+}
+
+fn start_file_resource_watcher(host: HostState<'_>) -> Result<(), String> {
+    let mut watcher_slot = host
+        .file_resource_watcher
+        .lock()
+        .map_err(|_| "file resource watcher lock poisoned".to_string())?;
+    if watcher_slot.is_none() {
+        let watcher = FileResourceWatcher::start(host.kernel.clone(), host.file_resources.clone());
+        *watcher_slot = Some(watcher);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -4000,7 +4077,7 @@ fn build_host_with_lock(
     let state_store =
         kernel_state::FileKernelStateStore::open_with_lock(paths.kernel_state_path(), profile_lock);
     let mut kernel =
-        Kernel::with_state_store(chrome, state_store).map_err(|error| error.to_string())?;
+        Kernel::with_state_store(chrome.clone(), state_store).map_err(|error| error.to_string())?;
     // MCP connections are explicitly user-initiated and their handlers are
     // process-local. Remove durable bridged principals on restart instead of
     // exposing a stale app with grants but no live transport.
@@ -4030,6 +4107,8 @@ fn build_host_with_lock(
             .reconcile_with_kernel(&mut kernel_guard)?;
     }
     Ok(Arc::new(Host {
+        routines: Mutex::new(routines::Store::open(paths.root())?),
+        routine_chrome: chrome,
         kernel,
         kernel_invoker,
         config: Arc::new(Mutex::new(config)),
@@ -4040,6 +4119,7 @@ fn build_host_with_lock(
         notices,
         profiles,
         file_resources,
+        file_resource_watcher: Mutex::new(None),
         startup_apps_installed: Mutex::new(false),
         mcp_export_transition: tauri::async_runtime::Mutex::new(()),
         mcp_connections: Arc::new(McpConnections::default()),
@@ -4356,6 +4436,12 @@ pub fn run() {
             available_capabilities_for,
             validate_extension_context,
             bootstrap_startup_apps,
+            list_routines,
+            create_routine,
+            set_routine_paused,
+            test_routine,
+            list_routine_approvals,
+            resolve_routine_approval,
             attach_chat_artifact,
             clear_secret,
             connect_mcp_server,
@@ -4391,6 +4477,7 @@ pub fn run() {
             has_mcp_http_auth_secret,
             grant_artifact_access,
             grant_file_resource_access,
+            set_file_resource_watch,
             list_file_resources,
             list_kestral_profiles,
             list_trusted_file_resources,

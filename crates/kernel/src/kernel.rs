@@ -29,7 +29,7 @@ use chrono::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::clock::{Clock, SystemClock};
-use crate::durable::{CommitOutcome, DurableKernelState, KernelStateStore};
+use crate::durable::{CommitOutcome, DurableKernelState, DurablePendingApproval, KernelStateStore};
 use crate::errors::{KernelError, KernelResult};
 use crate::ids::{
     new_artifact_id, new_run_id, AppId, ArtifactId, CapabilityName, GrantId, ResourceId, RunId,
@@ -360,7 +360,20 @@ struct PendingInvocation {
     input: JsonObject,
     cancelled: Arc<AtomicBool>,
     deadline: Instant,
+    deadline_at: chrono::DateTime<chrono::Utc>,
+    approval_prompt: Option<CapabilityApprovalPrompt>,
+    parked: bool,
     state: PendingInvocationState,
+}
+
+/// Owner-facing description of an invocation waiting for per-use approval.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PendingApprovalView {
+    pub request_id: u64,
+    pub prompt: CapabilityApprovalPrompt,
+    pub input: JsonObject,
+    pub deadline: chrono::DateTime<chrono::Utc>,
 }
 
 enum PendingInvocationState {
@@ -369,6 +382,10 @@ enum PendingInvocationState {
 }
 
 impl PreparedInvocation {
+    pub fn requires_approval(&self) -> bool {
+        self.approval.is_some()
+    }
+
     /// Wait for trusted chrome without a kernel reference or mutex. Consuming
     /// this token prevents a caller from submitting the same approval twice.
     pub fn await_approval(mut self) -> ApprovalResult {
@@ -512,6 +529,9 @@ pub struct Kernel {
     artifacts: ArtifactStore,
     handlers: BTreeMap<AppId, BTreeMap<CapabilityName, Arc<CapabilityHandler>>>,
     pending_invocations: BTreeMap<u64, PendingInvocation>,
+    // Only running work has a budget. A parked root has no executing
+    // children; its host restores the limit before resuming execution.
+    child_limits: BTreeMap<RunId, (u32, bool)>,
     state_store: Option<Arc<dyn KernelStateStore>>,
     recovery_required: AtomicBool,
 }
@@ -534,6 +554,7 @@ impl Kernel {
             artifacts: ArtifactStore::new(),
             handlers: BTreeMap::new(),
             pending_invocations: BTreeMap::new(),
+            child_limits: BTreeMap::new(),
             state_store: None,
             recovery_required: AtomicBool::new(false),
         }
@@ -560,6 +581,45 @@ impl Kernel {
             kernel.broker =
                 PermissionBroker::restore(clock, chrome, state.grants, state.revoked_grant_ids)?;
             kernel.artifacts = ArtifactStore::restore(state.artifacts)?;
+            for parked in state.pending_approvals {
+                if kernel.pending_invocations.contains_key(&parked.id) {
+                    return Err(KernelError::Durability(format!(
+                        "duplicate pending approval '{}'",
+                        parked.id
+                    )));
+                }
+                let remaining = (parked.deadline - kernel.clock.now())
+                    .to_std()
+                    .unwrap_or_default();
+                let cancelled = Arc::new(AtomicBool::new(false));
+                kernel.pending_invocations.insert(
+                    parked.id,
+                    PendingInvocation {
+                        run_id: parked.run_id,
+                        acting_app: parked.acting_app,
+                        capability: parked.capability,
+                        grant: parked.grant,
+                        requested_data_scope: parked.requested_data_scope,
+                        provider_content_hash: parked.provider_content_hash,
+                        output_schema: parked.output_schema,
+                        input: parked.input,
+                        cancelled,
+                        deadline: Instant::now()
+                            .checked_add(remaining)
+                            .ok_or(KernelError::InvalidInvocationTimeout)?,
+                        deadline_at: parked.deadline,
+                        approval_prompt: Some(parked.prompt),
+                        parked: true,
+                        state: PendingInvocationState::PreparedForApproval,
+                    },
+                );
+            }
+            if let Some(max_id) = kernel.pending_invocations.keys().max().copied() {
+                let next = max_id.checked_add(1).ok_or_else(|| {
+                    KernelError::Durability("pending approval ID exhausted".into())
+                })?;
+                NEXT_INVOCATION_ID.fetch_max(next, Ordering::Relaxed);
+            }
             let recovered_manifests: Vec<_> = kernel
                 .registry
                 .installed_apps()
@@ -570,7 +630,17 @@ impl Kernel {
             }
             kernel.validate_recovered_state()?;
 
-            let active = kernel.ledger.active_run_ids();
+            let parked_runs: std::collections::BTreeSet<_> = kernel
+                .pending_invocations
+                .values()
+                .map(|pending| pending.run_id.clone())
+                .collect();
+            let active = kernel
+                .ledger
+                .active_run_ids()
+                .into_iter()
+                .filter(|run_id| !parked_runs.contains(run_id))
+                .collect::<Vec<_>>();
             if !active.is_empty() {
                 let mut events = kernel.ledger.incomplete_invocation_cancellations()?;
                 events.extend(active.into_iter().map(|run_id| LedgerEvent::RunEnded {
@@ -1069,6 +1139,20 @@ impl Kernel {
 
     /// Start a run on behalf of an installed app. Runs are the unit of
     /// attribution; permissions are checked per capability, not here.
+    pub fn limit_children(&mut self, root: &RunId, limit: u32) -> KernelResult<()> {
+        if !self.ledger.run_view(root)?.is_active() {
+            return Err(KernelError::RunAlreadyEnded(root.clone()));
+        }
+        self.child_limits
+            .entry(root.clone())
+            .or_insert((limit, false));
+        Ok(())
+    }
+
+    pub fn child_limit_hit(&self, root: &RunId) -> bool {
+        self.child_limits.get(root).is_some_and(|(_, hit)| *hit)
+    }
+
     pub fn start_run(&mut self, initiator: Initiator, goal: &str) -> KernelResult<RunId> {
         self.registry.app(initiator.app_id())?;
         if let Initiator::Run {
@@ -1085,6 +1169,22 @@ impl Kernel {
                     expected: parent.initiating_app().clone(),
                     got: app_id.clone(),
                 });
+            }
+            if !self.child_limits.is_empty() {
+                let mut ancestor = parent;
+                loop {
+                    if let Some((remaining, hit)) = self.child_limits.get_mut(&ancestor.run_id) {
+                        if *remaining == 0 {
+                            *hit = true;
+                            return Err(KernelError::ChildBudgetExhausted(ancestor.run_id));
+                        }
+                        *remaining -= 1;
+                    }
+                    let Initiator::Run { parent_run_id, .. } = ancestor.initiator else {
+                        break;
+                    };
+                    ancestor = self.ledger.run_view(&parent_run_id)?;
+                }
             }
         }
         let run_id = new_run_id();
@@ -1108,12 +1208,18 @@ impl Kernel {
         });
         self.record_batch(events)?;
         self.remove_pending_for_run(run_id);
+        self.child_limits.remove(run_id);
         self.leases.release_all_for_run(run_id);
         Ok(())
     }
 
     pub fn run_view(&self, run_id: &RunId) -> KernelResult<RunView> {
-        self.ledger.run_view(run_id)
+        let mut view = self.ledger.run_view(run_id)?;
+        view.waiting_for_approval = self
+            .pending_invocations
+            .values()
+            .any(|pending| pending.parked && pending.run_id == *run_id);
+        Ok(view)
     }
 
     // -- the action path -----------------------------------------------------
@@ -1277,6 +1383,14 @@ impl Kernel {
         let deadline = Instant::now()
             .checked_add(timeout)
             .ok_or(KernelError::InvalidInvocationTimeout)?;
+        let deadline_at = self
+            .clock
+            .now()
+            .checked_add_signed(
+                chrono::Duration::from_std(timeout)
+                    .map_err(|_| KernelError::InvalidInvocationTimeout)?,
+            )
+            .ok_or(KernelError::InvalidInvocationTimeout)?;
         let cancelled = Arc::new(AtomicBool::new(false));
         let id = NEXT_INVOCATION_ID.fetch_add(1, Ordering::Relaxed);
         self.pending_invocations.insert(
@@ -1296,6 +1410,9 @@ impl Kernel {
                 input: request.input,
                 cancelled,
                 deadline,
+                deadline_at,
+                approval_prompt: approval.as_deref().cloned(),
+                parked: false,
                 state: PendingInvocationState::PreparedForApproval,
             },
         );
@@ -1308,6 +1425,129 @@ impl Kernel {
             cancelled: self.pending_invocations[&id].cancelled.clone(),
             cancel_on_drop: true,
         }))
+    }
+
+    /// Persist a validated approval request. No trusted-chrome call is made.
+    /// The token is consumed even when persistence fails; callers must recover
+    /// from the durable store before attempting another transition.
+    pub fn park_invocation(&mut self, mut token: PreparedInvocation) -> KernelResult<u64> {
+        let Some(pending) = self.pending_invocations.get(&token.id) else {
+            return Err(KernelError::PreparedInvocationConsumed);
+        };
+        if !matches!(pending.state, PendingInvocationState::PreparedForApproval)
+            || pending.approval_prompt.is_none()
+        {
+            return Err(KernelError::InvocationDoesNotRequireApproval);
+        }
+        self.pending_invocations
+            .get_mut(&token.id)
+            .expect("pending entry checked above")
+            .parked = true;
+        let result = self.commit_parts(&self.registry, &self.ledger, &self.broker, &self.artifacts);
+        if let Err(error) = result {
+            self.pending_invocations
+                .get_mut(&token.id)
+                .expect("pending entry remains after failed commit")
+                .parked = false;
+            return Err(error);
+        }
+        token.cancel_on_drop = false;
+        Ok(token.id)
+    }
+
+    /// List durable approval requests for the owner console. This is a host
+    /// administration API, not an app-visible feed.
+    pub fn waiting_approvals(&self) -> Vec<PendingApprovalView> {
+        self.pending_invocations
+            .iter()
+            .filter(|(_, pending)| pending.parked)
+            .filter_map(|(request_id, pending)| {
+                pending
+                    .approval_prompt
+                    .clone()
+                    .map(|prompt| PendingApprovalView {
+                        request_id: *request_id,
+                        prompt,
+                        input: pending.input.clone(),
+                        deadline: pending.deadline_at,
+                    })
+            })
+            .collect()
+    }
+
+    pub fn approve_waiting(&mut self, request_id: u64) -> KernelResult<AuthorizeInvocation> {
+        let pending = self
+            .pending_invocations
+            .get(&request_id)
+            .ok_or(KernelError::UnknownPendingApproval(request_id))?;
+        if !pending.parked {
+            return Err(KernelError::PreparedInvocationConsumed);
+        }
+        if self
+            .handlers
+            .get(&pending.capability.provider)
+            .and_then(|bound| bound.get(&pending.capability.capability))
+            .is_none()
+        {
+            return Err(KernelError::HandlerNotBound {
+                app: pending.capability.provider.clone(),
+                capability: pending.capability.capability.clone(),
+            });
+        }
+        let cancelled = pending.cancelled.clone();
+        let approval = ApprovalResult {
+            id: request_id,
+            decision: Some(ApprovalDecision::Approved),
+            cancelled,
+            cancel_on_drop: true,
+        };
+        self.authorize_invocation(approval)
+    }
+
+    pub fn deny_waiting(&mut self, request_id: u64) -> KernelResult<InvocationResult> {
+        let pending = self
+            .pending_invocations
+            .get(&request_id)
+            .ok_or(KernelError::UnknownPendingApproval(request_id))?;
+        if !pending.parked {
+            return Err(KernelError::PreparedInvocationConsumed);
+        }
+        let approval = ApprovalResult {
+            id: request_id,
+            decision: Some(ApprovalDecision::Denied),
+            cancelled: pending.cancelled.clone(),
+            cancel_on_drop: true,
+        };
+        match self.authorize_invocation(approval)? {
+            AuthorizeInvocation::Refused(result) => Ok(result),
+            AuthorizeInvocation::Authorized(_) => unreachable!("denial cannot authorize"),
+        }
+    }
+
+    pub fn expire_waiting(&mut self) -> KernelResult<Vec<u64>> {
+        let ids: Vec<_> = self
+            .pending_invocations
+            .iter()
+            .filter(|(_, pending)| pending.parked && self.clock.now() >= pending.deadline_at)
+            .map(|(id, _)| *id)
+            .collect();
+        let mut expired = Vec::new();
+        for id in ids {
+            self.pending_invocations
+                .get_mut(&id)
+                .ok_or(KernelError::UnknownPendingApproval(id))?
+                .parked = false;
+            let result = self.abort_pending(id)?;
+            if matches!(
+                result,
+                InvocationResult::Refused {
+                    reason: RefusalReason::Cancelled
+                }
+            ) {
+                expired.push(id);
+            }
+        }
+        Ok(expired)
     }
 
     /// Consume an approval response and atomically revalidate the invocation
@@ -1326,6 +1566,23 @@ impl Kernel {
                 if matches!(pending.state, PendingInvocationState::PreparedForApproval) => {}
             _ => return Err(KernelError::PreparedInvocationConsumed),
         }
+        // A restart restores the durable request before app backends are
+        // rebound. Do not consume the request or record a decision until the
+        // normal handler binding is available again.
+        {
+            let pending = &self.pending_invocations[&approval.id];
+            if self
+                .handlers
+                .get(&pending.capability.provider)
+                .and_then(|bound| bound.get(&pending.capability.capability))
+                .is_none()
+            {
+                return Err(KernelError::HandlerNotBound {
+                    app: pending.capability.provider.clone(),
+                    capability: pending.capability.capability.clone(),
+                });
+            }
+        }
         if let Some(decision) = approval.decision {
             let (run_id, capability, grant_id, data_scope) = {
                 let pending = &self.pending_invocations[&approval.id];
@@ -1336,6 +1593,9 @@ impl Kernel {
                     pending.requested_data_scope.clone(),
                 )
             };
+            if let Some(pending) = self.pending_invocations.get_mut(&approval.id) {
+                pending.parked = false;
+            }
             let record_result = self.record(if decision == ApprovalDecision::Approved {
                 LedgerEvent::ApprovalGranted {
                     run_id,
@@ -1617,7 +1877,7 @@ impl Kernel {
                 return Err(KernelError::PreparedInvocationDenied(reason));
             }
         }
-        if Instant::now() >= pending.deadline {
+        if self.clock.now() >= pending.deadline_at {
             pending.cancelled.store(true, Ordering::Release);
         }
         if pending.cancelled.load(Ordering::Acquire) {
@@ -2426,6 +2686,32 @@ impl Kernel {
             revoked_grant_ids: broker.durable_revocations(),
             ledger_records: ledger.records().to_vec(),
             artifacts: artifacts.all().cloned().collect(),
+            pending_approvals: self
+                .pending_invocations
+                .iter()
+                .filter(|(_, pending)| {
+                    pending.parked
+                        && ledger.run_view(&pending.run_id).is_ok_and(|run| run.is_active())
+                        && registry.app(&pending.acting_app).is_ok()
+                        && registry.app(&pending.capability.provider).is_ok_and(|app|
+                            app.content_hash == pending.provider_content_hash)
+                })
+                .filter_map(|(id, pending)| {
+                    Some(DurablePendingApproval {
+                        id: *id,
+                        run_id: pending.run_id.clone(),
+                        acting_app: pending.acting_app.clone(),
+                        capability: pending.capability.clone(),
+                        grant: pending.grant.clone(),
+                        requested_data_scope: pending.requested_data_scope.clone(),
+                        provider_content_hash: pending.provider_content_hash.clone(),
+                        output_schema: pending.output_schema.clone(),
+                        input: pending.input.clone(),
+                        deadline: pending.deadline_at,
+                        prompt: pending.approval_prompt.clone()?,
+                    })
+                })
+                .collect(),
         }) {
             CommitOutcome::Committed => Ok(()),
             CommitOutcome::NotCommitted(error) => Err(KernelError::Durability(error)),
@@ -2551,6 +2837,78 @@ impl Kernel {
                     grant.grant_id
                 ))
             })?;
+        }
+        for pending in self.pending_invocations.values() {
+            if !pending.parked {
+                return Err(KernelError::Durability(
+                    "non-parked invocation found in durable pending state".into(),
+                ));
+            }
+            if !self.ledger.run_view(&pending.run_id)?.is_active() {
+                return Err(KernelError::Durability(format!(
+                    "pending approval '{}' belongs to an ended run",
+                    pending.run_id
+                )));
+            }
+            if pending.grant.holder != pending.acting_app
+                || !pending.grant.scope.covers(&pending.capability)
+            {
+                return Err(KernelError::Durability(
+                    "pending approval grant does not cover its invocation".into(),
+                ));
+            }
+            if self
+                .registry
+                .app(&pending.capability.provider)?
+                .content_hash
+                != pending.provider_content_hash
+            {
+                return Err(KernelError::Durability(
+                    "pending approval provider content hash changed".into(),
+                ));
+            }
+            validate_against_schema(
+                &serde_json::Value::Object(pending.input.clone()),
+                &self.registry.capability(&pending.capability)?.input_schema,
+                SchemaViolation::CapabilityInput,
+                &pending.capability.qualified_name(),
+            )?;
+            let declaration = self.registry.capability(&pending.capability)?;
+            let app = self.registry.app(&pending.acting_app)?;
+            let (input_summary, input_summary_truncated) = approval_input_summary(&pending.input);
+            let prompt = pending
+                .approval_prompt
+                .as_ref()
+                .ok_or_else(|| KernelError::Durability("pending approval has no prompt".into()))?;
+            if prompt.app_id != pending.acting_app
+                || prompt.app_display_name != app.manifest.display_name
+                || prompt.capability != pending.capability
+                || prompt.capability_description != declaration.description
+                || prompt.effect != declaration.effect
+                || prompt.input_summary != input_summary
+                || prompt.input_summary_truncated != input_summary_truncated
+                || prompt.data_scope != pending.requested_data_scope
+                || prompt.grant_id != pending.grant.grant_id
+                || prompt.run_id != pending.run_id
+                || prompt.goal != self.ledger.run_view(&pending.run_id)?.goal
+            {
+                return Err(KernelError::Durability(
+                    "pending approval prompt disagrees with its validated invocation".into(),
+                ));
+            }
+            match self.broker.check(
+                &pending.acting_app,
+                &pending.capability,
+                &pending.requested_data_scope,
+            ) {
+                GrantCheck::Allowed(grant) | GrantCheck::ApprovalRequired(grant)
+                    if grant.grant_id == pending.grant.grant_id => {}
+                _ => {
+                    return Err(KernelError::Durability(
+                        "pending approval grant is not currently valid".into(),
+                    ))
+                }
+            }
         }
         Ok(())
     }

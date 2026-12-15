@@ -1,0 +1,37 @@
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("$lib/api", () => ({ invoke: vi.fn() }));
+
+import { validateCronExpression, validateRoutineSpec, type RoutineSpec } from "$lib/routinesApi";
+
+const base: RoutineSpec = {
+  name: "Daily notes",
+  identity_id: null,
+  capability: { provider: "notes", capability: "list_notes" },
+  input: { limit: 10 },
+  data_scope: { kind: "none" },
+  trigger: { kind: "interval", seconds: 60 },
+  budget: {
+    max_runs: 10,
+    window_seconds: 3600,
+    max_concurrent: 1,
+    max_children: 0,
+    max_failures: 2,
+  },
+  approval_ttl_seconds: 300,
+};
+
+describe("routine validation", () => {
+  it("requires five UTC cron fields", () => {
+    expect(validateCronExpression("0 * * *")).toContain("five");
+    expect(validateCronExpression("0 * * * *")).toBeNull();
+  });
+
+  it("accepts a zero child budget and rejects invalid intervals", () => {
+    expect(validateRoutineSpec(base)).toBeNull();
+    expect(validateRoutineSpec({
+      ...base,
+      trigger: { kind: "interval", seconds: 0 },
+    })).toContain("positive");
+  });
+});

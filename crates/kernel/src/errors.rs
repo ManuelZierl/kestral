@@ -152,6 +152,9 @@ pub enum KernelError {
     #[error("run '{0}' has already ended")]
     RunAlreadyEnded(RunId),
 
+    #[error("child invocation budget exhausted for run {0}")]
+    ChildBudgetExhausted(RunId),
+
     #[error(
         "child run must run on behalf of '{expected}', the app of its parent run — got '{got}'"
     )]
@@ -192,6 +195,12 @@ pub enum KernelError {
 
     #[error("prepared invocation was denied: {0:?}")]
     PreparedInvocationDenied(DenialReason),
+
+    #[error("invocation does not require approval")]
+    InvocationDoesNotRequireApproval,
+
+    #[error("no pending approval '{0}'")]
+    UnknownPendingApproval(u64),
 
     #[error("prepared install became stale before commit")]
     PreparedInstallStale,

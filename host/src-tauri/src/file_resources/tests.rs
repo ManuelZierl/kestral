@@ -288,6 +288,38 @@ fn file_broker_registry_restart_survives_reload() {
 }
 
 #[test]
+fn watching_is_opt_in_and_only_applies_to_directories() {
+    let temp = temp_dir("watch-opt-in");
+    let folder = temp.path().join("exports");
+    fs::create_dir(&folder).unwrap();
+    write_file(&folder.join("export.csv"), "id,value\n1,2\n");
+    let file = temp.path().join("single.txt");
+    write_file(&file, "not a folder");
+
+    let mut service = registry_service(temp.path());
+    let folder_id = service
+        .register_resource(&folder)
+        .unwrap()
+        .resource
+        .resource_id;
+    let file_id = service
+        .register_resource(&file)
+        .unwrap()
+        .resource
+        .resource_id;
+    assert!(!service.list_resources()[0].watch_enabled);
+
+    let updated = service.set_watch_enabled(&folder_id, true).unwrap();
+    assert!(updated.resource.watch_enabled);
+    let snapshot = service.watched_directory_snapshots().unwrap();
+    assert_eq!(snapshot.len(), 1);
+    assert_eq!(snapshot[0].0, folder_id);
+    assert!(snapshot[0].1.contains_key("export.csv"));
+    let error = service.set_watch_enabled(&file_id, true).unwrap_err();
+    assert!(error.contains("requires a directory"));
+}
+
+#[test]
 fn file_broker_registry_load_rejects_corruption() {
     let temp = temp_dir("corruption");
     fs::write(file_resource_registry_path(temp.path()), b"{").unwrap();
