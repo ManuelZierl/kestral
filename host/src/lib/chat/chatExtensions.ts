@@ -5,6 +5,21 @@ export interface ResolvedChatExtension {
   surface: SurfaceDeclaration;
 }
 
+/// Locale-independent identity order: app ID, then surface name. Used where a
+/// slot mounts only one contribution, so an app cannot win selection by
+/// choosing a display name.
+export function compareExtensionIdentity(
+  left: ResolvedChatExtension,
+  right: ResolvedChatExtension,
+): number {
+  const byApp = compareCodeUnits(left.app.manifest.app_id, right.app.manifest.app_id);
+  return byApp !== 0 ? byApp : compareCodeUnits(left.surface.name, right.surface.name);
+}
+
+function compareCodeUnits(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
 /** Resolve only exact, version-compatible contributions for a declared slot. */
 export function resolveChatExtensions(
   apps: InstalledApp[],

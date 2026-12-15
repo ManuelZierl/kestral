@@ -369,7 +369,7 @@ fn open_manager(root: &Path) -> AppManager {
 
 fn kernel_and_invoker() -> (Arc<Mutex<Kernel>>, crate::agent_worker::KernelInvokerClient) {
     let kernel = Arc::new(Mutex::new(Kernel::new(Arc::new(TestChrome))));
-    let invoker = crate::agent_worker::KernelInvokerClient::spawn(kernel.clone());
+    let invoker = crate::agent_worker::KernelInvokerClient::spawn(kernel.clone(), None);
     (kernel, invoker)
 }
 

@@ -173,7 +173,17 @@ pub struct PreparedInstall {
 enum InstallMode {
     Fresh,
     Rebind,
-    Replace { previous_content_hash: String },
+    /// A dormant app whose changed declaration passes
+    /// [`AppManifest::has_same_upgrade_contract`]: swap the declaration in
+    /// place and reconcile missing manifest grants exactly like `Rebind`.
+    ///
+    /// [`AppManifest::has_same_upgrade_contract`]: crate::manifest::AppManifest::has_same_upgrade_contract
+    Upgrade {
+        previous_content_hash: String,
+    },
+    Replace {
+        previous_content_hash: String,
+    },
 }
 
 /// How grant-request validation treats a request whose target provider is not
@@ -633,9 +643,21 @@ impl Kernel {
             {
                 InstallMode::Rebind
             }
+            // A dormant app whose new declaration keeps its authority and
+            // behavioral contract keeps its registration, grants, and history.
+            // Its prompts are collected like a rebind below, so authority lost
+            // while dormant is re-requested rather than silently left absent.
+            Ok(installed) if installed.manifest.has_same_upgrade_contract(manifest) => {
+                let mut registry = self.registry.clone();
+                registry.upgrade(sealed_manifest.clone())?;
+                self.validate_grant_requests(manifest, AbsentProvider::Tolerate)?;
+                InstallMode::Upgrade {
+                    previous_content_hash: installed.content_hash.clone(),
+                }
+            }
             // The first arm already rejected live duplicates, so reaching here
             // means the app is registered but has no bound handlers (restored
-            // dormant state) and the manifest changed: replace it.
+            // dormant state) and the manifest changed incompatibly: replace it.
             Ok(installed) => {
                 let mut registry = self.registry.clone();
                 registry.uninstall(&manifest.app_id)?;
@@ -700,8 +722,9 @@ impl Kernel {
             // prompt lost to a startup race, a revocation, an expiry) is
             // re-requested through trusted chrome instead of silently staying
             // absent until someone notices in Settings. With intact authority
-            // this collects no prompts, so a normal restart stays silent.
-            InstallMode::Rebind => {
+            // this collects no prompts, so a normal restart stays silent. A
+            // compatible upgrade has the same requests and the same treatment.
+            InstallMode::Rebind | InstallMode::Upgrade { .. } => {
                 let grant_prompts = manifest
                     .grant_requests
                     .iter()
@@ -721,7 +744,7 @@ impl Kernel {
 
         let provider_content_hashes = self.provider_content_hashes_for(
             manifest,
-            if matches!(&mode, InstallMode::Rebind) {
+            if matches!(&mode, InstallMode::Rebind | InstallMode::Upgrade { .. }) {
                 AbsentProvider::Tolerate
             } else {
                 AbsentProvider::Reject
@@ -820,6 +843,45 @@ impl Kernel {
                 );
                 Ok(results)
             }
+            InstallMode::Upgrade {
+                previous_content_hash,
+            } => {
+                let installed = self.registry.app(&app_id)?;
+                if installed.content_hash != previous_content_hash
+                    || self.handlers.contains_key(&app_id)
+                {
+                    return Err(KernelError::PreparedInstallStale);
+                }
+                self.validate_grant_requests(manifest, AbsentProvider::Tolerate)?;
+                if grant_decisions.len() != grant_prompts.len() {
+                    return Err(KernelError::PreparedInstallStale);
+                }
+
+                // Stage the declaration swap and the rebind-style grant
+                // reconciliation together, then commit both exactly once.
+                let mut registry = self.registry.clone();
+                registry.upgrade(sealed_manifest)?;
+                let mut broker = self.broker.clone();
+                let (results, _) = Self::reconcile_manifest_grants(
+                    &mut broker,
+                    &app_id,
+                    &grant_requests,
+                    grant_origin,
+                    &grant_prompts,
+                    &grant_decisions,
+                );
+                self.commit_parts(&registry, &self.ledger, &broker, &self.artifacts)?;
+                self.registry = registry;
+                self.broker = broker;
+                self.handlers.insert(
+                    app_id,
+                    handlers
+                        .into_iter()
+                        .map(|(name, handler)| (name, Arc::new(handler)))
+                        .collect(),
+                );
+                Ok(results)
+            }
             InstallMode::Fresh => {
                 if self.registry.app(&app_id).is_ok() {
                     return Err(KernelError::PreparedInstallStale);
@@ -871,11 +933,17 @@ impl Kernel {
         }
     }
 
-    /// Atomically replace an installed app's sealed declaration and handlers
-    /// when its authority and behavioral contract are unchanged. Version and
-    /// top-level presentation text are the only declaration differences
-    /// allowed. Grants, history, runs, artifacts, surfaces, and subscriptions
-    /// are preserved.
+    /// Atomically replace a live app's sealed declaration and handlers when its
+    /// authority and behavioral contract are unchanged, except for append-only
+    /// declarations of new extension points. Version and top-level
+    /// presentation text may also change. No capability, grant, or existing
+    /// extension contract may change. Grants, history, runs, artifacts,
+    /// surfaces, and subscriptions are preserved.
+    ///
+    /// This does not reconcile manifest grants. A dormant app restored from
+    /// durable state must go through [`Kernel::prepare_install`] instead: a
+    /// compatible changed declaration takes the same in-place upgrade there
+    /// and also re-requests any manifest grant that was lost while dormant.
     pub fn upgrade_app(
         &mut self,
         sealed_manifest: SealedManifest,
@@ -1429,13 +1497,15 @@ impl Kernel {
                 invoked_by_version: installed.manifest.version.clone(),
                 invoked_by_content_hash: installed.content_hash.clone(),
                 authorized_data_scope: pending.requested_data_scope.clone(),
-                secrets: self.broker.secret_resolver_for(
-                    &pending.capability.provider,
-                    self.registry
-                        .app(&pending.capability.provider)?
-                        .manifest
-                        .declared_secret_names(),
-                ),
+                secrets: {
+                    let provider_manifest =
+                        &self.registry.app(&pending.capability.provider)?.manifest;
+                    self.broker.secret_resolver_for_with_prefixes(
+                        &pending.capability.provider,
+                        provider_manifest.declared_secret_names(),
+                        provider_manifest.declared_secret_prefixes(),
+                    )
+                },
                 artifacts: self
                     .artifacts
                     .snapshot_resolver_for(&pending.requested_data_scope),
@@ -1895,10 +1965,14 @@ impl Kernel {
     }
 
     /// Broker-scoped secret access for the app's own connector handlers,
-    /// limited to the names its manifest declares.
+    /// limited to the names and prefixes its manifest declares.
     pub fn secret_resolver_for(&self, app_id: &AppId) -> KernelResult<SecretResolver> {
-        let declared = self.registry.app(app_id)?.manifest.declared_secret_names();
-        Ok(self.broker.secret_resolver_for(app_id, declared))
+        let manifest = &self.registry.app(app_id)?.manifest;
+        Ok(self.broker.secret_resolver_for_with_prefixes(
+            app_id,
+            manifest.declared_secret_names(),
+            manifest.declared_secret_prefixes(),
+        ))
     }
 
     pub fn drain_inbox(&mut self, app_id: &AppId) -> KernelResult<Vec<AppEventEnvelope>> {
@@ -2056,6 +2130,13 @@ impl Kernel {
 
     pub fn installed_app(&self, app_id: &AppId) -> KernelResult<&InstalledApp> {
         self.registry.app(app_id)
+    }
+
+    /// Whether an installed app has handlers bound in this process. A
+    /// registration restored from durable state stays dormant until
+    /// [`Kernel::prepare_install`] rebinds, upgrades, or replaces it.
+    pub fn is_app_live(&self, app_id: &AppId) -> bool {
+        self.registry.app(app_id).is_ok() && self.handlers.contains_key(app_id)
     }
 
     pub fn capability_declaration(
