@@ -169,11 +169,11 @@ removed selected profile is not applied silently: Chat falls back to its default
 until you review and select the updated profile. A selected prompt layer that is
 no longer available makes that model profile unavailable until edited.
 
-Credential-free local provider profiles can be selected directly. A cloud
-profile with an API key or OAuth credential must first be chosen as **Default
-for Chat** under **Settings → Model providers**. This preserves the
-invocation-scoped credential boundary; Model Profiles cannot select another
-saved cloud credential behind the default.
+Local provider profiles can be selected directly, with or without a
+credential. A cloud profile needs the data-egress acknowledgement first: choose
+**Accept data sharing** on that profile under **Settings → Model providers**,
+or make it the **Default for Chat**. Credentials stay with the LLM Provider;
+Model Profiles only names the provider profile to use.
 
 A profile's tool list is an allowlist, never a permission request. For each
 plain-LLM or delegated-agent turn, Chat intersects that list with its current
