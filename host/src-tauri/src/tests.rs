@@ -289,6 +289,71 @@ pub(super) fn build_test_host(path: PathBuf) -> Result<Arc<Host>, String> {
 }
 
 #[test]
+fn event_inbox_requires_live_binding_and_preserves_overflow_count() {
+    use app_host_kernel::ids::EventTopic;
+    use app_host_kernel::services::router::MessageRouter;
+
+    let path = startup_test_dir("event-inbox");
+    let host = build_test_host(path.clone()).unwrap();
+    let (closed, live) = {
+        let mut kernel = host.kernel.lock().unwrap();
+        let mut manifest = chat_app::chat_manifest_for_kernel(&kernel).manifest;
+        manifest.event_subscriptions = vec![
+            EventTopic::new("app-data-changed"),
+            EventTopic::new("run-started"),
+        ];
+        let id = manifest.app_id.clone();
+        let surface = manifest.surfaces[0].name.clone();
+        let prepared = kernel
+            .prepare_install(
+                seal(manifest),
+                chat_app::chat_handlers(host.chat_store.clone()),
+            )
+            .unwrap();
+        kernel.commit_install(prepared.await_approval()).unwrap();
+        let closed = kernel.open_surface(&id, &surface).unwrap();
+        kernel.close_surface(&closed);
+        for revision in 0..MessageRouter::MAX_INBOX_EVENTS {
+            kernel
+                .publish_app_data_change(
+                    &id,
+                    "thread:1",
+                    revision as u64,
+                    AppDataChangeKind::Updated,
+                )
+                .unwrap();
+        }
+        kernel
+            .start_run(
+                Initiator::App {
+                    app_id: id.clone(),
+                    reason: "private reason".into(),
+                },
+                "private goal",
+            )
+            .unwrap();
+        (closed, kernel.open_surface(&id, &surface).unwrap())
+    };
+    assert!(event_inbox_status(HostState::direct(&host), closed.clone()).is_err());
+    assert!(drain_event_inbox(HostState::direct(&host), closed).is_err());
+    let status = || event_inbox_status(HostState::direct(&host), live.clone()).unwrap();
+    assert_eq!(status().queued_events, MessageRouter::MAX_INBOX_EVENTS);
+    let events = drain_event_inbox(HostState::direct(&host), live.clone()).unwrap();
+    let wire = serde_json::to_value(events).unwrap();
+    assert_eq!(wire[0]["kind"], "app-data-changed");
+    assert_eq!(wire[0]["revision"], 1);
+    assert_eq!(
+        wire[MessageRouter::MAX_INBOX_EVENTS - 1]["kind"],
+        "run-event"
+    );
+    assert!(!wire.to_string().contains("private"));
+    assert_eq!(status().queued_events, 0);
+    assert_eq!(status().dropped_events, 1);
+    drop(host);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn app_status_waits_for_manager_without_owning_kernel() {
     let path = startup_test_dir("app-status-lock-order");
     let host = build_test_host(path.clone()).unwrap();

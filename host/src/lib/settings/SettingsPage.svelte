@@ -15,6 +15,7 @@
   import McpServerSettings from "$lib/settings/McpServerSettings.svelte";
   import McpExportSettings from "$lib/settings/McpExportSettings.svelte";
   import ThemeSettings from "$lib/settings/ThemeSettings.svelte";
+  import IdentitySettings from "$lib/settings/IdentitySettings.svelte";
   import EmptyState from "$lib/shell/EmptyState.svelte";
   import { appSettingsTarget, permissionTarget, type AppSettingsTarget } from "$lib/stores/navigation";
   import { currentTab } from "$lib/stores/hostState";
@@ -24,6 +25,7 @@
     | "general"
     | "chat"
     | "profiles"
+    | "identities"
     | "providers"
     | "servers"
     | "files"
@@ -118,6 +120,7 @@
         { id: "general", label: "Appearance" },
         { id: "chat", label: "Chat" },
         { id: "profiles", label: "Kestral profiles" },
+        { id: "identities", label: "Identities" },
       ],
     },
     {
@@ -210,6 +213,16 @@
     </article>
     <article class="card">
       <KestralProfileSettings />
+    </article>
+  </section>
+  {:else if activeSection === "identities"}
+  <section class="group">
+    <header class="group-header">
+      <h2>Identities</h2>
+      <p>Create reusable assistant configurations and inspect the grants held by their agent apps.</p>
+    </header>
+    <article class="card">
+      <IdentitySettings />
     </article>
   </section>
   {:else if activeSection === "providers"}

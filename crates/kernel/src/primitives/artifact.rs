@@ -15,6 +15,16 @@ use serde_json::Value;
 use crate::ids::{AppId, ArtifactId, ArtifactTypeName, GrantId, RunId};
 use crate::primitives::capability::CapabilityRef;
 
+/// Kernel-stamped disclosure class.  Missing class data in alpha state is
+/// interpreted as `LocalOnly`; this is deliberately the conservative default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum ArtifactDataClass {
+    #[default]
+    LocalOnly,
+    Standard,
+}
+
 /// Kernel-written origin of an artifact: run, capability, grant, producer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -47,4 +57,16 @@ pub struct Artifact {
     pub title: String,
     pub content: Value,
     pub provenance: Provenance,
+    #[serde(default, skip_serializing_if = "is_local_only")]
+    pub data_class: ArtifactDataClass,
+    /// Kernel-derived links to the artifacts read by the producing run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub derived_from: Vec<ArtifactId>,
 }
+
+fn is_local_only(class: &ArtifactDataClass) -> bool {
+    *class == ArtifactDataClass::LocalOnly
+}
+
+#[cfg(test)]
+mod tests;

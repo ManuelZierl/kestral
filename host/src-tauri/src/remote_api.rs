@@ -443,6 +443,18 @@ async fn dispatch(
             )
         }
         "create_chat_thread" => done!(crate::create_chat_thread(state!()).await),
+        "list_identities" => done!(crate::list_identities(state!())),
+        "create_identity" => {
+            done!(crate::create_identity(state!(), argument(&arguments, "request")?).await)
+        }
+        "delete_identity" => {
+            done!(crate::delete_identity(state!(), argument(&arguments, "id")?).await)
+        }
+        "bind_thread_identity" => done!(crate::bind_thread_identity(
+            state!(),
+            argument(&arguments, "threadId")?,
+            argument(&arguments, "identityId")?
+        )),
         "rename_chat_thread" => done!(crate::rename_chat_thread(
             state!(),
             argument(&arguments, "threadId")?,
@@ -603,10 +615,9 @@ async fn dispatch(
             )
             .await
         ),
-        "delete_connector_config" => done!(crate::delete_connector_config(
-            state!(),
-            argument(&arguments, "connectorId")?
-        )),
+        "delete_connector_config" => done!(
+            crate::delete_connector_config(state!(), argument(&arguments, "connectorId")?).await
+        ),
         "put_secret" => done!(
             crate::put_secret(
                 state!(),
@@ -699,7 +710,20 @@ async fn dispatch(
             argument(&arguments, "serverId")?
         )),
         "connect_mcp_server" => {
-            done!(crate::connect_mcp_server(state!(), argument(&arguments, "serverId")?).await)
+            done!(
+                crate::connect_mcp_server(
+                    state!(),
+                    argument(&arguments, "serverId")?,
+                    arguments
+                        .get("allowUnsafeStdio")
+                        .cloned()
+                        .map(|value| serde_json::from_value::<bool>(value))
+                        .transpose()
+                        .map_err(|error| format!("invalid allowUnsafeStdio: {error}"))?
+                        .unwrap_or(false),
+                )
+                .await
+            )
         }
         "disconnect_mcp_server" => {
             done!(crate::disconnect_mcp_server(state!(), argument(&arguments, "serverId")?).await)
@@ -753,6 +777,14 @@ async fn dispatch(
         "list_app_artifacts" => done!(crate::list_app_artifacts(
             state!(),
             argument(&arguments, "appId")?
+        )),
+        "event_inbox_status" => done!(crate::event_inbox_status(
+            state!(),
+            argument(&arguments, "binding")?
+        )),
+        "drain_event_inbox" => done!(crate::drain_event_inbox(
+            state!(),
+            argument(&arguments, "binding")?
         )),
         "app_surface_events" => done!(crate::app_surface_events(
             state!(),
@@ -922,6 +954,10 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "set_chat_thread_profile"
         | "set_chat_agent_engine"
         | "remove_chat_contribution" => Some(&["chat"]),
+        "list_identities" => Some(&["chat", "config"]),
+        "create_identity" | "delete_identity" | "bind_thread_identity" => {
+            Some(&["chat", "config", "grants", "records"])
+        }
         "send_chat_message" | "cancel_chat_message" => Some(&["artifacts", "chat", "records"]),
         "update_host_config"
         | "update_app_config"

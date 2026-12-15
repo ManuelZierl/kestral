@@ -12,10 +12,10 @@ nav_order: 1
 {:toc}
 
 {: .warning }
-Grants, Runs, and provenance constrain actions mediated by Kestral. Native app
-backends and stdio tool servers can act directly with the backend operating-system
-account's filesystem and network authority until process isolation exists. A
-sandboxed app surface does not sandbox its backend.
+Grants, Runs, and provenance constrain actions mediated by Kestral. Unsandboxed
+native app backends and stdio tool servers explicitly connected without
+isolation retain the backend operating-system account's filesystem and network
+authority. A sandboxed app surface does not sandbox its backend.
 
 ## Trust zones
 
@@ -79,6 +79,16 @@ sandboxed app surface does not sandbox its backend.
   invoke with that wildcard; each invocation must still name exact resources.
 - **Kernel-written provenance:** apps propose content; the kernel stamps the
   producer, capability, Run, grant, and time after validating every artifact.
+- **Artifact egress classes:** artifacts are kernel-stamped `local-only` by
+  default. A capability may declare an explicit projection policy for
+  `standard` output, but it must also be marked as a projection and use a
+  `requires-approval` grant. The kernel links projected artifacts to exact
+  artifact resources read by the producing Run without copying raw content into
+  provenance.
+- **Cloud attachment boundary:** a cloud-bound resource (`llm-zone:cloud`) cannot
+  resolve or attach a local-only artifact under a silent or notify grant.
+  Trusted Chrome approval is the only per-use boundary crossing. Wildcard or
+  unknown scopes remain conservative; missing classification is local-only.
 - **Artifact snapshots:** handlers receive only a read-only snapshot resolver
   scoped to the exact artifact resource IDs authorized for that invocation.
   Query can list only metadata and provenance; read returns bounded content for
@@ -140,7 +150,10 @@ sandboxed app surface does not sandbox its backend.
 - **Bounded event feed:** apps receive minimized host event views, not the raw
   trusted ledger and not cross-app RPC. `run-event` and `app-data-changed` are
   tagged envelopes with bounded, lossy delivery semantics; inbox overflow drops
-  old events and records the loss.
+  old events and records the loss. A live surface of an approved subscriber
+  can inspect and drain only its app's shared queue. The shell checks for
+  pending events outside the frame and sends a payload-free wake-up. A
+  subscription does not grant access to referenced content.
 - **Bounded progress:** transient progress requires a typed `kind`, is limited
   to 64 KiB and 120 events per second, is never persisted, and cancellation is
   requested if the host reports that its consumer disappeared.
@@ -273,14 +286,18 @@ account eligibility, model availability, quota enforcement, and revocation;
 Kestral does not infer remaining quota or fall back to API-key billing.
 
 Profiles remain explicit authority and policy choices. Cloud profiles require
-the data-egress acknowledgement. OpenAI-compatible endpoints at loopback,
-RFC 1918 IPv4 addresses, or `.local` hosts are treated as local; other DNS
-hosts, including names that begin with private-address-looking labels, require
-acknowledgement. This classification is based on the configured URL, not a
-guarantee about DNS resolution or network routing. Ambient AWS profiles,
-shared credential files, Vertex application-default credentials, and arbitrary
-provider environment lookup are disabled. A new multi-field credential form
-requires an explicit host config and secret schema before support is enabled.
+the data-egress acknowledgement. Grants for `llm-provider` capabilities
+(`llm.generate`, `llm.models.list`, `llm.models.refresh`) can be scoped through
+`DataScope::Resources` to exact provider profiles (`llm-profile:<connector_id>`)
+or egress zones (`llm-zone:local`, `llm-zone:cloud`). Local-versus-cloud
+classification parses IP literals rather than matching hostname prefixes. This
+classification is based on the configured URL, not a guarantee about DNS
+resolution or network routing. The `llm-provider` handlers re-verify
+`context.authorized_data_scope` against the resolved profile and zone before
+invoking any provider worker. Ambient AWS profiles, shared credential files,
+Vertex application-default credentials, and arbitrary provider environment
+lookup are disabled. A new multi-field credential form requires an explicit
+host config and secret schema before support is enabled.
 
 No provider is selected in a fresh profile. An unconfigured `llm.generate`
 invocation fails visibly without reading a credential, starting the provider
@@ -305,10 +322,34 @@ owner can edit or delete the saved server without contacting it.
 ## Residual native-code authority
 
 {: .warning }
-Native backends and stdio tool servers are trusted backend code in the 0.1
-series. They run as the backend operating-system account. Kernel grants
-constrain actions sent through the host, not direct OS filesystem or network
-access by that process. Sandboxed app UI does not make its backend sandboxed.
+Unsandboxed native backends and stdio tool servers explicitly connected without
+isolation run as the backend operating-system account. Kernel grants constrain
+actions sent through the host, not direct OS filesystem or network access by
+that process. Sandboxed app UI does not make its backend sandboxed.
+
+On supported Linux x86-64 and ARM64 hosts, a packaged `mcp-stdio` or
+`executable` backend with `authority_mode: "sandboxed"` uses Bubblewrap. It has
+a separate process, mount, IPC, and network view, cannot create network sockets
+or connect to host Unix sockets, cannot use the kernel keyring API, and
+receives no ambient environment or file descriptors. It can read
+its package payload and the host's system binary and library directories, write
+its own app-data directory, and use private scratch space and basic virtual
+devices. This trusts the host kernel, administrator-managed runtime, and the
+filesystem supplied by the host. It does not enforce resource quotas or
+reverse-isolate app data from other unsandboxed processes on the host. If the
+required isolation cannot be established, Kestral refuses to run the backend;
+it does not retry without the sandbox.
+
+Configured stdio tool servers use the same Linux Bubblewrap policy by default.
+Because they are not packaged with a declared payload, the launcher mounts only
+the command's explicitly referenced absolute executable/script/asset files
+read-only and gives the process a private writable data directory. Relative
+script and asset paths cannot be resolved in this mode. If Bubblewrap is
+unavailable, or the command needs that unsupported layout, Kestral refuses the
+normal connection and shows an explicit **Connect without isolation** choice.
+That choice is an owner confirmation of residual filesystem and network
+authority; it is never an automatic fallback. Windows and other unsupported
+platforms do not claim OS isolation for configured stdio servers.
 
 Package-declared app-data migration commands are native backend code with the
 same authority mode as their app backend. They are not kernel capabilities and

@@ -28,7 +28,7 @@ use crate::services::registry::Registry;
 /// Raw ledger records stay inside the trusted core: userland can observe only a
 /// closed tagged envelope with minimized run metadata or data-change metadata.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum AppEventEnvelope {
     RunEvent {
         topic: EventTopic,

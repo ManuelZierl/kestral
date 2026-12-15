@@ -1,6 +1,6 @@
 (function () {
   var PROTOCOL = "app-host-surface-bridge", VERSION = 3;
-  var instanceId = null, seq = 0, pending = {}, eventCbs = [], extEventCbs = [], readyRequested = false, preInit = [], preStates = [];
+  var instanceId = null, seq = 0, pending = {}, eventCbs = [], inboxCbs = [], extEventCbs = [], readyRequested = false, preInit = [], preStates = [];
   var ctx = { appId: null, surface: null, capabilities: [], configSchema: null, config: {}, extensionContext: {}, hostContext: {}, theme: null, variables: {} };
   var appliedVariables = [];
   var lastHeight = -1, heightWatching = false;
@@ -114,6 +114,8 @@
     } else if (m.type === "progress") {
       var active = pending[m.requestId];
       if (active && typeof active.onProgress === "function") { try { active.onProgress(m.value); } catch (_) {} }
+    } else if (m.type === "inbox-ready") {
+      inboxCbs.forEach(function (cb) { try { cb(); } catch (_) {} });
     } else if (m.type === "event") {
       eventCbs.forEach(function (cb) { try { cb(); } catch (_) {} });
     } else if (m.type === "extension-event") {
@@ -162,6 +164,9 @@
     },
     listArtifacts: function () { return requestOp({ kind: "list-artifacts" }); },
     listEvents: function () { return requestOp({ kind: "list-events" }); },
+    inboxStatus: function () { return requestOp({ kind: "inbox-status" }); },
+    drainInbox: function () { return requestOp({ kind: "drain-inbox" }); },
+    onInboxReady: function (cb) { if (typeof cb === "function") inboxCbs.push(cb); },
     onEvent: function (cb) { if (typeof cb === "function") eventCbs.push(cb); },
     onExtensionEvent: function (cb) { if (typeof cb === "function") extEventCbs.push(cb); },
     publishExtensionState: function (payload) {

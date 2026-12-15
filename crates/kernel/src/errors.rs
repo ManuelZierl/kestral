@@ -160,6 +160,9 @@ pub enum KernelError {
     )]
     ChildRunAttributionMismatch { expected: AppId, got: AppId },
 
+    #[error("delegated run target must differ from its caller ('{app_id}')")]
+    DelegatedRunSameApp { app_id: AppId },
+
     #[error("no artifact '{0}'")]
     UnknownArtifact(ArtifactId),
 

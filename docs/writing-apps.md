@@ -1169,10 +1169,25 @@ destructive work as `local-write`.
 See [Agent workers]({{ internal_link_prefix }}{% link agent-workers.md %}) for the complete version 1
 message contract, limits, callback mediation, progress, and cancellation rules.
 
-Native backend kinds declare `authority_mode`. In the 0.1 series,
-OS sandboxing is not proven and production packages using unsandboxed native
-backends require the host's explicit unsafe-backend opt-in. Do not describe a
-backend as sandboxed unless the target host reports that support.
+Native backend kinds declare `authority_mode`. On Linux x86-64 and ARM64,
+`"sandboxed"` is available for packaged `mcp-stdio` and `executable` backends
+and their app-data migration commands. The host requires the distribution's
+Bubblewrap 0.8 or newer at `/usr/bin/bwrap`, Linux 5.11 or newer, and a system
+policy that permits the required user namespaces and syscall filtering. Commands
+and their interpreters must be in the payload or available under `/usr/bin` or
+`/bin`; bring any runtime assets not
+present in the standard system binary/library directories in the payload. Use
+`APP_HOST_PAYLOAD_DIR` and `APP_HOST_DATA_DIR` for the read-only payload and
+writable app data (the working directory). `/tmp` is private scratch space.
+Do not rely on the host home directory, ambient credentials, or direct sockets,
+even for localhost. Missing sandbox support refuses activation, with no fallback.
+Production packages using `"unsandboxed"` still require the host's explicit
+unsafe-backend opt-in. Configured standalone stdio servers use the same Linux
+Bubblewrap policy by default; their command and script/asset paths must be
+absolute in sandboxed mode. An owner may explicitly choose the visible
+**Connect without isolation** action when that policy cannot run. Windows and
+other unsupported platforms do not claim OS isolation. Agent workers do not use
+the Linux sandbox in this release.
 
 At activation, MCP-backed packages must advertise tools matching their static
 capability declarations. A mismatch blocks activation.
@@ -1270,6 +1285,41 @@ equals `expected`; otherwise it returns `{ kind: "conflict", current }` without
 writing. Merge against `current` and retry with that exact object as the next
 expected value. The host validates every proposed configuration against the
 app's declared schema before comparing or persisting it.
+
+### Subscribed event inbox
+
+Declare `event_subscriptions` in the manifest, for example
+`["run-ended", "app-data-changed"]`. Installation requires trusted approval.
+Run topics are `run-started`, `run-ended`, `capability-invoked`,
+`capability-completed`, `capability-failed`, `invocation-refused`,
+`invocation-cancelled`, `approval-requested`, `approval-granted`,
+`approval-denied` and `artifact-produced`. These subscriptions can include
+other apps' activity. They do not authorize any capability or content read.
+
+On desktop and in the remote browser shell, a subscribed custom surface uses
+the following `window.appHost` methods. The host checks the live binding;
+there is no caller-supplied app ID.
+
+- `inboxStatus()` resolves to `{ queued_events, dropped_events }` without
+  consuming anything. The queue holds the newest 256 events. Overflow drops
+  the oldest and increments the cumulative counter, which survives drains.
+- `onInboxReady(callback)` registers a wake-up with no payload. After
+  `ready()`, the host checks immediately and roughly once per second while
+  the frame is open. Notifications repeat while work remains. Designate one
+  consumer per app and avoid overlapping drains or triggering new Runs in
+  response to your own activity.
+- `drainInbox()` takes all queued events in order. All surfaces of the same
+  app share one queue, so an empty array after a wake-up is possible.
+  `kind: "run-event"` carries `topic`, `run_id`, `actor` and nullable
+  `capability`, `artifact_id`, `terminal_state`. `kind: "app-data-changed"`
+  carries `provider_app_id`, `resource_ref`, `revision` and `change_kind`.
+  Neither contains content, goals or raw ledger entries. `listEvents()` is
+  a separate, non-consuming history of the app's own Runs.
+
+Events queue even with no surface open. Wake-ups do not launch a backend.
+Delivery is best effort: a lost drain response is not replayed. Reconcile
+from authorized state after a gap. Restart, uninstall or provider replacement
+of the subscribing app discards its queue and loss counter.
 
 ### Colors and Appearance
 
@@ -1454,5 +1504,5 @@ host-mediated capabilities rather than bypassing the boundary.
 
 Kestral 0.1 accepts package directories and public HTTPS Git repositories.
 The `.ahpkg` archive form is a reserved transport design, not an implemented
-install source. Runtime restart policies and full native process sandboxing are
-also outside the current package guarantee.
+install source. Runtime restart policies and a cross-platform native process
+sandbox are also outside the current package guarantee.
