@@ -388,9 +388,15 @@ async fn install_kernel_app_phased(
 ) -> Result<(), String> {
     let prepared = with_kernel_blocking(host.clone(), move |kernel| {
         let expected_manifest = manifest.clone();
-        if let Ok(installed) = kernel.installed_app(&expected_manifest.manifest.app_id) {
-            if (installed.manifest != expected_manifest.manifest
-                || installed.content_hash != expected_manifest.content_hash)
+        // Only a live app is upgraded directly. A dormant registration restored
+        // from durable state goes through prepare_install, where the kernel
+        // picks rebind, compatible in-place upgrade, or replacement and
+        // re-requests any manifest grant that went missing while dormant.
+        let app_id = &expected_manifest.manifest.app_id;
+        if let Ok(installed) = kernel.installed_app(app_id) {
+            if kernel.is_app_live(app_id)
+                && (installed.manifest != expected_manifest.manifest
+                    || installed.content_hash != expected_manifest.content_hash)
                 && installed
                     .manifest
                     .has_same_upgrade_contract(&expected_manifest.manifest)

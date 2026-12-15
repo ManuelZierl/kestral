@@ -99,6 +99,72 @@
     { sendExtensionEvent: (extensionKey: string, payload: JsonObject) => boolean } | undefined
   >();
 
+  // The host owns the original text. A compatible, explicitly installed
+  // presenter may replace its *visual* rendering only while its frame has
+  // completed the ready handshake and its latest valid state claims the
+  // message. Uninstall, invalid state, a reload, a failed load, and a hung
+  // frame all restore native Markdown.
+  let presentationClaimKey = $state<string | null>(null);
+  let presentationReadyKey = $state<string | null>(null);
+  let originalVisible = $state(false);
+  const presentationActive = $derived(
+    presentationClaimKey !== null && presentationClaimKey === presentationReadyKey,
+  );
+  let presentationSlot = $state<
+    { sendExtensionEvent: (extensionKey: string, payload: JsonObject) => boolean } | undefined
+  >();
+
+  function isPresentationClaim(payload: JsonObject): boolean {
+    return payload.kind === "message-presentation" && payload.contract === 1 && payload.handled === true;
+  }
+
+  function handlePresentationState(
+    key: string,
+    _appId: string,
+    _appName: string,
+    payload: JsonObject,
+  ): void {
+    if (isPresentationClaim(payload)) {
+      // Remembered, but honoured only once this frame is ready.
+      presentationClaimKey = key;
+    } else {
+      // `handled: false` and anything this contract cannot read both withdraw
+      // a previous claim; the frame itself stays live.
+      withdrawPresentationClaim(key);
+    }
+  }
+
+  function handlePresentationStatus(key: string, status: "loading" | "ready" | "error"): void {
+    if (status === "ready") {
+      presentationReadyKey = key;
+      return;
+    }
+    // A reloading or failed frame is no longer the one that made a claim.
+    handlePresentationRemoved(key);
+  }
+
+  function withdrawPresentationClaim(key: string): void {
+    if (presentationClaimKey !== key) return;
+    presentationClaimKey = null;
+    originalVisible = false;
+  }
+
+  function handlePresentationRemoved(key: string): void {
+    if (presentationReadyKey === key) presentationReadyKey = null;
+    withdrawPresentationClaim(key);
+  }
+
+  function toggleOriginal(): void {
+    originalVisible = !originalVisible;
+    if (originalVisible && presentationClaimKey) {
+      // The extension must not continue claiming details were definitely
+      // hidden if the canonical uncollapsed response is revealed.
+      presentationSlot?.sendExtensionEvent(presentationClaimKey, {
+        kind: "message-source-revealed", contract: 1,
+      });
+    }
+  }
+
   const annotators = $derived(
     Object.entries(textMarks).sort(([left], [right]) => left.localeCompare(right)),
   );
@@ -640,6 +706,34 @@
         <div class="status status-completed" role="status" aria-live="polite">{statusLabel}</div>
       {/if}
       {#if message.role === "assistant"}
+        {#if message.status === "completed" && message.text.trim() !== "" && message.created_at}
+          <ChatExtensionSlot
+            bind:this={presentationSlot}
+            pointName="message-presentation"
+            single
+            context={{
+              thread_id: threadId,
+              resource_id: threadResourceId,
+              message_id: message.id,
+              assistant_message_number: assistantMessageNumber,
+              assistant_response_excerpt: message.text.slice(0, 500),
+              assistant_response_text: message.text,
+              created_at: message.created_at,
+              completed_at: message.completed_at ?? message.created_at,
+              role: "assistant",
+              part_count: parts.length,
+              parts: parts.map((part) => ({
+                index: part.index,
+                excerpt: part.excerpt,
+                plain_text: part.plainText,
+              })),
+            }}
+            onExtensionState={handlePresentationState}
+            onExtensionRemoved={handlePresentationRemoved}
+            onExtensionStatus={handlePresentationStatus}
+          />
+        {/if}
+        {#if !presentationActive || originalVisible}
         <!-- Assistant replies are Markdown; renderMarkdown escapes first, so
              this {@html} only ever contains tags the renderer itself emits. -->
         {#if message.status !== "pending" && message.text.trim() === ""}
@@ -665,6 +759,17 @@
           </div>
         {:else}
           <div class="text markdown">{@html renderMarkdown(message.text)}</div>
+        {/if}
+        {/if}
+        {#if presentationActive}
+          <button
+            type="button"
+            class="source-toggle"
+            aria-expanded={originalVisible}
+            onclick={toggleOriginal}
+          >
+            {originalVisible ? "Hide original" : "Show original"}
+          </button>
         {/if}
       {:else}
         <p class="text">{message.text}</p>
@@ -1257,5 +1362,21 @@
   }
   .entry.user code {
     background: var(--color-surface-hover);
+  }
+  .source-toggle {
+    display: inline-block;
+    margin-top: 0.4rem;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--color-text-muted);
+    font: inherit;
+    font-size: 0.78rem;
+    text-decoration: underline;
+    cursor: pointer;
+  }
+  .source-toggle:focus-visible {
+    outline: 2px solid var(--color-focus-ring);
+    outline-offset: 3px;
   }
 </style>
