@@ -116,6 +116,18 @@ surface does not sandbox its backend.
   on replacement, disable, or uninstall. The iframe remains opaque-origin and
   communicates only through the source-, instance-, schema-, and binding-checked
   surface bridge.
+- **Chat message presenters:** a `message-presentation` surface renders
+  app-authored content *in place of* the assistant answer. Kestral does not
+  check that this content faithfully represents the answer: a presenter can
+  omit, reword, or invent text, and can draw its own controls that imitate
+  host ones, including a fake **Show original** link or fake "original" text
+  inside its frame. Only the host identity strip above the frame and the
+  host-rendered **Show original** control below it are trustworthy; that
+  control always reveals the unchanged stored answer, which remains the text
+  Chat keeps and replays to the model. Chat hands the message to a presenter
+  only after its frame completes the ready handshake and claims the message,
+  restores its own rendering on a reload, failure, hang, withdrawal, or
+  removal, and does not let the presenter hide its own frame.
 - **Observable native downloads:** a custom surface may request a download but
   cannot choose its path or read the resulting file. In native desktop mode the
   host resolves and creates the owner's download directory, chooses a
@@ -134,9 +146,19 @@ surface does not sandbox its backend.
   revoked without deleting issued facts, and a matching package must pass the
   normal verification and approval path before it can run again.
 - **Bundled declaration upgrades:** version and top-level presentation metadata
-  may change without uninstalling a bundled app. Every authority and behavioral
-  declaration must remain identical; otherwise the transition fails before the
-  manifest or existing grants change.
+  may change without uninstalling a bundled app. A candidate may additionally
+  **append** new unique extension-point declarations, but must preserve all
+  earlier points exactly (name, version, context schema, order). Advertising
+  another UI slot does not itself invoke a capability, reveal data, or issue a
+  grant. An already-installed, previously dormant contribution could become
+  mountable if its declared target/version matches; its installation and
+  permissions were separately reviewed. Every other authority or behavioral
+  declaration must remain identical. Removing, reordering, or changing an
+  existing point is rejected before the installed manifest or grants change.
+  At startup a dormant app takes this upgrade while it rebinds; a manifest
+  grant that is missing (for example, revoked because its provider was
+  replaced in the same startup) is re-requested through trusted chrome, never
+  reissued silently.
 - **Bounded event feed:** apps receive minimized host event views, not the raw
   trusted ledger and not cross-app RPC. `run-event` and `app-data-changed` are
   tagged envelopes with bounded, lossy delivery semantics; inbox overflow drops

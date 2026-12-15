@@ -184,6 +184,14 @@ hidden fallback behavior.
   unflushed interval — this is not crash-complete telemetry. Time is credited
   only for intervals bounded by an observer tick, so a suspended or frozen tab
   contributes nothing rather than hours.
+- Chat mounts each installed message extension as its own sandboxed frame for
+  every eligible assistant message in the open thread. With both a
+  `message-actions` contribution and a `message-presentation` presenter
+  installed, a long thread runs two frames per completed response, each with
+  its own surface binding and context validation. There is no virtualization
+  or shared frame yet, so long threads cost proportionally more memory and
+  startup work.
+
 ## Intentionally absent
 
 Kestral is not an LLM provider, agent engine, chat runtime, workflow engine, or
