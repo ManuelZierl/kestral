@@ -72,7 +72,9 @@ that follow from the architecture.
 
 ## Unsigned artifacts
 
-All native Windows and Linux artifacts are currently unsigned.
+All native Windows and Linux artifacts for `v0.1.0-alpha.1` are unsigned.
+For subsequent signed releases, follow the
+[verification instructions]({{ internal_link_prefix }}{% link getting-started.md %}#verify-the-release-signature).
 
 | Artifact | Privilege expectation |
 |---|---|
