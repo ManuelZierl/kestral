@@ -340,6 +340,36 @@ impl StdioTransport {
         }
     }
 
+    /// Launch a configured stdio server with deny-by-default network and a
+    /// read-only view of its explicitly referenced files. Unlike packaged
+    /// backends, configured servers have no payload directory, so absolute
+    /// executable/script paths are mounted individually by the platform
+    /// launcher.
+    pub fn spawn_sandboxed_stdio(
+        command: &str,
+        args: &[&str],
+        data_dir: &Path,
+    ) -> Result<Self, McpError> {
+        #[cfg(all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        {
+            let launcher = linux_sandbox::prepare_stdio(command, args, data_dir)?;
+            return Self::spawn_command("sandboxed MCP stdio server (Bubblewrap)", launcher);
+        }
+        #[cfg(not(all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )))]
+        {
+            let _ = (command, args, data_dir);
+            Err(McpError::Transport(
+                "sandboxed MCP stdio launch is unsupported on this platform".into(),
+            ))
+        }
+    }
+
     /// Request a native launch policy. `Sandboxed` is fail-closed: unsupported
     /// filesystem/network capabilities refuse before any child process starts.
     pub fn spawn_with_policy(

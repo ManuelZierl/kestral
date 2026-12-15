@@ -13,9 +13,9 @@ nav_order: 1
 
 {: .warning }
 Grants, Runs, and provenance constrain actions mediated by Kestral. Unsandboxed
-native app backends and standalone stdio tool servers retain the backend
-operating-system account's filesystem and network authority. A sandboxed app
-surface does not sandbox its backend.
+native app backends and stdio tool servers explicitly connected without
+isolation retain the backend operating-system account's filesystem and network
+authority. A sandboxed app surface does not sandbox its backend.
 
 ## Trust zones
 
@@ -312,10 +312,10 @@ owner can edit or delete the saved server without contacting it.
 ## Residual native-code authority
 
 {: .warning }
-Unsandboxed native backends and standalone stdio tool servers run as the backend
-operating-system account. Kernel grants
-constrain actions sent through the host, not direct OS filesystem or network
-access by that process. Sandboxed app UI does not make its backend sandboxed.
+Unsandboxed native backends and stdio tool servers explicitly connected without
+isolation run as the backend operating-system account. Kernel grants constrain
+actions sent through the host, not direct OS filesystem or network access by
+that process. Sandboxed app UI does not make its backend sandboxed.
 
 On supported Linux x86-64 and ARM64 hosts, a packaged `mcp-stdio` or
 `executable` backend with `authority_mode: "sandboxed"` uses Bubblewrap. It has
@@ -329,6 +329,17 @@ filesystem supplied by the host. It does not enforce resource quotas or
 reverse-isolate app data from other unsandboxed processes on the host. If the
 required isolation cannot be established, Kestral refuses to run the backend;
 it does not retry without the sandbox.
+
+Configured stdio tool servers use the same Linux Bubblewrap policy by default.
+Because they are not packaged with a declared payload, the launcher mounts only
+the command's explicitly referenced absolute executable/script/asset files
+read-only and gives the process a private writable data directory. Relative
+script and asset paths cannot be resolved in this mode. If Bubblewrap is
+unavailable, or the command needs that unsupported layout, Kestral refuses the
+normal connection and shows an explicit **Connect without isolation** choice.
+That choice is an owner confirmation of residual filesystem and network
+authority; it is never an automatic fallback. Windows and other unsupported
+platforms do not claim OS isolation for configured stdio servers.
 
 Package-declared app-data migration commands are native backend code with the
 same authority mode as their app backend. They are not kernel capabilities and
