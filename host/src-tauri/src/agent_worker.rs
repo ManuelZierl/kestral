@@ -293,11 +293,11 @@ struct ChildInvocation {
 }
 
 impl KernelInvokerClient {
-    pub(crate) fn spawn(kernel: Arc<Mutex<Kernel>>) -> Self {
-        Self::spawn_with_config(kernel, None)
-    }
-
-    pub(crate) fn spawn_with_config(
+    /// Start the invoker workers. `host_config` lets child `llm-provider`
+    /// invocations resolve their target profile and egress zone so they can
+    /// request the matching scoped grant; tests without host config pass
+    /// `None` and fall back to the requested `profile` input.
+    pub(crate) fn spawn(
         kernel: Arc<Mutex<Kernel>>,
         host_config: Option<Arc<Mutex<crate::config::HostConfigService>>>,
     ) -> Self {
@@ -864,7 +864,7 @@ fn install_test_agent_with_engine(
     kernel: Arc<Mutex<Kernel>>,
     engine: Arc<dyn AgentEngine>,
 ) -> Result<KernelInvokerClient, String> {
-    let invoker = KernelInvokerClient::spawn(kernel.clone());
+    let invoker = KernelInvokerClient::spawn(kernel.clone(), None);
     let handlers = agent_worker_handlers(test_agent_app_id(), invoker.clone(), engine);
     let prepared = kernel
         .lock()
