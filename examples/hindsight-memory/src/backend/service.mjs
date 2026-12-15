@@ -75,6 +75,34 @@ function stringMetadata(record) {
   );
 }
 
+// State maps are plain objects keyed by owner- or host-supplied names. Read
+// only own entries, so a name such as "constructor" never resolves to an
+// inherited Object.prototype member, and write own data properties, so
+// "__proto__" stays an ordinary key instead of replacing a prototype.
+function own(map, key) {
+  return Object.hasOwn(map, key) ? map[key] : undefined;
+}
+
+function setOwn(map, key, value) {
+  Object.defineProperty(map, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
+// The consent decision names exactly this address. Credentials, a query, or a
+// fragment would make the saved address mean something other than what the
+// owner reads in the dashboard, so they are refused.
+export function normalizeServerUrl(value) {
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new UserError(`'${value}' is not a valid server address.`);
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") throw new UserError("The Hindsight server address must start with http:// or https://.");
+  if (url.username || url.password) throw new UserError("Put no user name or password in the Hindsight server address.");
+  if (url.search || url.hash) throw new UserError("The Hindsight server address cannot contain a query or fragment.");
+  return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
+}
+
 function describeBasis(origin) {
   return STATED_ORIGINS.has(origin) ? "stated-by-user" : origin ? "conversation-evidence" : "unknown";
 }
@@ -87,7 +115,7 @@ export function createService({ store, connect, now = () => new Date() }) {
   }
 
   function namespaceConfig(namespace) {
-    const config = settings().namespaces[namespace];
+    const config = own(settings().namespaces, namespace);
     if (!config) throw new UserError(`Unknown memory namespace '${namespace}'.`);
     return config;
   }
@@ -102,9 +130,9 @@ export function createService({ store, connect, now = () => new Date() }) {
   }
 
   function threadPolicy(threadId) {
-    const policy = store.state.threads[threadId] ?? {};
-    const namespace = policy.namespace && settings().namespaces[policy.namespace] ? policy.namespace : settings().default_namespace;
-    return { excluded: policy.excluded === true, namespace, context_revision: policy.context_revision ?? 0, last_capture_hash: policy.last_capture_hash ?? null };
+    const policy = own(store.state.threads, threadId) ?? {};
+    const namespace = policy.namespace && own(settings().namespaces, policy.namespace) ? policy.namespace : settings().default_namespace;
+    return { excluded: policy.excluded === true, namespace };
   }
 
   function chatNamespace(threadId) {
@@ -117,7 +145,7 @@ export function createService({ store, connect, now = () => new Date() }) {
 
   function provenance(metadata, namespace) {
     const docId = metadata?.document_id;
-    const ledger = docId ? store.state.sources[sourceKey(namespace, docId)] : undefined;
+    const ledger = docId ? own(store.state.sources, sourceKey(namespace, docId)) : undefined;
     return {
       origin: metadata?.kestral_origin ?? ledger?.origin ?? null,
       basis: describeBasis(metadata?.kestral_origin ?? ledger?.origin),
@@ -139,7 +167,7 @@ export function createService({ store, connect, now = () => new Date() }) {
     if (Array.isArray(result.tags) && result.tags.some((tag) => tag.startsWith("kestral-namespace:"))) {
       return result.tags.includes(`kestral-namespace:${namespace}`);
     }
-    return Boolean(metadata.document_id && store.state.sources[sourceKey(namespace, metadata.document_id)]);
+    return Boolean(metadata.document_id && own(store.state.sources, sourceKey(namespace, metadata.document_id)));
   }
 
   // Map Hindsight results into provenance-bearing memories, dropping any
@@ -173,7 +201,7 @@ export function createService({ store, connect, now = () => new Date() }) {
     const config = namespaceConfig(namespace);
     const contentHash = sha256(content);
     const key = sourceKey(namespace, docId);
-    const existing = store.state.sources[key];
+    const existing = own(store.state.sources, key);
     if (existing && existing.status === "retained" && existing.content_hash === contentHash) {
       return { status: "unchanged", document_id: docId };
     }
@@ -263,9 +291,8 @@ export function createService({ store, connect, now = () => new Date() }) {
       if (input.default_namespace !== undefined) namespaceConfig(input.default_namespace);
       return store.update((state) => {
         const current = state.settings;
-        const serverUrl = input.server_url === undefined ? undefined : input.server_url.replace(/\/+$/, "");
+        const serverUrl = input.server_url === undefined ? undefined : normalizeServerUrl(input.server_url);
         if (serverUrl !== undefined && serverUrl !== current.server_url) {
-          new URL(serverUrl);
           current.server_url = serverUrl;
           // Consent names a specific server; a new address needs a new decision.
           current.processing = { acknowledged: false, location: null, description: "", acknowledged_at: null };
@@ -288,7 +315,7 @@ export function createService({ store, connect, now = () => new Date() }) {
 
     async configure_namespace({ namespace, title, bank_id, chat_access, retention_days, bank_config }) {
       requireConsent();
-      const existing = settings().namespaces[namespace];
+      const existing = own(settings().namespaces, namespace);
       if (existing && existing.bank_id !== bank_id && Object.values(store.state.sources).some((source) => source.namespace === namespace)) {
         throw new UserError("This namespace already has stored sources. Delete them or create a new namespace instead of moving it to another bank.");
       }
@@ -297,9 +324,9 @@ export function createService({ store, connect, now = () => new Date() }) {
       await client().upsertBank(bank_id, { name: title });
       if (Object.keys(bank_config).length > 0) await client().updateBankConfig(bank_id, bank_config);
       store.update((state) => {
-        state.settings.namespaces[namespace] = { title, bank_id, chat_access, retention_days, bank_config };
+        setOwn(state.settings.namespaces, namespace, { title, bank_id, chat_access, retention_days, bank_config });
       });
-      return namespaceSummary(namespace, settings().namespaces[namespace]);
+      return namespaceSummary(namespace, own(settings().namespaces, namespace));
     },
 
     async delete_namespace({ namespace, delete_bank }) {
@@ -370,10 +397,9 @@ export function createService({ store, connect, now = () => new Date() }) {
         if (!(error instanceof HindsightError && error.status === 404)) throw error;
       }
       const key = sourceKey(namespace, document_id);
-      const removed = store.state.sources[key] ?? null;
+      const removed = own(store.state.sources, key) ?? null;
       store.update((state) => {
         delete state.sources[key];
-        if (removed?.thread_id && state.threads[removed.thread_id]) state.threads[removed.thread_id].last_capture_hash = null;
       });
       return { namespace, document_id, memories_deleted: deleted, ledger_entry_removed: removed !== null };
     },
@@ -381,7 +407,7 @@ export function createService({ store, connect, now = () => new Date() }) {
     async reindex_source({ namespace, document_id }) {
       requireConsent();
       const config = namespaceConfig(namespace);
-      if (!store.state.sources[sourceKey(namespace, document_id)]) throw new UserError("That source is not in this namespace's ledger.");
+      if (!own(store.state.sources, sourceKey(namespace, document_id))) throw new UserError("That source is not in this namespace's ledger.");
       return { namespace, document_id, result: await client().reprocessDocument(config.bank_id, document_id) };
     },
 
@@ -408,6 +434,9 @@ export function createService({ store, connect, now = () => new Date() }) {
     async import_items({ import_id, namespace, format, total_items, items }) {
       requireConsent();
       namespaceConfig(namespace);
+      const earlier = own(store.state.jobs, import_id);
+      // Refuse before anything is sent, not after the batch reached the server.
+      if (earlier && earlier.namespace !== namespace) throw new UserError("This import already targets another namespace; start a new import instead.");
       const startedAt = now().toISOString();
       const results = [];
       let outage = null;
@@ -474,7 +503,7 @@ export function createService({ store, connect, now = () => new Date() }) {
         }
       }
       const job = store.update((state) => {
-        const previous = state.jobs[import_id] ?? { id: import_id, namespace, format, started_at: startedAt, outcomes: {} };
+        const previous = own(state.jobs, import_id) ?? { id: import_id, namespace, format, started_at: startedAt, outcomes: {} };
         if (previous.namespace !== namespace) throw new UserError("This import already targets another namespace; start a new import instead.");
         // Track the latest outcome per source so resumed and repeated batches
         // report each item once.
@@ -504,16 +533,23 @@ export function createService({ store, connect, now = () => new Date() }) {
       return { import_id, results, job, server_unavailable: outage };
     },
 
-    async sync_thread({ thread_id, title, capture, recall, messages }) {
+    async sync_thread({ thread_id, title, capture, recall, messages, retract_context = false }) {
       const policy = threadPolicy(thread_id);
       const current = settings();
       const response = { thread_id, namespace: policy.namespace, excluded: policy.excluded, capture: { status: "off" }, recall: { status: "off" } };
+      // When recall does not run, context injected by an earlier sync is stale.
+      // The caller withdraws it with a revision newer than every earlier one;
+      // this local bump sends nothing to the server.
+      const withRetraction = () => {
+        if (retract_context) response.recall.retract_revision = bumpContextRevision(thread_id);
+        return response;
+      };
       if (policy.excluded) {
         response.capture.status = "excluded";
         response.recall.status = "excluded";
-        return response;
+        return withRetraction();
       }
-      if (!capture && !recall) return response;
+      if (!capture && !recall) return withRetraction();
       requireConsent();
       const config = namespaceConfig(policy.namespace);
       const ordered = [...messages].sort((a, b) => a.sequence - b.sequence);
@@ -522,7 +558,9 @@ export function createService({ store, connect, now = () => new Date() }) {
         const lines = [`Kestral Chat conversation: ${title || "Untitled"}`, ""];
         for (const entry of ordered) lines.push(`${roleLabel(entry.role)} (${entry.created_at}): ${entry.text}`);
         let content = lines.join("\n");
-        if (content.length > MAX_TRANSCRIPT_CHARS) content = `${content.slice(0, MAX_TRANSCRIPT_CHARS)}\n[transcript truncated by Hindsight Memory]`;
+        // Keep the newest part: truncating the end would freeze the stored
+        // document, so later messages would never be captured.
+        if (content.length > MAX_TRANSCRIPT_CHARS) content = `${lines[0]}\n[earlier messages truncated by Hindsight Memory]\n${content.slice(-MAX_TRANSCRIPT_CHARS)}`;
         if (ordered.length === 0) {
           response.capture = { status: "empty" };
         } else {
@@ -551,10 +589,7 @@ export function createService({ store, connect, now = () => new Date() }) {
         } else {
           try {
             const recalled = await recallFrom(policy.namespace, recent, current.recall_max_results);
-            const revision = policy.context_revision + 1;
-            store.update((state) => {
-              state.threads[thread_id] = { ...(state.threads[thread_id] ?? {}), context_revision: revision };
-            });
+            const revision = bumpContextRevision(thread_id);
             response.recall = { status: "ok", revision, result_count: recalled.memories.length, context: contextText(recalled), rejected_foreign: recalled.rejected_foreign };
           } catch (error) {
             response.recall = { status: "failed", error: error.message };
@@ -562,6 +597,9 @@ export function createService({ store, connect, now = () => new Date() }) {
         }
       } else if (recall) {
         response.recall = { status: "namespace-not-available-to-chat" };
+        return withRetraction();
+      } else {
+        return withRetraction();
       }
       return response;
     },
@@ -569,11 +607,11 @@ export function createService({ store, connect, now = () => new Date() }) {
     async set_thread_policy({ thread_id, excluded, namespace }) {
       if (namespace !== undefined && namespace !== null) namespaceConfig(namespace);
       return store.update((state) => {
-        const policy = { ...(state.threads[thread_id] ?? {}) };
+        const policy = { ...(own(state.threads, thread_id) ?? {}) };
         if (excluded !== undefined) policy.excluded = excluded;
         if (namespace !== undefined) policy.namespace = namespace;
         policy.context_revision = (policy.context_revision ?? 0) + 1;
-        state.threads[thread_id] = policy;
+        setOwn(state.threads, thread_id, policy);
         return { thread_id, excluded: policy.excluded === true, namespace: policy.namespace ?? state.settings.default_namespace, context_revision: policy.context_revision };
       });
     },
@@ -611,6 +649,15 @@ export function createService({ store, connect, now = () => new Date() }) {
       return { namespace, answer: response?.text ?? "", based_on: memories, rejected_foreign: rejected };
     },
   };
+
+  function bumpContextRevision(threadId) {
+    return store.update((state) => {
+      const policy = { ...(own(state.threads, threadId) ?? {}) };
+      policy.context_revision = (policy.context_revision ?? 0) + 1;
+      setOwn(state.threads, threadId, policy);
+      return policy.context_revision;
+    });
+  }
 
   async function recallFrom(namespace, query, maxResults) {
     const config = namespaceConfig(namespace);

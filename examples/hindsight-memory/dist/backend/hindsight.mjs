@@ -33,10 +33,13 @@ export function createHindsightClient(baseUrl, { fetchImpl = fetch, timeoutMs = 
         method,
         headers: body === undefined ? { accept: "application/json" } : { accept: "application/json", "content-type": "application/json" },
         body: body === undefined ? undefined : JSON.stringify(body),
+        // Consent names one server. A redirect would carry content to an
+        // address the owner never confirmed, so it is a failure, not a hop.
+        redirect: "error",
         signal: AbortSignal.timeout(timeout),
       });
     } catch (error) {
-      const reason = error?.name === "TimeoutError" ? `timed out after ${timeout} ms` : error?.cause?.code ?? error?.message ?? String(error);
+      const reason = error?.name === "TimeoutError" ? `timed out after ${timeout} ms` : error?.cause?.code ?? error?.cause?.message ?? error?.message ?? String(error);
       throw new HindsightError(`Hindsight server at ${root} is unreachable (${reason}).`, { outage: true });
     }
     const raw = await response.text();

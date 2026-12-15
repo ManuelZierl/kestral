@@ -259,6 +259,20 @@ function editNamespace(ns) {
 
 $("#refresh").addEventListener("click", () => guarded("Loading status", refresh));
 
+// Consent names one server. Editing the address clears the confirmation so a
+// save cannot silently carry the old decision over to a new server.
+$("#server-url").addEventListener("input", () => {
+  const saved = snapshot?.settings.server_url;
+  if (saved !== undefined && $("#server-url").value.trim().replace(/\/+$/, "") === saved) {
+    $("#acknowledged").checked = snapshot.settings.processing.acknowledged;
+    return;
+  }
+  if ($("#acknowledged").checked) {
+    $("#acknowledged").checked = false;
+    say("The server address changed. Confirm where the new server processes data before saving.", "warn");
+  }
+});
+
 $("#setup").addEventListener("submit", (event) => {
   event.preventDefault();
   guarded("Saving server settings", async () => {
@@ -527,7 +541,7 @@ $("#delete-ns").addEventListener("click", () => guarded("Deleting namespace", as
   say(`Namespace ${namespace} deleted.`);
 }));
 
-window.appHost.onInit(() => say("Choose Load status to connect. Kestral asks you to confirm each dashboard action."));
+window.appHost.onInit(() => say("Choose Load status to connect. Kestral asks you to confirm most dashboard actions; imports run without a prompt for each batch."));
 window.appHost.ready();
 </script>
 </body>
