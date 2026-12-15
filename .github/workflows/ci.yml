@@ -4,14 +4,15 @@ name: CI
 #   main — integration and release branch. Pull requests and pushes run the
 #          full matrix including Windows, native credential integration, and
 #          Windows package builds.
+#   develop — staging branch before main; feature PRs merge here first.
 #   v-main — combined integration candidate, checked on pushes and PRs.
 # Releases are produced by release.yml when a v* tag lands on main.
 
 on:
   push:
-    branches: [main, v-main]
+    branches: [main, develop, v-main]
   pull_request:
-    branches: [main, v-main]
+    branches: [main, develop, v-main]
 
 permissions:
   contents: read

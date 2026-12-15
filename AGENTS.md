@@ -338,8 +338,10 @@ Likewise, if verification must rebuild `target/debug/host.exe`, tell the user
 that the running app locks that executable on Windows and ask them to stop it;
 never terminate their process yourself.
 
-CI branch model: `main` is the integration and release branch. PRs against
-`main` and pushes to `main` run the Linux and Windows matrices, including
+CI branch model: `main` is the release branch and `develop` is the staging
+branch before it; feature and fix PRs target `develop`, which is promoted to
+`main` for release. PRs against and pushes to `develop` or `main` run the Linux
+and Windows matrices, including
 frontend checks/tests, distribution reproducibility, `cargo test
 --all-features`, native credential integration, and installer builds. A `v*`
 tag on `main` publishes a GitHub Release with the per-user NSIS installer
