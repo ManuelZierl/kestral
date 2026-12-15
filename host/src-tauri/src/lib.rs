@@ -2906,11 +2906,19 @@ fn has_mcp_http_auth_secret(host: HostState<'_>, server_id: String) -> Result<bo
 }
 
 #[tauri::command]
-async fn connect_mcp_server(host: HostState<'_>, server_id: String) -> Result<(), String> {
-    connect_mcp_server_for_host(host.inner().clone(), server_id).await
+async fn connect_mcp_server(
+    host: HostState<'_>,
+    server_id: String,
+    allow_unsafe_stdio: bool,
+) -> Result<(), String> {
+    connect_mcp_server_for_host(host.inner().clone(), server_id, allow_unsafe_stdio).await
 }
 
-async fn connect_mcp_server_for_host(host: Arc<Host>, server_id: String) -> Result<(), String> {
+async fn connect_mcp_server_for_host(
+    host: Arc<Host>,
+    server_id: String,
+    allow_unsafe_stdio: bool,
+) -> Result<(), String> {
     let connections = host.mcp_connections.clone();
     connections.begin(&server_id)?;
     let config_snapshot = {
@@ -2939,7 +2947,12 @@ async fn connect_mcp_server_for_host(host: Arc<Host>, server_id: String) -> Resu
     let dialed = {
         let server_config = server_config.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            mcp::dial_server(&server_config, http_auth_header)
+            mcp::dial_server(
+                &server_id,
+                &server_config,
+                http_auth_header,
+                allow_unsafe_stdio,
+            )
         })
         .await
         .map_err(|error| format!("MCP dial task failed: {error}"))

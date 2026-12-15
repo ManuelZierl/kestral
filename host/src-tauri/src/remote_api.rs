@@ -669,7 +669,20 @@ async fn dispatch(
             argument(&arguments, "serverId")?
         )),
         "connect_mcp_server" => {
-            done!(crate::connect_mcp_server(state!(), argument(&arguments, "serverId")?).await)
+            done!(
+                crate::connect_mcp_server(
+                    state!(),
+                    argument(&arguments, "serverId")?,
+                    arguments
+                        .get("allowUnsafeStdio")
+                        .cloned()
+                        .map(|value| serde_json::from_value::<bool>(value))
+                        .transpose()
+                        .map_err(|error| format!("invalid allowUnsafeStdio: {error}"))?
+                        .unwrap_or(false),
+                )
+                .await
+            )
         }
         "disconnect_mcp_server" => {
             done!(crate::disconnect_mcp_server(state!(), argument(&arguments, "serverId")?).await)

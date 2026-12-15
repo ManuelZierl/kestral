@@ -1703,8 +1703,8 @@ export const clearMcpHttpAuthSecret = (serverId: string) =>
   invoke<void>("clear_mcp_http_auth_secret", { serverId });
 export const hasMcpHttpAuthSecret = (serverId: string) =>
   invoke<boolean>("has_mcp_http_auth_secret", { serverId });
-export const connectMcpServer = (serverId: string) =>
-  invoke<void>("connect_mcp_server", { serverId });
+export const connectMcpServer = (serverId: string, allowUnsafeStdio = false) =>
+  invoke<void>("connect_mcp_server", { serverId, allowUnsafeStdio });
 export const disconnectMcpServer = (serverId: string) =>
   invoke<void>("disconnect_mcp_server", { serverId });
 export const listMcpExportProfiles = () => invoke<McpExportProfileView[]>("list_mcp_export_profiles");
