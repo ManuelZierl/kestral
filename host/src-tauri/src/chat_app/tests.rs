@@ -131,7 +131,7 @@ fn install_fake_agent_engine(
     kernel: Arc<Mutex<Kernel>>,
     engine: Arc<dyn crate::agent_worker::AgentEngine>,
 ) {
-    let invoker = crate::agent_worker::KernelInvokerClient::spawn(kernel.clone());
+    let invoker = crate::agent_worker::KernelInvokerClient::spawn(kernel.clone(), None);
     let handlers = crate::agent_worker::agent_worker_handlers(
         crate::agent_worker::test_agent_app_id(),
         invoker.clone(),

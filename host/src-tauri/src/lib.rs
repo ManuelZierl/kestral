@@ -4031,7 +4031,7 @@ fn build_host_with_lock(
     let kernel = Arc::new(Mutex::new(kernel));
     let config = Arc::new(Mutex::new(config));
     let kernel_invoker =
-        agent_worker::KernelInvokerClient::spawn_with_config(kernel.clone(), Some(config.clone()));
+        agent_worker::KernelInvokerClient::spawn(kernel.clone(), Some(config.clone()));
     let surface_ui = Arc::new(Mutex::new(SurfaceUiRegistry::new()));
     {
         let mut kernel_guard = kernel
