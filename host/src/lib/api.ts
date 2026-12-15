@@ -1368,6 +1368,20 @@ export interface ChatThread {
   chat_agent_engine_ref?: string | null;
   chat_agent_engine_receipt?: ChatAgentEngineReceipt | null;
   chat_agent_engine_state?: { status: string; fallback_reason?: string | null } | null;
+  identity_id?: string | null;
+}
+
+export interface IdentitySpec {
+  display_name: string;
+  agent_app_id: string;
+  profile_id: string;
+  instructions: string;
+  skills: string[];
+}
+
+export interface Identity extends IdentitySpec {
+  id: string;
+  zone: "local" | "cloud";
 }
 
 export interface ChatThreadRef {
@@ -1577,6 +1591,12 @@ export const importPortableProfile = (archivePath: string, target: PortableImpor
 export const getPortableRecoveryStatus = () =>
   invoke<PortableRecoveryStatus | null>("get_portable_recovery_status");
 export const listChatThreads = () => invoke<ChatThreadSummary[]>("list_chat_threads");
+export const listIdentities = () => invoke<Identity[]>("list_identities");
+export const createIdentity = (request: IdentitySpec) =>
+  invoke<void>("create_identity", { request });
+export const deleteIdentity = (id: string) => invoke<void>("delete_identity", { id });
+export const bindThreadIdentity = (threadId: string, identityId: string) =>
+  invoke<void>("bind_thread_identity", { threadId, identityId });
 export const getChatThread = (threadId: string) => invoke<ChatThread>("get_chat_thread", { threadId });
 export const getChatPromptPreview = (candidateConfig?: JsonObject, threadId?: string) =>
   (candidateConfig
