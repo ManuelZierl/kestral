@@ -12,6 +12,8 @@ const LAUNCHER: &str = "/usr/bin/bwrap";
 const MISSING: &str = "install the distribution's Bubblewrap package (/usr/bin/bwrap)";
 const UNAVAILABLE: &str =
     "Bubblewrap could not establish the required Linux namespaces and syscall filter";
+const APPARMOR_USERNS: &str = "Bubblewrap could not establish the required Linux namespaces; AppArmor restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns=1) and needs a profile that allows userns for /usr/bin/bwrap";
+const APPARMOR_USERNS_SYSCTL: &str = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns";
 const PAYLOAD: &str = "/kestral-payload";
 const DATA: &str = "/kestral-data";
 const RUNTIME_DIRS: &[&str] = &[
@@ -89,6 +91,18 @@ fn launcher() -> Result<Command, &'static str> {
 }
 
 pub(super) fn probe() -> Result<(), &'static str> {
+    probe_launch().map_err(|reason| {
+        let restricted =
+            fs::read_to_string(APPARMOR_USERNS_SYSCTL).is_ok_and(|value| value.trim() == "1");
+        if reason == UNAVAILABLE && restricted {
+            APPARMOR_USERNS
+        } else {
+            reason
+        }
+    })
+}
+
+fn probe_launch() -> Result<(), &'static str> {
     let mut cmd = launcher()?;
     let mut child = cmd
         .args(["--remount-ro", "/", "--", "/usr/bin/true"])
@@ -181,9 +195,20 @@ fn overlaps(left: &Path, right: &Path) -> bool {
     left.starts_with(right) || right.starts_with(left)
 }
 
+/// Syscalls denied with `EPERM`. Socket creation (including non-IP sockets)
+/// and io_uring, whose operations do not traverse this syscall filter, plus
+/// the kernel keyring API: user namespaces do not separate the inherited
+/// session keyring, so it would otherwise expose the user's stored keys.
+const DENIED_SYSCALLS: &[libc::c_long] = &[
+    libc::SYS_socket,
+    libc::SYS_io_uring_setup,
+    libc::SYS_add_key,
+    libc::SYS_keyctl,
+    libc::SYS_request_key,
+];
+
 /// Native-ABI classic BPF over `struct seccomp_data` (syscall at byte 0,
-/// audit architecture at byte 4). Block socket creation (including non-IP
-/// sockets) and io_uring, whose operations do not traverse this syscall filter.
+/// audit architecture at byte 4).
 fn socket_filter() -> io::Result<File> {
     const LOAD_WORD: u16 = (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16;
     const JUMP_EQ: u16 = (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16;
@@ -194,17 +219,20 @@ fn socket_filter() -> io::Result<File> {
     #[cfg(target_arch = "aarch64")]
     const ARCH: u32 = 0xc000_00b7; // AUDIT_ARCH_AARCH64
 
-    let instructions = [
+    // Each jump's true branch skips to the trailing deny instruction.
+    let denied = DENIED_SYSCALLS.len() as u8;
+    let mut instructions = vec![
         (LOAD_WORD, 0, 0, 4),
         (JUMP_EQ, 1, 0, ARCH),
         (RET, 0, 0, libc::SECCOMP_RET_KILL_PROCESS),
         (LOAD_WORD, 0, 0, 0),
-        (JUMP_GE, 2, 0, 0x4000_0000), // also reject x32 syscall encoding
-        (JUMP_EQ, 1, 0, libc::SYS_socket as u32),
-        (JUMP_EQ, 0, 1, libc::SYS_io_uring_setup as u32),
-        (RET, 0, 0, libc::SECCOMP_RET_ERRNO | libc::EPERM as u32),
-        (RET, 0, 0, libc::SECCOMP_RET_ALLOW),
+        (JUMP_GE, denied + 1, 0, 0x4000_0000), // also reject x32 syscall encoding
     ];
+    for (index, syscall) in (0u8..).zip(DENIED_SYSCALLS) {
+        instructions.push((JUMP_EQ, denied - index, 0, *syscall as u32));
+    }
+    instructions.push((RET, 0, 0, libc::SECCOMP_RET_ALLOW));
+    instructions.push((RET, 0, 0, libc::SECCOMP_RET_ERRNO | libc::EPERM as u32));
     // SAFETY: C string is NUL-terminated; a successful fd is owned here.
     let fd = unsafe { libc::memfd_create(c"kestral-stdio-filter".as_ptr(), libc::MFD_CLOEXEC) };
     if fd < 0 {

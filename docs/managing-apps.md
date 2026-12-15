@@ -88,6 +88,13 @@ x86-64 and ARM64 when the distribution's Bubblewrap is installed at
 activation visibly if the sandbox is unavailable. The unsafe-backend opt-in
 does not override this refusal.
 
+Ubuntu 24.04 and later restrict unprivileged user namespaces through AppArmor
+(`kernel.apparmor_restrict_unprivileged_userns=1`), so the refusal names that
+restriction until an administrator loads an AppArmor profile that grants
+`userns` to `/usr/bin/bwrap`. Such a profile lets every local user create user
+namespaces through Bubblewrap, which is the attack surface the Ubuntu default
+restricts; weigh that before enabling it.
+
 ## Updates, downgrades, and revisions
 
 Inspecting another package with the same app ID starts a managed transition.

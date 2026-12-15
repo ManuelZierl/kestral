@@ -309,7 +309,8 @@ access by that process. Sandboxed app UI does not make its backend sandboxed.
 On supported Linux x86-64 and ARM64 hosts, a packaged `mcp-stdio` or
 `executable` backend with `authority_mode: "sandboxed"` uses Bubblewrap. It has
 a separate process, mount, IPC, and network view, cannot create network sockets
-or connect to host Unix sockets, and receives no ambient environment or file descriptors. It can read
+or connect to host Unix sockets, cannot use the kernel keyring API, and
+receives no ambient environment or file descriptors. It can read
 its package payload and the host's system binary and library directories, write
 its own app-data directory, and use private scratch space and basic virtual
 devices. This trusts the host kernel, administrator-managed runtime, and the

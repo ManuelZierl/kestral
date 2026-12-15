@@ -59,6 +59,21 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y bubblewrap
+      # ubuntu-24.04 sets kernel.apparmor_restrict_unprivileged_userns=1, so an
+      # unconfined bwrap gets no capabilities in its new user namespace. Grant
+      # userns to /usr/bin/bwrap the way an Ubuntu 24.04+ host must.
+      - name: Allow Bubblewrap user namespaces under AppArmor
+        run: |
+          sudo tee /etc/apparmor.d/bwrap >/dev/null <<'EOF'
+          abi <abi/4.0>,
+          include <tunables/global>
+
+          profile bwrap /usr/bin/bwrap flags=(unconfined) {
+            userns,
+          }
+          EOF
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap
+          sysctl kernel.apparmor_restrict_unprivileged_userns
       - name: Verify sandbox enforcement
         run: cargo test --locked -p mcp-adapter --test linux_sandbox -- --nocapture
 
