@@ -4,14 +4,15 @@ name: CI
 #   main — integration and release branch. Pull requests and pushes run the
 #          full matrix including Windows, native credential integration, and
 #          Windows package builds.
+#   develop — staging branch before main; feature PRs merge here first.
 #   v-main — combined integration candidate, checked on pushes and PRs.
 # Releases are produced by release.yml when a v* tag lands on main.
 
 on:
   push:
-    branches: [main, v-main]
+    branches: [main, develop, v-main]
   pull_request:
-    branches: [main, v-main]
+    branches: [main, develop, v-main]
 
 permissions:
   contents: read
@@ -24,6 +25,28 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  action-script-prototype:
+    name: Restricted action-script prototype
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Formatting
+        run: cargo fmt --manifest-path examples/action-script/Cargo.toml -- --check
+      - name: Clippy
+        if: always()
+        run: cargo clippy --locked --manifest-path examples/action-script/Cargo.toml --all-targets -- -D warnings
+      - name: Tests
+        if: always()
+        run: cargo test --locked --manifest-path examples/action-script/Cargo.toml
+      - name: Dependency audit
+        if: always()
+        run: |
+          cargo install cargo-audit --version 0.22.2 --locked
+          cargo audit --file examples/action-script/Cargo.lock
+
   test-linux:
     name: Core tests + packages (Linux)
     runs-on: ubuntu-22.04

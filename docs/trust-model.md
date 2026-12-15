@@ -168,11 +168,14 @@ sandboxed app surface does not sandbox its backend.
   allowlist: Chat intersects them with its active grants on every plain or
   delegated turn. Missing, expired, or revoked grants remain unavailable, and
   an empty allowlist supplies no tools.
-- **No credential widening through profiles:** credential-free local model
-  profiles may be selected directly. A credential-bearing model profile is
-  usable only while it is the active Chat default, because each invocation
-  receives only that profile's broker-authorized synthetic credential alias.
-  Neither Chat nor Model Profiles reads a different saved credential.
+- **No credential widening through profiles:** each configured provider
+  profile's credential is held by the broker under an LLM Provider-owned
+  per-profile name (`llm_profile:<profile>:api_key` or `:oauth`). Only the LLM
+  Provider's handlers resolve those names; Chat and Model Profiles never read a
+  saved credential. Local profiles may be selected directly. A cloud profile
+  that is not the Chat default must first carry the owner's data-egress
+  acknowledgement, so selecting it through a model profile cannot bypass that
+  decision.
 
 Trusted chrome is technically outside app frames at all times. Apps cannot
 render approvals, identity, secret prompts, permission warnings, or data-access
@@ -279,10 +282,14 @@ account eligibility, model availability, quota enforcement, and revocation;
 Kestral does not infer remaining quota or fall back to API-key billing.
 
 Profiles remain explicit authority and policy choices. Cloud profiles require
-the data-egress acknowledgement. Ambient AWS profiles, shared credential files,
-Vertex application-default credentials, and arbitrary provider environment
-lookup are disabled. A new multi-field credential form requires an explicit
-host config and secret schema before support is enabled.
+the data-egress acknowledgement. OpenAI-compatible endpoints at loopback,
+RFC 1918 IPv4 addresses, or `.local` hosts are treated as local; other DNS
+hosts, including names that begin with private-address-looking labels, require
+acknowledgement. This classification is based on the configured URL, not a
+guarantee about DNS resolution or network routing. Ambient AWS profiles,
+shared credential files, Vertex application-default credentials, and arbitrary
+provider environment lookup are disabled. A new multi-field credential form
+requires an explicit host config and secret schema before support is enabled.
 
 No provider is selected in a fresh profile. An unconfigured `llm.generate`
 invocation fails visibly without reading a credential, starting the provider
