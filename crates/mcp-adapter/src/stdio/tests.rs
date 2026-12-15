@@ -103,3 +103,17 @@ fn sandboxed_policy_fails_closed_before_spawn() {
                 && message.contains("network=")
     ));
 }
+
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[test]
+fn configured_sandbox_rejects_relative_script_paths() {
+    let data_dir = std::env::temp_dir();
+    let error = linux_sandbox::prepare_stdio("node", &["server.mjs"], &data_dir)
+        .expect_err("relative scripts must not silently escape the sandbox");
+    assert!(error
+        .to_string()
+        .contains("requires absolute script and asset paths"));
+}

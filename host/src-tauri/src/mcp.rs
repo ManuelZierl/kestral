@@ -227,13 +227,39 @@ pub fn app_id_for_server(server_id: &str) -> AppId {
 /// without any host lock — a slow or dead server must not stall the shell.
 /// Tool schemas are validated by `list_tools` before anything can install.
 pub fn dial_server(
+    server_id: &str,
     config: &McpServerConfig,
     http_auth_header: Option<(String, String)>,
+    allow_unsafe_stdio: bool,
 ) -> Result<(Arc<McpClient>, Vec<McpToolDefinition>), String> {
     let transport: Box<dyn McpTransport> = match &config.transport {
         McpTransportConfig::Stdio { command, args } => {
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            Box::new(StdioTransport::spawn(command, &args).map_err(|error| error.to_string())?)
+            let data_dir = std::env::temp_dir().join("kestral-mcp-stdio").join(
+                server_id
+                    .chars()
+                    .map(|character| {
+                        if character.is_ascii_alphanumeric() || character == '-' {
+                            character
+                        } else {
+                            '_'
+                        }
+                    })
+                    .collect::<String>(),
+            );
+            std::fs::create_dir_all(&data_dir)
+                .map_err(|error| format!("create MCP stdio data directory failed: {error}"))?;
+            if allow_unsafe_stdio {
+                Box::new(
+                    StdioTransport::spawn_in_isolated(command, &args, &data_dir, &[])
+                        .map_err(|error| error.to_string())?,
+                )
+            } else {
+                Box::new(
+                    StdioTransport::spawn_sandboxed_stdio(command, &args, &data_dir)
+                        .map_err(|error| format!("MCP stdio sandbox unavailable: {error}"))?,
+                )
+            }
         }
         McpTransportConfig::StreamableHttp { url, .. } => {
             let headers = http_auth_header.into_iter().collect();

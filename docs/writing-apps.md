@@ -1182,8 +1182,12 @@ writable app data (the working directory). `/tmp` is private scratch space.
 Do not rely on the host home directory, ambient credentials, or direct sockets,
 even for localhost. Missing sandbox support refuses activation, with no fallback.
 Production packages using `"unsandboxed"` still require the host's explicit
-unsafe-backend opt-in. Agent workers and standalone stdio tool servers do not
-use the Linux sandbox in this release.
+unsafe-backend opt-in. Configured standalone stdio servers use the same Linux
+Bubblewrap policy by default; their command and script/asset paths must be
+absolute in sandboxed mode. An owner may explicitly choose the visible
+**Connect without isolation** action when that policy cannot run. Windows and
+other unsupported platforms do not claim OS isolation. Agent workers do not use
+the Linux sandbox in this release.
 
 At activation, MCP-backed packages must advertise tools matching their static
 capability declarations. A mismatch blocks activation.
