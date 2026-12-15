@@ -23,6 +23,24 @@ describe("ledgerEventSummary", () => {
 
     expect(cases.map(ledgerEventSummary)).toHaveLength(10);
   });
+
+  it("names the caller of a delegated run", () => {
+    expect(
+      ledgerEventSummary(
+        record({
+          kind: "run-started",
+          run_id: "run-2",
+          initiator: {
+            kind: "delegated-run",
+            app_id: "identity.local",
+            parent_run_id: "run-1",
+            delegated_by: "identity.cloud",
+          },
+          goal: "Answer a question using local data",
+        }),
+      ),
+    ).toBe("Started by identity.local, delegated by identity.cloud — Answer a question using local data");
+  });
 });
 
 describe("ledgerEventDetail", () => {
