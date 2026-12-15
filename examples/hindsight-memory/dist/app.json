@@ -1,0 +1,1139 @@
+{
+  "format_version": 1,
+  "id": "com.ma-zierl.hindsight-memory",
+  "version": "0.1.0",
+  "display_name": "Hindsight Memory",
+  "description": "Durable, provider-independent memory backed by your own Hindsight server. Import ChatGPT, Claude, and Gemini history, optionally capture Kestral chats, and recall relevant context in any conversation.",
+  "icon": {
+    "kind": "kestral",
+    "name": "book-open"
+  },
+  "license": "MIT",
+  "min_host_version": "0.1.0-alpha.1",
+  "manifest": {
+    "capabilities": [
+      {
+        "name": "status",
+        "description": "Show Hindsight Memory settings, namespaces, stored sources, recent imports, and whether the configured Hindsight server is reachable.",
+        "effect": "read-only",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [],
+          "properties": {}
+        }
+      },
+      {
+        "name": "probe_llm",
+        "description": "Ask the Hindsight server to verify that its configured model for one namespace's bank is reachable. This may run one model call on the server.",
+        "effect": "read-only",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "namespace"
+          ],
+          "properties": {
+            "namespace": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"
+            }
+          }
+        }
+      },
+      {
+        "name": "configure",
+        "description": "Save the Hindsight server address, the owner's external-processing acknowledgement, recall size, and default namespace.",
+        "effect": "local-write",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [],
+          "properties": {
+            "server_url": {
+              "type": "string",
+              "pattern": "^https?://[^\\s]+$",
+              "maxLength": 512
+            },
+            "processing": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "acknowledged",
+                "location",
+                "description"
+              ],
+              "properties": {
+                "acknowledged": {
+                  "type": "boolean"
+                },
+                "location": {
+                  "enum": [
+                    "local",
+                    "external"
+                  ]
+                },
+                "description": {
+                  "type": "string",
+                  "maxLength": 1000
+                }
+              }
+            },
+            "recall_max_results": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 25
+            },
+            "default_namespace": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"
+            }
+          }
+        }
+      },
+      {
+        "name": "configure_namespace",
+        "description": "Create or update one memory namespace: its title, Hindsight bank, whether Chat may use it, retention, and per-bank Hindsight processing overrides.",
+        "effect": "external-write",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "namespace",
+            "title",
+            "bank_id",
+            "chat_access",
+            "retention_days",
+            "bank_config"
+          ],
+          "properties": {
+            "namespace": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            },
+            "bank_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+            },
+            "chat_access": {
+              "type": "boolean"
+            },
+            "retention_days": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1,
+              "maximum": 36500
+            },
+            "bank_config": {
+              "type": "object",
+              "maxProperties": 32,
+              "additionalProperties": {
+                "type": [
+                  "string",
+                  "number",
+                  "integer",
+                  "boolean"
+                ]
+              }
+            }
+          }
+        }
+      },
+      {
+        "name": "delete_namespace",
+        "description": "Delete a non-default namespace and, when requested, its entire Hindsight bank.",
+        "effect": "destructive",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "namespace",
+            "delete_bank"
+          ],
+          "properties": {
+            "namespace": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"
+            },
+            "delete_bank": {
+              "type": "boolean"
+            }
+          }
+        }
+      },
+      {
+        "name": "search",
+        "description": "Search one namespace's memories from the Hindsight Memory dashboard.",
+        "effect": "read-only",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "namespace",
+            "query"
+          ],
+          "properties": {
+            "namespace": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"
+            },
+            "query": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2000
+            },
+            "max_results": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50
+            }
+          }
+        }
+      },
+      {
+        "name": "list_memories",
+        "description": "List stored memories in one namespace with their source provenance.",
+        "effect": "read-only",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "namespace"
+          ],
+          "properties": {
+            "namespace": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"
+            },
+            "filter": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "include_forgotten": {
+              "type": "boolean"
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100000
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          }
+        }
+      },
+      {
+        "name": "list_sources",
+        "description": "List the conversations, imports, and notes this app has stored in one namespace.",
+        "effect": "read-only",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "namespace"
+          ],
+          "properties": {
+            "namespace": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"
+            },
+            "origin": {
+              "enum": [
+                "imported-conversation",
+                "imported-memory",
+                "imported-instructions",
+                "chat-capture",
+                "explicit-note"
+              ]
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            }
+          }
+        }
+      },
+      {
+        "name": "correct_memory",
+        "description": "Replace the text of one stored memory with a correction.",
+        "effect": "external-write",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "namespace",
+            "memory_id",
+            "text"
+          ],
+          "properties": {
+            "namespace": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"
+            },
+            "memory_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "reason": {
+              "type": "string",
+              "maxLength": 500
+            }
+          }
+        }
+      },
+      {
+        "name": "forget_memory",
+        "description": "Retire one stored memory so it is no longer recalled. Hindsight keeps an archived audit copy; forget its source to erase it.",
+        "effect": "destructive",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "namespace",
+            "memory_id"
+          ],
+          "properties": {
+            "namespace": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"
+            },
+            "memory_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "reason": {
+              "type": "string",
+              "maxLength": 500
+            }
+          }
+        }
+      },
+      {
+        "name": "forget_source",
+        "description": "Delete one stored source document and every memory Hindsight extracted from it.",
+        "effect": "destructive",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "namespace",
+            "document_id"
+          ],
+          "properties": {
+            "namespace": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"
+            },
+            "document_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          }
+        }
+      },
+      {
+        "name": "reindex_source",
+        "description": "Ask Hindsight to re-extract memories from one stored source with its current processing settings.",
+        "effect": "external-write",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "namespace",
+            "document_id"
+          ],
+          "properties": {
+            "namespace": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"
+            },
+            "document_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          }
+        }
+      },
+      {
+        "name": "apply_retention",
+        "description": "Delete stored sources that are older than their namespace's retention period.",
+        "effect": "destructive",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "namespace"
+          ],
+          "properties": {
+            "namespace": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"
+            }
+          }
+        }
+      },
+      {
+        "name": "import_items",
+        "description": "Store one batch of normalized ChatGPT, Claude, Gemini, or manual export items in a namespace. Unchanged items are skipped.",
+        "effect": "external-write",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "import_id",
+            "namespace",
+            "format",
+            "total_items",
+            "items"
+          ],
+          "properties": {
+            "import_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9-]{8,64}$"
+            },
+            "namespace": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"
+            },
+            "format": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "total_items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000
+            },
+            "items": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 200,
+              "items": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      },
+      {
+        "name": "sync_thread",
+        "description": "Store the current Chat conversation (capture) and return recalled context for its next turn (recall), unless memory is off for that conversation.",
+        "effect": "external-write",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "thread_id",
+            "title",
+            "capture",
+            "recall",
+            "messages"
+          ],
+          "properties": {
+            "thread_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "title": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "capture": {
+              "type": "boolean"
+            },
+            "recall": {
+              "type": "boolean"
+            },
+            "messages": {
+              "type": "array",
+              "maxItems": 500,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "message_id",
+                  "sequence",
+                  "role",
+                  "text",
+                  "created_at"
+                ],
+                "properties": {
+                  "message_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  },
+                  "sequence": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "role": {
+                    "enum": [
+                      "user",
+                      "assistant"
+                    ]
+                  },
+                  "text": {
+                    "type": "string",
+                    "maxLength": 20000
+                  },
+                  "created_at": {
+                    "type": "string",
+                    "maxLength": 64
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "name": "set_thread_policy",
+        "description": "Turn memory off or on for one Chat conversation, or bind it to a namespace.",
+        "effect": "local-write",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "thread_id"
+          ],
+          "properties": {
+            "thread_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "excluded": {
+              "type": "boolean"
+            },
+            "namespace": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "name": "recall",
+        "description": "Recall long-term memories relevant to a query from the namespace bound to the current conversation. Results include where each memory came from.",
+        "effect": "read-only",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "thread_id",
+            "query"
+          ],
+          "properties": {
+            "thread_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "x-kestral-host-input": "current-chat-thread-id"
+            },
+            "query": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2000
+            },
+            "max_results": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 25
+            }
+          }
+        }
+      },
+      {
+        "name": "remember",
+        "description": "Store a fact the user explicitly asked to remember in the namespace bound to the current conversation.",
+        "effect": "external-write",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "thread_id",
+            "text"
+          ],
+          "properties": {
+            "thread_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "x-kestral-host-input": "current-chat-thread-id"
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            }
+          }
+        }
+      },
+      {
+        "name": "reflect",
+        "description": "Ask Hindsight to reason over the current conversation's memory namespace and answer a question, with the memories it relied on.",
+        "effect": "read-only",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "thread_id",
+            "question"
+          ],
+          "properties": {
+            "thread_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "x-kestral-host-input": "current-chat-thread-id"
+            },
+            "question": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2000
+            }
+          }
+        }
+      }
+    ],
+    "surfaces": [
+      {
+        "name": "dashboard",
+        "kind": "dashboard",
+        "title": "Hindsight Memory",
+        "description": "Set up the Hindsight server, manage namespaces, import exports, and inspect, correct, or forget memories.",
+        "intents": [
+          {
+            "provider": "com.ma-zierl.hindsight-memory",
+            "capability": "status"
+          },
+          {
+            "provider": "com.ma-zierl.hindsight-memory",
+            "capability": "probe_llm"
+          },
+          {
+            "provider": "com.ma-zierl.hindsight-memory",
+            "capability": "configure"
+          },
+          {
+            "provider": "com.ma-zierl.hindsight-memory",
+            "capability": "configure_namespace"
+          },
+          {
+            "provider": "com.ma-zierl.hindsight-memory",
+            "capability": "delete_namespace"
+          },
+          {
+            "provider": "com.ma-zierl.hindsight-memory",
+            "capability": "search"
+          },
+          {
+            "provider": "com.ma-zierl.hindsight-memory",
+            "capability": "list_memories"
+          },
+          {
+            "provider": "com.ma-zierl.hindsight-memory",
+            "capability": "list_sources"
+          },
+          {
+            "provider": "com.ma-zierl.hindsight-memory",
+            "capability": "correct_memory"
+          },
+          {
+            "provider": "com.ma-zierl.hindsight-memory",
+            "capability": "forget_memory"
+          },
+          {
+            "provider": "com.ma-zierl.hindsight-memory",
+            "capability": "forget_source"
+          },
+          {
+            "provider": "com.ma-zierl.hindsight-memory",
+            "capability": "reindex_source"
+          },
+          {
+            "provider": "com.ma-zierl.hindsight-memory",
+            "capability": "apply_retention"
+          },
+          {
+            "provider": "com.ma-zierl.hindsight-memory",
+            "capability": "import_items"
+          }
+        ],
+        "ui": {
+          "entry": "ui/dashboard.html",
+          "connect_src": []
+        }
+      },
+      {
+        "name": "conversation-memory",
+        "kind": "card",
+        "title": "Memory",
+        "description": "Automatic capture and recall for the conversation you are viewing, with a per-conversation off switch.",
+        "intents": [
+          {
+            "provider": "com.ma-zierl.hindsight-memory",
+            "capability": "sync_thread"
+          },
+          {
+            "provider": "com.ma-zierl.hindsight-memory",
+            "capability": "set_thread_policy"
+          },
+          {
+            "provider": "com.ma-zierl.hindsight-memory",
+            "capability": "status"
+          },
+          {
+            "provider": "chat",
+            "capability": "chat.read_thread"
+          },
+          {
+            "provider": "chat",
+            "capability": "chat.inject_user_context"
+          }
+        ],
+        "ui": {
+          "entry": "ui/conversation.html",
+          "connect_src": []
+        }
+      }
+    ],
+    "config_declarations": [
+      {
+        "name": "automation",
+        "title": "Automatic memory",
+        "description": "Both switches are off until you turn them on. Conversations you turn memory off for in Chat are never captured or given recalled context.",
+        "json_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "auto_capture",
+            "auto_recall"
+          ],
+          "properties": {
+            "auto_capture": {
+              "type": "boolean",
+              "title": "Capture Chat conversations",
+              "description": "Send the conversation you are viewing to your Hindsight server after each update."
+            },
+            "auto_recall": {
+              "type": "boolean",
+              "title": "Add recalled memories to Chat",
+              "description": "Recall related memories after each update and add them as context for your next message."
+            }
+          }
+        },
+        "default": {
+          "auto_capture": false,
+          "auto_recall": false
+        }
+      }
+    ],
+    "extension_contributions": [
+      {
+        "target_app": "chat",
+        "extension_point": "thread-actions",
+        "contract_version": 1,
+        "surface": "conversation-memory"
+      }
+    ],
+    "grant_requests": [
+      {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.hindsight-memory",
+          "capability": "status"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "silent",
+        "reason": "Show settings, namespaces, stored sources, and whether your Hindsight server is reachable in the Hindsight Memory dashboard.",
+        "duration": {
+          "kind": "non-expiring"
+        }
+      },
+      {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.hindsight-memory",
+          "capability": "probe_llm"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "silent",
+        "reason": "Check from the dashboard that your Hindsight server can reach its configured model.",
+        "duration": {
+          "kind": "non-expiring"
+        }
+      },
+      {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.hindsight-memory",
+          "capability": "configure"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "silent",
+        "reason": "Save Hindsight Memory settings you edit in its dashboard.",
+        "duration": {
+          "kind": "non-expiring"
+        }
+      },
+      {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.hindsight-memory",
+          "capability": "search"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "silent",
+        "reason": "Search your memories from the dashboard. The query is sent to your Hindsight server.",
+        "duration": {
+          "kind": "non-expiring"
+        }
+      },
+      {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.hindsight-memory",
+          "capability": "list_memories"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "silent",
+        "reason": "List stored memories and their sources in the dashboard.",
+        "duration": {
+          "kind": "non-expiring"
+        }
+      },
+      {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.hindsight-memory",
+          "capability": "list_sources"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "silent",
+        "reason": "List imported and captured sources in the dashboard.",
+        "duration": {
+          "kind": "non-expiring"
+        }
+      },
+      {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.hindsight-memory",
+          "capability": "set_thread_policy"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "silent",
+        "reason": "Turn memory off or on for one conversation when you choose it in Chat.",
+        "duration": {
+          "kind": "non-expiring"
+        }
+      },
+      {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.hindsight-memory",
+          "capability": "import_items"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "silent",
+        "reason": "Send the export items you preview and confirm in the dashboard to your Hindsight server, batch by batch, without a prompt for every batch.",
+        "duration": {
+          "kind": "non-expiring"
+        }
+      },
+      {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.hindsight-memory",
+          "capability": "sync_thread"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "silent",
+        "reason": "When automatic capture or recall is on, send the visible conversation to your Hindsight server after each update and fetch related memories. Conversations you turn memory off for are never sent.",
+        "duration": {
+          "kind": "non-expiring"
+        }
+      },
+      {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.hindsight-memory",
+          "capability": "configure_namespace"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "requires-approval",
+        "reason": "Create or change a memory namespace and its Hindsight bank settings.",
+        "duration": {
+          "kind": "non-expiring"
+        }
+      },
+      {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.hindsight-memory",
+          "capability": "correct_memory"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "requires-approval",
+        "reason": "Replace a stored memory's text with your correction.",
+        "duration": {
+          "kind": "non-expiring"
+        }
+      },
+      {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.hindsight-memory",
+          "capability": "reindex_source"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "requires-approval",
+        "reason": "Ask your Hindsight server to re-extract memories from one stored source.",
+        "duration": {
+          "kind": "non-expiring"
+        }
+      },
+      {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.hindsight-memory",
+          "capability": "forget_memory"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "requires-approval",
+        "reason": "Retire one memory so it is no longer recalled.",
+        "duration": {
+          "kind": "non-expiring"
+        }
+      },
+      {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.hindsight-memory",
+          "capability": "forget_source"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "requires-approval",
+        "reason": "Delete one stored source and every memory extracted from it.",
+        "duration": {
+          "kind": "non-expiring"
+        }
+      },
+      {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.hindsight-memory",
+          "capability": "apply_retention"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "requires-approval",
+        "reason": "Delete sources older than a namespace's retention period.",
+        "duration": {
+          "kind": "non-expiring"
+        }
+      },
+      {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.hindsight-memory",
+          "capability": "delete_namespace"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "requires-approval",
+        "reason": "Delete a namespace and, if you choose, its whole Hindsight bank.",
+        "duration": {
+          "kind": "non-expiring"
+        }
+      },
+      {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "chat",
+          "capability": "chat.read_thread"
+        },
+        "data_scope": {
+          "kind": "all-resources"
+        },
+        "condition": "silent",
+        "reason": "Read the conversation you are viewing so automatic memory can store it. Covers every current and future conversation; nothing is read while automatic memory is off or for conversations you turn memory off for.",
+        "duration": {
+          "kind": "non-expiring"
+        }
+      },
+      {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "chat",
+          "capability": "chat.inject_user_context"
+        },
+        "data_scope": {
+          "kind": "all-resources"
+        },
+        "condition": "silent",
+        "reason": "Add recalled memories as context for the next message in the conversation you are viewing. This may influence Chat to use tools Chat already has. Covers every current and future conversation.",
+        "duration": {
+          "kind": "non-expiring"
+        }
+      }
+    ]
+  },
+  "consumer_grant_requests": [
+    {
+      "holder": "chat",
+      "request": {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.hindsight-memory",
+          "capability": "recall"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "notify",
+        "reason": "Let Chat recall memories from the namespace bound to the current conversation. Recalled text is sent to Chat's model provider.",
+        "duration": {
+          "kind": "non-expiring"
+        }
+      }
+    },
+    {
+      "holder": "chat",
+      "request": {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.hindsight-memory",
+          "capability": "reflect"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "notify",
+        "reason": "Let Chat ask your Hindsight server to reason over the current conversation's memory namespace. The answer is sent to Chat's model provider.",
+        "duration": {
+          "kind": "non-expiring"
+        }
+      }
+    },
+    {
+      "holder": "chat",
+      "request": {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.hindsight-memory",
+          "capability": "remember"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "requires-approval",
+        "reason": "Let Chat store a fact you explicitly ask it to remember. You approve each one.",
+        "duration": {
+          "kind": "non-expiring"
+        }
+      }
+    }
+  ],
+  "backend": {
+    "kind": "mcp-stdio",
+    "authority_mode": "unsandboxed",
+    "command": "node",
+    "args": [
+      "backend/server.mjs"
+    ]
+  },
+  "data": {
+    "kind": "versioned",
+    "format_version": 1,
+    "migration": {
+      "protocol_version": 1,
+      "command": "node",
+      "entry": "backend/migrate.mjs",
+      "args": [
+        "backend/migrate.mjs"
+      ],
+      "transitions": []
+    }
+  },
+  "integrity": {
+    "algorithm": "sha256",
+    "assets": {
+      "backend/adapters.mjs": "sha256-b79bc7e1c80160f3dead7a907cdb643ac859f5398d2b8176c665f660a716f699",
+      "backend/hindsight.mjs": "sha256-389b839dd1d0cd2ffa57092fbf9eca08f375d266d0a31a8c24538c5196204d92",
+      "backend/migrate.mjs": "sha256-1499511fa40f4fc60f9144136f9175e646dfec7290743a755b83f76511d3982c",
+      "backend/server.mjs": "sha256-8cf4dc9e140bcbc885c1110ed6fdd2cfc02a59824ce4c42d91439e3daff84161",
+      "backend/service.mjs": "sha256-2feb5733f59d86370b7f1e1a93f4629ec345aba66b22f7ed7f5a847468c21218",
+      "backend/store.mjs": "sha256-7eb0104877c9c5529fbd13b581956bb4c867f0361fafe4d684de92cb10278ab2",
+      "backend/tools.mjs": "sha256-b269299c8272560e92f79aa91bbf05398391a34e94b7029a80234610f47daa2e",
+      "ui/conversation.html": "sha256-6d2076dadf2da7e13ab26cd7978a85d293ff13aa2103f54103e3726945780529",
+      "ui/dashboard.html": "sha256-7aecd2ae3070c8535c7db7c7e222b3db00a41236dfa85126b77272af436e156b"
+    }
+  }
+}

@@ -1,0 +1,213 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import test from "node:test";
+import vm from "node:vm";
+
+const APP = "com.ma-zierl.hindsight-memory";
+
+// Minimal DOM adapter: only the host boundary and the elements are faked; the
+// real packaged surface scripts run unchanged.
+class Element {
+  constructor(tag = "div") {
+    this.tagName = tag;
+    this.children = [];
+    this.listeners = new Map();
+    this.dataset = {};
+    this.value = "";
+    this.textContent = "";
+    this.className = "";
+    this.hidden = false;
+    this.disabled = false;
+    this.checked = false;
+    this.files = [];
+  }
+  append(...children) { this.children.push(...children); }
+  replaceChildren(...children) { this.children = children; }
+  remove() {}
+  focus() {}
+  addEventListener(type, listener) {
+    if (!this.listeners.has(type)) this.listeners.set(type, []);
+    this.listeners.get(type).push(listener);
+  }
+  async fire(type, properties = {}) {
+    const event = { preventDefault() {}, target: this, ...properties };
+    if (!this.disabled) await Promise.all((this.listeners.get(type) ?? []).map((listener) => listener(event)));
+  }
+  text() {
+    return [this.textContent, ...this.children.map((child) => (typeof child === "string" ? child : child.text()))].join(" ");
+  }
+}
+
+async function launch(file, host) {
+  const html = await readFile(new URL(file, import.meta.url), "utf8");
+  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const elements = new Map();
+  for (const [, tag, attrs, id] of html.matchAll(/<([a-z][\w-]*)\b([^>]*\bid="([^"]+)"[^>]*)>/g)) {
+    const element = new Element(tag);
+    element.hidden = /\bhidden\b/.test(attrs);
+    element.disabled = /\bdisabled\b/.test(attrs);
+    elements.set(`#${id}`, element);
+  }
+  const radios = [new Element("input"), new Element("input")];
+  radios[0].value = "local";
+  radios[1].value = "external";
+  const document = {
+    querySelector(selector) {
+      if (selector === "input[name=location]:checked") return radios.find((radio) => radio.checked) ?? null;
+      assert.ok(elements.has(selector), `unknown element ${selector}`);
+      return elements.get(selector);
+    },
+    querySelectorAll: (selector) => (selector === "input[name=location]" ? radios : []),
+    createElement: (tag) => new Element(tag),
+  };
+  let init = null;
+  const appHost = {
+    appId: APP,
+    ...host,
+    onInit(callback) { init = callback; },
+    ready() {},
+  };
+  const context = vm.createContext({ document, window: { appHost }, crypto: { randomUUID }, console, JSON, Math, Number, String, Object, Array, Promise, Error, Date, Map, Set });
+  vm.runInContext(script, context);
+  return { elements, radios, init: () => init?.({ extensionContext: host.extensionContext ?? {} }), $: (selector) => elements.get(selector) };
+}
+
+function chatHost({ config, messages, syncResult, state = new Map(), calls = [] }) {
+  const completed = (outcome) => ({ run_id: "run", result: { kind: "completed", result: outcome, artifacts: [] } });
+  return {
+    calls,
+    state,
+    extensionContext: { thread_id: "thread-1", resource_id: "chat-thread-1", revision: 3 },
+    getConfig: async () => config,
+    getState: async (key) => state.get(key) ?? { revision: 0, value: null },
+    putState: async (key, expected, value) => {
+      const current = state.get(key) ?? { revision: 0, value: null };
+      assert.equal(expected, current.revision, "state writes use the current revision");
+      const next = { revision: current.revision + 1, value };
+      state.set(key, next);
+      return next;
+    },
+    invoke: async (capability, rawInput) => {
+      const input = plain(rawInput);
+      calls.push({ capability: capability.capability, input });
+      if (capability.capability === "sync_thread") return completed(syncResult(input));
+      if (capability.capability === "set_thread_policy") return completed({ thread_id: input.thread_id, excluded: input.excluded, namespace: "personal", context_revision: 9 });
+      if (capability.capability === "chat.inject_user_context") return completed({ accepted_operations: 1 });
+      throw new Error(`unexpected ${capability.capability}`);
+    },
+    invokeScoped: async (capability, rawInput, rawScope) => {
+      const input = plain(rawInput);
+      const scope = plain(rawScope);
+      calls.push({ capability: capability.capability, input, scope });
+      assert.deepEqual(scope, { kind: "resources", resource_ids: ["chat-thread-1"] }, "Chat calls request the exact thread resource");
+      if (capability.capability === "chat.read_thread") {
+        const start = input.cursor ?? 0;
+        return completed({ thread: { title: "Packing" }, messages: messages.slice(start, start + 2), next_cursor: start + 2 < messages.length ? start + 2 : null });
+      }
+      if (capability.capability === "chat.inject_user_context") return completed({ accepted_operations: 1 });
+      throw new Error(`unexpected ${capability.capability}`);
+    },
+  };
+}
+
+// Values created inside the vm realm have foreign prototypes; compare data only.
+const plain = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
+const message = (sequence, role, text, status = "completed") => ({ message_id: `m${sequence}`, sequence, role, status, text, created_at: "2026-01-10T11:00:00Z", completed_at: "2026-01-10T11:00:01Z" });
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+test("the conversation card stays idle while automatic memory is off", async () => {
+  const host = chatHost({ config: { auto_capture: false, auto_recall: false }, messages: [message(0, "user", "hi")], syncResult: () => assert.fail("no sync") });
+  const ui = await launch("../dist/ui/conversation.html", host);
+  await ui.init();
+  await flush();
+  assert.deepEqual(host.calls, [], "no Run is created while both switches are off");
+  assert.match(ui.$("#summary").textContent, /Automatic memory is off/);
+});
+
+test("the card syncs completed messages, injects recall, and does not loop on its own context update", async () => {
+  const messages = [message(0, "user", "Pack for Yosemite"), message(1, "assistant", "Layers"), message(2, "user", "And food?"), message(3, "assistant", "", "pending")];
+  const syncResult = (input) => ({ thread_id: input.thread_id, namespace: "personal", excluded: false, capture: { status: "retained" }, recall: { status: "ok", revision: 4, result_count: 2, context: "Long-term memory: vegetarian" } });
+  const state = new Map();
+  const host = chatHost({ config: { auto_capture: true, auto_recall: true }, messages, syncResult, state });
+  const ui = await launch("../dist/ui/conversation.html", host);
+  await ui.init();
+  await flush();
+  const sync = host.calls.find((call) => call.capability === "sync_thread");
+  assert.deepEqual(sync.input.messages.map((entry) => entry.message_id), ["m0", "m1", "m2"], "pending and empty messages are not captured");
+  assert.equal(sync.input.capture, true);
+  const inject = host.calls.find((call) => call.capability === "chat.inject_user_context");
+  assert.deepEqual(inject.input.operations, [{ kind: "upsert", item_id: "hindsight-memory-recall", revision: 4, content: "Long-term memory: vegetarian" }]);
+  assert.match(ui.$("#summary").textContent, /2 related memories/);
+
+  // Injection bumps the thread revision and remounts the card.
+  const remountCalls = [];
+  const remount = await launch("../dist/ui/conversation.html", chatHost({ config: { auto_capture: true, auto_recall: true }, messages, syncResult: () => assert.fail("must not sync again"), state, calls: remountCalls }));
+  await remount.init();
+  await flush();
+  assert.deepEqual(remountCalls.map((call) => call.capability), ["chat.read_thread", "chat.read_thread"], "only the transcript is re-read");
+});
+
+test("turning memory off removes injected context and stops reading the conversation", async () => {
+  const messages = [message(0, "user", "Secret plans")];
+  const state = new Map();
+  const syncResult = () => ({ thread_id: "thread-1", namespace: "personal", excluded: false, capture: { status: "retained" }, recall: { status: "ok", revision: 2, result_count: 1, context: "ctx" } });
+  const host = chatHost({ config: { auto_capture: true, auto_recall: true }, messages, syncResult, state });
+  const ui = await launch("../dist/ui/conversation.html", host);
+  await ui.init();
+  await flush();
+  host.calls.length = 0;
+  await ui.$("#toggle").fire("click");
+  assert.deepEqual(host.calls.map((call) => call.capability), ["set_thread_policy", "chat.inject_user_context"]);
+  assert.deepEqual(host.calls[1].input.operations, [{ kind: "remove", item_id: "hindsight-memory-recall", revision: 9 }]);
+
+  const later = [];
+  const remount = await launch("../dist/ui/conversation.html", chatHost({ config: { auto_capture: true, auto_recall: true }, messages, syncResult: () => assert.fail("excluded"), state, calls: later }));
+  await remount.init();
+  await flush();
+  assert.deepEqual(later, [], "an excluded conversation is not even read");
+  assert.match(remount.$("#summary").textContent, /off for this conversation/);
+});
+
+test("the dashboard previews an export and imports it in bounded batches only after consent", async () => {
+  const chatgpt = await readFile(new URL("./fixtures/chatgpt-conversations.json", import.meta.url), "utf8");
+  const conversations = JSON.parse(chatgpt);
+  const many = Array.from({ length: 30 }, (_, index) => ({ ...conversations[0], id: `conv-${index}`, conversation_id: `conv-${index}` }));
+  const calls = [];
+  const host = {
+    getConfig: async () => ({ auto_capture: false, auto_recall: false }),
+    updateConfig: async (value) => value,
+    getState: async () => ({ revision: 0, value: null }),
+    putState: async (key, revision, value) => ({ revision: revision + 1, value }),
+    invoke: async (capability, rawInput) => {
+      const input = plain(rawInput);
+      calls.push({ capability: capability.capability, input });
+      if (capability.capability === "status") {
+        return { run_id: "r", result: { kind: "completed", artifacts: [], result: { settings: { server_url: "http://127.0.0.1:8888", processing: { acknowledged: true, location: "local", description: "local", acknowledged_at: "2026-01-01T00:00:00Z" }, recall_max_results: 8, default_namespace: "personal" }, namespaces: [{ namespace: "personal", title: "Personal", bank_id: "kestral-personal", chat_access: true, retention_days: null, bank_config: {}, sources: 0, failed_sources: 0, retention_due: 0 }], jobs: [], server: { reachable: true, server_url: "http://127.0.0.1:8888", api_version: "1.3.2" } } } };
+      }
+      if (capability.capability === "import_items") {
+        return { run_id: "r", result: { kind: "completed", artifacts: [], result: { results: input.items.map((item) => ({ source_id: item.source_id, status: "retained" })), job: {}, server_unavailable: null } } };
+      }
+      throw new Error(`unexpected ${capability.capability}`);
+    },
+  };
+  const ui = await launch("../dist/ui/dashboard.html", host);
+  await ui.$("#refresh").fire("click");
+  ui.$("#import-namespace").value = "personal";
+  ui.$("#import-format").value = "auto";
+  ui.$("#import-file").files = [{ name: "conversations.json", size: 1, lastModified: 1, text: async () => JSON.stringify(many) }];
+  await ui.$("#preview").fire("click");
+  assert.match(ui.$("#import-preview").text(), /30 conversations/);
+  assert.equal(ui.$("#start-import").disabled, false);
+
+  await ui.$("#start-import").fire("click");
+  assert.ok(!calls.some((call) => call.capability === "import_items"), "nothing is sent before the consent box is ticked");
+  assert.match(ui.$("#status-line").textContent, /Confirm/);
+
+  ui.$("#import-consent").checked = true;
+  await ui.$("#start-import").fire("click");
+  const batches = calls.filter((call) => call.capability === "import_items");
+  assert.deepEqual(batches.map((call) => call.input.items.length), [25, 5]);
+  assert.ok(batches.every((call) => call.input.import_id === batches[0].input.import_id && call.input.total_items === 30));
+  assert.match(ui.$("#import-report").text(), /30 of 30 processed: 30 stored/);
+});
