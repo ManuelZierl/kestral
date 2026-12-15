@@ -113,6 +113,9 @@ jobs:
       - name: Qualify Daily Review package and behavior
         working-directory: examples/daily-review
         run: npm test
+      - name: Qualify Hindsight Memory package and behavior
+        working-directory: examples/hindsight-memory
+        run: npm test
       - name: Install Tauri system dependencies
         run: |
           sudo apt-get update
@@ -224,6 +227,9 @@ jobs:
         run: npm test
       - name: Qualify Daily Review package and behavior
         working-directory: examples/daily-review
+        run: npm test
+      - name: Qualify Hindsight Memory package and behavior
+        working-directory: examples/hindsight-memory
         run: npm test
       - name: Install frontend toolchain
         working-directory: host

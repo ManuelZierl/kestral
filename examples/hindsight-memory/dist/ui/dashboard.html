@@ -1,0 +1,960 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hindsight Memory</title>
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; padding: 1rem; color: var(--color-text); background: var(--color-surface); font: 1rem/1.45 system-ui, sans-serif; }
+main { max-width: 68rem; margin: auto; display: grid; gap: 1rem; }
+section { border: 1px solid var(--color-border); border-radius: .75rem; background: var(--color-surface-raised); padding: 1rem; min-width: 0; }
+h1, h2, h3, p { margin-top: 0; }
+h2 { font-size: 1.15rem; }
+.muted { color: var(--color-text-muted); }
+.warn { color: var(--color-warning-text); }
+.error { color: var(--color-danger-text); }
+.ok { color: var(--color-success-text, var(--color-text)); }
+label { display: block; font-weight: 600; margin: .5rem 0 .2rem; }
+label.inline { display: flex; gap: .5rem; align-items: flex-start; font-weight: 400; }
+input[type=text], input[type=number], input[type=url], select, textarea { width: 100%; padding: .5rem; border: 1px solid var(--color-border); border-radius: .45rem; color: var(--color-text); background: var(--color-surface); font: inherit; }
+textarea { min-height: 4.5rem; resize: vertical; }
+input[type=checkbox], input[type=radio] { min-width: 1.25rem; min-height: 1.25rem; margin-top: .15rem; }
+button { font: inherit; padding: .45rem .7rem; border: 0; border-radius: .45rem; background: var(--color-accent); color: var(--color-accent-contrast); cursor: pointer; min-height: 2rem; }
+button.secondary { background: var(--color-surface-hover); color: var(--color-text); }
+button.danger { background: var(--color-danger-soft, var(--color-surface-hover)); color: var(--color-danger-text); }
+button:disabled { opacity: .55; cursor: not-allowed; }
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible { outline: .2rem solid var(--color-focus-ring); outline-offset: .1rem; }
+.actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; align-items: center; }
+.grid { display: grid; gap: .75rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); }
+.list { display: grid; gap: .5rem; margin-top: .75rem; }
+.item { border: 1px solid var(--color-border); border-radius: .5rem; padding: .6rem; background: var(--color-surface); overflow-wrap: anywhere; }
+.meta { font-size: .85rem; color: var(--color-text-muted); }
+.pill { display: inline-block; font-size: .78rem; padding: .05rem .45rem; border-radius: 1rem; border: 1px solid var(--color-border); margin-right: .3rem; }
+progress { width: 100%; height: 1rem; }
+#status-line { min-height: 1.5rem; }
+details > summary { cursor: pointer; font-weight: 600; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; }
+</style>
+</head>
+<body><main>
+<section>
+  <h1>Hindsight Memory</h1>
+  <p class="muted">Long-term memory kept on your own Hindsight server and shared across every model provider you use in Kestral. Nothing is sent to the server until you confirm where it processes data.</p>
+  <p id="status-line" role="status" aria-live="polite"></p>
+  <div class="actions"><button id="refresh" type="button">Load status</button></div>
+  <div id="server" class="meta"></div>
+</section>
+
+<section aria-labelledby="setup-title">
+  <h2 id="setup-title">1. Server and consent</h2>
+  <form id="setup">
+    <label for="server-url">Hindsight server address</label>
+    <input id="server-url" type="url" required maxlength="512" placeholder="http://127.0.0.1:8888">
+    <p class="muted">Hindsight extracts memories with the language and embedding models configured on that server. Check its configuration before you confirm.</p>
+    <fieldset>
+      <legend>Where does your Hindsight server send content for processing?</legend>
+      <label class="inline"><input type="radio" name="location" value="local"> Only to models on machines I control (for example Ollama or LM Studio)</label>
+      <label class="inline"><input type="radio" name="location" value="external"> To an external model provider (for example OpenAI, Anthropic, or Groq)</label>
+    </fieldset>
+    <label for="processing-description">Describe the server's model setup in your own words</label>
+    <textarea id="processing-description" maxlength="1000" placeholder="Self-hosted Hindsight on my desktop using Ollama for extraction and local embeddings."></textarea>
+    <label class="inline"><input id="acknowledged" type="checkbox"> I confirm that imported and captured content may be processed as described above.</label>
+    <div class="grid">
+      <div><label for="recall-max">Memories per recall</label><input id="recall-max" type="number" min="1" max="25" value="8"></div>
+      <div><label for="default-namespace">Default namespace</label><select id="default-namespace"></select></div>
+    </div>
+    <div class="actions"><button type="submit">Save server settings</button></div>
+  </form>
+  <h3>Automatic memory in Chat</h3>
+  <p class="muted">Both switches start off. Turning memory off inside a Chat conversation always wins.</p>
+  <label class="inline"><input id="auto-capture" type="checkbox"> Capture the Chat conversation I am viewing after each update</label>
+  <label class="inline"><input id="auto-recall" type="checkbox"> Add related memories as context for my next Chat message</label>
+  <div class="actions"><button id="save-automation" type="button" class="secondary">Save automatic memory</button><button id="probe" type="button" class="secondary">Test the server's model</button></div>
+</section>
+
+<section aria-labelledby="ns-title">
+  <h2 id="ns-title">2. Namespaces</h2>
+  <p class="muted">Each namespace is a separate Hindsight bank. Recall never crosses banks. Chat uses the default namespace unless a conversation is bound to another one, and only namespaces marked “available to Chat”.</p>
+  <div id="namespaces" class="list"></div>
+  <details id="ns-editor">
+    <summary>Create or edit a namespace</summary>
+    <form id="ns-form">
+      <div class="grid">
+        <div><label for="ns-id">Namespace ID</label><input id="ns-id" type="text" required pattern="[a-z0-9][a-z0-9-]{0,47}" placeholder="work"></div>
+        <div><label for="ns-title-input">Title</label><input id="ns-title-input" type="text" required maxlength="80" placeholder="Work"></div>
+        <div><label for="ns-bank">Hindsight bank ID</label><input id="ns-bank" type="text" required pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,127}" placeholder="kestral-work"></div>
+        <div><label for="ns-retention">Keep sources for (days, empty = until deleted)</label><input id="ns-retention" type="number" min="1" max="36500"></div>
+      </div>
+      <label class="inline"><input id="ns-chat" type="checkbox" checked> Available to Chat</label>
+      <label for="ns-config">Hindsight bank processing overrides (JSON object of simple values)</label>
+      <textarea id="ns-config" spellcheck="false">{}</textarea>
+      <p class="muted">For example <code>{"retain_extraction_mode": "concise"}</code>. Server-wide model and embedding choices are set on the Hindsight server itself.</p>
+      <div class="actions"><button type="submit">Save namespace</button></div>
+    </form>
+  </details>
+</section>
+
+<section aria-labelledby="import-title">
+  <h2 id="import-title">3. Import history</h2>
+  <p class="muted">Choose <code>conversations.json</code> from a ChatGPT or Claude export, <code>projects.json</code> from Claude, Gemini Apps <code>MyActivity.json</code> from Google Takeout, or a text file of saved memories or custom instructions. The file is read in this panel; nothing is sent until you start the import.</p>
+  <div class="grid">
+    <div><label for="import-file">Export file</label><input id="import-file" type="file" accept=".json,.txt,application/json,text/plain"></div>
+    <div><label for="import-format">Format</label><select id="import-format">
+      <option value="auto">Detect from the file</option>
+      <option value="chatgpt-conversations">ChatGPT conversations.json</option>
+      <option value="claude-conversations">Claude conversations.json</option>
+      <option value="claude-projects">Claude projects.json</option>
+      <option value="gemini-activity">Gemini Apps activity (Takeout)</option>
+      <option value="memory-text">Saved memories (text, one per line)</option>
+      <option value="instructions-text">Custom instructions (text)</option>
+    </select></div>
+    <div><label for="import-source">Provider of a text file</label><select id="import-source">
+      <option value="chatgpt">ChatGPT</option><option value="claude">Claude</option><option value="gemini">Gemini</option><option value="manual">Other</option>
+    </select></div>
+    <div><label for="import-namespace">Import into namespace</label><select id="import-namespace"></select></div>
+  </div>
+  <div class="actions"><button id="preview" type="button" class="secondary">Preview</button></div>
+  <div id="import-preview"></div>
+  <label class="inline"><input id="import-consent" type="checkbox"> Send these items to my Hindsight server for processing as described in step 1.</label>
+  <div class="actions"><button id="start-import" type="button" disabled>Start import</button><button id="stop-import" type="button" class="secondary" disabled>Stop after this batch</button></div>
+  <progress id="import-progress" max="1" value="0" hidden></progress>
+  <div id="import-report" role="status" aria-live="polite"></div>
+  <p class="muted">Imports are resumable and idempotent: choose the same file again and press Start import. Items already stored unchanged are skipped and failed items are retried.</p>
+</section>
+
+<section aria-labelledby="mem-title">
+  <h2 id="mem-title">4. Inspect, correct, and forget</h2>
+  <div class="grid">
+    <div><label for="mem-namespace">Namespace</label><select id="mem-namespace"></select></div>
+    <div><label for="mem-query">Search or filter</label><input id="mem-query" type="text" maxlength="200"></div>
+  </div>
+  <label class="inline"><input id="mem-forgotten" type="checkbox"> Include forgotten memories</label>
+  <div class="actions">
+    <button id="mem-list" type="button" class="secondary">List memories</button>
+    <button id="mem-search" type="button" class="secondary">Search</button>
+    <button id="src-list" type="button" class="secondary">List sources</button>
+    <button id="retention" type="button" class="danger">Apply retention now</button>
+  </div>
+  <div id="memories" class="list"></div>
+</section>
+
+<section aria-labelledby="danger-title">
+  <h2 id="danger-title">Delete a namespace</h2>
+  <div class="grid">
+    <div><label for="delete-namespace">Namespace</label><select id="delete-namespace"></select></div>
+  </div>
+  <label class="inline"><input id="delete-bank" type="checkbox" checked> Also delete its whole Hindsight bank</label>
+  <div class="actions"><button id="delete-ns" type="button" class="danger">Delete namespace</button></div>
+</section>
+</main>
+<script>
+// Export adapters shared by the dashboard (inlined at build time) and the
+// backend (imported). They turn one parsed export file into normalized,
+// source-attributed items and report every record they could not read.
+// Adapters never contact a server; they only parse.
+
+const MAX_TITLE_CHARS = 200;
+const MAX_MESSAGE_CHARS = 200000;
+
+const NORMALIZED_FORMAT_VERSION = 1;
+const SOURCES = ["chatgpt", "claude", "gemini", "manual"];
+const ITEM_KINDS = ["conversation", "memory", "instructions"];
+const ROLES = ["user", "assistant", "system", "tool"];
+
+function isObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function text(value) {
+  return typeof value === "string" ? value : "";
+}
+
+function clip(value, max) {
+  return value.length > max ? value.slice(0, max) : value;
+}
+
+function title(value, fallback) {
+  const cleaned = text(value).replace(/\s+/g, " ").trim();
+  return clip(cleaned || fallback, MAX_TITLE_CHARS);
+}
+
+// Accept epoch seconds (ChatGPT), epoch milliseconds, or an ISO-like string.
+// Anything else becomes null instead of a guessed date.
+function isoTime(value) {
+  if (value === null || value === undefined || value === "") return null;
+  let date;
+  if (typeof value === "number" && Number.isFinite(value)) {
+    date = new Date(value < 1e11 ? value * 1000 : value);
+  } else if (typeof value === "string") {
+    date = new Date(value);
+  } else {
+    return null;
+  }
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+function failure(index, sourceId, reason) {
+  return { index, source_id: sourceId === undefined || sourceId === null ? null : String(sourceId), reason };
+}
+
+function message({ sourceId, parentId, role, authorName, createdAt, body, attachments }) {
+  return {
+    source_id: String(sourceId),
+    parent_id: parentId === null || parentId === undefined ? null : String(parentId),
+    role,
+    author_name: authorName ? clip(String(authorName), MAX_TITLE_CHARS) : null,
+    created_at: createdAt,
+    text: clip(body, MAX_MESSAGE_CHARS),
+    attachments,
+  };
+}
+
+function conversation({ source, sourceId, name, createdAt, updatedAt, messages, branchMessages }) {
+  if (messages.length === 0) throw new Error("conversation has no readable messages");
+  return {
+    kind: "conversation",
+    source,
+    source_id: String(sourceId),
+    title: title(name, "Untitled conversation"),
+    created_at: createdAt,
+    updated_at: updatedAt,
+    messages,
+    omitted_branch_messages: branchMessages,
+  };
+}
+
+// --- ChatGPT conversations.json ------------------------------------------
+
+function chatgptParts(content) {
+  const attachments = [];
+  const pieces = [];
+  if (!isObject(content)) return { body: "", attachments };
+  if (Array.isArray(content.parts)) {
+    for (const part of content.parts) {
+      if (typeof part === "string") {
+        pieces.push(part);
+      } else if (isObject(part)) {
+        if (typeof part.text === "string") pieces.push(part.text);
+        if (typeof part.asset_pointer === "string") {
+          attachments.push({ name: text(part.asset_pointer), kind: text(part.content_type) || "asset", source_id: text(part.asset_pointer) || null });
+        }
+      }
+    }
+  } else if (typeof content.text === "string") {
+    pieces.push(content.text);
+  } else if (typeof content.result === "string") {
+    pieces.push(content.result);
+  }
+  return { body: pieces.join("\n").trim(), attachments };
+}
+
+function chatgptAttachments(metadata) {
+  if (!isObject(metadata) || !Array.isArray(metadata.attachments)) return [];
+  return metadata.attachments
+    .filter(isObject)
+    .map((item) => ({ name: title(item.name, "attachment"), kind: text(item.mime_type) || "file", source_id: item.id ? String(item.id) : null }));
+}
+
+function chatgptConversation(raw) {
+  if (!isObject(raw) || !isObject(raw.mapping)) throw new Error("missing mapping");
+  const sourceId = raw.conversation_id ?? raw.id;
+  if (typeof sourceId !== "string" || sourceId === "") throw new Error("missing conversation id");
+  const nodes = raw.mapping;
+  // Follow the visible branch from current_node to the root. Edited prompts
+  // create sibling branches; those are counted, not silently merged.
+  let cursor = typeof raw.current_node === "string" && nodes[raw.current_node] ? raw.current_node : null;
+  if (cursor === null) {
+    const leaves = Object.keys(nodes).filter((id) => isObject(nodes[id]) && (!Array.isArray(nodes[id].children) || nodes[id].children.length === 0));
+    cursor = leaves.length > 0 ? leaves[leaves.length - 1] : null;
+  }
+  const path = [];
+  const seen = new Set();
+  while (cursor !== null && cursor !== undefined && !seen.has(cursor)) {
+    seen.add(cursor);
+    const node = nodes[cursor];
+    if (!isObject(node)) break;
+    path.push(node);
+    cursor = typeof node.parent === "string" ? node.parent : null;
+  }
+  path.reverse();
+  const messages = [];
+  let parent = null;
+  for (const node of path) {
+    const entry = node.message;
+    if (!isObject(entry) || !isObject(entry.author)) continue;
+    const role = text(entry.author.role);
+    if (!ROLES.includes(role) || role === "system") continue;
+    if (isObject(entry.metadata) && entry.metadata.is_visually_hidden_from_conversation === true) continue;
+    const { body, attachments } = chatgptParts(entry.content);
+    const allAttachments = [...attachments, ...chatgptAttachments(entry.metadata)];
+    if (body === "" && allAttachments.length === 0) continue;
+    const id = entry.id ?? node.id;
+    messages.push(message({ sourceId: id, parentId: parent, role, authorName: entry.author.name, createdAt: isoTime(entry.create_time), body, attachments: allAttachments }));
+    parent = String(id);
+  }
+  const counted = Object.values(nodes).filter((node) => isObject(node) && isObject(node.message)).length;
+  return conversation({
+    source: "chatgpt",
+    sourceId,
+    name: raw.title,
+    createdAt: isoTime(raw.create_time),
+    updatedAt: isoTime(raw.update_time),
+    messages,
+    branchMessages: Math.max(0, counted - path.filter((node) => isObject(node.message)).length),
+  });
+}
+
+// --- Claude conversations.json -------------------------------------------
+
+function claudeBody(raw) {
+  if (Array.isArray(raw.content)) {
+    const parts = raw.content.filter(isObject).map((part) => (part.type === "text" ? text(part.text) : "")).filter(Boolean);
+    if (parts.length > 0) return parts.join("\n").trim();
+  }
+  return text(raw.text).trim();
+}
+
+function claudeAttachments(raw) {
+  const items = [];
+  for (const key of ["attachments", "files"]) {
+    if (!Array.isArray(raw[key])) continue;
+    for (const item of raw[key].filter(isObject)) {
+      items.push({ name: title(item.file_name, "attachment"), kind: text(item.file_type) || "file", source_id: item.uuid ? String(item.uuid) : null });
+    }
+  }
+  return items;
+}
+
+function claudeConversation(raw) {
+  if (!isObject(raw) || !Array.isArray(raw.chat_messages)) throw new Error("missing chat_messages");
+  if (typeof raw.uuid !== "string" || raw.uuid === "") throw new Error("missing conversation uuid");
+  const messages = [];
+  let previous = null;
+  for (const item of raw.chat_messages) {
+    if (!isObject(item) || typeof item.uuid !== "string") continue;
+    const role = item.sender === "human" ? "user" : item.sender === "assistant" ? "assistant" : null;
+    if (role === null) continue;
+    const body = claudeBody(item);
+    const attachments = claudeAttachments(item);
+    if (body === "" && attachments.length === 0) continue;
+    const parentId = typeof item.parent_message_uuid === "string" ? item.parent_message_uuid : previous;
+    messages.push(message({ sourceId: item.uuid, parentId, role, authorName: null, createdAt: isoTime(item.created_at), body, attachments }));
+    previous = item.uuid;
+  }
+  return conversation({ source: "claude", sourceId: raw.uuid, name: raw.name, createdAt: isoTime(raw.created_at), updatedAt: isoTime(raw.updated_at), messages, branchMessages: 0 });
+}
+
+function claudeProject(raw) {
+  if (!isObject(raw) || typeof raw.uuid !== "string") throw new Error("missing project uuid");
+  const instructions = text(raw.prompt_template).trim();
+  const description = text(raw.description).trim();
+  const body = [description && `Project description: ${description}`, instructions && `Project instructions: ${instructions}`].filter(Boolean).join("\n\n");
+  if (body === "") throw new Error("project has no description or instructions");
+  return {
+    kind: "instructions",
+    source: "claude",
+    source_id: `project:${raw.uuid}`,
+    title: title(raw.name, "Claude project"),
+    created_at: isoTime(raw.created_at),
+    updated_at: isoTime(raw.updated_at ?? raw.created_at),
+    text: clip(body, MAX_MESSAGE_CHARS),
+  };
+}
+
+// --- Gemini (Google Takeout "Gemini Apps" My Activity) -----------------------
+
+function stripHtml(value) {
+  return value
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(p|div|li|h[1-6])>/gi, "\n")
+    .replace(/<[^>]*>/g, "")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, "\"")
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, "&")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+function geminiActivity(raw) {
+  if (!isObject(raw) || typeof raw.time !== "string") throw new Error("missing activity time");
+  const prompt = text(raw.title).replace(/^Prompted\s+/, "").trim();
+  if (prompt === "") throw new Error("activity has no prompt");
+  const response = Array.isArray(raw.safeHtmlItem)
+    ? raw.safeHtmlItem.filter(isObject).map((item) => stripHtml(text(item.html))).filter(Boolean).join("\n\n")
+    : "";
+  const createdAt = isoTime(raw.time);
+  if (createdAt === null) throw new Error("invalid activity time");
+  // Takeout activity has no conversation identity. The prompt time plus text is
+  // the most stable identity available; it is documented as such.
+  const sourceId = `activity:${createdAt}:${fingerprint(prompt)}`;
+  const messages = [message({ sourceId: `${sourceId}:prompt`, parentId: null, role: "user", authorName: null, createdAt, body: clip(prompt, MAX_MESSAGE_CHARS), attachments: [] })];
+  if (response !== "") {
+    messages.push(message({ sourceId: `${sourceId}:response`, parentId: `${sourceId}:prompt`, role: "assistant", authorName: null, createdAt, body: response, attachments: [] }));
+  }
+  return conversation({ source: "gemini", sourceId, name: prompt, createdAt, updatedAt: createdAt, messages, branchMessages: 0 });
+}
+
+// --- Plain memory/instruction text (any provider) --------------------------
+
+function manualLines(textValue, source, kind) {
+  const lines = textValue.split(/\r?\n/).map((line) => line.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, "").trim()).filter(Boolean);
+  if (kind === "instructions") {
+    const body = lines.join("\n");
+    if (body === "") return { items: [], failures: [failure(0, null, "instruction text is empty")] };
+    return { items: [{ kind, source, source_id: `instructions:${fingerprint(body)}`, title: `${sourceLabel(source)} custom instructions`, created_at: null, updated_at: null, text: clip(body, MAX_MESSAGE_CHARS) }], failures: [] };
+  }
+  return {
+    items: lines.map((line) => ({ kind: "memory", source, source_id: `memory:${fingerprint(line)}`, title: title(line, "Saved memory"), created_at: null, updated_at: null, text: clip(line, MAX_MESSAGE_CHARS) })),
+    failures: [],
+  };
+}
+
+// FNV-1a over UTF-16 code units: a small, dependency-free stable identity for
+// sources that carry none. It is not a security digest.
+function fingerprint(value) {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, "0");
+}
+
+function sourceLabel(source) {
+  return { chatgpt: "ChatGPT", claude: "Claude", gemini: "Gemini", manual: "Manual" }[source] ?? source;
+}
+
+function eachRecord(records, read) {
+  const items = [];
+  const failures = [];
+  records.forEach((record, index) => {
+    try {
+      items.push(read(record));
+    } catch (error) {
+      const id = isObject(record) ? record.conversation_id ?? record.id ?? record.uuid ?? null : null;
+      failures.push(failure(index, id, error instanceof Error ? error.message : String(error)));
+    }
+  });
+  return { items, failures };
+}
+
+const FORMATS = {
+  "chatgpt-conversations": {
+    label: "ChatGPT conversations.json",
+    detect: (data) => Array.isArray(data) && data.some((item) => isObject(item) && isObject(item.mapping)),
+    read: (data) => eachRecord(data, chatgptConversation),
+  },
+  "claude-conversations": {
+    label: "Claude conversations.json",
+    detect: (data) => Array.isArray(data) && data.some((item) => isObject(item) && Array.isArray(item.chat_messages)),
+    read: (data) => eachRecord(data, claudeConversation),
+  },
+  "claude-projects": {
+    label: "Claude projects.json (project instructions)",
+    detect: (data) => Array.isArray(data) && data.some((item) => isObject(item) && "prompt_template" in item && typeof item.uuid === "string"),
+    read: (data) => eachRecord(data, claudeProject),
+  },
+  "gemini-activity": {
+    label: "Gemini Apps activity (Google Takeout MyActivity.json)",
+    detect: (data) => Array.isArray(data) && data.some((item) => isObject(item) && typeof item.header === "string" && /gemini|bard/i.test(item.header)),
+    read: (data) => eachRecord(data, geminiActivity),
+  },
+};
+
+const TEXT_FORMATS = {
+  "memory-text": { label: "Saved memories (one per line)", kind: "memory" },
+  "instructions-text": { label: "Custom instructions text", kind: "instructions" },
+};
+
+function detectFormat(data) {
+  for (const [name, format] of Object.entries(FORMATS)) {
+    if (format.detect(data)) return name;
+  }
+  return null;
+}
+
+// Parse one JSON export. Unsupported shapes are refused as a whole; malformed
+// records inside a supported file are reported individually so valid records
+// are never lost to one bad entry.
+function readJsonExport(data, formatName = detectFormat(data)) {
+  if (formatName === null || !FORMATS[formatName]) {
+    return { format: null, items: [], failures: [failure(0, null, "unsupported export format: expected ChatGPT, Claude, or Gemini JSON")] };
+  }
+  if (!Array.isArray(data)) {
+    return { format: formatName, items: [], failures: [failure(0, null, "export root must be a JSON array")] };
+  }
+  const { items, failures } = FORMATS[formatName].read(data);
+  return { format: formatName, items: dedupeItems(items, failures), failures };
+}
+
+function readTextExport(value, formatName, source) {
+  const format = TEXT_FORMATS[formatName];
+  if (!format) return { format: null, items: [], failures: [failure(0, null, "unsupported text format")] };
+  if (!SOURCES.includes(source)) return { format: formatName, items: [], failures: [failure(0, null, `unknown source '${source}'`)] };
+  const { items, failures } = manualLines(text(value), source, format.kind);
+  return { format: formatName, items: dedupeItems(items, failures), failures };
+}
+
+function dedupeItems(items, failures) {
+  const seen = new Set();
+  const unique = [];
+  items.forEach((item, index) => {
+    const key = `${item.source}:${item.kind}:${item.source_id}`;
+    if (seen.has(key)) {
+      failures.push(failure(index, item.source_id, "duplicate record in this export; first occurrence kept"));
+      return;
+    }
+    seen.add(key);
+    unique.push(item);
+  });
+  return unique;
+}
+
+function summarize(items) {
+  const times = items.flatMap((item) => [item.created_at, item.updated_at]).filter(Boolean).sort();
+  return {
+    conversations: items.filter((item) => item.kind === "conversation").length,
+    memories: items.filter((item) => item.kind === "memory").length,
+    instructions: items.filter((item) => item.kind === "instructions").length,
+    messages: items.reduce((total, item) => total + (item.kind === "conversation" ? item.messages.length : 0), 0),
+    attachments: items.reduce((total, item) => total + (item.kind === "conversation" ? item.messages.reduce((sum, entry) => sum + entry.attachments.length, 0) : 0), 0),
+    earliest: times[0] ?? null,
+    latest: times[times.length - 1] ?? null,
+  };
+}
+
+function optionalString(value) {
+  return value === undefined || value === null || typeof value === "string";
+}
+
+// Validate one normalized item at the backend boundary. Returns an error
+// string, or null when the item is acceptable.
+function validateItem(item) {
+  if (!isObject(item)) return "item must be an object";
+  if (!ITEM_KINDS.includes(item.kind)) return "unknown item kind";
+  if (!SOURCES.includes(item.source)) return "unknown source";
+  if (typeof item.source_id !== "string" || item.source_id.length < 1 || item.source_id.length > 512) return "invalid source_id";
+  if (typeof item.title !== "string" || item.title.length > MAX_TITLE_CHARS) return "invalid title";
+  for (const key of ["created_at", "updated_at"]) {
+    if (item[key] !== null && (typeof item[key] !== "string" || isoTime(item[key]) === null)) return `invalid ${key}`;
+  }
+  if (item.kind === "conversation") {
+    if (!Array.isArray(item.messages)) return "conversation messages must be an array";
+    if (item.messages.length === 0) return "conversation has no readable messages";
+    for (const entry of item.messages) {
+      if (!isObject(entry) || !ROLES.includes(entry.role) || typeof entry.text !== "string" || typeof entry.source_id !== "string") return "invalid message";
+      if (!optionalString(entry.author_name)) return "invalid message author_name";
+      if (entry.created_at !== null && isoTime(entry.created_at) === null) return "invalid message created_at";
+      if (!Array.isArray(entry.attachments)) return "invalid message attachments";
+      for (const attachment of entry.attachments) {
+        if (!isObject(attachment) || !optionalString(attachment.name) || !optionalString(attachment.kind)) return "invalid message attachment";
+      }
+    }
+    if (item.omitted_branch_messages !== undefined && !(Number.isInteger(item.omitted_branch_messages) && item.omitted_branch_messages >= 0)) {
+      return "invalid omitted_branch_messages";
+    }
+    return null;
+  }
+  if (typeof item.text !== "string" || item.text.trim() === "") return "memory text is empty";
+  return null;
+}
+
+const $ = (selector) => document.querySelector(selector);
+const statusLine = $("#status-line");
+const BATCH_ITEMS = 25;
+const BATCH_CHARS = 600000;
+let snapshot = null;
+let preview = null;
+let stopRequested = false;
+let busy = false;
+
+function say(text, kind = "") {
+  statusLine.textContent = text;
+  statusLine.className = kind;
+}
+
+function element(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (key === "class") node.className = value;
+    else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else node[key] = value;
+  }
+  for (const child of children.flat()) if (child !== null && child !== undefined) node.append(child);
+  return node;
+}
+
+async function call(capability, input, goal) {
+  const response = await window.appHost.invoke({ provider: window.appHost.appId, capability }, input, goal);
+  const outcome = response?.result;
+  if (outcome?.kind === "completed") return outcome.result;
+  if (outcome?.kind === "refused") throw new Error(`Kestral did not allow this (${outcome.reason}).`);
+  throw new Error(outcome?.error || "The action did not complete.");
+}
+
+async function guarded(label, action) {
+  if (busy) return;
+  busy = true;
+  say(`${label}…`);
+  try {
+    await action();
+  } catch (error) {
+    say(error?.message || String(error), "error");
+  } finally {
+    busy = false;
+  }
+}
+
+function fillNamespaceSelects() {
+  const names = snapshot ? snapshot.namespaces : [];
+  for (const id of ["#default-namespace", "#import-namespace", "#mem-namespace", "#delete-namespace"]) {
+    const select = $(id);
+    const previous = select.value;
+    select.replaceChildren(...names.map((ns) => element("option", { value: ns.namespace, textContent: `${ns.title} (${ns.namespace})` })));
+    if (names.some((ns) => ns.namespace === previous)) select.value = previous;
+    else if (snapshot) select.value = snapshot.settings.default_namespace;
+  }
+}
+
+function renderStatus() {
+  const { settings, namespaces, server, jobs } = snapshot;
+  $("#server-url").value = settings.server_url;
+  for (const radio of document.querySelectorAll("input[name=location]")) radio.checked = radio.value === settings.processing.location;
+  $("#processing-description").value = settings.processing.description;
+  $("#acknowledged").checked = settings.processing.acknowledged;
+  $("#recall-max").value = settings.recall_max_results;
+  fillNamespaceSelects();
+  const serverLine = server.reachable
+    ? element("span", { class: "ok", textContent: `Server reachable at ${server.server_url}${server.api_version ? ` (Hindsight API ${server.api_version})` : ""}.` })
+    : element("span", { class: "error", textContent: `Server not reachable at ${server.server_url}: ${server.error}` });
+  const consent = settings.processing.acknowledged
+    ? element("span", { textContent: ` Processing confirmed (${settings.processing.location}) on ${settings.processing.acknowledged_at.slice(0, 10)}.` })
+    : element("span", { class: "warn", textContent: " Processing not confirmed yet: nothing will be sent." });
+  $("#server").replaceChildren(serverLine, consent);
+  $("#namespaces").replaceChildren(...namespaces.map((ns) => element("div", { class: "item" },
+    element("strong", { textContent: ns.title }), " ",
+    element("span", { class: "pill", textContent: ns.namespace }),
+    ns.namespace === settings.default_namespace ? element("span", { class: "pill", textContent: "default" }) : null,
+    element("span", { class: "pill", textContent: ns.chat_access ? "available to Chat" : "not available to Chat" }),
+    element("div", { class: "meta", textContent: `Bank ${ns.bank_id} · ${ns.sources} sources${ns.failed_sources ? ` (${ns.failed_sources} failed)` : ""} · retention ${ns.retention_days === null ? "until deleted" : `${ns.retention_days} days`}${ns.retention_due ? ` · ${ns.retention_due} past retention` : ""}` }),
+    element("div", { class: "actions" }, element("button", { type: "button", class: "secondary", textContent: "Edit", onclick: () => editNamespace(ns) })),
+  )));
+  if (jobs.length > 0) {
+    const latest = jobs[0];
+    $("#import-report").replaceChildren(element("p", { class: "meta", textContent: `Last import ${latest.id}: ${latest.status}, ${latest.stored} stored, ${latest.unchanged} unchanged, ${latest.failed} failed of ${latest.total_items}.` }));
+  }
+}
+
+async function refresh() {
+  snapshot = await call("status", {}, "Show Hindsight Memory status");
+  renderStatus();
+  const config = await window.appHost.getConfig();
+  $("#auto-capture").checked = config?.auto_capture === true;
+  $("#auto-recall").checked = config?.auto_recall === true;
+  say("Status loaded.");
+}
+
+function editNamespace(ns) {
+  $("#ns-id").value = ns.namespace;
+  $("#ns-title-input").value = ns.title;
+  $("#ns-bank").value = ns.bank_id;
+  $("#ns-retention").value = ns.retention_days ?? "";
+  $("#ns-chat").checked = ns.chat_access;
+  $("#ns-config").value = JSON.stringify(ns.bank_config ?? {}, null, 2);
+  $("#ns-editor").open = true;
+  $("#ns-id").focus();
+}
+
+$("#refresh").addEventListener("click", () => guarded("Loading status", refresh));
+
+// Consent names one server. Editing the address clears the confirmation so a
+// save cannot silently carry the old decision over to a new server.
+$("#server-url").addEventListener("input", () => {
+  const saved = snapshot?.settings.server_url;
+  if (saved !== undefined && $("#server-url").value.trim().replace(/\/+$/, "") === saved) {
+    $("#acknowledged").checked = snapshot.settings.processing.acknowledged;
+    return;
+  }
+  if ($("#acknowledged").checked) {
+    $("#acknowledged").checked = false;
+    say("The server address changed. Confirm where the new server processes data before saving.", "warn");
+  }
+});
+
+$("#setup").addEventListener("submit", (event) => {
+  event.preventDefault();
+  guarded("Saving server settings", async () => {
+    const location = document.querySelector("input[name=location]:checked")?.value;
+    const acknowledged = $("#acknowledged").checked;
+    if (acknowledged && !location) throw new Error("Choose where your server processes data before confirming.");
+    const input = { server_url: $("#server-url").value.trim(), recall_max_results: Number($("#recall-max").value) };
+    if (location) input.processing = { acknowledged, location, description: $("#processing-description").value };
+    if ($("#default-namespace").value) input.default_namespace = $("#default-namespace").value;
+    await call("configure", input, "Save Hindsight Memory server settings");
+    await refresh();
+    say("Server settings saved.");
+  });
+});
+
+$("#save-automation").addEventListener("click", () => guarded("Saving automatic memory", async () => {
+  await window.appHost.updateConfig({ auto_capture: $("#auto-capture").checked, auto_recall: $("#auto-recall").checked });
+  say("Automatic memory saved. It applies the next time a Chat conversation updates.");
+}));
+
+$("#probe").addEventListener("click", () => guarded("Testing the server's model", async () => {
+  const result = await call("probe_llm", { namespace: $("#mem-namespace").value || snapshot?.settings.default_namespace || "personal" }, "Test the Hindsight server's model");
+  say(`Model check: ${JSON.stringify(result.result).slice(0, 300)}`);
+}));
+
+$("#ns-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  guarded("Saving namespace", async () => {
+    let bankConfig;
+    try {
+      bankConfig = JSON.parse($("#ns-config").value || "{}");
+    } catch {
+      throw new Error("Bank processing overrides must be a JSON object.");
+    }
+    if (bankConfig === null || typeof bankConfig !== "object" || Array.isArray(bankConfig)) throw new Error("Bank processing overrides must be a JSON object.");
+    const retention = $("#ns-retention").value;
+    await call("configure_namespace", {
+      namespace: $("#ns-id").value.trim(),
+      title: $("#ns-title-input").value.trim(),
+      bank_id: $("#ns-bank").value.trim(),
+      chat_access: $("#ns-chat").checked,
+      retention_days: retention === "" ? null : Number(retention),
+      bank_config: bankConfig,
+    }, "Save a memory namespace");
+    await refresh();
+    say("Namespace saved.");
+  });
+});
+
+// --- Import ----------------------------------------------------------------
+
+async function readPreview() {
+  const file = $("#import-file").files?.[0];
+  if (!file) throw new Error("Choose an export file first.");
+  const text = await file.text();
+  let format = $("#import-format").value;
+  let parsed;
+  if (format in TEXT_FORMATS) {
+    parsed = readTextExport(text, format, $("#import-source").value);
+  } else {
+    let data;
+    try {
+      data = JSON.parse(text);
+    } catch (error) {
+      throw new Error(`The file is not valid JSON (${error.message}). Choose a text format for plain-text memories.`);
+    }
+    parsed = readJsonExport(data, format === "auto" ? detectFormat(data) : format);
+  }
+  const key = `${file.name}|${file.size}|${file.lastModified}|${parsed.format}`;
+  return { ...parsed, file: file.name, key, summary: summarize(parsed.items) };
+}
+
+function renderPreview() {
+  const target = $("#import-preview");
+  if (!preview) return target.replaceChildren();
+  const { summary, failures, items, format } = preview;
+  const label = format ? (FORMATS[format] ?? TEXT_FORMATS[format]).label : "unsupported file";
+  const range = summary.earliest ? `${summary.earliest.slice(0, 10)} to ${summary.latest.slice(0, 10)}` : "no dates";
+  target.replaceChildren(...[
+    element("p", { textContent: `${preview.file}: ${label}. ${summary.conversations} conversations (${summary.messages} messages, ${summary.attachments} attachment references), ${summary.memories} saved memories, ${summary.instructions} instruction sets; ${range}.` }),
+    element("p", { class: "muted", textContent: "Attachment files are not imported; their names are recorded with the conversation." }),
+    items.length ? element("details", {}, element("summary", { textContent: "First items" }), element("ul", {}, items.slice(0, 15).map((item) => element("li", { textContent: `${item.title} (${item.kind}${item.updated_at ? `, ${item.updated_at.slice(0, 10)}` : ""})` })))) : null,
+    failures.length ? element("details", { open: true }, element("summary", { class: "warn", textContent: `${failures.length} records cannot be read and will be skipped` }), element("ul", {}, failures.slice(0, 50).map((failure) => element("li", { textContent: `#${failure.index}${failure.source_id ? ` (${failure.source_id})` : ""}: ${failure.reason}` })))) : null,
+  ].filter(Boolean));
+  $("#start-import").disabled = items.length === 0;
+}
+
+$("#preview").addEventListener("click", () => guarded("Reading the export", async () => {
+  preview = await readPreview();
+  renderPreview();
+  say(preview.items.length ? "Review the preview, then confirm and start the import." : "Nothing importable was found.", preview.items.length ? "" : "warn");
+}));
+
+function batches(items) {
+  const result = [];
+  let current = [];
+  let size = 0;
+  for (const item of items) {
+    const itemSize = JSON.stringify(item).length;
+    if (current.length > 0 && (current.length >= BATCH_ITEMS || size + itemSize > BATCH_CHARS)) {
+      result.push(current);
+      current = [];
+      size = 0;
+    }
+    current.push(item);
+    size += itemSize;
+  }
+  if (current.length > 0) result.push(current);
+  return result;
+}
+
+async function importId(key) {
+  const stateKey = `import_${(fingerprint(key) + fingerprint(key.split("").reverse().join("")))}`;
+  const saved = await window.appHost.getState(stateKey);
+  if (saved?.value?.import_id) return saved.value.import_id;
+  const id = crypto.randomUUID();
+  await window.appHost.putState(stateKey, saved?.revision ?? 0, { import_id: id, key });
+  return id;
+}
+
+$("#start-import").addEventListener("click", () => guarded("Importing", async () => {
+  if (!preview || preview.items.length === 0) throw new Error("Preview an export first.");
+  if (!$("#import-consent").checked) throw new Error("Confirm that these items may be sent to your Hindsight server.");
+  const namespace = $("#import-namespace").value;
+  if (!namespace) throw new Error("Load status and choose a namespace first.");
+  const id = await importId(`${preview.key}|${namespace}`);
+  const progress = $("#import-progress");
+  const oversized = preview.items.filter((item) => JSON.stringify(item).length > BATCH_CHARS);
+  const sendable = preview.items.filter((item) => JSON.stringify(item).length <= BATCH_CHARS);
+  progress.hidden = false;
+  progress.max = preview.items.length;
+  progress.value = 0;
+  stopRequested = false;
+  $("#stop-import").disabled = false;
+  const tally = { stored: 0, unchanged: 0, failed: 0 };
+  const failures = oversized.map((item) => ({ source_id: item.source_id, error: "too large to send in one batch" }));
+  tally.failed += oversized.length;
+  try {
+    for (const batch of batches(sendable)) {
+      if (stopRequested) break;
+      const response = await call("import_items", { import_id: id, namespace, format: preview.format, total_items: sendable.length, items: batch }, `Import ${batch.length} items into ${namespace}`);
+      for (const result of response.results) {
+        if (result.status === "failed") {
+          tally.failed += 1;
+          failures.push(result);
+        } else if (result.status === "unchanged") tally.unchanged += 1;
+        else tally.stored += 1;
+      }
+      progress.value = Math.min(progress.max, Number(progress.value) + batch.length);
+      $("#import-report").replaceChildren(element("p", { textContent: `${progress.value} of ${progress.max} processed: ${tally.stored} stored, ${tally.unchanged} unchanged, ${tally.failed} failed.` }));
+      if (response.server_unavailable) throw new Error(`Import paused: ${response.server_unavailable} Start the import again once the server is back.`);
+    }
+  } finally {
+    $("#stop-import").disabled = true;
+    if (failures.length) {
+      $("#import-report").append(element("details", { open: true }, element("summary", { class: "warn", textContent: `${failures.length} items failed` }), element("ul", {}, failures.slice(0, 100).map((failure) => element("li", { textContent: `${failure.source_id ?? "unknown"}: ${failure.error}` })))));
+    }
+  }
+  say(stopRequested ? "Import stopped. Start it again to continue." : "Import finished. Hindsight extracts memories in the background; recall improves as it completes.");
+}));
+
+$("#stop-import").addEventListener("click", () => { stopRequested = true; $("#stop-import").disabled = true; });
+
+// --- Inspect -----------------------------------------------------------------
+
+function describeSource(provenance) {
+  const origin = {
+    "imported-conversation": "Imported conversation",
+    "imported-memory": "Imported saved memory",
+    "imported-instructions": "Imported instructions",
+    "chat-capture": "Kestral chat",
+    "explicit-note": "Asked to remember",
+  }[provenance.origin] ?? "Unknown source";
+  const parts = [origin];
+  if (provenance.source && provenance.source !== "kestral") parts.push(sourceLabel(provenance.source));
+  if (provenance.title) parts.push(`“${provenance.title}”`);
+  if (provenance.source_time) parts.push(String(provenance.source_time).slice(0, 10));
+  return parts.join(" · ");
+}
+
+function memoryRow(namespace, memory) {
+  const row = element("div", { class: "item" });
+  const editor = element("textarea", { value: memory.text, hidden: true, maxLength: 4000, ariaLabel: "Corrected memory text" });
+  row.append(
+    element("div", {}, memory.text),
+    element("div", { class: "meta" },
+      element("span", { class: "pill", textContent: memory.derivation === "consolidated-observation" ? "inferred across sources" : memory.provenance.basis === "stated-by-user" ? "stated by you" : "extracted from conversation" }),
+      memory.state !== "valid" ? element("span", { class: "pill", textContent: memory.state }) : null,
+      describeSource(memory.provenance)),
+    editor,
+    element("div", { class: "actions" },
+      element("button", { type: "button", class: "secondary", textContent: "Correct", onclick: () => {
+        if (editor.hidden) { editor.hidden = false; editor.focus(); return; }
+        guarded("Saving correction", async () => {
+          await call("correct_memory", { namespace, memory_id: memory.id, text: editor.value.trim() }, "Correct a memory");
+          say("Correction saved.");
+        });
+      } }),
+      element("button", { type: "button", class: "danger", textContent: "Forget", onclick: () => guarded("Forgetting", async () => {
+        await call("forget_memory", { namespace, memory_id: memory.id }, "Forget a memory");
+        row.remove();
+        say("Memory forgotten. Forget its source to erase what it came from.");
+      }) }),
+      memory.document_id ? element("button", { type: "button", class: "danger", textContent: "Forget source", onclick: () => forgetSource(namespace, memory.document_id, row) }) : null,
+    ),
+  );
+  return row;
+}
+
+function forgetSource(namespace, documentId, row) {
+  return guarded("Deleting source", async () => {
+    const result = await call("forget_source", { namespace, document_id: documentId }, "Delete a memory source");
+    row?.remove();
+    say(`Source deleted with ${result.memories_deleted} extracted memories.`);
+  });
+}
+
+function sourceRow(namespace, source) {
+  const row = element("div", { class: "item" });
+  row.append(
+    element("strong", { textContent: source.title || source.source_id }),
+    element("div", { class: "meta", textContent: `${describeSource({ origin: source.origin, source: source.source, title: null, source_time: source.source_updated_at })} · stored ${source.stored_at ? source.stored_at.slice(0, 10) : "never"} · ${source.status}${source.error ? `: ${source.error}` : ""}${source.message_count ? ` · ${source.message_count} messages` : ""}${source.attachment_count ? ` · ${source.attachment_count} attachment references` : ""}${source.retention_due ? " · past retention" : ""}` }),
+    element("div", { class: "meta", textContent: `Source ID ${source.source_id}${source.import_id ? ` · import ${source.import_id}` : ""}` }),
+    element("div", { class: "actions" },
+      element("button", { type: "button", class: "secondary", textContent: "Reindex", onclick: () => guarded("Reindexing", async () => {
+        await call("reindex_source", { namespace, document_id: source.document_id }, "Reindex a memory source");
+        say("Reindex queued on the Hindsight server.");
+      }) }),
+      element("button", { type: "button", class: "danger", textContent: "Forget source", onclick: () => forgetSource(namespace, source.document_id, row) })),
+  );
+  return row;
+}
+
+$("#mem-list").addEventListener("click", () => guarded("Listing memories", async () => {
+  const namespace = $("#mem-namespace").value;
+  const result = await call("list_memories", { namespace, filter: $("#mem-query").value, include_forgotten: $("#mem-forgotten").checked, limit: 50 }, "List memories");
+  $("#memories").replaceChildren(...result.memories.map((memory) => memoryRow(namespace, memory)));
+  say(`${result.memories.length} of ${result.total} memories shown.`);
+}));
+
+$("#mem-search").addEventListener("click", () => guarded("Searching", async () => {
+  const namespace = $("#mem-namespace").value;
+  const query = $("#mem-query").value.trim();
+  if (!query) throw new Error("Enter something to search for.");
+  const result = await call("search", { namespace, query }, "Search memories");
+  $("#memories").replaceChildren(...result.memories.map((memory) => memoryRow(namespace, memory)));
+  say(`${result.memories.length} memories recalled.`);
+}));
+
+$("#src-list").addEventListener("click", () => guarded("Listing sources", async () => {
+  const namespace = $("#mem-namespace").value;
+  const result = await call("list_sources", { namespace, limit: 100 }, "List memory sources");
+  $("#memories").replaceChildren(...result.sources.map((source) => sourceRow(namespace, source)));
+  say(`${result.sources.length} of ${result.total} sources shown.`);
+}));
+
+$("#retention").addEventListener("click", () => guarded("Applying retention", async () => {
+  const result = await call("apply_retention", { namespace: $("#mem-namespace").value }, "Delete sources past retention");
+  say(result.cutoff === null ? "This namespace keeps sources until you delete them." : `${result.deleted.length} sources deleted${result.failed.length ? `, ${result.failed.length} failed` : ""}.`, result.failed.length ? "warn" : "");
+}));
+
+$("#delete-ns").addEventListener("click", () => guarded("Deleting namespace", async () => {
+  const namespace = $("#delete-namespace").value;
+  await call("delete_namespace", { namespace, delete_bank: $("#delete-bank").checked }, `Delete namespace ${namespace}`);
+  await refresh();
+  say(`Namespace ${namespace} deleted.`);
+}));
+
+window.appHost.onInit(() => say("Choose Load status to connect. Kestral asks you to confirm most dashboard actions; imports run without a prompt for each batch."));
+window.appHost.ready();
+</script>
+</body>
+</html>
