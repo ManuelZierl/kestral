@@ -72,7 +72,7 @@ export type GrantDuration =
   | { kind: "non-expiring" }
   | { kind: "expires-after"; seconds: number };
 
-export type DenialReason = "no-grant" | "expired" | "revoked";
+export type DenialReason = "no-grant" | "expired" | "revoked" | "data-egress-blocked";
 
 export interface Grant {
   grant_id: string;
@@ -586,7 +586,8 @@ export type ArtifactAccessTarget =
 export type Initiator =
   | { kind: "surface-action"; app_id: string; surface: string }
   | { kind: "app"; app_id: string; reason: string }
-  | { kind: "run"; app_id: string; parent_run_id: string };
+  | { kind: "run"; app_id: string; parent_run_id: string }
+  | { kind: "delegated-run"; app_id: string; parent_run_id: string; delegated_by: string };
 
 export type RunTerminalState = "completed" | "failed" | "cancelled" | "interrupted";
 
@@ -932,7 +933,8 @@ export type RefusalReason =
   | "grant-expired"
   | "grant-revoked"
   | "approval-denied"
-  | "cancelled";
+  | "cancelled"
+  | "data-egress-blocked";
 
 export type InvocationResult =
   | { kind: "completed"; result: JsonValue; artifacts: Artifact[] }
