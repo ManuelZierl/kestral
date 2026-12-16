@@ -50,13 +50,10 @@ surface does not sandbox its backend.
   boundary skips provider code if cancellation or its deadline is observed
   immediately before dispatch. After dispatch, cancellation is cooperative and
   cannot undo external side effects already performed.
-- **Direct human control:** a declared same-app action from the provider's live
-  surface is an explicit human command. It remains grant-checked and audited,
-  and does not add a `notify` notice. Under a `requires-approval` grant, only a
-  `read-only` or `local-write` action may treat that click as the approval;
-  `unspecified`, `external-write`, and `destructive` actions still enter trusted
-  chrome. Delegated cross-app, LLM, agent, automation, and programmatic calls
-  remain condition-gated.
+- **Surface consent:** a live binding authorizes submission of declared intents,
+  not approval. Same-provider surface actions suppress `notify` notices but
+  every `requires-approval` grant requires trusted chrome. The kernel checks
+  that the original binding is still open at authorization and finalization.
 - **Informed per-use approval:** trusted chrome receives a preparation-time
   snapshot of the provider's capability description and declared effect, the
   exact requested data scope, and up to the first 4 KB of the validated JSON
@@ -70,7 +67,7 @@ surface does not sandbox its backend.
   invocation, including under `silent` and `notify` grants. The app cannot
   synthesize that confirmation. It is a frontend guard rather than a single-use
   attestation consumed by the kernel, and it does not verify provider-declared
-  effects. A single authoritative kernel policy remains the intended cleanup.
+  effects. A separate trusted approval can therefore follow this confirmation.
 - **Scoped audit:** invocation and approval records identify the exact requested
   data scope, not only the broader grant that covered it.
 - **Broad resource grants stay explicit:** an `all-resources` grant covers every

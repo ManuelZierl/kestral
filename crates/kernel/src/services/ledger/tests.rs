@@ -6,6 +6,73 @@ use crate::ids::{AppId, CapabilityName, GrantId};
 use chrono::TimeZone;
 
 #[test]
+fn unmatched_outcomes_and_unfinished_runs_fail_live_and_on_restore() {
+    let clock = Arc::new(FixedClock::new(
+        Utc.with_ymd_and_hms(2026, 7, 10, 12, 0, 0).unwrap(),
+    ));
+    let mut ledger = RunLedger::new(clock.clone());
+    let id = RunId::new("run-state");
+    let capability = CapabilityRef {
+        provider: AppId::new("notes"),
+        capability: CapabilityName::new("create_note"),
+    };
+    let grant_id = GrantId::new("grant");
+    ledger
+        .append(LedgerEvent::RunStarted {
+            run_id: id.clone(),
+            initiator: Initiator::App {
+                app_id: AppId::new("chat"),
+                reason: "test".into(),
+            },
+            goal: "test".into(),
+        })
+        .unwrap();
+    let completed = LedgerEvent::CapabilityCompleted {
+        run_id: id.clone(),
+        capability: capability.clone(),
+        grant_id: grant_id.clone(),
+        result_sha256: "digest".into(),
+        data_scope: DataScope::None,
+    };
+    let invoked = LedgerEvent::CapabilityInvoked {
+        run_id: id.clone(),
+        capability,
+        grant_id,
+        input_sha256: "digest".into(),
+        data_scope: DataScope::None,
+    };
+    let end = LedgerEvent::RunEnded {
+        run_id: id,
+        terminal_state: RunTerminalState::Completed,
+    };
+    for (index, invalid) in [completed.clone(), end.clone()].into_iter().enumerate() {
+        if index == 1 {
+            ledger.append(invoked.clone()).unwrap();
+        }
+        let mut records = ledger.records().to_vec();
+        records.push(LedgerRecord {
+            sequence: records.len() as u64,
+            recorded_at: clock.now(),
+            event: invalid.clone(),
+        });
+        let expected = ledger.append(invalid.clone()).unwrap_err().to_string();
+        assert_eq!(
+            ledger.append_batch(vec![invalid]).unwrap_err().to_string(),
+            expected
+        );
+        assert_eq!(
+            RunLedger::restore(clock.clone(), records)
+                .err()
+                .unwrap()
+                .to_string(),
+            expected
+        );
+    }
+    ledger.append_batch(vec![completed, end]).unwrap();
+    RunLedger::restore(clock, ledger.records().to_vec()).unwrap();
+}
+
+#[test]
 fn batch_append_failure_leaves_no_partial_ledger_or_run_state() {
     let clock = Arc::new(FixedClock::new(
         Utc.with_ymd_and_hms(2026, 7, 10, 12, 0, 0).unwrap(),

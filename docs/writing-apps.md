@@ -1190,9 +1190,7 @@ destructive effects.
 Grant interaction conditions are delegation policy. A declared capability
 invoked by a person from that provider's live surface remains grant-checked and
 audited, but the host does not emit a `notify` notice. Under a
-`requires-approval` grant, the direct click counts as approval only when the
-declared effect is `read-only` or `local-write`. `unspecified`, `external-write`,
-and `destructive` effects still require trusted chrome. The same capability
+`requires-approval` grant, all effects require trusted chrome. The same capability
 keeps its configured condition when another app, an LLM or agent flow,
 automation, or other programmatic initiator invokes it. Apps should still
 provide an in-surface confirmation for an irreversible direct action when

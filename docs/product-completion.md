@@ -28,7 +28,7 @@ The repository helper under `scripts/create-app.mjs` delegates to that same pack
 3. **Obtainable app distribution.** At least one independently released app package must be installable without a development checkout. Curation should point to a real installable artifact before the host restores a prominent curated-app entry point.
 4. **Packaged-host qualification.** A clean supported machine must exercise obtain → install → deny optional permissions → useful result → restart → resume → update/recovery → uninstall/retain. Source-level and DOM-adapter tests remain necessary but are not a substitute for this journey.
 5. **Measured leanness.** Record cold/warm startup, idle CPU/RAM, app-open latency, first-useful-result latency, and durable-write latency on fresh and aged profiles before setting regression budgets.
-6. **Authorization cleanup.** Replace the custom-surface direct-provider approval shortcut with one authoritative kernel policy before removing the conservative host gesture guard. Do not let iframe messages or frontend grant snapshots become authorization evidence.
+6. **Authorization cleanup.** The kernel now requires trusted approval for every approval-required surface invocation. Evaluate the remaining duplicate host gesture prompt without treating iframe messages or frontend grant snapshots as authorization evidence.
 
 ## Qualification rule
 
