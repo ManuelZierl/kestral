@@ -875,15 +875,22 @@ fn copy_entry(source: &Path, destination: &Path) -> Result<(), String> {
 }
 
 fn tree_digest(root: &Path, exclude_runtime: bool) -> Result<String, String> {
+    filtered_tree_digest(root, &|name| exclude_runtime && excluded_root_name(name))
+}
+
+pub(crate) fn filtered_tree_digest(
+    root: &Path,
+    exclude: &dyn Fn(&std::ffi::OsStr) -> bool,
+) -> Result<String, String> {
     let mut hasher = Sha256::new();
-    digest_directory(root, root, exclude_runtime, &mut hasher)?;
+    digest_directory(root, root, exclude, &mut hasher)?;
     Ok(format!("{:x}", hasher.finalize()))
 }
 
 fn digest_directory(
     root: &Path,
     directory: &Path,
-    exclude_runtime: bool,
+    exclude: &dyn Fn(&std::ffi::OsStr) -> bool,
     hasher: &mut Sha256,
 ) -> Result<(), String> {
     let mut entries = fs::read_dir(directory)
@@ -897,7 +904,7 @@ fn digest_directory(
         .map_err(|error| format!("read profile digest entry failed: {error}"))?;
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
-        if exclude_runtime && directory == root && excluded_root_name(&entry.file_name()) {
+        if directory == root && exclude(&entry.file_name()) {
             continue;
         }
         let path = entry.path();
@@ -923,7 +930,7 @@ fn digest_directory(
         hasher.update(relative.as_bytes());
         if metadata.is_dir() {
             hasher.update(b"directory");
-            digest_directory(root, &path, exclude_runtime, hasher)?;
+            digest_directory(root, &path, exclude, hasher)?;
         } else if metadata.is_file() {
             hasher.update(b"file");
             let bytes = fs::read(&path).map_err(|error| {

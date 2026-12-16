@@ -171,6 +171,10 @@ files and folders can be granted to different apps independently.
 One list call accepts at most 1,024 directory entries. Reads and create-or-replace
 writes accept at most 1 MiB per call; register a narrower folder or split larger
 work instead of sending an unbounded broker request.
+The broker syncs a temporary file in the same directory and renames it over
+the target in one step. A failed rename leaves the original in place. If
+the write succeeds but directory sync fails, check the file before retrying:
+the new contents are visible but may not survive a power loss.
 
 Grant access to **Chat** when you want a conversation to use that file or
 folder. Chat and the optional Agent Engine pass the selected resource ID through
