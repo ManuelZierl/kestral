@@ -3,6 +3,7 @@ import { expect, it, vi } from "vitest";
 import type { InstalledApp } from "$lib/api";
 import { bootstrapStartupApps, listApps } from "$lib/api";
 import { apps, refreshApps } from "./apps";
+import { identities, refreshIdentities } from "./identities";
 import { activeChatThreadId, chatDrafts, setChatDraftText } from "./chatThreads";
 import { disconnectWorkspace, hostInitialized, initializeHost, startPolling } from "./hostState";
 import { workspaceKey } from "./workspace";
@@ -23,6 +24,7 @@ vi.mock("$lib/api", () => ({
   getHostConfig: async () => ({}),
   listConnectorConfigs: async () => [],
   listChatThreads: async () => [{ id: "shared-id" }],
+  listIdentities: vi.fn(async () => [{ id: "identity.old" }]),
   getChatThread: async () => ({ id: "shared-id", messages: [], contributions: [] }),
 }));
 
@@ -35,7 +37,10 @@ it("reboots a different host and discards delayed results and drafts from the ol
   let release!: (apps: InstalledApp[]) => void;
   vi.mocked(listApps).mockReturnValueOnce(new Promise((resolve) => { release = resolve; }));
   const delayed = refreshApps();
+  await refreshIdentities();
+  const delayedIdentities = refreshIdentities();
   disconnectWorkspace();
+  expect(get(identities)).toEqual([]);
   expect(get(activeChatThreadId)).toBeNull();
   expect(get(chatDrafts).size).toBe(0);
   expect(get(apps)).toEqual([]);
@@ -43,6 +48,8 @@ it("reboots a different host and discards delayed results and drafts from the ol
   await initializeHost();
   release([{ content_hash: "old" } as InstalledApp]);
   await delayed;
+  await delayedIdentities;
+  expect(get(identities)).toEqual([]);
   expect(remote.stop).toHaveBeenCalledTimes(2);
   expect(bootstrapStartupApps).toHaveBeenCalledTimes(2);
   expect(get(hostInitialized)).toBe(true);

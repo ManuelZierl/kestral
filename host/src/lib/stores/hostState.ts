@@ -7,6 +7,7 @@ import { refreshApps, resetApps } from "$lib/stores/apps";
 import { refreshArtifacts, resetArtifacts } from "$lib/stores/artifacts";
 import { refreshConfig, resetConfig } from "$lib/stores/config";
 import { refreshGrants, resetGrants } from "$lib/stores/grants";
+import { resetIdentities } from "$lib/stores/identities";
 import { bindWorkspaceStorage, endWorkspaceSession, workspaceSession } from "./workspace";
 import { fileResources, fileResourcesLoaded } from "./fileResources";
 import { trustedNotices } from "./trustedNotices";
@@ -241,6 +242,7 @@ export function disconnectWorkspace() {
   resetArtifacts();
   resetGrants();
   resetConfig();
+  resetIdentities();
   fileResources.set([]);
   fileResourcesLoaded.set(false);
   trustedNotices.set([]);
