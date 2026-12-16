@@ -881,13 +881,15 @@ fn tools_call_response(
         PrepareInvocation::Refused(result) => result,
         PrepareInvocation::Prepared(prepared) => {
             let approval = prepared.await_approval();
-            let authorized = match state
+            // End the lock guard's lifetime before error cleanup takes the
+            // same mutex. A match scrutinee would retain it through the arms.
+            let authorization = state
                 .context
                 .kernel
                 .lock()
                 .map_err(|_| (-32000, "kernel lock poisoned".into()))?
-                .authorize_invocation(approval)
-            {
+                .authorize_invocation(approval);
+            let authorized = match authorization {
                 Ok(authorized) => authorized,
                 Err(error) => {
                     if let Ok(mut kernel) = state.context.kernel.lock() {
@@ -905,13 +907,13 @@ fn tools_call_response(
                     // Failures below are recording failures, not execution
                     // failures, and must say so — a plain error would invite
                     // the remote caller to retry a non-idempotent action.
-                    match state
+                    let finalized = state
                         .context
                         .kernel
                         .lock()
                         .map_err(|_| recording_failure("kernel lock poisoned"))?
-                        .finalize_invocation(executed)
-                    {
+                        .finalize_invocation(executed);
+                    match finalized {
                         Ok(result) => result,
                         Err(error) => {
                             if let Ok(mut kernel) = state.context.kernel.lock() {

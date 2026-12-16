@@ -2900,12 +2900,7 @@ fn upsert_mcp_server(
     host: HostState<'_>,
     server: McpServerConfigView,
 ) -> Result<McpServerConfigView, String> {
-    if host.mcp_connections.is_active(&server.id)? {
-        return Err(format!(
-            "MCP server '{}' is connected; disconnect it before editing",
-            server.id
-        ));
-    }
+    let _reservation = host.mcp_connections.reserve(&server.id)?;
     host.config
         .lock()
         .map_err(|_| "config lock poisoned".to_string())?
@@ -2914,11 +2909,7 @@ fn upsert_mcp_server(
 
 #[tauri::command]
 fn delete_mcp_server(host: HostState<'_>, server_id: String) -> Result<(), String> {
-    if host.mcp_connections.is_active(&server_id)? {
-        return Err(format!(
-            "MCP server '{server_id}' is connected; disconnect it before deleting"
-        ));
-    }
+    let _reservation = host.mcp_connections.reserve(&server_id)?;
     host.config
         .lock()
         .map_err(|_| "config lock poisoned".to_string())?
@@ -2931,11 +2922,7 @@ fn put_mcp_http_auth_secret(
     server_id: String,
     value: String,
 ) -> Result<(), String> {
-    if host.mcp_connections.is_active(&server_id)? {
-        return Err(format!(
-            "MCP server '{server_id}' is active; disconnect it before changing authentication"
-        ));
-    }
+    let _reservation = host.mcp_connections.reserve(&server_id)?;
     host.config
         .lock()
         .map_err(|_| "config lock poisoned".to_string())?
@@ -2944,11 +2931,7 @@ fn put_mcp_http_auth_secret(
 
 #[tauri::command]
 fn clear_mcp_http_auth_secret(host: HostState<'_>, server_id: String) -> Result<(), String> {
-    if host.mcp_connections.is_active(&server_id)? {
-        return Err(format!(
-            "MCP server '{server_id}' is active; disconnect it before changing authentication"
-        ));
-    }
+    let _reservation = host.mcp_connections.reserve(&server_id)?;
     host.config
         .lock()
         .map_err(|_| "config lock poisoned".to_string())?
@@ -2969,9 +2952,8 @@ async fn connect_mcp_server(host: HostState<'_>, server_id: String) -> Result<()
 }
 
 async fn connect_mcp_server_for_host(host: Arc<Host>, server_id: String) -> Result<(), String> {
-    let connections = host.mcp_connections.clone();
-    connections.begin(&server_id)?;
-    let config_snapshot = {
+    let reservation = host.mcp_connections.reserve(&server_id)?;
+    let (server_config, http_auth_header) = {
         let config = host
             .config
             .lock()
@@ -2982,16 +2964,7 @@ async fn connect_mcp_server_for_host(host: Arc<Host>, server_id: String) -> Resu
                 .map(|header| (server, header)),
             None => Err(format!("unknown MCP server: {server_id}")),
         }
-    };
-    let (server_config, http_auth_header) = match config_snapshot {
-        Ok(snapshot) => snapshot,
-        Err(error) => {
-            connections.abort(&server_id).map_err(|state_error| {
-                format!("{error}; connect rollback failed: {state_error}")
-            })?;
-            return Err(error);
-        }
-    };
+    }?;
 
     // Dial + handshake + tool discovery with no host lock held.
     let dialed = {
@@ -3005,9 +2978,6 @@ async fn connect_mcp_server_for_host(host: Arc<Host>, server_id: String) -> Resu
     let (client, tools) = match dialed {
         Ok(Ok(dialed)) => dialed,
         Ok(Err(error)) | Err(error) => {
-            connections.abort(&server_id).map_err(|state_error| {
-                format!("{error}; connect rollback failed: {state_error}")
-            })?;
             if error.contains("HTTP 401") {
                 return Err(format!(
                     "MCP HTTP authentication failed (401 Unauthorized). Add or update this server's authentication credential, then retry. Technical detail: {error}"
@@ -3021,26 +2991,21 @@ async fn connect_mcp_server_for_host(host: Arc<Host>, server_id: String) -> Resu
     // not held while trusted chrome waits for the user.
     let (manifest, handlers) =
         mcp::dialed_server_install_parts(&server_id, &server_config, &client, &tools);
-    let install = install_kernel_app_phased(
-        host.clone(),
-        manifest,
-        handlers,
-        GrantOrigin::ManifestRequested,
-    )
-    .await;
-    match install {
-        Ok(()) => {
-            connections.complete(&server_id, client)?;
-            Ok(())
-        }
-        Err(error) => {
-            client.shutdown();
-            connections.abort(&server_id).map_err(|state_error| {
-                format!("{error}; connect rollback failed: {state_error}")
-            })?;
-            Err(error)
-        }
-    }
+    let prepared = with_kernel_blocking(host.clone(), move |kernel| {
+        kernel
+            .prepare_install_with_grant_origin(manifest, handlers, GrantOrigin::ManifestRequested)
+            .map_err(|error| error.to_string())
+    })
+    .await?;
+    let approval = tauri::async_runtime::spawn_blocking(move || prepared.await_approval())
+        .await
+        .map_err(|error| format!("MCP approval task failed: {error}"))?;
+    // Once dispatched the blocking job owns both the install and publication;
+    // dropping the caller can no longer strand a handler without its client.
+    with_kernel_blocking(host, move |kernel| {
+        reservation.install(kernel, approval, client)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -3048,30 +3013,36 @@ async fn disconnect_mcp_server(host: HostState<'_>, server_id: String) -> Result
     let connections = host.mcp_connections.clone();
     let surface_ui = host.surface_ui.clone();
     let removed_app = mcp::app_id_for_server(&server_id);
-    let transition = mcp::begin_server_disconnect(&connections, &server_id)?;
-    let uninstall_id = server_id.clone();
-    let result = with_kernel_blocking(host.inner().clone(), move |kernel| {
-        mcp::uninstall_server(kernel, &uninstall_id)
-    })
-    .await;
-    // Uninstalling an app drops any custom surface UI it registered, so a
-    // removed app leaves no bundle behind for a later app to inherit.
-    if let Err(error) = result {
-        connections
-            .rollback_disconnect(&transition)
-            .map_err(|state_error| format!("{error}; disconnect rollback failed: {state_error}"))?;
-        return Err(error);
-    }
-
-    let client = connections.complete_disconnect(&transition)?;
-    client.shutdown();
-    {
-        let mut registry = surface_ui
+    let kernel = host.kernel.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let transition = mcp::begin_server_disconnect(&connections, &server_id)?;
+        let result = kernel
             .lock()
-            .map_err(|_| "surface UI registry lock poisoned".to_string())?;
-        registry.remove_app(&removed_app);
-    }
-    Ok(())
+            .map_err(|_| "kernel lock poisoned".to_string())
+            .and_then(|mut kernel| mcp::uninstall_server(&mut kernel, &server_id));
+        // Uninstalling an app drops any custom surface UI it registered, so a
+        // removed app leaves no bundle behind for a later app to inherit.
+        if let Err(error) = result {
+            connections
+                .rollback_disconnect(&transition)
+                .map_err(|state_error| {
+                    format!("{error}; disconnect rollback failed: {state_error}")
+                })?;
+            return Err(error);
+        }
+
+        let client = connections.complete_disconnect(&transition)?;
+        client.shutdown();
+        {
+            let mut registry = surface_ui
+                .lock()
+                .map_err(|_| "surface UI registry lock poisoned".to_string())?;
+            registry.remove_app(&removed_app);
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|error| format!("MCP disconnect task failed: {error}"))?
 }
 
 #[tauri::command]

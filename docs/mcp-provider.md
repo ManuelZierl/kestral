@@ -44,6 +44,11 @@ invocation time, and writes `mcp-gateway-audit.jsonl`. An unavailable audit sink
 prevents startup or tool execution. The UI shows recent in-memory activity for
 the current session; the JSONL file is the durable audit source.
 
+If the host cannot record authorization, the gateway returns an error before
+running the tool. Error `-32004` means the tool already ran but the host
+could not finish recording the call. Verify the effect before retrying,
+especially for writes.
+
 `requires-approval` exports prompt through local trusted chrome for every call.
 MCP read/write annotations remain advisory; grants are authoritative. OAuth 2.1
 protected-resource metadata is disabled in the 0.1 series because resource and audience
