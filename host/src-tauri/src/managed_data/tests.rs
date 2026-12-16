@@ -1849,6 +1849,75 @@ fn v2_appends_record_operations_in_bounded_chunks_and_commits_once() {
 }
 
 #[test]
+#[ignore = "manual timing comparison for 7 MiB document reads"]
+fn benchmark_chunk_verification() {
+    let root = temp_root();
+    let app = AppId::new("com.example.chunk-benchmark");
+    let store = ManagedDataStore::new(root.clone());
+    let content = vec![42; 7 * 1024 * 1024];
+    let hash = format!("sha256-{:x}", sha2::Sha256::digest(&content));
+    super::write_blob(&store, &app, &hash, &content).unwrap();
+    let document = super::ManagedDocumentRecord {
+        id: "benchmark".into(),
+        revision: 1,
+        created_at: String::new(),
+        updated_at: String::new(),
+        metadata: Default::default(),
+        content_sha256: hash.clone(),
+        content_length: content.len() as u64,
+    };
+    for indexed in [false, true] {
+        let start = std::time::Instant::now();
+        for offset in (0..content.len()).step_by(super::V2_MAX_CHUNK_BYTES) {
+            let end = (offset + super::V2_MAX_CHUNK_BYTES).min(content.len());
+            if indexed {
+                let chunk = store
+                    .read_chunk(&app, &document, offset as u64, (end - offset) as u32)
+                    .unwrap();
+                assert_eq!(chunk, content[offset..end]);
+            } else {
+                let bytes = fs::read(store.blob_path(&app, &hash)).unwrap();
+                assert_eq!(format!("sha256-{:x}", sha2::Sha256::digest(&bytes)), hash);
+                assert_eq!(bytes[offset..end], content[offset..end]);
+            }
+        }
+        println!("indexed={indexed}: {:?}", start.elapsed());
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn verified_chunks_check_ranges_and_same_length_tampering() {
+    let root = temp_root();
+    let app = AppId::new("com.example.chunk");
+    let store = ManagedDataStore::new(root.clone());
+    let mut bytes = vec![1; 131_073];
+    bytes[65_536] = 2;
+    let hash = format!("sha256-{:x}", sha2::Sha256::digest(&bytes));
+    super::write_blob(&store, &app, &hash, &bytes).unwrap();
+    let document = super::ManagedDocumentRecord {
+        id: "test".into(),
+        revision: 1,
+        created_at: String::new(),
+        updated_at: String::new(),
+        metadata: Default::default(),
+        content_sha256: hash.clone(),
+        content_length: bytes.len() as u64,
+    };
+    let read = |offset, length| store.read_chunk(&app, &document, offset, length);
+    assert!(read(u64::MAX, 1).unwrap_err().contains("overflow"));
+    assert!(read(document.content_length, 1).is_err());
+    assert_eq!(read(0, 1).unwrap(), [1]);
+    assert_eq!(read(65_535, 2).unwrap(), [1, 2]);
+    assert_eq!(read(131_072, 1).unwrap(), [1]);
+    assert!(read(document.content_length, 0).unwrap().is_empty());
+    bytes[65_536] = 3;
+    fs::write(store.blob_path(&app, &hash), bytes).unwrap();
+    assert!(read(65_535, 2).unwrap_err().contains("integrity"));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn v2_stages_and_commits_a_seven_mib_document_with_bounded_chunks() {
     let root = temp_root();
     let app = AppId::new("com.example.large-document");

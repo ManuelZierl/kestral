@@ -38,6 +38,12 @@ blobs, staged batches, and mutation receipts are new v2-owned state; malformed
 or unknown v2 state refuses startup. A published v2 state is not silently read
 by a v1 package.
 
+On the first chunk read, Kestral verifies the full document digest and keeps
+only 64 KiB block hashes for the most recently read blob in memory. Later
+reads check the file length and hash every block containing requested bytes.
+Corruption outside that range is detected when those blocks are read or on
+full profile validation. No cache files or new persistent formats are needed.
+
 V2 proposal bindings are part of the managed-data contract digest. Changing a
 proposal capability, artifact type, target binding, payload schema, or payload
 bound therefore participates in the normal managed-data contract compatibility
