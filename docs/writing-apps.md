@@ -1069,6 +1069,32 @@ bound may not exceed `total_words`. This remains extension UI state unless the
 app includes a bounded interpretation in text accepted through
 `chat.inject_user_context`; raw geometry is never available to inject.
 
+### Speech transcription providers
+
+Chat's **Dictate** control lists apps whose `speech.transcribe` capability
+Chat holds under a grant with data scope `none`. The host invokes it as Chat
+with exactly `audio_base64` (standard base64, at most 960,000 characters),
+`mime_type` (`audio/webm`, `audio/mp4` or `audio/ogg`) and `language` (`auto`
+or a two-letter lowercase code). The result must contain a non-empty `text`
+string of at most 32,000 bytes. The input is always owner-recorded composer
+audio: `speech.transcribe` is never offered to Chat's model or a delegated
+agent as a tool. Request `requires-approval` and describe in the capability
+where audio is sent.
+
+### Search source citations
+
+Chat renders **Retrieved sources** from `web-sources` artifacts attached to an
+assistant reply when the artifact was produced by the provider's own
+`web.search` capability. Content is `{ "backend": string, "sources": [...] }`
+with at most five sources. Each source has a 16-character lowercase hex `id`,
+`title` (at most 240 characters), canonical `https://` `url` without
+credentials, `excerpt` (at most 900 characters), `author` (at most 100
+characters) and parseable `retrieved_at`; invalid sources are skipped. Markers
+`[src:<id>]` in the rendered reply link to a matching source. A search query
+leaves Kestral as model-written input with data scope `none`, so local-only
+artifact egress checks do not apply to it; request `requires-approval` so the
+owner reviews each query.
+
 ### Chat contributions
 
 Chat persists draft contributions as canonical host-owned records. Each record

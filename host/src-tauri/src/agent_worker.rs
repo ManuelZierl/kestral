@@ -419,6 +419,18 @@ fn upgrade_kernel(kernel: &Weak<Mutex<Kernel>>) -> Result<Arc<Mutex<Kernel>>, St
         .ok_or_else(|| "agent kernel dispatcher stopped".into())
 }
 
+/// Transcription input is owner-recorded audio from the Chat composer; agent
+/// tool calls carry model-generated arguments and may not reach it.
+fn reject_composer_only(capability: &CapabilityRef) -> Result<(), String> {
+    if capability.capability.as_str() == crate::dictation::CAPABILITY {
+        return Err(format!(
+            "{} accepts only owner-recorded composer audio, not agent tool calls",
+            capability.qualified_name()
+        ));
+    }
+    Ok(())
+}
+
 /// Service one invoker request on a worker thread and answer its reply channel.
 fn handle_request(
     kernel: &Weak<Mutex<Kernel>>,
@@ -434,6 +446,13 @@ fn handle_request(
                 let mut available = guard
                     .available_capabilities_for(&app_id)
                     .map_err(|error| error.to_string())?;
+                available.retain(|view| {
+                    reject_composer_only(&CapabilityRef {
+                        provider: view.provider_app_id.clone(),
+                        capability: view.capability.clone(),
+                    })
+                    .is_ok()
+                });
                 crate::permissions_app::contextualize_tools(&guard, &app_id, &mut available)?;
                 crate::artifacts_app::contextualize_tools(&guard, &mut available);
                 Ok(available)
@@ -462,6 +481,7 @@ fn dispatch_invocation(
         progress,
         cancellation,
     } = request;
+    reject_composer_only(&capability)?;
     // The agent runtime is only an execution adapter. Child work belongs to
     // the principal that initiated the delegated agent run, not to the
     // runtime's own app installation.
