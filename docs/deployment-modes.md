@@ -400,6 +400,20 @@ A visible browser
 also performs an infrequent authoritative reconciliation as a safety net. The
 Ubuntu backend remains the durable authority even when the browser disconnects.
 
+### Using a phone or tablet
+
+Open the same trusted HTTPS address used for pairing. Where available, choose
+**Add to Home Screen** or **Install app** in the browser menu. If the installed
+window has its own cookie storage, sign in with your passkey again. Kestral
+needs a network connection and does not install an offline service worker.
+
+Returning to a visible page or regaining connectivity refreshes workspace
+state without resending messages. Mobile browsers can suspend streaming in
+the background. Check the thread before retrying an interrupted send. Unsent
+text survives a refresh of the thread in the same live session, but closing,
+reloading or evicting the page can discard it. Copy important drafts before
+leaving. Physical iOS and Android home-screen workflows are not yet qualified.
+
 The SSE stream uses the same HttpOnly owner-session cookie as command requests.
 The backend revalidates that session every 15 seconds and closes the stream when
 the session is revoked or expires. Reverse proxies must pass `text/event-stream`
