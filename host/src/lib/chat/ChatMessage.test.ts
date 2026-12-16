@@ -176,6 +176,28 @@ describe("ChatMessage", () => {
     expect(screen.getByText("Tool")).toBeTruthy();
   });
 
+  it("links retrieved IDs only, leaving fabricated, unrelated and code citations inert", () => {
+    const source = artifact("evidence");
+    source.artifact_type = "web-sources";
+    source.provenance.produced_by = "research";
+    source.provenance.capability = { provider: "research", capability: "web.search" };
+    const item = {
+      id: "0123456789abcdef", title: "Test", author: "Writer", url: "https://example.org/page",
+      excerpt: "<img src=x onerror=alert()>", retrieved_at: "2026-07-01T10:00:00Z",
+    };
+    source.content = { sources: [item, { ...item, id: "123456789abcdef0", url: "javascript:alert(1)" }] };
+    artifacts.set([source, { ...source, artifact_id: "other", content: { sources: [{ ...item, id: "aaaaaaaaaaaaaaaa" }] } }]);
+    artifactsLoaded.set(true);
+    const { container } = render(ChatMessage, { message: message({
+      artifact_ids: ["evidence"],
+      text: "[src:0123456789abcdef] [src:aaaaaaaaaaaaaaaa] [src:123456789abcdef0] `[src:0123456789abcdef]`",
+    }) });
+    expect(container.querySelectorAll(".markdown a")).toHaveLength(1);
+    expect(container.querySelector(".markdown a")?.getAttribute("href")).toBe(item.url);
+    expect(container.querySelector(".search-sources img")).toBeNull();
+    expect(screen.getByText("Retrieved sources (1)")).toBeTruthy();
+  });
+
   it("renders inline artifact cards for artifacts that still exist", () => {
     artifacts.set([artifact("artifact-1")]);
     artifactsLoaded.set(true);

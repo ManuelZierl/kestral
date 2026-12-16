@@ -5,6 +5,7 @@
   import ArtifactInlineCard from "$lib/chat/ArtifactInlineCard.svelte";
   import PermissionProposalCard from "$lib/chat/PermissionProposalCard.svelte";
   import { renderMarkdown } from "$lib/chat/markdown";
+  import { linkSources, searchSources } from "$lib/chat/searchSources";
   import ChatExtensionSlot from "$lib/chat/ChatExtensionSlot.svelte";
   import {
     MAX_TEXT_COMMENT_CHARACTERS,
@@ -63,6 +64,7 @@
     readingObservation,
   }: Props = $props();
 
+  const sources = $derived($artifactsLoaded ? searchSources(message, $artifacts) : []);
   const artifactCards = $derived(
     chatArtifactCards(message, $artifactsLoaded, $artifacts, showMetadata),
   );
@@ -714,17 +716,30 @@
           </p>
         {:else if annotators.length > 0 && parts.length > 0}
           <div class="text markdown" bind:this={messageBody} use:trackTextSelection>
-            {@html renderMarkdownWithMarks(message.text, annotators.flatMap(([, annotation]) => [
+            {@html linkSources(renderMarkdownWithMarks(message.text, annotators.flatMap(([, annotation]) => [
               ...annotation.ranges.map((range) => ({
                 ...range,
                 start: partOffsets[range.part] + range.start,
                 end: partOffsets[range.part] + range.end,
               })),
               ...parts.flatMap((part) => commentActionRanges(annotation, part.index)),
-            ]))}
+            ])), sources)}
           </div>
         {:else}
-          <div class="text markdown">{@html renderMarkdown(message.text)}</div>
+          <div class="text markdown">{@html linkSources(renderMarkdown(message.text), sources)}</div>
+        {/if}
+        {#if sources.length}
+          <details class="search-sources">
+            <summary>Retrieved sources ({sources.length})</summary>
+            {#each sources as source (source.id)}
+              <p>
+                <a href={source.url} target="_blank" rel="noreferrer noopener">{source.title}</a>
+                · {new URL(source.url).hostname} · {source.author}
+                <br />{source.excerpt}
+                <br /><small>[src:{source.id}] · {source.provider} · {source.retrieved_at}</small>
+              </p>
+            {/each}
+          </details>
         {/if}
         {/if}
         {#if presentationActive}
@@ -887,6 +902,17 @@
 </article>
 
 <style>
+  .search-sources {
+    overflow-wrap: anywhere;
+    margin-block: 0.75rem;
+  }
+  .search-sources summary {
+    cursor: pointer;
+    min-height: 1.5rem;
+  }
+  .search-sources a {
+    color: var(--color-text);
+  }
   .entry {
     display: flex;
     gap: 0.85rem;
