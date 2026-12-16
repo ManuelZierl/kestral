@@ -226,7 +226,7 @@ pub(crate) fn run_agent_job_with_paths(
     }
 
     let request_id = Uuid::new_v4().to_string();
-    send(
+    send_until(
         &mut worker,
         &AgentWorkerCommand::AgentRun {
             request_id: request_id.clone(),
@@ -237,6 +237,8 @@ pub(crate) fn run_agent_job_with_paths(
             reasoning: job.reasoning,
             max_turns: job.max_turns,
         },
+        total_deadline,
+        is_cancelled,
     )?;
     let mut idle_deadline = Instant::now() + IDLE_TIMEOUT;
     let mut cancellation_sent = false;
@@ -270,6 +272,9 @@ pub(crate) fn run_agent_job_with_paths(
         else {
             continue;
         };
+        if cancellation_sent {
+            continue;
+        }
         idle_deadline = Instant::now() + IDLE_TIMEOUT;
         match event {
             AgentWorkerEvent::LlmRequest {
@@ -303,7 +308,7 @@ pub(crate) fn run_agent_job_with_paths(
                         message,
                     },
                 };
-                send(&mut worker, &command)?;
+                send_until(&mut worker, &command, total_deadline, is_cancelled)?;
             }
             AgentWorkerEvent::ToolRequest {
                 request_id: event_request_id,
@@ -324,7 +329,7 @@ pub(crate) fn run_agent_job_with_paths(
                     ToolInvocationOutcome::Refused(content) => (ToolOutcomeKind::Refused, content),
                     ToolInvocationOutcome::Failed(content) => (ToolOutcomeKind::Failed, content),
                 };
-                send(
+                send_until(
                     &mut worker,
                     &AgentWorkerCommand::ToolResult {
                         request_id: Uuid::new_v4().to_string(),
@@ -333,6 +338,8 @@ pub(crate) fn run_agent_job_with_paths(
                         outcome,
                         content,
                     },
+                    total_deadline,
+                    is_cancelled,
                 )?;
             }
             AgentWorkerEvent::AgentEvent {
@@ -388,11 +395,22 @@ fn send(
     worker: &mut NodeWorkerProcess<AgentWorkerEvent>,
     command: &AgentWorkerCommand,
 ) -> Result<(), String> {
+    send_until(worker, command, Instant::now() + SHUTDOWN_TIMEOUT, &|| {
+        false
+    })
+}
+
+fn send_until(
+    worker: &mut NodeWorkerProcess<AgentWorkerEvent>,
+    command: &AgentWorkerCommand,
+    deadline: Instant,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(), String> {
     let encoded = serde_json::to_vec(command)
         .map_err(|error| format!("agent worker request serialization failed: {error}"))?;
     serde_json::from_slice::<AgentWorkerCommand>(&encoded)
         .map_err(|error| format!("agent worker request validation failed: {error}"))?;
-    worker.send(command)
+    worker.send_until(encoded, deadline, cancelled)
 }
 
 fn shutdown(worker: &mut NodeWorkerProcess<AgentWorkerEvent>) -> Result<(), String> {

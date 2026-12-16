@@ -624,21 +624,24 @@ impl PiAiWorkerBackend {
     ) -> Result<LlmResponse, LlmProviderError> {
         self.with_worker(|worker| {
             let request_id = Uuid::new_v4().to_string();
-            worker.send(&WorkerCommand::Generate {
-                request_id: request_id.clone(),
-                provider: self.provider.clone(),
-                model: request.model.clone(),
-                messages: request.messages.clone(),
-                tools: request.tools.clone(),
-                response_format: request.response_format.clone(),
-                reasoning: request.reasoning.clone(),
-                text_verbosity: request.text_verbosity,
-                temperature: request.temperature,
-                max_output_tokens: request.max_tokens,
-                timeout_ms: RESPONSE_TIMEOUT.as_millis() as u64,
-            })?;
-
             let deadline = Instant::now() + RESPONSE_TIMEOUT;
+            worker.send_until(
+                &WorkerCommand::Generate {
+                    request_id: request_id.clone(),
+                    provider: self.provider.clone(),
+                    model: request.model.clone(),
+                    messages: request.messages.clone(),
+                    tools: request.tools.clone(),
+                    response_format: request.response_format.clone(),
+                    reasoning: request.reasoning.clone(),
+                    text_verbosity: request.text_verbosity,
+                    temperature: request.temperature,
+                    max_output_tokens: request.max_tokens,
+                    timeout_ms: RESPONSE_TIMEOUT.as_millis() as u64,
+                },
+                deadline,
+                is_cancelled,
+            )?;
             let mut cancellation_sent = false;
             loop {
                 if is_cancelled() && !cancellation_sent {
@@ -1038,6 +1041,15 @@ impl WorkerProcess {
     }
 
     fn send(&mut self, command: &WorkerCommand) -> Result<(), LlmProviderError> {
+        self.send_until(command, Instant::now() + SHUTDOWN_TIMEOUT, &|| false)
+    }
+
+    fn send_until(
+        &mut self,
+        command: &WorkerCommand,
+        deadline: Instant,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(), LlmProviderError> {
         command.validate().map_err(LlmProviderError)?;
         let encoded = serde_json::to_vec(command).map_err(|error| {
             LlmProviderError(format!("worker request serialization failed: {error}"))
@@ -1045,7 +1057,9 @@ impl WorkerProcess {
         serde_json::from_slice::<WorkerCommand>(&encoded).map_err(|error| {
             LlmProviderError(format!("worker request validation failed: {error}"))
         })?;
-        self.0.send(command).map_err(LlmProviderError)
+        self.0
+            .send_until(encoded, deadline, cancelled)
+            .map_err(LlmProviderError)
     }
 
     fn recv(&self, timeout: Duration) -> Result<WorkerEvent, LlmProviderError> {
@@ -1112,7 +1126,7 @@ impl WorkerProcess {
 }
 
 #[cfg(test)]
-fn read_worker_events(stdout: impl Read, sender: mpsc::Sender<Result<WorkerEvent, String>>) {
+fn read_worker_events(stdout: impl Read, sender: mpsc::SyncSender<Result<WorkerEvent, String>>) {
     crate::node_worker::read_worker_events(stdout, sender, "pi-ai worker")
 }
 
