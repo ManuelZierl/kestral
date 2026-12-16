@@ -2434,14 +2434,8 @@ impl Kernel {
         Ok(())
     }
 
-    fn record(&mut self, event: LedgerEvent) -> KernelResult<LedgerRecord> {
-        let view = self.event_view(&event)?;
-        let mut ledger = self.ledger.clone();
-        let record = ledger.append(event)?;
-        self.commit_parts(&self.registry, &ledger, &self.broker, &self.artifacts)?;
-        self.ledger = ledger;
-        self.router.publish(view, &self.registry);
-        Ok(record)
+    fn record(&mut self, event: LedgerEvent) -> KernelResult<()> {
+        self.record_batch(vec![event])
     }
 
     /// Commit related records as one ledger transition, then publish their
@@ -2452,10 +2446,15 @@ impl Kernel {
             .iter()
             .map(|event| self.event_view(event))
             .collect::<KernelResult<Vec<_>>>()?;
-        let mut ledger = self.ledger.clone();
-        ledger.append_batch(events)?;
-        self.commit_parts(&self.registry, &ledger, &self.broker, &self.artifacts)?;
-        self.ledger = ledger;
+        let batch = self.ledger.stage(events)?;
+        self.commit_records(
+            &self.registry,
+            &self.ledger,
+            batch.records(),
+            &self.broker,
+            &self.artifacts,
+        )?;
+        self.ledger.apply(batch);
         self.router.publish_batch(views, &self.registry);
         Ok(())
     }
@@ -2469,12 +2468,17 @@ impl Kernel {
             .iter()
             .map(|event| self.event_view(event))
             .collect::<KernelResult<Vec<_>>>()?;
-        let mut ledger = self.ledger.clone();
-        ledger.append_batch(events)?;
+        let batch = self.ledger.stage(events)?;
         let mut artifacts = self.artifacts.clone();
         artifacts.put_all(produced);
-        self.commit_parts(&self.registry, &ledger, &self.broker, &artifacts)?;
-        self.ledger = ledger;
+        self.commit_records(
+            &self.registry,
+            &self.ledger,
+            batch.records(),
+            &self.broker,
+            &artifacts,
+        )?;
+        self.ledger.apply(batch);
         self.artifacts = artifacts;
         self.router.publish_batch(views, &self.registry);
         Ok(())
@@ -2497,6 +2501,17 @@ impl Kernel {
         broker: &PermissionBroker,
         artifacts: &ArtifactStore,
     ) -> KernelResult<()> {
+        self.commit_records(registry, ledger, &[], broker, artifacts)
+    }
+
+    fn commit_records(
+        &self,
+        registry: &Registry,
+        ledger: &RunLedger,
+        staged: &[LedgerRecord],
+        broker: &PermissionBroker,
+        artifacts: &ArtifactStore,
+    ) -> KernelResult<()> {
         self.require_writable_state()?;
         let Some(store) = &self.state_store else {
             return Ok(());
@@ -2505,7 +2520,7 @@ impl Kernel {
             installed_apps: registry.installed_apps().cloned().collect(),
             grants: broker.durable_grants(),
             revoked_grant_ids: broker.durable_revocations(),
-            ledger_records: ledger.records().to_vec(),
+            ledger_records: ledger.records().iter().chain(staged).cloned().collect(),
             artifacts: artifacts.all().cloned().collect(),
         }) {
             CommitOutcome::Committed => Ok(()),
@@ -2642,11 +2657,7 @@ impl Kernel {
     fn event_view(&self, event: &LedgerEvent) -> KernelResult<AppEventEnvelope> {
         let actor = match event {
             LedgerEvent::RunStarted { initiator, .. } => initiator.app_id().clone(),
-            _ => self
-                .ledger
-                .run_view(event.run_id())?
-                .initiating_app()
-                .clone(),
+            _ => self.ledger.initiating_app(event.run_id())?.clone(),
         };
         Ok(AppEventEnvelope::from_event(event, actor))
     }

@@ -2,6 +2,27 @@ use crate::helpers::*;
 use app_host_kernel::ids::RunId;
 
 #[test]
+#[ignore = "manual in-memory scaling measurement; excludes durable snapshot IO"]
+fn measure_run_transitions_at_100k_events() {
+    let (mut kernel, _, _) = test_kernel();
+    install_chat(&mut kernel);
+    for batch in 0..=50 {
+        let start = std::time::Instant::now();
+        for _ in 0..1000 {
+            let id = chat_message_run(&mut kernel, "measure");
+            kernel.end_run(&id, RunTerminalState::Completed).unwrap();
+        }
+        if batch % 10 == 0 {
+            eprintln!(
+                "{} prior events: 1000 runs in {:?}",
+                batch * 2000,
+                start.elapsed()
+            );
+        }
+    }
+}
+
+#[test]
 fn records_are_sequenced() {
     let (mut kernel, _, _) = test_kernel();
     install_chat(&mut kernel);

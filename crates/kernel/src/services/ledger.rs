@@ -8,7 +8,7 @@
 //! Events are only ever written by kernel code on the action path — apps
 //! cannot append, edit, or omit records.
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -186,7 +186,21 @@ pub struct LedgerRecord {
 pub struct RunLedger {
     clock: Arc<dyn Clock>,
     records: Vec<LedgerRecord>,
-    runs: BTreeMap<RunId, RunIndexEntry>,
+    runs: HashMap<RunId, RunIndexEntry>,
+    positions: HashMap<RunId, Vec<usize>>,
+}
+
+/// Only touched Run states are staged. Positions are published with records
+/// after persistence succeeds, never copied into the speculative state.
+pub(crate) struct LedgerBatch {
+    runs: HashMap<RunId, RunIndexEntry>,
+    records: Vec<LedgerRecord>,
+}
+
+impl LedgerBatch {
+    pub(crate) fn records(&self) -> &[LedgerRecord] {
+        &self.records
+    }
 }
 
 #[derive(Clone)]
@@ -222,19 +236,20 @@ impl RunLedger {
         Self {
             clock,
             records: Vec::new(),
-            runs: BTreeMap::new(),
+            runs: HashMap::new(),
+            positions: HashMap::new(),
         }
     }
 
     pub fn append(&mut self, event: LedgerEvent) -> KernelResult<LedgerRecord> {
-        Self::validate_batch_append(&self.runs, &BTreeMap::new(), &event)?;
+        Self::validate_batch_append(&self.runs, &HashMap::new(), &event)?;
         let record = LedgerRecord {
             sequence: self.records.len() as u64,
             recorded_at: self.clock.now(),
             event,
         };
         Self::index_event(&mut self.runs, &record.event)?;
-        self.records.push(record.clone());
+        self.push(record.clone());
         Ok(record)
     }
 
@@ -242,7 +257,14 @@ impl RunLedger {
     /// state guards. Completion uses this for all artifact and terminal
     /// records, so an invalid later record cannot leave earlier ones behind.
     pub fn append_batch(&mut self, events: Vec<LedgerEvent>) -> KernelResult<Vec<LedgerRecord>> {
-        let mut staged_runs = BTreeMap::new();
+        let batch = self.stage(events)?;
+        let records = batch.records.clone();
+        self.apply(batch);
+        Ok(records)
+    }
+
+    pub(crate) fn stage(&self, events: Vec<LedgerEvent>) -> KernelResult<LedgerBatch> {
+        let mut staged_runs = HashMap::new();
         let mut records = Vec::with_capacity(events.len());
         for event in events {
             Self::validate_batch_append(&self.runs, &staged_runs, &event)?;
@@ -259,11 +281,33 @@ impl RunLedger {
             Self::index_event(&mut staged_runs, &record.event)?;
             records.push(record);
         }
-        for (run_id, state) in staged_runs {
-            self.runs.insert(run_id, state);
+        Ok(LedgerBatch {
+            runs: staged_runs,
+            records,
+        })
+    }
+
+    pub(crate) fn apply(&mut self, batch: LedgerBatch) {
+        self.runs.extend(batch.runs);
+        for record in batch.records {
+            self.push(record);
         }
-        self.records.extend(records.iter().cloned());
-        Ok(records)
+    }
+
+    fn push(&mut self, record: LedgerRecord) {
+        debug_assert_eq!(record.sequence, self.records.len() as u64);
+        self.positions
+            .entry(record.event.run_id().clone())
+            .or_default()
+            .push(self.records.len());
+        self.records.push(record);
+    }
+
+    pub(crate) fn initiating_app(&self, run_id: &RunId) -> KernelResult<&AppId> {
+        self.runs
+            .get(run_id)
+            .map(|entry| &entry.initiating_app)
+            .ok_or_else(|| KernelError::UnknownRun(run_id.clone()))
     }
 
     pub fn records(&self) -> &[LedgerRecord] {
@@ -272,7 +316,7 @@ impl RunLedger {
 
     pub fn restore(clock: Arc<dyn Clock>, records: Vec<LedgerRecord>) -> KernelResult<Self> {
         let mut validator = Self::new(clock.clone());
-        let mut compacted = Vec::with_capacity(records.len());
+        validator.records.reserve(records.len());
         for (expected, record) in records.into_iter().enumerate() {
             if record.sequence != expected as u64 {
                 return Err(KernelError::Durability(format!(
@@ -280,11 +324,10 @@ impl RunLedger {
                     record.sequence, expected
                 )));
             }
-            Self::validate_batch_append(&validator.runs, &BTreeMap::new(), &record.event)?;
+            Self::validate_batch_append(&validator.runs, &HashMap::new(), &record.event)?;
             Self::index_event(&mut validator.runs, &record.event)?;
-            compacted.push(record);
+            validator.push(record);
         }
-        validator.records = compacted;
         Ok(validator)
     }
 
@@ -293,7 +336,8 @@ impl RunLedger {
     /// every recorded attempt still has an honest terminal event.
     pub(crate) fn incomplete_invocation_cancellations(&self) -> KernelResult<Vec<LedgerEvent>> {
         let mut events = Vec::new();
-        for (run_id, entry) in self.runs.iter().filter(|(_, entry)| entry.active) {
+        for run_id in &self.active_run_ids() {
+            let entry = &self.runs[run_id];
             let actions = entry.outstanding.clone();
             events.extend(
                 actions
@@ -321,28 +365,34 @@ impl RunLedger {
         &'a self,
         run_id: &'a RunId,
     ) -> impl Iterator<Item = &'a LedgerRecord> {
-        self.records
-            .iter()
-            .filter(move |record| record.event.run_id() == run_id)
+        self.positions
+            .get(run_id)
+            .into_iter()
+            .flatten()
+            .map(|&index| &self.records[index])
     }
 
     /// All active (non-ended) runs initiated by `app_id`, including child
     /// runs. Used by `Kernel::uninstall` to cancel orphaned runs and release
     /// their leases.
     pub fn active_runs_for_app(&self, app_id: &AppId) -> Vec<RunId> {
-        self.runs
-            .iter()
-            .filter(|(_, state)| state.active && &state.initiating_app == app_id)
-            .map(|(run_id, _)| run_id.clone())
-            .collect()
+        self.active_runs(Some(app_id))
     }
 
     pub fn active_run_ids(&self) -> Vec<RunId> {
-        self.runs
+        self.active_runs(None)
+    }
+
+    fn active_runs(&self, app: Option<&AppId>) -> Vec<RunId> {
+        let mut ids: Vec<_> = self
+            .runs
             .iter()
-            .filter(|(_, state)| state.active)
-            .map(|(run_id, _)| run_id.clone())
-            .collect()
+            .filter(|(_, state)| state.active && app.is_none_or(|id| id == &state.initiating_app))
+            .map(|(id, _)| id.clone())
+            .collect();
+        // Recovery and uninstall must still emit events in stable order.
+        ids.sort_unstable();
+        ids
     }
 
     /// Aggregate one run's events into its read model.
@@ -440,14 +490,16 @@ impl RunLedger {
     }
 
     fn find_start(&self, run_id: &RunId) -> Option<(Initiator, String)> {
-        self.records.iter().find_map(|record| match &record.event {
-            LedgerEvent::RunStarted {
-                run_id: started,
-                initiator,
-                goal,
-            } if started == run_id => Some((initiator.clone(), goal.clone())),
-            _ => None,
-        })
+        self.records_for_run(run_id)
+            .next()
+            .and_then(|record| match &record.event {
+                LedgerEvent::RunStarted {
+                    run_id: started,
+                    initiator,
+                    goal,
+                } if started == run_id => Some((initiator.clone(), goal.clone())),
+                _ => None,
+            })
     }
 
     fn advance_action_state(
@@ -647,7 +699,7 @@ impl RunLedger {
     }
 
     fn validate_append(
-        runs: &BTreeMap<RunId, RunIndexEntry>,
+        runs: &HashMap<RunId, RunIndexEntry>,
         event: &LedgerEvent,
     ) -> KernelResult<()> {
         match event {
@@ -666,8 +718,8 @@ impl RunLedger {
     }
 
     fn validate_batch_append(
-        runs: &BTreeMap<RunId, RunIndexEntry>,
-        staged_runs: &BTreeMap<RunId, RunIndexEntry>,
+        runs: &HashMap<RunId, RunIndexEntry>,
+        staged_runs: &HashMap<RunId, RunIndexEntry>,
         event: &LedgerEvent,
     ) -> KernelResult<()> {
         if let LedgerEvent::RunStarted {
@@ -706,7 +758,7 @@ impl RunLedger {
     }
 
     fn index_event(
-        runs: &mut BTreeMap<RunId, RunIndexEntry>,
+        runs: &mut HashMap<RunId, RunIndexEntry>,
         event: &LedgerEvent,
     ) -> KernelResult<()> {
         match event {

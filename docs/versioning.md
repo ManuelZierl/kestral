@@ -333,6 +333,10 @@ duplicate identities, non-contiguous ledger sequences, invalid Runs, and
 artifact/provenance disagreement abort startup. Kestral never replaces corrupt
 state with an empty profile.
 
+Run status and record positions are indexed in memory and rebuilt from the
+validated ledger on startup. These indexes do not change the stored format.
+Durable writes still scale with the complete snapshot size.
+
 On Unix, the shared host JSON persistence boundary creates files with mode
 `0600` and repairs existing files to that mode before reading them. This keeps
 configuration, secret-reference metadata, authentication records, lifecycle
