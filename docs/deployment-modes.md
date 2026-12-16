@@ -333,6 +333,9 @@ The minimum acceptance result is:
 Starting another connection closes the previous event stream. A late response
 from an earlier pairing, sign-in or sign-out attempt cannot change the active
 connection in the client.
+Signing out stops workspace polling and clears in-memory workspace data,
+including unsent drafts. Signing back in loads the active profile again.
+Chat selection and pending retry IDs are scoped to that host and profile.
 4. Reconnecting and restarting `host-server` preserves the test profile.
 5. Install a compatible test app package from its own checkout or release,
    approve its grants, and invoke one action from its custom surface. The final

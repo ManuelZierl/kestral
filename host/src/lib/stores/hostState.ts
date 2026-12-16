@@ -1,11 +1,16 @@
 import { get, writable } from "svelte/store";
-import { bootstrapStartupApps, ledgerRecords, type LedgerRecord } from "$lib/api";
-import { listenHostEvent } from "$lib/hostTransport";
-import { ensureChatThread, refreshChatThreads } from "$lib/stores/chatThreads";
-import { refreshApps } from "$lib/stores/apps";
-import { refreshArtifacts } from "$lib/stores/artifacts";
-import { refreshConfig } from "$lib/stores/config";
-import { refreshGrants } from "$lib/stores/grants";
+import { bootstrapStartupApps, getActiveKestralProfile, ledgerRecords, type LedgerRecord } from "$lib/api";
+import { isRemoteTransport, listenHostEvent, remoteUrlDefault } from "$lib/hostTransport";
+import { ensureChatThread, refreshChatThreads, resetChatThreads } from "$lib/stores/chatThreads";
+import { refreshApps, resetApps } from "$lib/stores/apps";
+import { refreshArtifacts, resetArtifacts } from "$lib/stores/artifacts";
+import { refreshConfig, resetConfig } from "$lib/stores/config";
+import { refreshGrants, resetGrants } from "$lib/stores/grants";
+import { bindWorkspaceStorage, endWorkspaceSession, workspaceSession } from "./workspace";
+import { fileResources, fileResourcesLoaded } from "./fileResources";
+import { trustedNotices } from "./trustedNotices";
+import { pendingChromeRequests, startedOAuthSessions, oauthSessionResults } from "./chromeState";
+import { activityTarget, appSettingsTarget, artifactTarget, permissionTarget } from "./navigation";
 
 export type Tab = "chat" | "apps" | "stuff" | "settings" | "system";
 
@@ -55,18 +60,19 @@ export function refreshRecords(): Promise<void> {
 }
 
 async function refreshHostOnce(includeRecords: boolean) {
+  const session = workspaceSession();
   try {
     // Kernel reads use a non-blocking mutex. Sequence them so one poll cannot
     // manufacture its own `kernel busy` failures under the split transport.
-    await refreshApps();
-    await refreshArtifacts();
-    await refreshGrants();
-    if (includeRecords) await refreshRecords();
-    await refreshConfig();
-    await refreshChatThreads();
+    for (const refresh of [refreshApps, refreshArtifacts, refreshGrants,
+      ...(includeRecords ? [refreshRecords] : []), refreshConfig, refreshChatThreads]) {
+      await refresh();
+      if (session !== workspaceSession()) return;
+    }
     // Keep a latched bootstrap failure visible; only a clean state clears it.
     shellError.set(bootstrapError);
   } catch (error) {
+    if (session !== workspaceSession()) return;
     const message = String(error);
     if (!message.includes("kernel busy")) {
       shellError.set(message);
@@ -75,10 +81,11 @@ async function refreshHostOnce(includeRecords: boolean) {
 }
 
 export function refreshHost(options: { includeRecords?: boolean } = {}): Promise<void> {
+  const session = workspaceSession();
   const includeRecords = options.includeRecords ?? true;
   if (refreshInFlight) {
     return includeRecords && !refreshIncludesRecords
-      ? refreshInFlight.then(() => refreshRecords())
+      ? refreshInFlight.then(() => session === workspaceSession() ? refreshRecords() : undefined)
       : refreshInFlight;
   }
   refreshIncludesRecords = includeRecords;
@@ -93,16 +100,20 @@ export function refreshHost(options: { includeRecords?: boolean } = {}): Promise
 }
 
 async function refreshChangedState(scopes: ReadonlySet<StateScope>): Promise<void> {
+  const session = workspaceSession();
   if (refreshInFlight) await refreshInFlight;
+  if (session !== workspaceSession()) return;
   try {
-    if (scopes.has("apps")) await refreshApps();
-    if (scopes.has("artifacts")) await refreshArtifacts();
-    if (scopes.has("grants")) await refreshGrants();
-    if (scopes.has("records") && get(currentTab) === "system") await refreshRecords();
-    if (scopes.has("config")) await refreshConfig();
-    if (scopes.has("chat")) await refreshChatThreads();
+    const reads = { apps: refreshApps, artifacts: refreshArtifacts, grants: refreshGrants,
+      records: refreshRecords, config: refreshConfig, chat: refreshChatThreads };
+    for (const scope of STATE_SCOPES) {
+      if (!scopes.has(scope) || (scope === "records" && get(currentTab) !== "system")) continue;
+      await reads[scope]();
+      if (session !== workspaceSession()) return;
+    }
     shellError.set(bootstrapError);
   } catch (error) {
+    if (session !== workspaceSession()) return;
     const message = String(error);
     if (!message.includes("kernel busy")) shellError.set(message);
   }
@@ -111,8 +122,9 @@ async function refreshChangedState(scopes: ReadonlySet<StateScope>): Promise<voi
 function queueStateRefresh(scopes: Iterable<StateScope>): void {
   for (const scope of scopes) pendingScopes.add(scope);
   if (invalidationInFlight) return;
+  const session = workspaceSession();
   const refresh = (async () => {
-    while (pendingScopes.size > 0) {
+    while (session === workspaceSession() && pendingScopes.size > 0) {
       const next = new Set(pendingScopes);
       pendingScopes.clear();
       await refreshChangedState(next);
@@ -142,18 +154,28 @@ function refreshVisibleHost(): void {
 
 export async function initializeHost() {
   if (initialized) return;
+  const session = workspaceSession();
   initialized = true;
   hostInitialized.set(false);
   bootstrapError = null;
   bootstrapFailed.set(false);
   shellError.set(null);
   try {
+    const host = isRemoteTransport() ? remoteUrlDefault().replace(/\/+$/, "") : "desktop";
+    const profile = await getActiveKestralProfile();
+    if (session !== workspaceSession()) return;
+    bindWorkspaceStorage(host, profile.profile_id);
     await refreshConfig();
+    if (session !== workspaceSession()) return;
     await bootstrapStartupApps();
+    if (session !== workspaceSession()) return;
     await refreshHost();
+    if (session !== workspaceSession()) return;
     await ensureChatThread();
+    if (session !== workspaceSession()) return;
     hostInitialized.set(true);
   } catch (error) {
+    if (session !== workspaceSession()) return;
     const message = `Bootstrap failed: ${String(error)}`;
     // Log too: the banner may be replaced by later UI, but the console record
     // survives for diagnosis.
@@ -169,9 +191,14 @@ export async function initializeHost() {
 
 export function startPolling() {
   if (poller || stateUnlisten) return;
+  const session = workspaceSession();
   stateUnlisten = Promise.all([
-    listenHostEvent<{ scopes?: unknown }>("host-state:changed", stateChanged),
-    listenHostEvent("host-remote:event-gap", () => queueStateRefresh(STATE_SCOPES)),
+    listenHostEvent<{ scopes?: unknown }>("host-state:changed", (payload) => {
+      if (session === workspaceSession()) stateChanged(payload);
+    }),
+    listenHostEvent("host-remote:event-gap", () => {
+      if (session === workspaceSession()) queueStateRefresh(STATE_SCOPES);
+    }),
   ]).then(([unlistenState, unlistenGap]) => () => {
     unlistenState();
     unlistenGap();
@@ -188,4 +215,35 @@ export function stopPolling() {
   stateUnlisten = null;
   void unlisten?.then((stop) => stop());
   pendingScopes.clear();
+}
+
+export function disconnectWorkspace() {
+  endWorkspaceSession();
+  stopPolling();
+  initialized = false;
+  bootstrapError = null;
+  recordsSequence += 1;
+  recordsRefreshInFlight = refreshInFlight = invalidationInFlight = null;
+  hostInitialized.set(false);
+  bootstrapFailed.set(false);
+  currentTab.set("chat");
+  activeAppId.set(null);
+  shellError.set(null);
+  records.set([]);
+  recordsLoaded.set(false);
+  resetChatThreads();
+  resetApps();
+  resetArtifacts();
+  resetGrants();
+  resetConfig();
+  fileResources.set([]);
+  fileResourcesLoaded.set(false);
+  trustedNotices.set([]);
+  pendingChromeRequests.set(0);
+  startedOAuthSessions.set([]);
+  oauthSessionResults.set([]);
+  activityTarget.set(null);
+  appSettingsTarget.set(null);
+  artifactTarget.set(null);
+  permissionTarget.set(null);
 }

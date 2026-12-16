@@ -27,6 +27,7 @@
   import ChatExtensionSlot from "$lib/chat/ChatExtensionSlot.svelte";
   import KestralMark from "$lib/shell/KestralMark.svelte";
   import { hostInitialized, refreshHost } from "$lib/stores/hostState";
+  import { workspaceSession } from "$lib/stores/workspace";
   import { pendingChromeRequests } from "$lib/stores/chromeState";
   import { apps } from "$lib/stores/apps";
   import { appConfigEntry, hostConfig } from "$lib/stores/config";
@@ -455,9 +456,11 @@
     // message while the assistant works, and that text must survive.
     clearChatDraft(threadId);
     deleteConfirmThreadId = null;
+    const session = workspaceSession();
     try {
       await sendMessageToActiveThread(submittedDraft.text);
     } catch (error) {
+      if (session !== workspaceSession()) return;
       const currentDraft = $chatDrafts.get(threadId);
       setChatDraft(threadId, {
         text: [submittedDraft.text, currentDraft?.text ?? ""].filter((text) => text !== "").join("\n\n"),
@@ -467,7 +470,7 @@
       sendError = describeChatActionError("send", error);
       console.error(error);
     } finally {
-      await refreshHost();
+      if (session === workspaceSession()) await refreshHost();
     }
   }
 

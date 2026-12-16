@@ -21,6 +21,13 @@ interface RefreshBatch {
 }
 
 let refreshBatch: RefreshBatch | null = null;
+
+export function resetGrants() {
+  refreshBatch = null;
+  grants.set([]);
+  grantsLoaded.set(false);
+  grantsRevision.set(0);
+}
 const BUSY_REFRESH_ATTEMPTS = 3;
 const BUSY_REFRESH_DELAY_MS = 250;
 
@@ -28,8 +35,9 @@ function delay(milliseconds: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
 
-async function listGrantsAfterContention(): Promise<GrantView[]> {
+async function listGrantsAfterContention(batch: RefreshBatch): Promise<GrantView[]> {
   for (let attempt = 1; ; attempt += 1) {
+    if (refreshBatch !== batch) return [];
     try {
       return await listGrants();
     } catch (failure) {
@@ -52,12 +60,14 @@ export function refreshGrants(forceRevision = false): Promise<void> {
   }
 
   const batch: RefreshBatch = { forceRevision, promise: Promise.resolve() };
+  refreshBatch = batch;
   batch.promise = (async () => {
     // Defer the API call until after refreshBatch owns this operation, including
     // the unlikely case where a transport throws before returning a promise.
     await Promise.resolve();
     try {
-      const next = await listGrantsAfterContention();
+      const next = await listGrantsAfterContention(batch);
+      if (refreshBatch !== batch) return;
       const changed = grantsKey(get(grants)) !== grantsKey(next);
       if (changed) grants.set(next);
       if (changed || batch.forceRevision) grantsRevision.update((value) => value + 1);
@@ -66,7 +76,6 @@ export function refreshGrants(forceRevision = false): Promise<void> {
       if (refreshBatch === batch) refreshBatch = null;
     }
   })();
-  refreshBatch = batch;
   return batch.promise;
 }
 
