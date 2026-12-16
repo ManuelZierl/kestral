@@ -54,7 +54,7 @@ function promptPreview(modelId: string, layerTitle: string): ChatPromptPreview {
 
 vi.mock("$lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("$lib/api")>();
-  return { ...actual, availableCapabilitiesFor: vi.fn(async () => []), listChatProfiles: vi.fn(async () => []), listChatModelProfiles: vi.fn(async () => []), listChatAgentEngines: vi.fn(async () => []), getChatPromptPreview: vi.fn(async () => ({
+  return { ...actual, availableCapabilitiesFor: vi.fn(async () => []), listChatProfiles: vi.fn(async () => []), listChatModelProfiles: vi.fn(async () => []), listChatAgentEngines: vi.fn(async () => []), listIdentities: vi.fn(async () => []), getChatPromptPreview: vi.fn(async () => ({
     system_prompt: "system",
     digest: "digest",
     layers: [],

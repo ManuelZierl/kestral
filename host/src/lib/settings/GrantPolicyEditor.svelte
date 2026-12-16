@@ -170,6 +170,7 @@
   let editExpiryValue = $state("");
   let editExpiryUnit = $state<ExpiryUnit>("hours");
   let editAllArtifacts = $state(false);
+  let editResourceIds = $state("");
 
   // Revoke is destructive (the app loses access immediately), so it goes
   // through the same lightweight inline confirm as other one-click destructive
@@ -196,6 +197,9 @@
     editCondition = entry.current.condition;
     editMcpAcknowledged = false;
     editAllArtifacts = entry.current.data_scope.kind === "all-resources";
+    editResourceIds = entry.current.data_scope.kind === "resources"
+      ? entry.current.data_scope.resource_ids.join(", ")
+      : "";
     if (entry.current.status === "active" && entry.current.expires_at) {
       const seconds = Math.max(
         1,
@@ -256,6 +260,15 @@
     const dataScope = entry.scope.provider === ARTIFACTS_APP_ID && editAllArtifacts
       ? { kind: "all-resources" as const }
       : entry.current.data_scope;
+    const scopedLlm = entry.scope.provider === "llm-provider";
+    const editedLlmScope = scopedLlm && editResourceIds.trim()
+      ? {
+          kind: "resources" as const,
+          resource_ids: editResourceIds.split(",").map((id) => id.trim()).filter(Boolean),
+        }
+      : scopedLlm && editResourceIds.trim() === ""
+        ? { kind: "none" as const }
+        : dataScope;
     if (entry.scope.provider === ARTIFACTS_APP_ID && dataScope.kind === "none") {
       rowError = {
         key,
@@ -274,7 +287,7 @@
           : "Granted again from the permissions page",
       allow_all_provider_scope: entry.scope.kind === "all-provider-capabilities",
       acknowledge_less_interactive_mcp: editMcpAcknowledged,
-      data_scope: dataScope,
+       data_scope: editedLlmScope,
     };
     await runRowAction(key, async () => {
       if (editingMode === "replace") {
@@ -318,6 +331,8 @@
   let customReason = $state("");
   let customAllProvider = $state(false);
   let customAllArtifacts = $state(false);
+  let customResourceIds = $state("");
+  const scopedProvider = $derived([ARTIFACTS_APP_ID, "llm-provider", "com.ma-zierl.host.file-broker"].includes(customProvider));
   let customError = $state("");
 
   $effect(() => {
@@ -334,6 +349,7 @@
   });
   $effect(() => {
     if (customProvider !== ARTIFACTS_APP_ID) customAllArtifacts = false;
+    customResourceIds = "";
   });
 
   async function submitCustom() {
@@ -344,8 +360,11 @@
         : parsed.kind === "seconds"
           ? { kind: "expires-after", seconds: parsed.seconds }
           : null;
-    if (customProvider === ARTIFACTS_APP_ID && !customAllArtifacts) {
-      customError = "Choose access to all artifacts, or use Artifacts to allow individual items.";
+    const ids = customResourceIds.split(",").map((id) => id.trim()).filter(Boolean);
+    if (scopedProvider && !customAllArtifacts && !ids.length) {
+      customError = customProvider === ARTIFACTS_APP_ID
+        ? "Choose access to all artifacts, or enter individual artifact IDs."
+        : "Enter at least one resource ID.";
       return;
     }
     if (
@@ -366,7 +385,8 @@
       await issueEditorGrantAndRefresh({
         holder: customHolder,
         scope,
-        data_scope: customAllArtifacts ? { kind: "all-resources" } : { kind: "none" },
+        data_scope: customAllArtifacts ? { kind: "all-resources" }
+          : scopedProvider ? { kind: "resources", resource_ids: ids } : { kind: "none" },
         condition: customCondition,
         duration,
         reason: customReason.trim(),
@@ -374,6 +394,7 @@
         acknowledge_less_interactive_mcp: customMcpAcknowledged,
       });
       customReason = "";
+      customResourceIds = "";
       customExpiryValue = "";
       customAllProvider = false;
       customAllArtifacts = false;
@@ -506,6 +527,20 @@
                       {:else}
                         Chat or another app may list and read artifacts created later too.
                       {/if}
+                    </span>
+                  </label>
+                {/if}
+                {#if entry.scope.provider === "llm-provider"}
+                  <label>
+                    LLM resources
+                    <input
+                      bind:value={editResourceIds}
+                      placeholder="llm-zone:local, llm-profile:llm-provider/local"
+                      disabled={busyKeys.has(key)}
+                      aria-describedby={`llm-scope-help-${key}`}
+                    />
+                    <span class="muted" id={`llm-scope-help-${key}`}>
+                      Enter exact model zones or profile IDs, separated by commas. Leave empty for no LLM resource access.
                     </span>
                   </label>
                 {/if}
@@ -646,6 +681,12 @@
             <span>Capability scope</span>
             <strong>All current and future capabilities</strong>
           </div>
+        {/if}
+        {#if scopedProvider && !customAllArtifacts}
+          <label>Exact resource IDs (comma-separated)
+            <input bind:value={customResourceIds} disabled={customBusy}
+              placeholder={customProvider === "llm-provider" ? "llm-zone:local or llm-profile:llm-provider/local" : "Resource ID"} />
+          </label>
         {/if}
         {#if customProvider === ARTIFACTS_APP_ID}
           <label class="artifact-access">

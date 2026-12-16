@@ -798,6 +798,8 @@ fn undeclared_intent_is_rejected_before_any_run_or_handler() {
         input_schema: obj(json!({"type": "object", "additionalProperties": false})),
         effect: CapabilityEffect::Destructive,
         output_schema: Some(obj(json!({"type": "object", "additionalProperties": true}))),
+        output_data_class: None,
+        projection: false,
     });
     let handler_calls = Arc::new(Mutex::new(0usize));
     let counting: CapabilityHandler = {

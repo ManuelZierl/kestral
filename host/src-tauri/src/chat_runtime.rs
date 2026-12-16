@@ -100,7 +100,7 @@ pub(crate) async fn send_chat_message_with_progress(
         thread_id: thread_id.clone(),
     };
 
-    let (pinned_model_profile, selected_agent_engine_receipt) = {
+    let (pinned_model_profile, selected_agent_engine_receipt, identity_id) = {
         let store = host
             .chat_store
             .lock()
@@ -109,7 +109,16 @@ pub(crate) async fn send_chat_message_with_progress(
         (
             thread.model_profile_receipt,
             thread.chat_agent_engine_receipt,
+            thread.identity_id,
         )
+    };
+    let identity = identity_id
+        .as_deref()
+        .map(|id| crate::identities::get(&host, id))
+        .transpose()?;
+    let consumer_app_id = match identity_id {
+        Some(id) => crate::identities::identity_app_id(&id),
+        None => chat_app::chat_app_id(),
     };
     let model_profile_source_version = if let Some(receipt) = &pinned_model_profile {
         let source_app_id = receipt.source_app_id.clone();
@@ -124,6 +133,17 @@ pub(crate) async fn send_chat_message_with_progress(
     } else {
         None
     };
+    let selected_agent_engine_receipt = if let Some(identity) = &identity {
+        let app_id = identity.spec.agent_app_id.clone();
+        let holder = consumer_app_id.clone();
+        with_kernel_blocking(host.clone(), move |kernel| {
+            chat_app::resolve_engine_for(kernel, &app_id, &holder)
+        })
+        .await?
+        .into()
+    } else {
+        selected_agent_engine_receipt
+    };
     let (
         max_iterations,
         agent_timeout_secs,
@@ -132,6 +152,7 @@ pub(crate) async fn send_chat_message_with_progress(
         runtime_input,
         selected_prompt,
         model_profile_stale,
+        chat_llm_profile,
     ) = {
         let config = host
             .config
@@ -179,6 +200,10 @@ pub(crate) async fn send_chat_message_with_progress(
             (None, _) => false,
             (Some(_), None) => false,
         };
+        let identity_profile = identity
+            .as_ref()
+            .map(|identity| config.selectable_chat_llm_profile(&identity.spec.profile_id))
+            .transpose()?;
         let selected = pinned_model_profile
             .clone()
             .filter(|_| selected_is_current)
@@ -188,7 +213,26 @@ pub(crate) async fn send_chat_message_with_progress(
                     .is_ok()
             });
         let selected_is_usable = selected.is_some();
-        let (llm_profile, model_settings) = if let Some(receipt) = selected {
+        let (llm_profile, model_settings) = if let Some(llm_profile) = identity_profile {
+            let egress_zone = llm_profile.egress_zone;
+            if identity
+                .as_ref()
+                .is_some_and(|id| id.zone != egress_zone.as_str())
+            {
+                return Err(
+                    "The identity's pinned model zone changed. Choose a new identity.".into(),
+                );
+            }
+            (
+                Some(llm_profile.clone()),
+                chat_app::ChatModelSettings {
+                    provider_profile_ref: Some(llm_profile.connector_id.clone()),
+                    provider_egress_zone: Some(egress_zone),
+                    model: Some(llm_profile.default_model.clone()),
+                    ..chat_app::ChatModelSettings::default()
+                },
+            )
+        } else if let Some(receipt) = selected {
             let llm_profile = config.selectable_chat_llm_profile(&receipt.connector_id)?;
             let egress_zone = llm_profile.egress_zone;
             let allowed_tool_refs = receipt.tool_refs.iter().cloned().collect();
@@ -219,6 +263,15 @@ pub(crate) async fn send_chat_message_with_progress(
             )
         };
         let prompt_config = chat_app::ChatPromptConfig::parse(&config.get_app_config("chat"))?;
+        let prompt_config = identity
+            .as_ref()
+            .map(|identity| {
+                prompt_config
+                    .clone()
+                    .with_identity_context(&identity.spec.instructions, &identity.spec.skills)
+            })
+            .transpose()?
+            .unwrap_or(prompt_config);
         let selected_prompt = model_settings
             .receipt
             .as_ref()
@@ -264,8 +317,18 @@ pub(crate) async fn send_chat_message_with_progress(
             runtime_input,
             selected_prompt,
             pinned_model_profile.is_some() && !selected_is_usable,
+            llm_profile,
         )
     };
+    crate::egress::check_thread(
+        &host,
+        &thread_id,
+        model_settings.provider_egress_zone == Some(crate::config::LlmEgressZone::Cloud),
+    )
+    .await?;
+    if let (None, Some(profile)) = (&identity, &chat_llm_profile) {
+        crate::egress::request_chat_profile(&host, &thread_id, profile).await?;
+    }
 
     if model_profile_stale {
         host.chat_store
@@ -334,8 +397,9 @@ pub(crate) async fn send_chat_message_with_progress(
     let assistant_capability_refs = profile_receipt.capability_refs.clone();
     let (execution_engine, engine_state) = if let Some(receipt) = selected_agent_engine_receipt {
         let app_id = receipt.app_id;
+        let holder = consumer_app_id.clone();
         let resolution = with_kernel_blocking(host.clone(), move |kernel| {
-            chat_app::resolve_chat_agent_engine_selection(kernel, &app_id).map(|_| {
+            chat_app::resolve_engine_for(kernel, &app_id, &holder).map(|_| {
                 app_host_kernel::primitives::capability::CapabilityRef {
                     provider: app_host_kernel::ids::AppId::new(app_id),
                     capability: app_host_kernel::ids::CapabilityName::new(
@@ -347,6 +411,7 @@ pub(crate) async fn send_chat_message_with_progress(
         .await;
         match resolution {
             Ok(capability) => (chat_app::ChatExecutionEngine::Selected(capability), None),
+            Err(error) if identity.is_some() => return Err(error),
             Err(_) => (
                 chat_app::ChatExecutionEngine::PlainLlm,
                 Some(ChatAgentEngineState {
@@ -393,7 +458,7 @@ pub(crate) async fn send_chat_message_with_progress(
         let current_thread_id = thread_id.clone();
         let model_contributions = contribution_receipt.clone();
         move |kernel| {
-            chat_app::prepare_chat_message_with_prompt(
+            chat_app::prepare_chat_message_with_prompt_for_consumer(
                 kernel,
                 &history,
                 &trimmed,
@@ -411,6 +476,7 @@ pub(crate) async fn send_chat_message_with_progress(
                 Duration::from_secs(agent_timeout_secs),
                 model_settings,
                 execution_engine.clone(),
+                consumer_app_id,
             )
         }
     })
@@ -1102,6 +1168,7 @@ pub(crate) fn tool_feedback(records: &[LedgerRecord], root_run_id: &str) -> Vec<
                         DenialReason::NoGrant => RefusalReason::NoGrant,
                         DenialReason::Expired => RefusalReason::GrantExpired,
                         DenialReason::Revoked => RefusalReason::GrantRevoked,
+                        DenialReason::DataEgressBlocked => RefusalReason::DataEgressBlocked,
                     },
                     data_scope,
                 ),
@@ -1165,6 +1232,7 @@ pub(crate) fn tool_refusal_message(
         capability.capability.as_str()
     );
     match (reason, data_scope) {
+        (RefusalReason::DataEgressBlocked, _) => format!("Local-only data cannot be shared through {capability_name}."),
         (
             RefusalReason::NoGrant | RefusalReason::GrantRevoked,
             DataScope::Resources { .. },

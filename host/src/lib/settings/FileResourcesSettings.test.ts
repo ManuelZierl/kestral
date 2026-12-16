@@ -9,6 +9,7 @@ vi.mock("$lib/api", async (importOriginal) => {
     registerFileResource: vi.fn(async () => undefined),
     removeFileResource: vi.fn(async () => undefined),
     grantFileResourceAccess: vi.fn(async () => undefined),
+    setFileResourceWatch: vi.fn(async () => undefined),
   };
 });
 
@@ -33,9 +34,19 @@ beforeEach(() => {
     kind: "directory",
     created_at: "2026-08-03T00:00:00Z",
     status: "active",
+    watch_enabled: false,
   } satisfies TrustedFileResourceView);
   vi.mocked(api.removeFileResource).mockReset().mockResolvedValue(undefined);
   vi.mocked(api.grantFileResourceAccess).mockReset().mockResolvedValue(undefined);
+  vi.mocked(api.setFileResourceWatch).mockReset().mockResolvedValue({
+    resource_id: "resource-1",
+    display_name: "Documents",
+    canonical_path: "/documents",
+    kind: "directory",
+    created_at: "2026-07-20T12:00:00Z",
+    status: "active",
+    watch_enabled: true,
+  });
 });
 
 it("registers a server-side path in browser host mode", async () => {
@@ -85,6 +96,7 @@ it("sends backend operation names when granting file access", async () => {
     kind: "directory",
     created_at: "2026-07-20T12:00:00Z",
     status: "active",
+    watch_enabled: false,
   }]);
   render(FileResourcesSettings);
 

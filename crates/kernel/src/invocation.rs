@@ -197,6 +197,9 @@ pub enum RefusalReason {
     /// (explicit cancel, timeout) are not distinguished here because the
     /// cooperative cancellation flag does not currently record which fired.
     Cancelled,
+    /// A local-only artifact was addressed by a cloud-bound invocation without
+    /// an explicit trusted approval.
+    DataEgressBlocked,
 }
 
 /// The closed set of invocation outcomes.

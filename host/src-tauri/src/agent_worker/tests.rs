@@ -196,6 +196,8 @@ fn trampoline_runs_tools_as_caller_attributed_grandchildren() {
                 "tools",
                 vec![
                     CapabilityDeclaration {
+                        output_data_class: None,
+                        projection: false,
                         name: CapabilityName::new("echo"),
                         description: "Echo input".into(),
                         input_schema: obj(json!({
@@ -214,6 +216,8 @@ fn trampoline_runs_tools_as_caller_attributed_grandchildren() {
                         output_schema: Some(obj(json!({"type": "object"}))),
                     },
                     CapabilityDeclaration {
+                        output_data_class: None,
+                        projection: false,
                         name: CapabilityName::new("hidden"),
                         description: "Must not be exposed".into(),
                         input_schema: obj(json!({"type": "object"})),

@@ -10,6 +10,8 @@ function initiatorLabel(initiator: Initiator): string {
       return `${initiator.app_id} (${initiator.reason})`;
     case "run":
       return `${initiator.app_id}, follow-up of an earlier run`;
+    case "delegated-run":
+      return `${initiator.app_id}, delegated by ${initiator.delegated_by}`;
   }
 }
 
