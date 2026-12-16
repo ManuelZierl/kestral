@@ -450,6 +450,18 @@ async fn dispatch(
                 .await
             )
         }
+        "transcribe_chat_audio" => done!(
+            crate::transcribe_chat_audio(
+                state!(),
+                argument(&arguments, "provider")?,
+                argument(&arguments, "requestId")?,
+                argument(&arguments, "recording")?
+            )
+            .await
+        ),
+        "cancel_chat_audio" => {
+            done!(crate::cancel_chat_audio(state!(), argument(&arguments, "requestId")?).await)
+        }
         "cancel_chat_message" => {
             done!(crate::cancel_chat_message(state!(), argument(&arguments, "threadId")?).await)
         }
@@ -903,6 +915,7 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "set_chat_agent_engine"
         | "remove_chat_contribution" => Some(&["chat"]),
         "send_chat_message" | "cancel_chat_message" => Some(&["artifacts", "chat", "records"]),
+        "transcribe_chat_audio" | "cancel_chat_audio" => Some(&["artifacts", "records"]),
         "update_host_config"
         | "update_app_config"
         | "compare_and_update_app_config"
@@ -1475,6 +1488,7 @@ async fn handle_request(
         "resolve_approval"
             | "resolve_install_approval"
             | "cancel_chat_message"
+            | "cancel_chat_audio"
             | "resolve_llm_oauth_prompt"
             | "cancel_llm_oauth"
     ) {
