@@ -1300,6 +1300,11 @@ namespace, or declared host-managed domain data. Keep the entry self-contained
 and do not depend on host component
 internals. The HTML entry must be UTF-8 and cannot exceed 32 MiB.
 
+Response and progress messages include the originating `instanceId`. The
+surface client ignores messages tagged for another binding and rejects pending
+requests when a new instance initializes. Closing a frame stops further
+retries and replies; it does not undo actions already submitted to the host.
+
 From package-route lookup through surface opening, host-context loading, iframe
 load, and the `ready` handshake, Kestral keeps its shared animated loading mark
 visible and the partial frame concealed. The frame must call

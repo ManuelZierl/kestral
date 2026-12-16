@@ -92,32 +92,49 @@ describe("surface client runtime", () => {
   it("sends explicit resource scopes through the bridge", async () => {
     const host = initialize("i-scoped");
     const request = nextFrameRequest();
-    void host.invokeScoped(
+    const pending = host.invokeScoped(
       { provider: "chat", capability: "chat.read_thread" },
       { resource_id: "chat-thread-1" },
       { kind: "resources", resource_ids: ["chat-thread-1"] },
       "Export this conversation",
     );
 
-    expect((await request).op).toEqual({
+    const message = await request;
+    expect(message.op).toEqual({
       kind: "invoke",
       capability: { provider: "chat", capability: "chat.read_thread" },
       input: { resource_id: "chat-thread-1" },
       data_scope: { kind: "resources", resource_ids: ["chat-thread-1"] },
       goal: "Export this conversation",
     });
+    fromHost({ ...message, type: "response", ok: true, result: null });
+    await pending;
   });
 
   it("sends compare-and-update config requests through the bridge", async () => {
     const host = initialize("i-config");
     const request = nextFrameRequest();
-    void host.compareUpdateConfig({ profiles: [] }, { profiles: [{ id: "work" }] });
+    const pending = host.compareUpdateConfig({ profiles: [] }, { profiles: [{ id: "work" }] });
 
-    expect((await request).op).toEqual({
+    const message = await request;
+    expect(message.op).toEqual({
       kind: "compare-update-config",
       expected: { profiles: [] },
       config: { profiles: [{ id: "work" }] },
     });
+    fromHost({ ...message, type: "response", instanceId: "old", ok: true, result: "wrong" });
+    fromHost({ ...message, type: "response", ok: true, result: "current" });
+    await expect(pending).resolves.toBe("current");
+  });
+
+  it("rejects pending requests on binding replacement", async () => {
+    const host = initialize("first");
+    const request = nextFrameRequest();
+    const pending = host.getConfig();
+    await request;
+    fromHost({ protocol: SURFACE_BRIDGE_PROTOCOL, v: SURFACE_BRIDGE_VERSION,
+      type: "init", instanceId: "replacement", appId: "weather", surface: "panel" });
+    await expect(pending).rejects.toThrow("Surface binding replaced");
   });
 
   it("keeps managed data on the closed versioned request union", async () => {

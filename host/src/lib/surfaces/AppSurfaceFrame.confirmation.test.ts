@@ -173,6 +173,7 @@ describe("AppSurfaceFrame action confirmation", () => {
           protocol: SURFACE_BRIDGE_PROTOCOL,
           v: SURFACE_BRIDGE_VERSION,
           type: "response",
+          instanceId: binding.instance_id,
           requestId: 11,
           ok: true,
           result: outcome,
@@ -199,7 +200,7 @@ describe("AppSurfaceFrame action confirmation", () => {
       await fireEvent.keyDown(dialog, { key: "Escape" });
     }
     await vi.waitFor(() => expect(postMessage.mock.calls).toContainEqual([
-      errorResponse(11, "Action cancelled before execution."), "*",
+      { ...errorResponse(11, "Action cancelled before execution."), instanceId: binding.instance_id }, "*",
     ]));
     expect(api.submitAction).not.toHaveBeenCalled();
     expect(onOutcome).not.toHaveBeenCalled();

@@ -87,6 +87,12 @@
     var m = e.data;
     if (!m || m.protocol !== PROTOCOL || m.v !== VERSION) return;
     if (m.type === "init") {
+      if (instanceId !== null && instanceId !== m.instanceId) {
+        Object.keys(pending).forEach(function (id) {
+          pending[id].reject(new Error("Surface binding replaced"));
+        });
+        pending = {};
+      }
       instanceId = m.instanceId;
       ctx.appId = m.appId;
       ctx.surface = m.surface;
@@ -107,11 +113,13 @@
       flush();
       if (typeof h._oninit === "function") { try { h._oninit(ctx); } catch (_) {} }
     } else if (m.type === "response") {
+      if (m.instanceId !== undefined && m.instanceId !== instanceId) return;
       var p = pending[m.requestId];
       if (!p) return;
       delete pending[m.requestId];
       if (m.ok) p.resolve(m.result); else p.reject(new Error(m.error || "request failed"));
     } else if (m.type === "progress") {
+      if (m.instanceId !== undefined && m.instanceId !== instanceId) return;
       var active = pending[m.requestId];
       if (active && typeof active.onProgress === "function") { try { active.onProgress(m.value); } catch (_) {} }
     } else if (m.type === "inbox-ready") {

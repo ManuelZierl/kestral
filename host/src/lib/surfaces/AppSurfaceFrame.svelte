@@ -121,8 +121,9 @@
   const KERNEL_BUSY_RETRY_MS = 1000;
   const KERNEL_BUSY_WRITE_ATTEMPTS = 3;
 
-  async function retryKernelBusy<T>(operation: () => Promise<T>): Promise<T> {
+  async function retryKernelBusy<T>(opened: SurfaceBinding, operation: () => Promise<T>): Promise<T> {
     for (let attempt = 1; ; attempt += 1) {
+      if (binding !== opened) throw new Error("Surface binding closed");
       try {
         return await operation();
       } catch (failure) {
@@ -167,8 +168,9 @@
     resolve?.(approved);
   }
 
-  async function attestOwnApprovalAction(intent: ActionIntent): Promise<boolean> {
-    const grants = await retryKernelBusy(() => listGrants());
+  async function attestOwnApprovalAction(opened: SurfaceBinding, intent: ActionIntent): Promise<boolean> {
+    const grants = await retryKernelBusy(opened, () => listGrants());
+    if (binding !== opened) return false;
     if (!needsHostGestureAttestation(
       appId,
       app.manifest.capabilities,
@@ -308,11 +310,11 @@
           // cannot prove that a human actually clicked, so host chrome obtains
           // that physical gesture before forwarding exactly those actions.
           // The kernel still re-checks the grant and remains the authority.
-          if (!(await attestOwnApprovalAction(intent))) {
+          if (!(await attestOwnApprovalAction(openedBinding, intent)) || binding !== openedBinding) {
             throw new Error("Action cancelled before execution.");
           }
-          const outcome = await submitAction(binding!, intent, onProgress);
-          onOutcome?.(outcome);
+          const outcome = await submitAction(openedBinding, intent, onProgress);
+          if (binding === openedBinding) onOutcome?.(outcome);
           // The frame receives this action's result as the invoke return value
           // and updates from it directly. Do NOT echo an `event` back here: a
           // frame that refreshes on `onEvent` (e.g. the Tasks surface) would
@@ -322,19 +324,19 @@
           // frame's own action.
           return outcome;
         },
-        cancelRun: (runId) => cancelSurfaceAction(binding!, runId),
-        getConfig: () => getAppConfig(appId),
-        updateConfig: (next) => retryKernelBusy(() => updateAppConfig(appId, next)),
+        cancelRun: (runId) => cancelSurfaceAction(openedBinding, runId),
+        getConfig: () => getAppConfig(openedBinding.app_id),
+        updateConfig: (next) => retryKernelBusy(openedBinding, () => updateAppConfig(openedBinding.app_id, next)),
         compareUpdateConfig: (expected, next) =>
-          retryKernelBusy(() => compareAndUpdateAppConfig(appId, expected, next)),
-        getState: (key) => getSurfaceState(binding!, key),
+          retryKernelBusy(openedBinding, () => compareAndUpdateAppConfig(openedBinding.app_id, expected, next)),
+        getState: (key) => getSurfaceState(openedBinding, key),
         putState: (key, expectedRevision, value) =>
-          putSurfaceState(binding!, key, expectedRevision, value),
-        managedData: (request) => retryKernelBusy(() => requestManagedData(binding!, request)),
-        listArtifacts: () => listAppArtifacts(appId),
-        listEvents: () => appSurfaceEvents(appId),
-        inboxStatus: () => retryKernelBusy(() => eventInboxStatus(openedBinding)),
-        drainInbox: () => retryKernelBusy(() => drainEventInbox(openedBinding)),
+          putSurfaceState(openedBinding, key, expectedRevision, value),
+        managedData: (request) => retryKernelBusy(openedBinding, () => requestManagedData(openedBinding, request)),
+        listArtifacts: () => listAppArtifacts(openedBinding.app_id),
+        listEvents: () => appSurfaceEvents(openedBinding.app_id),
+        inboxStatus: () => retryKernelBusy(openedBinding, () => eventInboxStatus(openedBinding)),
+        drainInbox: () => retryKernelBusy(openedBinding, () => drainEventInbox(openedBinding)),
       },
       post: postToFrame,
       // Origin + source gate: only messages from THIS frame's window with an
@@ -432,6 +434,8 @@
 
   // Idempotent: safe to run from both the hang guard and unmount.
   function teardown(): void {
+    attempt += 1;
+    bridge?.dispose();
     if (inboxTimer !== null) clearTimeout(inboxTimer);
     inboxTimer = null;
     if (listener) {
