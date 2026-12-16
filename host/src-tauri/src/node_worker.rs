@@ -3,13 +3,21 @@
 use std::env;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use process_wrap::std::{ChildWrapper, CommandWrap};
 use serde::de::DeserializeOwned;
-use serde::Serialize;
+
+#[cfg(test)]
+mod tests;
+
+const EVENT_LIMIT: usize = 4;
+const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
+type WriteRequest = (Vec<u8>, mpsc::Sender<std::io::Result<()>>);
 
 pub(crate) const MAX_STDOUT_LINE_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const MAX_STDERR_BYTES: usize = 16 * 1024;
@@ -31,8 +39,8 @@ pub(crate) struct WorkerPathConfig<'a> {
 }
 
 pub(crate) struct NodeWorkerProcess<E: DeserializeOwned + Send + 'static> {
-    child: Child,
-    stdin: ChildStdin,
+    child: Box<dyn ChildWrapper>,
+    writes: mpsc::SyncSender<WriteRequest>,
     events: Receiver<Result<E, String>>,
     stdout_thread: Option<JoinHandle<()>>,
     stderr_thread: Option<JoinHandle<Result<Vec<u8>, String>>>,
@@ -53,24 +61,38 @@ where
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         preserve_windows_runtime_environment(&mut command);
-
+        let mut command = CommandWrap::from(command);
+        #[cfg(unix)]
+        command.wrap(process_wrap::std::ProcessGroup::leader());
+        #[cfg(windows)]
+        command.wrap(process_wrap::std::JobObject);
         let mut child = command
             .spawn()
             .map_err(|error| format!("failed to start {display_name}: {error}"))?;
-        let stdin = child
-            .stdin
+        let mut stdin = child
+            .stdin()
             .take()
             .ok_or_else(|| format!("failed to open {display_name} stdin"))?;
         let stdout = child
-            .stdout
+            .stdout()
             .take()
             .ok_or_else(|| format!("failed to open {display_name} stdout"))?;
         let stderr = child
-            .stderr
+            .stderr()
             .take()
             .ok_or_else(|| format!("failed to open {display_name} stderr"))?;
 
-        let (sender, events) = mpsc::channel();
+        let (writes, requests) = mpsc::sync_channel::<WriteRequest>(1);
+        thread::spawn(move || {
+            for (bytes, reply) in requests {
+                let result = stdin.write_all(&bytes).and_then(|_| stdin.flush());
+                let failed = result.is_err();
+                if reply.send(result).is_err() || failed {
+                    break;
+                }
+            }
+        });
+        let (sender, events) = mpsc::sync_channel(EVENT_LIMIT);
         let stderr_sender = sender.clone();
         let stdout_name = display_name;
         let stderr_name = display_name;
@@ -85,7 +107,7 @@ where
 
         Ok(Self {
             child,
-            stdin,
+            writes,
             events,
             stdout_thread: Some(stdout_thread),
             stderr_thread: Some(stderr_thread),
@@ -94,14 +116,47 @@ where
         })
     }
 
-    pub(crate) fn send<C: Serialize>(&mut self, command: &C) -> Result<(), String> {
-        let encoded = serde_json::to_vec(command)
-            .map_err(|error| format!("worker request serialization failed: {error}"))?;
-        self.stdin
-            .write_all(&encoded)
-            .and_then(|_| self.stdin.write_all(b"\n"))
-            .and_then(|_| self.stdin.flush())
-            .map_err(|error| format!("failed to write {} request: {error}", self.display_name))
+    pub(crate) fn send_until(
+        &mut self,
+        mut encoded: Vec<u8>,
+        deadline: Instant,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
+        if encoded.len() > MAX_REQUEST_BYTES {
+            return Err(format!("{} request exceeded 16 MiB", self.display_name));
+        }
+        let deadline = deadline.min(Instant::now() + WRITE_TIMEOUT);
+        let (reply, result) = mpsc::channel();
+        encoded.push(b'\n');
+        let mut request = Some((encoded, reply));
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if cancelled() || remaining.is_zero() {
+                let _ = self.child.start_kill();
+                let reason = if remaining.is_zero() {
+                    "timed out"
+                } else {
+                    "cancelled"
+                };
+                return Err(format!("{} input {reason}", self.display_name));
+            }
+            if let Some(request) = request.take() {
+                self.writes
+                    .try_send(request)
+                    .map_err(|_| format!("{} input unavailable", self.display_name))?;
+            }
+            match result.recv_timeout(remaining.min(Duration::from_millis(25))) {
+                Ok(result) => {
+                    return result.map_err(|err| {
+                        format!("failed to write {} request: {err}", self.display_name)
+                    })
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(format!("{} input closed", self.display_name))
+                }
+                Err(RecvTimeoutError::Timeout) => continue,
+            }
+        }
     }
 
     pub(crate) fn recv(&self, timeout: Duration) -> Result<E, String> {
@@ -131,20 +186,16 @@ where
     pub(crate) fn wait_for_exit(&mut self, timeout: Duration) -> Result<(), String> {
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
-            match self.child.try_wait() {
-                Ok(Some(status)) if status.success() => {
-                    self.finished = true;
-                    self.join_readers()?;
-                    return Ok(());
-                }
+            match self.child.inner_mut().try_wait() {
                 Ok(Some(status)) => {
+                    let _ = self.child.start_kill();
                     self.finished = true;
-                    let stderr = self.join_readers()?;
-                    return Err(format!(
-                        "{} exited with status {status}{}",
-                        self.display_name,
-                        format_worker_stderr(&stderr)
-                    ));
+                    self.join_readers(deadline)?;
+                    return if status.success() {
+                        Ok(())
+                    } else {
+                        Err(format!("{} exited with status {status}", self.display_name))
+                    };
                 }
                 Ok(None) => thread::sleep(Duration::from_millis(10)),
                 Err(error) => {
@@ -155,53 +206,49 @@ where
         Err(format!("{} shutdown timed out", self.display_name))
     }
 
-    /// Join the reader threads, returning any captured stderr (up to
-    /// `MAX_STDERR_BYTES`) so callers can fold the worker's own diagnostics
-    /// into their error messages instead of discarding them.
-    fn join_readers(&mut self) -> Result<Vec<u8>, String> {
+    fn join_readers(&mut self, deadline: Instant) -> Result<(), String> {
+        while self
+            .stdout_thread
+            .as_ref()
+            .is_some_and(|h| !h.is_finished())
+            || self
+                .stderr_thread
+                .as_ref()
+                .is_some_and(|h| !h.is_finished())
+        {
+            if Instant::now() >= deadline {
+                return Err(format!("{} reader shutdown timed out", self.display_name));
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
         if let Some(handle) = self.stdout_thread.take() {
             handle
                 .join()
                 .map_err(|_| format!("{} stdout reader panicked", self.display_name))?;
         }
         if let Some(handle) = self.stderr_thread.take() {
-            return handle
+            handle
                 .join()
-                .map_err(|_| format!("{} stderr reader panicked", self.display_name))?;
+                .map_err(|_| format!("{} stderr reader panicked", self.display_name))??;
         }
-        Ok(Vec::new())
-    }
-}
-
-/// Format captured worker stderr for appending to an error message. Returns an
-/// empty string when there is nothing useful to show, otherwise `: <text>`.
-fn format_worker_stderr(stderr: &[u8]) -> String {
-    if stderr.is_empty() {
-        return String::new();
-    }
-    let text = String::from_utf8_lossy(stderr);
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        String::new()
-    } else {
-        format!(": {trimmed}")
+        Ok(())
     }
 }
 
 impl<E: DeserializeOwned + Send + 'static> Drop for NodeWorkerProcess<E> {
     fn drop(&mut self) {
         if !self.finished {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-            self.finished = true;
+            let _ = self.child.start_kill();
+            let _ = self.child.inner_mut().wait();
         }
-        let _ = self.join_readers();
+        // Dropping the receiver unblocks a producer paused by backpressure.
+        // Never join a reader here: a descendant may hold a pipe open.
     }
 }
 
 pub(crate) fn read_worker_events<E: DeserializeOwned>(
     stdout: impl Read,
-    sender: mpsc::Sender<Result<E, String>>,
+    sender: mpsc::SyncSender<Result<E, String>>,
     display_name: &str,
 ) {
     let mut reader = BufReader::new(stdout);
@@ -224,8 +271,13 @@ pub(crate) fn read_worker_events<E: DeserializeOwned>(
                     )));
                     return;
                 }
-                let event = serde_json::from_slice::<E>(&line)
-                    .map_err(|error| format!("malformed {display_name} output: {error}"));
+                let event = serde_json::from_slice::<E>(&line).map_err(|error| {
+                    format!(
+                        "malformed {display_name} output at line {}, column {}",
+                        error.line(),
+                        error.column()
+                    )
+                });
                 if sender.send(event).is_err() {
                     return;
                 }

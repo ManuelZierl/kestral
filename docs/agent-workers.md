@@ -98,7 +98,11 @@ Chat falls back to its plain grant-aware path and records the fallback reason.
 ## Lifecycle and cancellation
 
 The ready deadline is 10 seconds, the idle deadline is 120 seconds, stdout
-lines are capped at 2 MiB, and captured stderr is capped at 16 KiB. A callback
+lines are capped at 2 MiB, with up to four queued events. A full queue
+backpressures the worker. Requests are capped at 16 MiB before the newline;
+writes time out after at most two seconds. Captured stderr is capped at
+16 KiB and omitted from exit diagnostics. On teardown the host terminates
+the worker's Unix process group or Windows job. A callback
 resets the idle deadline. Cancellation sends `cancel`, waits one second, and
 then terminates the process if needed. Shutdown has a two-second deadline.
 Late output cannot commit after cancellation because kernel finalization

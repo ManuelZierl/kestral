@@ -295,7 +295,7 @@ fn source_tree_paths_precede_packaged_paths() {
 
 #[test]
 fn stdout_reader_rejects_oversized_lines() {
-    let (sender, receiver) = mpsc::channel();
+    let (sender, receiver) = mpsc::sync_channel(1);
     let line = vec![b'x'; MAX_STDOUT_LINE_BYTES + 1];
 
     read_worker_events(line.as_slice(), sender);
