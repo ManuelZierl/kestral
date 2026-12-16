@@ -92,6 +92,8 @@
     /* dvh tracks the real visible height when browser UI overlays shrink
        the viewport; the vh line above is the fallback for older engines. */
     height: 100dvh;
+    padding: env(safe-area-inset-top, 0) env(safe-area-inset-right, 0)
+      env(safe-area-inset-bottom, 0) env(safe-area-inset-left, 0);
     display: flex;
     /* Shrinks with the window; 20rem is the WCAG 1.4.10 reflow floor
        (320 CSS px) — everything must stay usable down to here. */

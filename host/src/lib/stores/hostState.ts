@@ -206,12 +206,16 @@ export function startPolling() {
   });
   poller = setInterval(refreshVisibleHost, SAFETY_REFRESH_MS);
   document.addEventListener("visibilitychange", refreshVisibleHost);
+  window.addEventListener("online", refreshVisibleHost);
+  window.addEventListener("pageshow", refreshVisibleHost);
 }
 
 export function stopPolling() {
   if (poller) clearInterval(poller);
   poller = null;
   document.removeEventListener("visibilitychange", refreshVisibleHost);
+  window.removeEventListener("online", refreshVisibleHost);
+  window.removeEventListener("pageshow", refreshVisibleHost);
   const unlisten = stateUnlisten;
   stateUnlisten = null;
   void unlisten?.then((stop) => stop());

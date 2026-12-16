@@ -110,6 +110,15 @@ describe("initializeHost", () => {
     expect(ledgerRecords).toHaveBeenCalledOnce();
   });
 
+  it.each(["online", "pageshow"])("reconciles on %s only while connected", async (event) => {
+    startPolling();
+    window.dispatchEvent(new Event(event));
+    await vi.waitFor(() => expect(refreshGrants).toHaveBeenCalledOnce());
+    stopPolling();
+    window.dispatchEvent(new Event(event));
+    expect(refreshApps).toHaveBeenCalledOnce();
+  });
+
   it("refreshes only state scopes named by a remote change event", async () => {
     startPolling();
     await vi.waitFor(() => expect(eventHandlers.has("host-state:changed")).toBe(true));
