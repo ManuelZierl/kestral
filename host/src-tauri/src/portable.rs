@@ -37,6 +37,8 @@ const ROOT_FILES: &[&str] = &[
     "installed-apps.json",
     "trust-store.json",
     "trusted-notices.json",
+    "routines-v1.json",
+    "identities.json",
     "file-resources-v1.json",
     "mcp-gateway-audit.jsonl",
 ];

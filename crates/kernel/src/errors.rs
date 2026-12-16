@@ -152,10 +152,19 @@ pub enum KernelError {
     #[error("run '{0}' has already ended")]
     RunAlreadyEnded(RunId),
 
+    #[error("child invocation budget exhausted for run {0}")]
+    ChildBudgetExhausted(RunId),
+
     #[error(
         "child run must run on behalf of '{expected}', the app of its parent run — got '{got}'"
     )]
     ChildRunAttributionMismatch { expected: AppId, got: AppId },
+
+    #[error("delegated run target must differ from its caller ('{app_id}')")]
+    DelegatedRunSameApp { app_id: AppId },
+
+    #[error("delegation requires a live approved invocation of the target provider")]
+    DelegationNotAuthorized,
 
     #[error("no artifact '{0}'")]
     UnknownArtifact(ArtifactId),
@@ -192,6 +201,12 @@ pub enum KernelError {
 
     #[error("prepared invocation was denied: {0:?}")]
     PreparedInvocationDenied(DenialReason),
+
+    #[error("invocation does not require approval")]
+    InvocationDoesNotRequireApproval,
+
+    #[error("no pending approval '{0}'")]
+    UnknownPendingApproval(u64),
 
     #[error("prepared install became stale before commit")]
     PreparedInstallStale,

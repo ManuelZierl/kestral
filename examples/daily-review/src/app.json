@@ -139,7 +139,8 @@
     }],
     "grant_requests": [{
       "scope": { "kind": "exact-capability", "provider": "llm-provider", "capability": "llm.generate" },
-      "data_scope": { "kind": "none" }, "condition": "requires-approval",
+      "data_scope": { "kind": "resources", "resource_ids": ["llm-zone:local", "llm-zone:cloud"] },
+      "condition": "requires-approval",
       "reason": "Send only the tasks and today's note that are visible in Daily Review when you explicitly ask for an AI review.",
       "duration": { "kind": "non-expiring" }
     }]

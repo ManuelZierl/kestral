@@ -11,6 +11,51 @@ nav_order: 4
 1. TOC
 {:toc}
 
+## Named identities
+
+In **Settings → Identities**, choose a name, installed agent engine, model
+connector, instructions and skills. Review the engine and model permissions in
+Trusted Chrome. Select the identity in an empty Chat thread. Start a new thread
+to change identities after sending messages. Unbound threads use Chat's own
+permissions. The zone identifies the pinned model endpoint; it does not
+isolate a native worker's operating-system access.
+
+Use **Settings → Permissions** to grant files, artifacts and tools to each
+identity separately. For example, give Finance Local access to a statement
+artifact and a local model. To ask from another identity, grant the caller
+Finance Local's exact `identity.ask` capability with no resource scope and
+**Requires approval**. Supply `question` and `artifact_id`. The target must
+have its own `artifacts.read` permission for that ID, and its own approved
+`identity.release_summary` permission. Review the proposed summary, recipient
+and source in Trusted Chrome. Deny release if it contains private details.
+Approval shares that text and stores a standard summary artifact. This flow
+does not give the caller a read grant for the source.
+
+## Routines
+
+Open **Routines** and choose **Create routine**. Select the dedicated Routines
+app or a named identity. Supply an installed capability's provider, name, JSON
+input, and exact resource IDs if needed. The selected holder needs its own
+grants. A test is a real invocation and counts toward the budget.
+
+Choose **Interval** in seconds, **UTC cron** (five fields, for example
+`0 9 * * 1-5` for weekday mornings), or **Event**. For a watched directory,
+use `app-data-changed` and filter by the registered folder's resource ID.
+Approve the topic subscription. The event triggers the configured input;
+it does not read or insert file contents. Events are bounded, may coalesce,
+and are lost on restart. Missed schedule ticks are not replayed individually.
+
+Set limits for starts per rolling window, simultaneous Runs, child Runs and
+consecutive failures. **Pause** cancels active work cooperatively. **Resume**
+resets the failure counter, not the rolling charges. Review routine history
+and trusted notices before resuming after a budget stop or interrupted Run.
+
+An action requiring approval waits in the **Routine approval inbox** until
+you approve, deny or the deadline passes. **Review later** defers the decision.
+The host must be running to trigger work. A running backend-only server can
+continue with the desktop closed; quitting the only host stops scheduling.
+Nested interactive actions still need a connected owner for live prompts.
+
 ## How grants work
 
 A manifest permission request describes a need; it does not grant authority.
@@ -164,6 +209,14 @@ Do not grant an app an arbitrary path. Instead:
 3. Select an installed app.
 4. Grant only the operation it needs: list, read, create or replace, or delete.
 5. Review the resulting entry under **Settings → Permissions**.
+
+For a registered folder, **Start watching** is an explicit opt-in. Kestral
+polls opted-in folders in the host background (whether the desktop surface is
+open or not) with a bounded metadata-only scan. New or modified regular files
+publish an `app-data-changed` event from File Broker using the exact folder
+resource ID; file names, contents, and paths are not included. Watching does
+not grant an app any additional read or write access, and it can be stopped
+from the same resource card.
 
 The File Broker keeps the canonical path in host-owned settings. Apps receive a
 bounded resource view and must call the broker with the resource ID. Different

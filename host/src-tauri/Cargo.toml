@@ -37,6 +37,7 @@ jsonschema = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 chrono = { workspace = true }
+croner = "5.0.2"
 uuid = { workspace = true }
 sha2 = { workspace = true }
 semver = { workspace = true }

@@ -328,6 +328,8 @@ pub struct ChatThread {
     pub title: String,
     pub created_at: String,
     pub updated_at: String,
+    #[serde(default)]
+    pub identity_id: Option<String>,
     messages: Vec<ChatMessage>,
     pub prompt_receipts: BTreeMap<String, ChatCompositionReceipt>,
     pub contributions: Vec<ChatContribution>,
@@ -636,6 +638,7 @@ impl ChatStore {
             title: "New chat".into(),
             created_at: now.clone(),
             updated_at: now,
+            identity_id: None,
             messages: vec![],
             prompt_receipts: BTreeMap::new(),
             contributions: vec![],
@@ -651,6 +654,30 @@ impl ChatStore {
         };
         self.document.threads.push(thread.clone());
         Ok(thread)
+    }
+
+    pub fn bind_identity(
+        &mut self,
+        thread_id: &str,
+        identity_id: Option<String>,
+    ) -> Result<ChatThread, String> {
+        let mut candidate = self.document.clone();
+        let snapshot = {
+            let thread = candidate
+                .threads
+                .iter_mut()
+                .find(|thread| thread.id == thread_id)
+                .ok_or_else(|| format!("unknown chat thread: {thread_id}"))?;
+            if thread.identity_id != identity_id && !thread.messages.is_empty() {
+                return Err("chat identity cannot be changed after the first message".into());
+            }
+            thread.identity_id = identity_id;
+            thread.updated_at = now_iso();
+            thread.revision += 1;
+            thread.clone()
+        };
+        self.commit(candidate)?;
+        Ok(snapshot)
     }
 
     pub fn rename_thread(&mut self, thread_id: &str, title: &str) -> Result<ChatThread, String> {

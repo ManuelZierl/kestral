@@ -100,6 +100,30 @@ describe("GrantPolicyEditor", () => {
     expect(group.getByText("1 active")).toBeTruthy();
   });
 
+  it("edits exact LLM resource scopes without widening them", async () => {
+    const llm = { ...notes, manifest: { ...notes.manifest, app_id: "llm-provider", display_name: "LLM Provider" } };
+    apps.set([notes, llm]);
+    grants.set([fact({
+      holder: "notes",
+      scope: { kind: "exact-capability", provider: "llm-provider", capability: "llm.generate" },
+      data_scope: { kind: "resources", resource_ids: ["llm-zone:local", "llm-profile:llm-provider/local"] },
+    })]);
+    render(GrantPolicyEditor);
+
+    await fireEvent.click(screen.getByRole("button", { name: /Edit LLM Provider: llm.generate/ }));
+    const editor = screen.getByRole("form", { name: /Edit LLM Provider: llm.generate/ });
+    const resources = within(editor).getByPlaceholderText("llm-zone:local, llm-profile:llm-provider/local");
+    await fireEvent.input(resources, { target: { value: "llm-zone:cloud" } });
+    await fireEvent.click(within(editor).getByRole("button", { name: "Apply change" }));
+
+    await waitFor(() => expect(api.replaceGrant).toHaveBeenCalledWith(
+      "grant-1",
+      expect.objectContaining({
+        data_scope: { kind: "resources", resource_ids: ["llm-zone:cloud"] },
+      }),
+    ));
+  });
+
   it("scrolls to, focuses, and briefly highlights a targeted permission", async () => {
     grants.set([fact({ grant_id: "grant-target", condition: "notify" })]);
     permissionTarget.set({ request: 1, kind: "grant", grantId: "grant-target" });

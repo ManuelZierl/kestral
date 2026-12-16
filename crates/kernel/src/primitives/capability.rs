@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{AppId, CapabilityName};
+use crate::primitives::artifact::ArtifactDataClass;
 use crate::JsonObject;
 
 /// Fully qualified reference to one app's capability.
@@ -50,4 +51,10 @@ pub struct CapabilityDeclaration {
     pub effect: CapabilityEffect,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_schema: Option<JsonObject>,
+    /// Output classification is policy, not provider-supplied artifact data.
+    /// Standard output is only honored for an explicitly marked projection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_data_class: Option<ArtifactDataClass>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub projection: bool,
 }

@@ -174,6 +174,75 @@ pub(super) fn prepare(
     Ok(cmd)
 }
 
+pub(super) fn prepare_stdio(
+    command: &str,
+    args: &[&str],
+    data_dir: &Path,
+) -> Result<Command, McpError> {
+    let data = checked_dir(data_dir)?;
+    let mut cmd = launcher().map_err(|reason| McpError::Transport(reason.into()))?;
+
+    // A configured server has no package payload to mount. Mount only the
+    // absolute files it names; bare commands resolve from the standard runtime
+    // directories already mounted by launcher().
+    for (target, source) in stdio_paths(command, args)? {
+        cmd.args([
+            "--ro-bind",
+            source.to_string_lossy().as_ref(),
+            target.to_string_lossy().as_ref(),
+        ]);
+    }
+    cmd.args([
+        "--bind",
+        data.to_string_lossy().as_ref(),
+        DATA,
+        "--setenv",
+        "APP_HOST_DATA_DIR",
+        DATA,
+        "--chdir",
+        DATA,
+        "--remount-ro",
+        "/",
+        "--",
+    ])
+    .arg(command)
+    .args(args);
+    Ok(cmd)
+}
+
+fn stdio_paths(command: &str, args: &[&str]) -> Result<Vec<(PathBuf, PathBuf)>, McpError> {
+    let mut paths = Vec::new();
+    let command_path = Path::new(command);
+    if command_path.is_absolute() {
+        paths.push((command_path.to_owned(), checked_stdio_path(command_path)?));
+    }
+    for argument in args {
+        let path = Path::new(argument);
+        if path.is_absolute() && path.exists() {
+            paths.push((path.to_owned(), checked_stdio_path(path)?));
+        } else if !path.is_absolute() && !argument.starts_with('-') {
+            return Err(McpError::Transport(
+                "sandboxed MCP stdio server requires absolute script and asset paths".into(),
+            ));
+        }
+    }
+    paths.sort_by(|left, right| left.0.cmp(&right.0));
+    paths.dedup_by(|left, right| left.0 == right.0);
+    Ok(paths)
+}
+
+fn checked_stdio_path(path: &Path) -> Result<PathBuf, McpError> {
+    let canonical = fs::canonicalize(path)
+        .map_err(|error| McpError::Transport(format!("resolve MCP stdio path: {error}")))?;
+    if !canonical.is_file() {
+        return Err(McpError::Transport(format!(
+            "sandboxed MCP stdio path is not a regular file: {}",
+            path.display()
+        )));
+    }
+    Ok(canonical)
+}
+
 fn checked_dir(path: &Path) -> Result<PathBuf, McpError> {
     let canonical = fs::canonicalize(path)
         .map_err(|e| McpError::Transport(format!("resolve sandbox directory: {e}")))?;

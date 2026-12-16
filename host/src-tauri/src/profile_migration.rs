@@ -501,6 +501,8 @@ pub(crate) fn validate_profile_contents(
         &root.join("kernel-state-v1.json"),
     )?;
     crate::chat_store::ChatStore::validate_persisted(&root.join("chat-threads.json"))?;
+    crate::routines::Store::open(root)?;
+    crate::identities::Store::open(root.join("identities.json"))?;
     let update_journal = if allow_legacy && root.join(LEGACY_UPDATE_JOURNAL).exists() {
         root.join(LEGACY_UPDATE_JOURNAL)
     } else {
@@ -692,6 +694,21 @@ fn validate_kernel_authority(
     source: &app_host_kernel::durable::DurableKernelState,
     candidate: &app_host_kernel::durable::DurableKernelState,
 ) -> Result<(), String> {
+    if source.pending_approvals != candidate.pending_approvals {
+        return Err("migration changed pending approval authority".into());
+    }
+    for artifact in &candidate.artifacts {
+        if source
+            .artifacts
+            .iter()
+            .find(|old| old.artifact_id == artifact.artifact_id)
+            .is_none_or(|old| {
+                old.data_class != artifact.data_class || old.derived_from != artifact.derived_from
+            })
+        {
+            return Err("migration changed artifact release policy".into());
+        }
+    }
     let source_grants: BTreeMap<_, _> = source
         .grants
         .iter()

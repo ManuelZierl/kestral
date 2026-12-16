@@ -193,6 +193,8 @@ fn install_notes_provider(kernel: &mut Kernel) {
         display_name: "Notes".into(),
         description: "Test provider".into(),
         capabilities: vec![CapabilityDeclaration {
+            output_data_class: None,
+            projection: false,
             name: CapabilityName::new("create"),
             description: "Create a note".into(),
             input_schema: json!({"type": "object"}).as_object().unwrap().clone(),

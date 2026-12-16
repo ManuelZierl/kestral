@@ -360,6 +360,7 @@ fn revoked_grants_cannot_revive_and_owner_sessions_are_not_durable_state() {
         revoked_grant_ids: vec![previous.grant_id.clone()],
         ledger_records: Vec::new(),
         artifacts: Vec::new(),
+        pending_approvals: Vec::new(),
     };
     let mut candidate = source.clone();
     candidate.revoked_grant_ids.clear();

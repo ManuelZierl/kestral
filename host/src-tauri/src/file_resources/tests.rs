@@ -288,6 +288,108 @@ fn file_broker_registry_restart_survives_reload() {
 }
 
 #[test]
+fn watching_is_opt_in_and_only_applies_to_directories() {
+    let temp = temp_dir("watch-opt-in");
+    let folder = temp.path().join("exports");
+    fs::create_dir(&folder).unwrap();
+    write_file(&folder.join("export.csv"), "id,value\n1,2\n");
+    let file = temp.path().join("single.txt");
+    write_file(&file, "not a folder");
+
+    let mut service = registry_service(temp.path());
+    let folder_id = service
+        .register_resource(&folder)
+        .unwrap()
+        .resource
+        .resource_id;
+    let file_id = service
+        .register_resource(&file)
+        .unwrap()
+        .resource
+        .resource_id;
+    assert!(!service.list_resources()[0].watch_enabled);
+
+    let updated = service.set_watch_enabled(&folder_id, true).unwrap();
+    assert!(updated.resource.watch_enabled);
+    let snapshot = service.watched_directory_snapshots();
+    assert_eq!(snapshot.len(), 1);
+    assert_eq!(snapshot[0].0, folder_id);
+    assert!(snapshot[0].1.as_ref().unwrap().contains_key("export.csv"));
+    let error = service.set_watch_enabled(&file_id, true).unwrap_err();
+    assert!(error.contains("requires a directory"));
+}
+
+#[test]
+fn watcher_distinguishes_deletion_creation_modification_and_rename() {
+    use super::{folder_change, WatchedFileState};
+    use app_host_kernel::services::router::AppDataChangeKind::*;
+    let snapshot = |name: &str, size| {
+        BTreeMap::from([(
+            name.to_owned(),
+            WatchedFileState {
+                size,
+                modified: None,
+            },
+        )])
+    };
+    let original = snapshot("one", 1);
+    assert_eq!(folder_change(&original, &BTreeMap::new()), Deleted);
+    assert_eq!(folder_change(&BTreeMap::new(), &original), Created);
+    assert_eq!(folder_change(&original, &snapshot("one", 2)), Updated);
+    assert_eq!(folder_change(&original, &snapshot("two", 1)), Updated);
+}
+
+#[test]
+fn disabling_watch_removes_resource_from_the_next_snapshot() {
+    let temp = temp_dir("watch-lifecycle");
+    let folder = temp.path().join("exports");
+    fs::create_dir(&folder).unwrap();
+    write_file(&folder.join("export.csv"), "id,value\n1,2\n");
+
+    let mut service = registry_service(temp.path());
+    let resource_id = service
+        .register_resource(&folder)
+        .unwrap()
+        .resource
+        .resource_id;
+    service.set_watch_enabled(&resource_id, true).unwrap();
+    assert_eq!(service.watched_directory_snapshots().len(), 1);
+    service.set_watch_enabled(&resource_id, false).unwrap();
+    assert!(service.watched_directory_snapshots().is_empty());
+}
+
+#[test]
+fn one_unreadable_watched_folder_does_not_hide_other_folders() {
+    let temp = temp_dir("watch-isolation");
+    let gone = temp.path().join("gone");
+    let kept = temp.path().join("kept");
+    fs::create_dir(&gone).unwrap();
+    fs::create_dir(&kept).unwrap();
+    write_file(&kept.join("export.csv"), "id\n1\n");
+
+    let mut service = registry_service(temp.path());
+    for folder in [&gone, &kept] {
+        let resource_id = service
+            .register_resource(folder)
+            .unwrap()
+            .resource
+            .resource_id;
+        service.set_watch_enabled(&resource_id, true).unwrap();
+    }
+    fs::remove_dir(&gone).unwrap();
+
+    let snapshots = service.watched_directory_snapshots();
+    assert_eq!(snapshots.len(), 2);
+    assert_eq!(
+        snapshots.iter().filter(|(_, scan)| scan.is_err()).count(),
+        1
+    );
+    assert!(snapshots.iter().any(|(_, scan)| scan
+        .as_ref()
+        .is_ok_and(|snapshot| snapshot.contains_key("export.csv"))));
+}
+
+#[test]
 fn file_broker_registry_load_rejects_corruption() {
     let temp = temp_dir("corruption");
     fs::write(file_resource_registry_path(temp.path()), b"{").unwrap();

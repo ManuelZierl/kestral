@@ -139,3 +139,18 @@ fn poisoned_connection_state_is_reported() {
         "MCP state poisoned"
     );
 }
+
+#[test]
+fn stdio_data_dirs_stay_inside_the_profile_and_never_collide() {
+    let root = std::path::Path::new("/profile");
+    let dotted = super::stdio_data_dir(root, "a.b");
+    let underscored = super::stdio_data_dir(root, "a_b");
+    let traversal = super::stdio_data_dir(root, "../../etc");
+    assert_ne!(dotted, underscored);
+    for dir in [&dotted, &underscored, &traversal] {
+        assert_eq!(dir.parent(), Some(root.join("mcp-stdio-data").as_path()));
+        assert!(dir
+            .components()
+            .all(|part| part != std::path::Component::ParentDir));
+    }
+}
