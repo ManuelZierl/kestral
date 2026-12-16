@@ -1077,3 +1077,22 @@ fn revoke_and_uninstall_recover_from_their_single_commit_boundary() {
         Some(RunTerminalState::Cancelled)
     );
 }
+
+#[test]
+fn ending_a_parked_run_never_persists_its_approval_with_the_ended_run() {
+    let clock = FixedClock::new(start_time());
+    let store = MemoryKernelStateStore::shared();
+    let (mut kernel, run_id, _request_id) =
+        park_chat_approval(FakeChrome::new(), clock.clone(), store.clone());
+    kernel
+        .end_run(&run_id, RunTerminalState::Cancelled)
+        .unwrap();
+    // The snapshot written with `RunEnded` is the last one before a restart.
+    let durable = store.load().unwrap().unwrap();
+    assert!(durable.pending_approvals.is_empty());
+    drop(kernel);
+
+    let recovered = persistent_kernel(FakeChrome::new(), clock, store);
+    assert!(recovered.waiting_approvals().is_empty());
+    assert!(!recovered.run_view(&run_id).unwrap().is_active());
+}
