@@ -142,7 +142,7 @@ pub(crate) struct Host {
     oauth: Arc<PendingOAuthSessions>,
     notices: Arc<Mutex<TrustedNoticeStore>>,
     profiles: Arc<Mutex<ProfileRegistryService>>,
-    startup_apps_installed: Mutex<bool>,
+    startup: Startup,
     mcp_export_transition: tauri::async_runtime::Mutex<()>,
     mcp_connections: Arc<McpConnections>,
     mcp_gateway: Mutex<Option<RunningGateway>>,
@@ -870,38 +870,49 @@ async fn issue_grant_phased_result(
     .await
 }
 
-struct StartupClaim<'a> {
-    installed: &'a Mutex<bool>,
-    completed: bool,
-}
+type StartupAttempt = tokio::sync::watch::Receiver<Option<Result<(), String>>>;
 
-impl<'a> StartupClaim<'a> {
-    fn acquire(installed: &'a Mutex<bool>) -> Result<Option<Self>, String> {
-        let mut claimed = installed
+#[derive(Default)]
+struct Startup(Mutex<Option<StartupAttempt>>);
+
+impl Startup {
+    // Each caller holds its own receiver: an immediate retry cannot overwrite
+    // a failed attempt before all of its waiters have seen the error.
+    fn join(
+        &self,
+        initialize: impl std::future::Future<Output = Result<(), String>> + Send + 'static,
+    ) -> Result<StartupAttempt, String> {
+        let mut current = self
+            .0
             .lock()
             .map_err(|_| "bootstrap lock poisoned".to_string())?;
-        if *claimed {
-            return Ok(None);
-        }
-        *claimed = true;
-        Ok(Some(Self {
-            installed,
-            completed: false,
-        }))
-    }
-
-    fn complete(&mut self) {
-        self.completed = true;
-    }
-}
-
-impl Drop for StartupClaim<'_> {
-    fn drop(&mut self) {
-        if !self.completed {
-            if let Ok(mut installed) = self.installed.lock() {
-                *installed = false;
+        if let Some(attempt) = current.as_ref() {
+            let reusable = match &*attempt.borrow() {
+                Some(result) => result.is_ok(),
+                None => attempt.has_changed().is_ok(),
+            };
+            if reusable {
+                return Ok(attempt.clone());
             }
         }
+        let (sender, receiver) = tokio::sync::watch::channel(None);
+        *current = Some(receiver.clone());
+        // A disconnected client must not cancel partially completed startup.
+        tauri::async_runtime::spawn(async move {
+            sender.send_replace(Some(initialize.await));
+        });
+        Ok(receiver)
+    }
+
+    async fn result(mut attempt: StartupAttempt) -> Result<(), String> {
+        let result = attempt
+            .wait_for(Option::is_some)
+            .await
+            .map_err(|_| "startup task terminated before reporting readiness".to_string())?;
+        result
+            .as_ref()
+            .expect("waited for a startup result")
+            .clone()
     }
 }
 
@@ -910,11 +921,14 @@ impl Drop for StartupClaim<'_> {
 /// each requested grant.
 #[tauri::command]
 async fn bootstrap_startup_apps(host: HostState<'_>) -> Result<(), String> {
-    // Claim before installing so a concurrent call cannot double-install. The
-    // guard releases every failure path, including early `?` returns.
-    let Some(mut startup_claim) = StartupClaim::acquire(&host.startup_apps_installed)? else {
-        return Ok(());
-    };
+    let owner = host.inner().clone();
+    let attempt = host
+        .startup
+        .join(async move { initialize_startup_apps(HostState::direct(&owner)).await })?;
+    Startup::result(attempt).await
+}
+
+async fn initialize_startup_apps(host: HostState<'_>) -> Result<(), String> {
     let _transition_guard = host.managed_app_transition.lock().await;
     if let Err(error) = recover_managed_app_transition_phased(host.inner()).await {
         return Err(format!("managed app transition recovery failed: {error}"));
@@ -1079,10 +1093,7 @@ async fn bootstrap_startup_apps(host: HostState<'_>) -> Result<(), String> {
             eprintln!("MCP gateway failed to start at bootstrap: {error}");
         }
     }
-    if result.is_ok() {
-        startup_claim.complete();
-    }
-    result.map(|_| ())
+    result
 }
 
 #[tauri::command]
@@ -4071,7 +4082,7 @@ fn build_host_with_lock(
         notices,
         profiles,
         file_resources,
-        startup_apps_installed: Mutex::new(false),
+        startup: Startup::default(),
         mcp_export_transition: tauri::async_runtime::Mutex::new(()),
         mcp_connections: Arc::new(McpConnections::default()),
         mcp_gateway: Mutex::new(None),

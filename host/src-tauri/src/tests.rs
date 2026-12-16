@@ -135,26 +135,44 @@ fn download_file_name_never_preserves_parent_components() {
 }
 
 #[test]
-fn failed_startup_claim_is_retryable() {
-    let installed = Mutex::new(false);
-
-    {
-        let _claim = StartupClaim::acquire(&installed).unwrap().unwrap();
-        assert!(StartupClaim::acquire(&installed).unwrap().is_none());
-    }
-
-    assert!(StartupClaim::acquire(&installed).unwrap().is_some());
-}
-
-#[test]
-fn completed_startup_claim_stays_claimed() {
-    let installed = Mutex::new(false);
-
-    let mut claim = StartupClaim::acquire(&installed).unwrap().unwrap();
-    claim.complete();
-    drop(claim);
-
-    assert!(StartupClaim::acquire(&installed).unwrap().is_none());
+fn startup_waiters_share_results_even_across_an_immediate_retry() {
+    tauri::async_runtime::block_on(async {
+        let startup = Startup::default();
+        let (release, gate) = tokio::sync::oneshot::channel();
+        let first = startup
+            .join(async move {
+                gate.await.unwrap();
+                Err("installation failed".into())
+            })
+            .unwrap();
+        let waiter = startup
+            .join(async { panic!("duplicate initialization") })
+            .unwrap();
+        assert!(waiter.borrow().is_none());
+        release.send(()).unwrap();
+        assert_eq!(
+            Startup::result(first).await.unwrap_err(),
+            "installation failed"
+        );
+        let (release, gate) = tokio::sync::oneshot::channel();
+        let retry = startup
+            .join(async move {
+                gate.await.unwrap();
+                Ok(())
+            })
+            .unwrap();
+        let second = startup.join(async { panic!("duplicate retry") }).unwrap();
+        assert!(second.borrow().is_none());
+        drop(retry);
+        release.send(()).unwrap();
+        Startup::result(second).await.unwrap();
+        assert_eq!(
+            Startup::result(waiter).await.unwrap_err(),
+            "installation failed"
+        );
+        let ready = startup.join(async { panic!("already ready") }).unwrap();
+        Startup::result(ready).await.unwrap();
+    });
 }
 
 #[test]
