@@ -417,11 +417,21 @@ re-authentication.
 
 Fresh import creates a new managed identity under `profiles/<profile-id>/`,
 validates its current stores, commits it through the profile creation journal,
-and selects it for the next launch. Current-profile overwrite writes a v1 import
+and selects it for the next launch. Current-profile overwrite writes a v2 import
 journal and validated candidate, then runs before profile migration and before
 operational stores open. It retains the original under
 `.kestral-profile-backups/<transaction-id>/`; persisted phases make backup,
 commit, validation, and cleanup repeatable after interruption.
+The journal records the original operational files' digest before deletion.
+Profile identity, registry, other managed profiles and coordination files
+stay in place. Failure during removal, copying or validation switches the
+journal to `restoring`. Startup retries restoration without needing the
+candidate. A failed restore or mismatched backup stops startup with the
+journal and backup intact. After verified restoration, restart once more to
+open the original. A v1 staged request or verified pre-commit backup upgrades
+before replacement. An interrupted v1 commit without a verifiable original
+stops for manual recovery; completed imports are validated before cleanup.
+The portable archive and recovery index remain v1.
 
 A Run without `RunEnded` is durably closed once as `interrupted` before the host
 exposes recovered state. Pending invocations, leases, surfaces, event inboxes,
@@ -472,6 +482,12 @@ rollback phases so every boundary is idempotently recoverable after restart.
 The global **Settings → Kestral profiles → App-data backups** count controls
 retention, with a minimum and default of one prior revision per app. Old backups
 are pruned only after the replacement migration and code transition commit.
+During pruning the v1 index has an optional `retired` list of revision IDs
+disjoint from the active and retained revisions. The host commits that index
+before deleting any directory. If persistence is uncertain, it leaves the
+directories alone. Update recovery retries cleanup and clears the list after
+deletion. An interrupted older `.pruning-<revision-id>` rename is recoverable
+for an indexed backup whose normal directory is absent.
 There is no general restore UI yet. A lower code version is refused after an
 incompatible data migration unless the active newer package declares the exact
 reverse edge and tests it; code-only reversion with an unchanged data format

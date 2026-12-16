@@ -110,18 +110,34 @@ fn overwrite_is_staged_then_retains_a_backup_on_restart() {
     cleanup(&paths);
 }
 
+fn staged_overwrite() -> HostPaths {
+    let paths = test_paths("overwrite-rollback");
+    let archive = paths.root().join("workspace.zip");
+    export(&paths, &archive).unwrap();
+    fs::write(paths.chat_store_path(), br#"{"version":4,"threads":[]}"#).unwrap();
+    let mut registry = ProfileRegistryService::open(paths.default_root().to_path_buf()).unwrap();
+    import(
+        &paths,
+        &mut registry,
+        &archive,
+        PortableImportTarget::OverwriteCurrent {
+            confirmation: format!("RESTORE {}", paths.profile_slug()),
+        },
+    )
+    .unwrap();
+    paths
+}
+
 #[test]
 fn failed_overwrite_commit_restores_the_retained_original() {
-    let paths = test_paths("overwrite-rollback");
-    fs::write(paths.chat_store_path(), br#"{"version":4,"threads":[]}"#).unwrap();
-    let staging = std::env::temp_dir().join(format!("kestral-portable-staging-{}", Uuid::new_v4()));
-    let candidate = staging.join("candidate");
-    let backup = staging.join("backup");
-    copy_profile_contents(paths.root(), &candidate).unwrap();
-    copy_profile_contents(paths.root(), &backup).unwrap();
-
-    let error = commit_overwrite(&paths, &candidate, &backup, || {
-        Err("injected copy failure".into())
+    let paths = staged_overwrite();
+    let error = apply_pending_with(&paths, |paths, source| {
+        if source.ends_with("candidate") {
+            remove_operational_profile_contents(paths)?;
+            fs::write(paths.root().join("partial"), b"incomplete").unwrap();
+            return Err("injected copy failure".into());
+        }
+        replace_contents(paths, source)
     })
     .unwrap_err();
 
@@ -131,10 +147,77 @@ fn failed_overwrite_commit_restores_the_retained_original() {
         br#"{"version":4,"threads":[]}"#
     );
     crate::profile_migration::validate_profile(paths.root(), &paths, false).unwrap();
-    fs::remove_dir_all(staging).unwrap();
+    assert!(!paths.root().join("partial").exists());
+    assert!(!paths.root().join(REQUEST_FILE).exists());
     cleanup(&paths);
 }
 
+#[test]
+fn partial_removal_and_failed_rollback_resume_from_verified_backup() {
+    let paths = staged_overwrite();
+    let error = apply_pending_with(&paths, |paths, source| {
+        if source.ends_with("candidate") {
+            fs::remove_file(paths.chat_store_path()).unwrap();
+            return Err("partial deletion".into());
+        }
+        Err("rollback unavailable".into())
+    })
+    .unwrap_err();
+    assert!(error.contains("recovery required"), "{error}");
+    assert!(!error.contains("original profile restored"));
+    let marker = paths.root().join(REQUEST_FILE);
+    let request: ImportRequest = load_json_document(&marker, "test").unwrap().unwrap();
+    assert_eq!(request.phase, ImportPhase::Restoring);
+    let backup = paths.root().join(BACKUP_DIR).join(&request.transaction_id);
+    fs::remove_dir_all(paths.default_root().join(WORK_DIR)).unwrap();
+    fs::write(backup.join("extra"), b"unexpected").unwrap();
+    assert!(apply_pending(&paths).unwrap_err().contains("checksum"));
+    assert!(marker.exists());
+    fs::remove_file(backup.join("extra")).unwrap();
+    assert!(apply_pending(&paths)
+        .unwrap_err()
+        .contains("original profile restored"));
+    assert!(!marker.exists());
+    assert_eq!(
+        fs::read(paths.chat_store_path()).unwrap(),
+        br#"{"version":4,"threads":[]}"#
+    );
+    assert!(!apply_pending(&paths).unwrap());
+    cleanup(&paths);
+}
+
+#[test]
+fn restart_from_each_overwrite_phase() {
+    for phase in [
+        ImportPhase::BackupRetained,
+        ImportPhase::CommitStarted,
+        ImportPhase::Committed,
+    ] {
+        let paths = staged_overwrite();
+        let marker = paths.root().join(REQUEST_FILE);
+        let mut request: ImportRequest = load_json_document(&marker, "test").unwrap().unwrap();
+        let backup = paths.root().join(BACKUP_DIR).join(&request.transaction_id);
+        copy_operational_contents(&paths, paths.root(), &backup).unwrap();
+        request.backup_sha256 = Some(operational_digest(&paths, &backup).unwrap());
+        request.phase = phase;
+        persist_request(paths.root(), &request).unwrap();
+        if phase == ImportPhase::CommitStarted {
+            fs::remove_file(paths.chat_store_path()).unwrap();
+        } else if phase == ImportPhase::Committed {
+            let work = paths
+                .default_root()
+                .join(WORK_DIR)
+                .join(&request.transaction_id);
+            replace_contents(&paths, &work.join("candidate")).unwrap();
+            fs::remove_dir_all(work).unwrap();
+        }
+        assert!(apply_pending(&paths).unwrap());
+        assert!(!marker.exists());
+        assert!(backup.join("chat-threads.json").exists());
+        assert!(!paths.chat_store_path().exists());
+        cleanup(&paths);
+    }
+}
 #[test]
 fn unsafe_archive_paths_are_refused() {
     for path in ["../escape", "/absolute", "secure\\windows"] {

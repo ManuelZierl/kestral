@@ -574,64 +574,34 @@ impl FileResourceRegistryService {
                 .unwrap_or("file"),
             Uuid::new_v4()
         ));
-        {
-            let mut temp = OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(&temp_path)
-                .map_err(|error| {
-                    format!(
-                        "create temporary file '{}' failed: {error}",
-                        temp_path.display()
-                    )
-                })?;
-            temp.write_all(&content).map_err(|error| {
+        let mut temp = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&temp_path)
+            .map_err(|error| {
                 format!(
-                    "write temporary file '{}' failed: {error}",
+                    "create temporary file '{}' failed: {error}",
                     temp_path.display()
                 )
             })?;
-            temp.sync_all().map_err(|error| {
-                format!(
-                    "sync temporary file '{}' failed: {error}",
+        let staged = temp.write_all(&content).and_then(|()| temp.sync_all());
+        drop(temp);
+        // Same-directory rename replaces the target in one operation on both
+        // Windows and Unix. Never move the original aside for a second rename.
+        if let Err(error) = staged.and_then(|()| self.writer.rename(&temp_path, &target)) {
+            let mut message = format!("replace file '{}' failed: {error}", target.display());
+            if let Err(cleanup) = self.writer.remove_file(&temp_path) {
+                message.push_str(&format!(
+                    "; remove temporary file '{}' failed: {cleanup}",
                     temp_path.display()
-                )
-            })?;
-        }
-        let backup_path = if replaced {
-            let backup_path = target.with_file_name(format!(
-                ".{}.{}.bak",
-                target
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or("file"),
-                Uuid::new_v4()
-            ));
-            fs::rename(&target, &backup_path).map_err(|error| {
-                let _ = fs::remove_file(&temp_path);
-                format!(
-                    "prepare replacement for '{}' failed: {error}",
-                    target.display()
-                )
-            })?;
-            Some(backup_path)
-        } else {
-            None
-        };
-        if let Err(error) = fs::rename(&temp_path, &target) {
-            if let Some(backup_path) = &backup_path {
-                let _ = fs::rename(backup_path, &target);
-                let _ = fs::remove_file(backup_path);
+                ));
             }
-            let _ = fs::remove_file(&temp_path);
-            return Err(format!(
-                "replace file '{}' failed: {error}",
-                target.display()
-            ));
+            return Err(message);
         }
-        if let Some(backup_path) = &backup_path {
-            let _ = fs::remove_file(backup_path);
-        }
+        self.writer.sync_parent_dir(&target).map_err(|error| format!(
+            "file '{}' was written but durability is indeterminate: {error}; check contents before retrying",
+            target.display()
+        ))?;
         Ok(FileWriteView {
             resource_id: resource.resource_id.clone(),
             path: relative_path.unwrap_or("").to_string(),

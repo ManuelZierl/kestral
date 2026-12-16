@@ -11,7 +11,9 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::atomic_json::{load_json_document, persist_json_document, standard_writer};
+use crate::atomic_json::{
+    load_json_document, persist_json_document, standard_writer, AtomicFileWriter,
+};
 use crate::package::{AppData, AppDataMigration, Backend, BackendAuthorityMode};
 
 const STATE_VERSION: u32 = 1;
@@ -26,6 +28,8 @@ struct AppDataState {
     version: u32,
     active_revision_id: String,
     revisions: Vec<AppDataRevision>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    retired: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -247,6 +251,7 @@ pub(crate) fn commit_candidate(
         version: STATE_VERSION,
         active_revision_id: candidate.revision_id.clone(),
         revisions: Vec::new(),
+        retired: BTreeSet::new(),
     });
     if let Some(source_revision_id) = source_revision_id {
         if state.active_revision_id != source_revision_id {
@@ -314,11 +319,33 @@ pub(crate) fn rollback_transition(
 }
 
 pub(crate) fn prune_backups(apps_root: &Path, app_id: &str, retention: u32) -> Result<(), String> {
+    prune_with_writer(
+        &app_root(apps_root, app_id),
+        retention,
+        standard_writer().as_ref(),
+    )
+}
+
+fn prune_with_writer(
+    root: &Path,
+    retention: u32,
+    writer: &dyn AtomicFileWriter,
+) -> Result<(), String> {
     if retention == 0 {
         return Err("app-data backup retention must be at least 1".into());
     }
-    let root = app_root(apps_root, app_id);
-    let mut state = load_state(&root)?;
+    let mut state = load_state(root)?;
+    // Older hosts moved backups before committing the index. Restore only
+    // index-owned directories; never infer ownership from a directory scan.
+    for revision in &state.revisions {
+        let path = revision_dir(root, &revision.revision_id);
+        if !path.try_exists().map_err(|e| e.to_string())? {
+            writer
+                .rename(&legacy_pruning_dir(root, &revision.revision_id), &path)
+                .map_err(|e| format!("restore interrupted app-data pruning failed: {e}"))?;
+            writer.sync_parent_dir(&path).map_err(|e| e.to_string())?;
+        }
+    }
     let mut backups: Vec<AppDataRevision> = state
         .revisions
         .iter()
@@ -331,34 +358,30 @@ pub(crate) fn prune_backups(apps_root: &Path, app_id: &str, retention: u32) -> R
         .skip(retention as usize)
         .map(|revision| revision.revision_id)
         .collect();
-    if remove.is_empty() {
+    if remove.is_empty() && state.retired.is_empty() {
         return Ok(());
-    }
-
-    let mut renamed = Vec::new();
-    for revision_id in &remove {
-        let source = revision_dir(&root, revision_id);
-        let destination = root
-            .join(REVISIONS_DIR)
-            .join(format!(".pruning-{revision_id}"));
-        fs::rename(&source, &destination)
-            .map_err(|error| format!("stage old app-data backup removal failed: {error}"))?;
-        renamed.push((source, destination));
     }
     state
         .revisions
         .retain(|revision| !remove.contains(&revision.revision_id));
-    if let Err(error) = persist_state(&root, &state) {
-        for (source, destination) in renamed.into_iter().rev() {
-            let _ = fs::rename(destination, source);
+    state.retired.extend(remove);
+    validate_state(root, state.clone())?;
+    // Recommit even on retry: the previous rename may have succeeded but its
+    // parent sync failed. Neither failure permits deletion or an inverse write.
+    persist_json_document(&root.join(STATE_FILE), &state, "app data state", writer)
+        .map_err(|error| error.into_message())?;
+    for id in &state.retired {
+        let path = revision_dir(root, id);
+        match fs::remove_dir_all(&path) {
+            Ok(()) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(format!("remove old app-data backup failed: {error}")),
         }
-        return Err(error);
+        writer.sync_parent_dir(&path).map_err(|e| e.to_string())?;
     }
-    for (_, destination) in renamed {
-        fs::remove_dir_all(&destination)
-            .map_err(|error| format!("remove old app-data backup failed: {error}"))?;
-    }
-    Ok(())
+    state.retired.clear();
+    persist_json_document(&root.join(STATE_FILE), &state, "app data state", writer)
+        .map_err(|error| error.into_message())
 }
 
 pub(crate) fn discard_candidate(
@@ -392,6 +415,7 @@ fn initialize_state(
         version: STATE_VERSION,
         active_revision_id: revision.revision_id.clone(),
         revisions: vec![revision],
+        retired: BTreeSet::new(),
     };
     persist_state(root, &state)?;
     Ok(state)
@@ -441,7 +465,20 @@ fn validate_state(root: &Path, state: AppDataState) -> Result<AppDataState, Stri
         if revision.format_version == 0 || !ids.insert(revision.revision_id.as_str()) {
             return Err("app data state contains an invalid or duplicate revision".into());
         }
-        validate_tree(&revision_dir(root, &revision.revision_id))?;
+        let mut path = revision_dir(root, &revision.revision_id);
+        if revision.revision_id != state.active_revision_id
+            && !path.try_exists().map_err(|e| e.to_string())?
+        {
+            path = legacy_pruning_dir(root, &revision.revision_id);
+        }
+        validate_tree(&path)?;
+    }
+    for id in &state.retired {
+        if Uuid::parse_str(id).map(|uuid| uuid.to_string()).as_ref() != Ok(id)
+            || ids.iter().any(|live| live.eq_ignore_ascii_case(id))
+        {
+            return Err("invalid or still referenced retired app-data revision".into());
+        }
     }
     if !ids.contains(state.active_revision_id.as_str()) {
         return Err("app data state active revision is absent".into());
@@ -473,6 +510,10 @@ fn app_root(apps_root: &Path, app_id: &str) -> PathBuf {
 
 fn revision_dir(root: &Path, revision_id: &str) -> PathBuf {
     root.join(REVISIONS_DIR).join(revision_id)
+}
+
+fn legacy_pruning_dir(root: &Path, revision_id: &str) -> PathBuf {
+    revision_dir(root, &format!(".pruning-{revision_id}"))
 }
 
 fn validate_tree(root: &Path) -> Result<(), String> {
