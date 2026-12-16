@@ -344,6 +344,8 @@ search, approve its separate `web.search` grant and use a tool-capable model
 whose profile allows that tool. Try “Search Wikipedia for the James Webb Space
 Telescope and cite two sources.” Review the query and destination before
 approving each call. Decline if the query contains private information.
+Local-only artifact rules do not inspect search queries: this per-use approval
+is the only check, so keep the grant approval-required.
 
 The service receives the query. The selected Chat provider can receive
 excerpts, which are untrusted text and may contain misleading instructions.
