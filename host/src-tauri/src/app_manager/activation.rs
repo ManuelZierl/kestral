@@ -75,14 +75,16 @@ impl ActivationPreparation {
                     &document.display_name,
                     backend,
                 )?;
-                let names = package::capability_names(&document);
                 let artifact_type = document
                     .manifest
                     .artifact_types
                     .first()
                     .map(|declaration| declaration.name.clone());
-                let handlers =
-                    handlers_for_capabilities(&names, artifact_type, client.as_tool_call());
+                let handlers = handlers_for_capabilities(
+                    &document.manifest.capabilities,
+                    artifact_type,
+                    client.as_tool_call(),
+                );
                 (handlers, Some(client))
             }
         };
@@ -263,13 +265,15 @@ fn resolve_sandboxed_command(command: &str, payload_dir: &Path) -> Result<String
 /// capability name. Authored packages declare their capabilities statically,
 /// so this needs no live discovery.
 fn handlers_for_capabilities(
-    names: &[CapabilityName],
+    declarations: &[app_host_kernel::primitives::capability::CapabilityDeclaration],
     artifact_type: Option<ArtifactTypeName>,
     call: McpToolCall,
 ) -> BTreeMap<CapabilityName, CapabilityHandler> {
-    names
+    declarations
         .iter()
-        .map(|name| {
+        .map(|declaration| {
+            let name = &declaration.name;
+            let memory = crate::memory_contract::enabled(&declaration.input_schema);
             let tool = name.to_string();
             let call = call.clone();
             let artifact_type = artifact_type.clone();
@@ -277,7 +281,14 @@ fn handlers_for_capabilities(
                 if context.cancellation.is_cancelled() {
                     return Err(HandlerFailure("backend call cancelled".into()));
                 }
-                let result = call(&tool, input, context).map_err(HandlerFailure)?;
+                let bound;
+                let arguments = if memory {
+                    bound = crate::memory_contract::bind(&tool, input, context)?;
+                    &bound
+                } else {
+                    input
+                };
+                let result = call(&tool, arguments, context).map_err(HandlerFailure)?;
                 let artifacts = match &artifact_type {
                     Some(kind) => vec![ArtifactDraft {
                         artifact_type: kind.clone(),

@@ -44,6 +44,7 @@ mod managed_data;
 pub mod mcp;
 pub mod mcp_export;
 pub mod mcp_gateway;
+mod memory_contract;
 mod node_worker;
 mod startup;
 use startup::Startup;

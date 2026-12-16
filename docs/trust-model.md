@@ -238,6 +238,13 @@ it does not receive host filesystem, config, secret-store, worker, grant, or
 kernel authority. Those remain inside `host-server`, as they do behind the
 single-origin HTTPS proxy used for a split deployment.
 
+The opt-in Scoped Memory v1 adapter forwards an artifact snapshot only for
+`memory.put` with a matching namespace and artifact in the authorized
+resource set. The host checks the resource binding, but the memory app
+owns the index, isolation of stored copies and recall results. An
+unsandboxed backend can bypass those app policies. Memory recall is not
+a kernel-enforced declassification step or automatic purge cascade.
+
 ## Package integrity and publisher identity
 
 Package inspection validates the format, app namespace, embedded JSON Schemas,

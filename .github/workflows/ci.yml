@@ -116,8 +116,8 @@ jobs:
       - name: Qualify Hindsight Memory package and behavior
         working-directory: examples/hindsight-memory
         run: npm test
-      - name: Qualify Web Search and Dictation
-        run: node --test examples/web-search/test.mjs examples/dictation/test.mjs
+      - name: Qualify Web Search, Dictation and Scoped Memory
+        run: node --test examples/web-search/test.mjs examples/dictation/test.mjs examples/scoped-memory/test.mjs
       - name: Install Tauri system dependencies
         run: |
           sudo apt-get update
@@ -233,8 +233,8 @@ jobs:
       - name: Qualify Hindsight Memory package and behavior
         working-directory: examples/hindsight-memory
         run: npm test
-      - name: Qualify Web Search and Dictation
-        run: node --test examples/web-search/test.mjs examples/dictation/test.mjs
+      - name: Qualify Web Search, Dictation and Scoped Memory
+        run: node --test examples/web-search/test.mjs examples/dictation/test.mjs examples/scoped-memory/test.mjs
       - name: Install frontend toolchain
         working-directory: host
         run: npm ci

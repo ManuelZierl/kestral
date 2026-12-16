@@ -360,6 +360,30 @@ and links from artifacts attached to that reply. Matching `[src:…]` markers
 link to those sources. A match does not establish that the source supports
 the answer. Search artifacts persist with the workspace.
 
+### Scoped memory
+
+Install the [Scoped Memory example](https://github.com/ManuelZierl/kestral/tree/develop/examples/scoped-memory)
+from its `dist` directory with Node.js 22.13+ on the host. This unsigned
+app runs unsandboxed and requires the unsafe native backend opt-in. It
+starts without permissions. In **Settings → Permissions → Add permission**:
+
+1. Select the identity that gets access and **Scoped Memory** as provider.
+2. Select `memory.put`. Copy the displayed private namespace resource
+   and append a comma and the source artifact ID from **Artifacts**.
+   Keep per-use approval. This lets the app copy up to 64 KiB of content.
+3. Grant `memory.query` or `memory.summarize` separately with just the
+   namespace resource. In a thread for that identity, ask the agent to
+   index the chosen artifact, then search for keywords from it. Tool
+   arguments use the namespace without the `memory-ns:` prefix.
+4. To share released summaries, use e.g. `memory-ns:shared.budget` for
+   the local identity's put grant together with an approved summary ID.
+   Grant a second identity only query on `memory-ns:shared.budget`.
+
+Recall can send excerpts to the selected model. Use `memory.delete` with
+the namespace grant to remove an indexed copy by artifact ID. Purging
+the original or deleting an identity does not delete the index. Remove
+the app with its data to discard all namespaces.
+
 ## Artifacts and provenance
 
 Apps can produce durable artifacts such as result cards or snapshots. The

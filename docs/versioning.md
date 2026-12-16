@@ -505,6 +505,11 @@ unavailable or locked; it reports an error.
 
 ## App code and data
 
+The optional Scoped Memory example owns `memory.sqlite` in its versioned
+app-data revision (format 1, SQLite `user_version` 1). The FTS5 index
+stores namespace, artifact and Run IDs, writer and extracted content.
+No format transitions are declared.
+
 Managed app updates retain verified code revisions and can revert to a prior
 content-addressed payload without downloading it again. App configuration,
 secrets, and data are keyed by app ID and survive the host-orchestrated
