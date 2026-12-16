@@ -300,6 +300,36 @@ plain grant-aware model/tool loop instead. Conversation remains available, and
 the UI identifies a missing permission when restoring the delegated engine is
 possible.
 
+### Optional dictation
+
+Dictation needs a microphone, a browser or webview with `MediaRecorder`
+and microphone access, and a granted `speech.transcribe` provider. Use a
+trusted HTTPS origin for browser access. Native webview permissions and
+mobile recording formats vary; these environments are not yet qualified.
+
+The [Local Dictation example](https://github.com/ManuelZierl/kestral/tree/develop/examples/dictation)
+requires Node.js 22 on the host. Run a trusted Whisper-compatible server
+that accepts multipart `file`, `model=whisper-1` and optional `language`
+at `http://127.0.0.1:8080/v1/audio/transcriptions` and returns JSON with a
+`text` field. Choose a server that accepts your browser's WebM, MP4 or Ogg
+audio. Install the example's `dist` directory under **Apps → Install an app**.
+It requires the unsafe native backend opt-in. Review its unsandboxed authority
+and grant Chat the requested approval-required transcription permission.
+
+Choose **Dictate**, allow microphone access, then **Stop**. Recording ends
+after two minutes and clips over 720 KB are rejected. Choose a language or
+automatic detection. **Transcribe** sends audio to the host and the selected
+app for processing. Review the provider before approving; a different app
+may send audio off-device. The example uses host loopback only, keeps audio
+in memory and creates no recording artifact. Check the speech server's own
+retention policy. The transcript is inserted at the cursor for editing and is
+not sent as a Chat message until you send it.
+
+On failure, retry the clip or choose **Cancel** to discard it. Switching
+threads discards the clip. Cancellation cannot undo already transmitted
+audio. The host records the Run and input digest; trusted approval may show
+a bounded preview of encoded audio.
+
 ### Optional web search
 
 The [Web Search example](https://github.com/ManuelZierl/kestral/tree/develop/examples/web-search)

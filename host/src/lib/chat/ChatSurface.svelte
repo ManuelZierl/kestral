@@ -14,6 +14,7 @@
   } from "$lib/api";
   import { mostInteractiveCondition } from "$lib/apps/capabilityAccess";
   import ChatMessage from "$lib/chat/ChatMessage.svelte";
+  import Dictation from "$lib/chat/Dictation.svelte";
   import {
     attachChatReadingObserver,
     createReadingOpportunityTracker,
@@ -65,6 +66,7 @@
   let threadActionError = $state<string | null>(null);
   let sendError = $state<string | null>(null);
   let availableTools = $state<CapabilityUseView[]>([]);
+  let speechProviders = $state<CapabilityUseView[]>([]);
   let toolsError = $state<string | null>(null);
   let toolsOpen = $state(false);
   let modelContextOpen = $state(false);
@@ -302,6 +304,7 @@
       void loadChatConfiguration();
     } else {
       availableTools = [];
+      speechProviders = [];
       availableProfiles = [];
       availableModelProfiles = [];
       availableAgentEngines = [];
@@ -327,7 +330,9 @@
     try {
       const result = await retryKernelBusy(() => availableCapabilitiesFor("chat"), current);
       if (!current()) return;
-      availableTools = result;
+      speechProviders = result.filter(tool => tool.capability === "speech.transcribe" &&
+        tool.authorizations.some(grant => grant.data_scope.kind === "none"));
+      availableTools = result.filter(tool => tool.capability !== "speech.transcribe");
       toolsError = null;
     } catch (error) {
       if (!current()) return;
@@ -478,6 +483,19 @@
     const nextHeight = Math.min(composer.scrollHeight, maxHeightPx);
     composer.style.height = `${nextHeight}px`;
     composer.style.overflowY = composer.scrollHeight > maxHeightPx ? "auto" : "hidden";
+  }
+
+  function insertTranscript(text: string) {
+    if (!composer) return;
+    const cursor = composer.selectionStart;
+    const value = activeDraft.text;
+    updateDraftText(value.slice(0, cursor) + text + value.slice(cursor));
+    const target = composer;
+    void tick().then(() => {
+      if (target !== composer) return;
+      target.focus();
+      target.setSelectionRange(cursor + text.length, cursor + text.length);
+    });
   }
 
   function updateDraftText(text: string) {
@@ -1229,6 +1247,11 @@
             {/if}
           </p>
         {/if}
+      {/if}
+      {#if $activeChatThread && speechProviders.length}
+        {#key JSON.stringify([$activeChatThread.id, speechProviders.map(item => item.provider_app_id)])}
+          <Dictation providers={speechProviders} insert={insertTranscript} />
+        {/key}
       {/if}
       <div class="composer-box">
         <textarea

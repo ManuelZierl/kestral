@@ -1619,6 +1619,10 @@ export const sendChatMessage = (
   { threadId, message },
   onStream,
 );
+export const transcribeChatAudio = (provider: string, requestId: string, recording: {
+  audio_base64: string; mime_type: string; language: string;
+}) => invoke<string>("transcribe_chat_audio", { provider, requestId, recording });
+export const cancelChatAudio = (requestId: string) => invoke<void>("cancel_chat_audio", { requestId });
 export const cancelChatMessage = (threadId: string) =>
   invoke<void>("cancel_chat_message", { threadId });
 export const listApps = () => invoke<InstalledApp[]>("list_apps");

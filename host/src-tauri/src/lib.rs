@@ -29,6 +29,7 @@ mod chrome;
 mod command_error;
 use command_error::CommandError;
 pub mod config;
+mod dictation;
 mod file_resources;
 mod git_source;
 pub(crate) mod host_paths;
@@ -142,6 +143,7 @@ pub(crate) struct Host {
     config: Arc<Mutex<HostConfigService>>,
     chat_store: Arc<Mutex<ChatStore>>,
     active_chat_sends: Arc<Mutex<std::collections::HashMap<String, ActiveChatSend>>>,
+    dictation: Mutex<dictation::Active>,
     pending: Arc<PendingApprovals>,
     oauth: Arc<PendingOAuthSessions>,
     notices: Arc<Mutex<TrustedNoticeStore>>,
@@ -3381,6 +3383,39 @@ async fn delete_chat_thread(host: HostState<'_>, thread_id: String) -> Result<()
 }
 
 #[tauri::command]
+async fn transcribe_chat_audio(
+    host: HostState<'_>,
+    provider: AppId,
+    request_id: String,
+    recording: dictation::Recording,
+) -> Result<String, String> {
+    let host = host.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        dictation::transcribe(host, provider, request_id, recording)
+    })
+    .await
+    .map_err(|error| format!("Transcription task failed: {error}"))?
+}
+
+#[tauri::command]
+async fn cancel_chat_audio(host: HostState<'_>, request_id: String) -> Result<(), String> {
+    let owner = host.inner().clone();
+    with_kernel_blocking(host.inner().clone(), move |kernel| {
+        let active = owner
+            .dictation
+            .lock()
+            .map_err(|_| "dictation lock poisoned")?;
+        if let Some((id, run)) = active.as_ref() {
+            if id == &request_id {
+                kernel.cancel_pending_invocations_for_run(run);
+            }
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
 async fn cancel_chat_message(host: HostState<'_>, thread_id: String) -> Result<(), String> {
     let run_ids = {
         let mut sends = host
@@ -3927,6 +3962,7 @@ fn build_host_with_lock(
         config,
         chat_store: Arc::new(Mutex::new(chat_store)),
         active_chat_sends: Arc::new(Mutex::new(std::collections::HashMap::new())),
+        dictation: Mutex::new(None),
         pending,
         oauth: Arc::new(PendingOAuthSessions::default()),
         notices,
@@ -4254,6 +4290,8 @@ pub fn run() {
             create_chat_thread,
             create_kestral_profile,
             cancel_chat_message,
+            transcribe_chat_audio,
+            cancel_chat_audio,
             cancel_llm_oauth,
             cancel_surface_action,
             compare_and_update_app_config,
