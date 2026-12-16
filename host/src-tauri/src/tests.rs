@@ -467,7 +467,7 @@ fn cancelling_mcp_dial_or_approval_releases_the_slot_for_retry() {
     let state = || HostState::direct(&host);
     upsert_mcp_server(state(), server.clone()).unwrap();
     tauri::async_runtime::block_on(async {
-        let connect = || tokio::spawn(connect_mcp_server_for_host(host.clone(), id.into(), false));
+        let connect = || tokio::spawn(connect_mcp_server_for_host(host.clone(), id.into(), true));
         let task = connect();
         let listener = tokio::net::TcpListener::from_std({
             listener.set_nonblocking(true).unwrap();
