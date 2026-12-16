@@ -50,13 +50,10 @@ authority. A sandboxed app surface does not sandbox its backend.
   boundary skips provider code if cancellation or its deadline is observed
   immediately before dispatch. After dispatch, cancellation is cooperative and
   cannot undo external side effects already performed.
-- **Direct human control:** a declared same-app action from the provider's live
-  surface is an explicit human command. It remains grant-checked and audited,
-  and does not add a `notify` notice. Under a `requires-approval` grant, only a
-  `read-only` or `local-write` action may treat that click as the approval;
-  `unspecified`, `external-write`, and `destructive` actions still enter trusted
-  chrome. Delegated cross-app, LLM, agent, automation, and programmatic calls
-  remain condition-gated.
+- **Surface consent:** a live binding authorizes submission of declared intents,
+  not approval. Same-provider surface actions suppress `notify` notices but
+  every `requires-approval` grant requires trusted chrome. The kernel checks
+  that the original binding is still open at authorization and finalization.
 - **Informed per-use approval:** trusted chrome receives a preparation-time
   snapshot of the provider's capability description and declared effect, the
   exact requested data scope, and up to the first 4 KB of the validated JSON
@@ -70,7 +67,7 @@ authority. A sandboxed app surface does not sandbox its backend.
   invocation, including under `silent` and `notify` grants. The app cannot
   synthesize that confirmation. It is a frontend guard rather than a single-use
   attestation consumed by the kernel, and it does not verify provider-declared
-  effects. A single authoritative kernel policy remains the intended cleanup.
+  effects. A separate trusted approval can therefore follow this confirmation.
 - **Scoped audit:** invocation and approval records identify the exact requested
   data scope, not only the broader grant that covered it.
 - **Broad resource grants stay explicit:** an `all-resources` grant covers every
@@ -304,7 +301,11 @@ registers only the selected provider.
 OAuth is host-mediated: trusted chrome displays URLs, device codes, progress,
 and prompts. Opaque credential state returns directly to OS-backed profile
 storage, including token rotation on failed operations, and never passes through
-frontend state. Worker messages reject unknown fields and fail closed.
+frontend state. Generation and model listing serialize OAuth use per profile.
+Writeback checks the original profile and credential before replacing it;
+a stale worker or login cannot replace a different current credential.
+Connector and credential edits are excluded during active Chat sends.
+Worker messages reject unknown fields and fail closed.
 Cancellation requests graceful worker cancellation, then terminates the process
 after a bounded grace period; late output still cannot pass kernel finalization.
 
@@ -317,7 +318,9 @@ account eligibility, model availability, quota enforcement, and revocation;
 Kestral does not infer remaining quota or fall back to API-key billing.
 
 Profiles remain explicit authority and policy choices. Cloud profiles require
-the data-egress acknowledgement. Ollama and OpenAI-compatible endpoints at
+the data-egress acknowledgement. Changing the provider kind or effective
+endpoint invalidates the previous acknowledgement. Direct Settings probes
+and fetch-based catalog discovery reject redirects. Ollama and OpenAI-compatible endpoints at
 loopback, private or link-local IPv4 addresses, unique-local or link-local IPv6
 addresses, `localhost`, or `.local` hosts are treated as local. Other DNS
 hosts, including names that begin with private-address-looking labels such as

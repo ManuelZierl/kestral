@@ -57,7 +57,55 @@ pub struct DisconnectTransition {
     client: Arc<McpClient>,
 }
 
+/// Owns the server slot until a configuration write ends, connection fails
+/// (including future cancellation), or installation publishes the client.
+pub(crate) struct Reservation {
+    connections: Arc<McpConnections>,
+    server_id: String,
+    published: bool,
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        if !self.published {
+            let _ = self.connections.abort(&self.server_id);
+        }
+    }
+}
+
+impl Reservation {
+    pub(crate) fn install(
+        mut self,
+        kernel: &mut Kernel,
+        approval: app_host_kernel::kernel::InstallApproval,
+        client: Arc<McpClient>,
+    ) -> Result<(), String> {
+        let mut state = self
+            .connections
+            .state
+            .lock()
+            .map_err(|_| "MCP state poisoned")?;
+        let slot = state
+            .clients
+            .get_mut(&self.server_id)
+            .filter(|slot| matches!(slot, Slot::Connecting))
+            .ok_or("MCP connection reservation is missing")?;
+        kernel.commit_install(approval).map_err(|e| e.to_string())?;
+        *slot = Slot::Ready(client);
+        self.published = true;
+        Ok(())
+    }
+}
+
 impl McpConnections {
+    pub(crate) fn reserve(self: &Arc<Self>, server_id: &str) -> Result<Reservation, String> {
+        self.begin(server_id)?;
+        Ok(Reservation {
+            connections: self.clone(),
+            server_id: server_id.into(),
+            published: false,
+        })
+    }
     /// Connected or currently transitioning.
     pub fn is_active(&self, server_id: &str) -> Result<bool, String> {
         self.state
@@ -67,13 +115,13 @@ impl McpConnections {
     }
 
     /// Reserve the slot for a connect in flight.
-    pub fn begin(&self, server_id: &str) -> Result<(), String> {
+    fn begin(&self, server_id: &str) -> Result<(), String> {
         let mut state = self
             .state
             .lock()
             .map_err(|_| "MCP state poisoned".to_string())?;
         if state.clients.contains_key(server_id) {
-            return Err(format!("MCP server '{server_id}' is already connected"));
+            return Err(format!("MCP server '{server_id}' is already connected or busy; wait for changes to finish and disconnect before editing"));
         }
         state
             .clients
@@ -84,7 +132,8 @@ impl McpConnections {
     /// The connect succeeded: keep the session alive only if its reservation
     /// is still current. The caller must surface a state error rather than
     /// report a session that was never recorded.
-    pub fn complete(&self, server_id: &str, client: Arc<McpClient>) -> Result<(), String> {
+    #[cfg(test)]
+    fn complete(&self, server_id: &str, client: Arc<McpClient>) -> Result<(), String> {
         let mut state = self
             .state
             .lock()
@@ -106,7 +155,7 @@ impl McpConnections {
     }
 
     /// The connect failed: free its reservation again.
-    pub fn abort(&self, server_id: &str) -> Result<(), String> {
+    fn abort(&self, server_id: &str) -> Result<(), String> {
         let mut state = self
             .state
             .lock()

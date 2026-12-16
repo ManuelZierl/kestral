@@ -1,4 +1,5 @@
 import { Channel, invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { CommandError, decodeCommandError } from "./commandError";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import { openUrl as tauriOpenUrl } from "@tauri-apps/plugin-opener";
 import { createPasskey, getPasskey } from "$lib/remotePasskeys";
@@ -81,6 +82,7 @@ function normalizedUrl(value: string): string {
 }
 
 async function remoteFetch(path: string, init?: RequestInit): Promise<Response> {
+  const generation = eventGeneration;
   const baseUrl = remoteUrl();
   if (!baseUrl) throw new Error("Remote host connection is not configured");
   const response = await fetch(`${baseUrl}${path}`, {
@@ -91,7 +93,8 @@ async function remoteFetch(path: string, init?: RequestInit): Promise<Response> 
       ...init?.headers,
     },
   });
-  if (response.status === 401) setRemoteAuthenticated(false);
+  requireCurrentConnection(generation);
+  if (response.status === 401) invalidateConnection();
   return response;
 }
 
@@ -120,6 +123,8 @@ async function responseValue<T>(response: Response): Promise<T> {
     );
   }
   if (!response.ok) {
+    const failure = decodeCommandError(body);
+    if (failure instanceof CommandError) throw failure;
     const message = typeof body === "object" && body !== null && "error" in body
       ? String(body.error)
       : `Remote host request failed (${response.status})`;
@@ -130,13 +135,20 @@ async function responseValue<T>(response: Response): Promise<T> {
 
 export async function invokeHost<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
   if (!isRemoteTransport()) {
-    return tauriInvoke<T>(command, args);
+    try {
+      return await tauriInvoke<T>(command, args);
+    } catch (error) {
+      throw decodeCommandError(error);
+    }
   }
+  const generation = eventGeneration;
   const response = await remoteFetch(`/api/invoke/${encodeURIComponent(command)}`, {
     method: "POST",
     body: JSON.stringify(args),
   });
-  return responseValue<T>(response);
+  const value = await responseValue<T>(response);
+  requireCurrentConnection(generation);
+  return value;
 }
 
 // Full approval prompts come only from the authoritative approvals endpoint.
@@ -402,12 +414,16 @@ export async function invokeChatWithProgress<T, TEvent>(
     return tauriInvoke<T>("send_chat_message", { ...args, requestId, onEvent });
   }
   const eventName = `chat-stream:${requestId}`;
-  const unlisten = await listenHostEvent<TEvent>(eventName, onStream);
+  const generation = eventGeneration;
+  const unlisten = await listenHostEvent<TEvent>(eventName, (event) => {
+    if (generation === eventGeneration) onStream(event);
+  });
   try {
+    requireCurrentConnection(generation);
     return await invokeHost<T>("send_chat_message", { ...args, requestId });
   } finally {
     try {
-      await flushRemoteEvents();
+      if (generation === eventGeneration) await flushRemoteEvents();
     } finally {
       unlisten();
     }
@@ -422,12 +438,16 @@ export async function invokeHostWithProgress<T, TEvent>(
   if (!onProgress) return invokeHost<T>(command, args);
   if (isRemoteTransport()) {
     const requestId = crypto.randomUUID();
-    const unlisten = await listenHostEvent<TEvent>(`host-progress:${command}:${requestId}`, onProgress);
+    const generation = eventGeneration;
+    const unlisten = await listenHostEvent<TEvent>(`host-progress:${command}:${requestId}`, (event) => {
+      if (generation === eventGeneration) onProgress(event);
+    });
     try {
+      requireCurrentConnection(generation);
       return await invokeHost<T>(command, { ...args, requestId });
     } finally {
       try {
-        await flushRemoteEvents();
+        if (generation === eventGeneration) await flushRemoteEvents();
       } finally {
         unlisten();
       }
@@ -473,28 +493,38 @@ export async function openExternalUrl(url: string): Promise<void> {
   if (!opened) throw new Error("The browser blocked the sign-in window");
 }
 
-export function clearRemoteConnection(): void {
-  sessionStorage.removeItem(REMOTE_URL_KEY);
-  setRemoteAuthenticated(false);
+function requireCurrentConnection(generation: number): void {
+  if (generation !== eventGeneration) throw new Error("Remote connection superseded");
+}
+
+function invalidateConnection(): number {
   stopEventStream();
   resetRemoteReplayState();
+  const generation = eventGeneration;
+  setRemoteAuthenticated(false);
+  return generation;
+}
+
+export function clearRemoteConnection(): void {
+  sessionStorage.removeItem(REMOTE_URL_KEY);
+  invalidateConnection();
 }
 
 export async function restoreRemoteConnection(): Promise<boolean> {
   if (isTauriRuntime()) return true;
   const baseUrl = remoteUrl();
   if (!baseUrl) return false;
-  setRemoteAuthenticated(false);
-  resetRemoteReplayState();
+  const generation = invalidateConnection();
   try {
     const status = await responseValue<{ authenticated: boolean }>(
       await authFetch(baseUrl, "/api/auth/status"),
     );
+    if (generation !== eventGeneration) return false;
     setRemoteAuthenticated(status.authenticated);
     if (remoteAuthenticated && listeners.size > 0) startEventStream();
     return status.authenticated;
   } catch {
-    setRemoteAuthenticated(false);
+    if (generation === eventGeneration) setRemoteAuthenticated(false);
     return false;
   }
 }
@@ -503,8 +533,7 @@ export async function pairRemoteConnection(url: string, pairingCode: string): Pr
   const nextUrl = normalizedUrl(url);
   if (!/^https?:\/\//.test(nextUrl)) throw new Error("Host URL must start with http:// or https://");
   if (!pairingCode.trim()) throw new Error("Enter the pairing code shown by the host");
-  setRemoteAuthenticated(false);
-  resetRemoteReplayState();
+  const generation = invalidateConnection();
   sessionStorage.setItem(REMOTE_URL_KEY, nextUrl);
   try {
     const start = await responseValue<{ ceremony_id: string; options: unknown }>(
@@ -513,17 +542,20 @@ export async function pairRemoteConnection(url: string, pairingCode: string): Pr
         body: JSON.stringify({ pairing_code: pairingCode.trim() }),
       }),
     );
+    requireCurrentConnection(generation);
     const credential = await createPasskey(start.options);
+    requireCurrentConnection(generation);
     await responseValue(
       await authFetch(nextUrl, "/api/auth/register/finish", {
         method: "POST",
         body: JSON.stringify({ ceremony_id: start.ceremony_id, credential }),
       }),
     );
+    requireCurrentConnection(generation);
     setRemoteAuthenticated(true);
     if (listeners.size > 0) startEventStream();
   } catch (error) {
-    clearRemoteConnection();
+    if (generation === eventGeneration) clearRemoteConnection();
     throw error;
   }
 }
@@ -531,32 +563,33 @@ export async function pairRemoteConnection(url: string, pairingCode: string): Pr
 export async function signInRemoteConnection(url: string): Promise<void> {
   const nextUrl = normalizedUrl(url);
   if (!/^https?:\/\//.test(nextUrl)) throw new Error("Host URL must start with http:// or https://");
-  setRemoteAuthenticated(false);
-  resetRemoteReplayState();
+  const generation = invalidateConnection();
   sessionStorage.setItem(REMOTE_URL_KEY, nextUrl);
   try {
     const start = await responseValue<{ ceremony_id: string; options: unknown }>(
       await authFetch(nextUrl, "/api/auth/login/start", { method: "POST", body: "{}" }),
     );
+    requireCurrentConnection(generation);
     const credential = await getPasskey(start.options);
+    requireCurrentConnection(generation);
     await responseValue(
       await authFetch(nextUrl, "/api/auth/login/finish", {
         method: "POST",
         body: JSON.stringify({ ceremony_id: start.ceremony_id, credential }),
       }),
     );
+    requireCurrentConnection(generation);
     setRemoteAuthenticated(true);
     if (listeners.size > 0) startEventStream();
   } catch (error) {
-    clearRemoteConnection();
+    if (generation === eventGeneration) clearRemoteConnection();
     throw error;
   }
 }
 
 export async function signOutRemoteConnection(): Promise<void> {
   const baseUrl = remoteUrl();
-  setRemoteAuthenticated(false);
-  resetRemoteReplayState();
+  const generation = invalidateConnection();
   try {
     if (baseUrl) {
       await responseValue(
@@ -564,6 +597,6 @@ export async function signOutRemoteConnection(): Promise<void> {
       );
     }
   } finally {
-    clearRemoteConnection();
+    if (generation === eventGeneration) clearRemoteConnection();
   }
 }

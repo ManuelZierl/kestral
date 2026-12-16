@@ -1069,6 +1069,32 @@ bound may not exceed `total_words`. This remains extension UI state unless the
 app includes a bounded interpretation in text accepted through
 `chat.inject_user_context`; raw geometry is never available to inject.
 
+### Speech transcription providers
+
+Chat's **Dictate** control lists apps whose `speech.transcribe` capability
+Chat holds under a grant with data scope `none`. The host invokes it as Chat
+with exactly `audio_base64` (standard base64, at most 960,000 characters),
+`mime_type` (`audio/webm`, `audio/mp4` or `audio/ogg`) and `language` (`auto`
+or a two-letter lowercase code). The result must contain a non-empty `text`
+string of at most 32,000 bytes. The input is always owner-recorded composer
+audio: `speech.transcribe` is never offered to Chat's model or a delegated
+agent as a tool. Request `requires-approval` and describe in the capability
+where audio is sent.
+
+### Search source citations
+
+Chat renders **Retrieved sources** from `web-sources` artifacts attached to an
+assistant reply when the artifact was produced by the provider's own
+`web.search` capability. Content is `{ "backend": string, "sources": [...] }`
+with at most five sources. Each source has a 16-character lowercase hex `id`,
+`title` (at most 240 characters), canonical `https://` `url` without
+credentials, `excerpt` (at most 900 characters), `author` (at most 100
+characters) and parseable `retrieved_at`; invalid sources are skipped. Markers
+`[src:<id>]` in the rendered reply link to a matching source. A search query
+leaves Kestral as model-written input with data scope `none`, so local-only
+artifact egress checks do not apply to it; request `requires-approval` so the
+owner reviews each query.
+
 ### Chat contributions
 
 Chat persists draft contributions as canonical host-owned records. Each record
@@ -1198,9 +1224,7 @@ profile or its zone.
 Grant interaction conditions are delegation policy. A declared capability
 invoked by a person from that provider's live surface remains grant-checked and
 audited, but the host does not emit a `notify` notice. Under a
-`requires-approval` grant, the direct click counts as approval only when the
-declared effect is `read-only` or `local-write`. `unspecified`, `external-write`,
-and `destructive` effects still require trusted chrome. The same capability
+`requires-approval` grant, all effects require trusted chrome. The same capability
 keeps its configured condition when another app, an LLM or agent flow,
 automation, or other programmatic initiator invokes it. Apps should still
 provide an in-surface confirmation for an irreversible direct action when
@@ -1311,6 +1335,11 @@ can request only declared intents, bounded state in its own app-and-surface
 namespace, or declared host-managed domain data. Keep the entry self-contained
 and do not depend on host component
 internals. The HTML entry must be UTF-8 and cannot exceed 32 MiB.
+
+Response and progress messages include the originating `instanceId`. The
+surface client ignores messages tagged for another binding and rejects pending
+requests when a new instance initializes. Closing a frame stops further
+retries and replies; it does not undo actions already submitted to the host.
 
 From package-route lookup through surface opening, host-context loading, iframe
 load, and the `ready` handshake, Kestral keeps its shared animated loading mark

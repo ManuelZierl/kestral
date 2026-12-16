@@ -10,19 +10,21 @@ use serde_json::Value;
 use crate::errors::{KernelError, KernelResult};
 use crate::JsonObject;
 
-// TODO: schemas are re-compiled on every validation even though their
-// validity is established once at install; the compiled validator should be
-// stored with the installed declaration (a registry-side runtime object).
-
 /// Reject malformed JSON Schemas at declaration time, not first use.
 pub fn require_valid_schema(schema: &JsonObject, described_as: &str) -> KernelResult<()> {
+    compile(schema, described_as).map(drop)
+}
+
+pub(crate) fn compile(
+    schema: &JsonObject,
+    described_as: &str,
+) -> KernelResult<jsonschema::Validator> {
     jsonschema::validator_for(&Value::Object(schema.clone())).map_err(|error| {
         KernelError::InvalidSchema {
             described_as: described_as.to_string(),
             message: error.to_string(),
         }
-    })?;
-    Ok(())
+    })
 }
 
 /// The two boundary shapes a schema can reject.
@@ -38,12 +40,20 @@ pub fn validate_against_schema(
     violation: SchemaViolation,
     described_as: &str,
 ) -> KernelResult<()> {
-    let validator = jsonschema::validator_for(&Value::Object(schema.clone())).map_err(|error| {
-        KernelError::InvalidSchema {
-            described_as: described_as.to_string(),
-            message: error.to_string(),
-        }
-    })?;
+    validate_compiled(
+        instance,
+        &compile(schema, described_as)?,
+        violation,
+        described_as,
+    )
+}
+
+pub(crate) fn validate_compiled(
+    instance: &Value,
+    validator: &jsonschema::Validator,
+    violation: SchemaViolation,
+    described_as: &str,
+) -> KernelResult<()> {
     let mut messages: Vec<String> = validator
         .iter_errors(instance)
         .map(|error| format!("{}: {}", error.instance_path, error))

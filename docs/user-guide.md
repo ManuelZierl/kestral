@@ -300,6 +300,66 @@ plain grant-aware model/tool loop instead. Conversation remains available, and
 the UI identifies a missing permission when restoring the delegated engine is
 possible.
 
+### Optional dictation
+
+Dictation needs a microphone, a browser or webview with `MediaRecorder`
+and microphone access, and a granted `speech.transcribe` provider. Use a
+trusted HTTPS origin for browser access. Native webview permissions and
+mobile recording formats vary; these environments are not yet qualified.
+
+The [Local Dictation example](https://github.com/ManuelZierl/kestral/tree/develop/examples/dictation)
+requires Node.js 22 on the host. Run a trusted Whisper-compatible server
+that accepts multipart `file`, `model=whisper-1` and optional `language`
+at `http://127.0.0.1:8080/v1/audio/transcriptions` and returns JSON with a
+`text` field. Choose a server that accepts your browser's WebM, MP4 or Ogg
+audio. Install the example's `dist` directory under **Apps → Install an app**.
+It requires the unsafe native backend opt-in. Review its unsandboxed authority
+and grant Chat the requested approval-required transcription permission.
+
+Choose **Dictate**, allow microphone access, then **Stop**. Recording ends
+after two minutes and clips over 720 KB are rejected. Choose a language or
+automatic detection. **Transcribe** sends audio to the host and the selected
+app for processing. Review the provider before approving; a different app
+may send audio off-device. The example uses host loopback only, keeps audio
+in memory and creates no recording artifact. Check the speech server's own
+retention policy. The transcript is inserted at the cursor for editing and is
+not sent as a Chat message until you send it.
+
+On failure, retry the clip or choose **Cancel** to discard it. Switching
+threads discards the clip. Cancellation cannot undo already transmitted
+audio. The host records the Run and input digest; trusted approval may show
+a bounded preview of encoded audio.
+
+### Optional web search
+
+The [Web Search example](https://github.com/ManuelZierl/kestral/tree/develop/examples/web-search)
+searches English Wikipedia articles or Stack Overflow questions. It is not a
+general web crawler. On the host, install Node.js 22 and download the example.
+In **Apps → Install an app**, select its `dist` directory. This unsigned
+network backend runs **unsandboxed** and requires the host's unsafe native
+backend opt-in. Review its source and permissions before installing.
+
+Open **Web Search → Search** to submit a public query directly. To let Chat
+search, approve its separate `web.search` grant and use a tool-capable model
+whose profile allows that tool. Try “Search Wikipedia for the James Webb Space
+Telescope and cite two sources.” Review the query and destination before
+approving each call. Decline if the query contains private information.
+Local-only artifact rules do not inspect search queries: this per-use approval
+is the only check, so keep the grant approval-required.
+
+The service receives the query. The selected Chat provider can receive
+excerpts, which are untrusted text and may contain misleading instructions.
+Each search requests one to five results (default three), limits each excerpt
+to 900 characters, and stops after ten seconds or 512 KiB. Only the two
+fixed HTTPS APIs are contacted; redirects are refused. Cancellation cannot
+recall an already transmitted query. Network errors, rate limits and
+missing tools do not produce evidence.
+
+**Retrieved sources** shows provider-supplied excerpts, authors, timestamps
+and links from artifacts attached to that reply. Matching `[src:…]` markers
+link to those sources. A match does not establish that the source supports
+the answer. Search artifacts persist with the workspace.
+
 ## Artifacts and provenance
 
 Apps can produce durable artifacts such as result cards or snapshots. The

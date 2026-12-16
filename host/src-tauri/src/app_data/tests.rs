@@ -102,8 +102,7 @@ fn stages_commits_and_rolls_back_without_touching_source() {
     fs::remove_dir_all(root).unwrap();
 }
 
-#[test]
-fn keeps_the_configured_number_of_backups() {
+fn four_revisions() -> PathBuf {
     let root = workspace("retention");
     active_dir(&root, "com.example.app", "package-1", &versioned(1), "1").unwrap();
     for (format, created_at) in [(2, "2"), (3, "3"), (4, "4")] {
@@ -130,12 +129,60 @@ fn keeps_the_configured_number_of_backups() {
         .unwrap();
     }
 
+    root
+}
+
+#[test]
+fn keeps_the_configured_number_of_backups() {
+    let root = four_revisions();
     prune_backups(&root, "com.example.app", 1).unwrap();
 
     let state = load_state(&app_root(&root, "com.example.app")).unwrap();
     assert_eq!(state.revisions.len(), 2);
     assert_eq!(active_revision(&state).unwrap().format_version, 4);
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn interrupted_pruning_recovers_without_deleting_live_or_uncommitted_revisions() {
+    use crate::atomic_json::{FailingAtomicFileWriter, FailingFileOperation};
+    for (failure, live) in [
+        (FailingFileOperation::Rename, 4),
+        (FailingFileOperation::SyncParent, 2),
+    ] {
+        let apps = four_revisions();
+        let root = app_root(&apps, "com.example.app");
+        let before = load_state(&root).unwrap();
+        let error =
+            prune_with_writer(&root, 1, &FailingAtomicFileWriter::new(failure)).unwrap_err();
+        assert!(error.contains("injected"), "{error}");
+        let state = load_state(&root).unwrap();
+        assert_eq!(state.revisions.len(), live);
+        for revision in &before.revisions {
+            assert!(revision_dir(&root, &revision.revision_id).is_dir());
+        }
+        if let Some(first) = state.retired.first() {
+            // Restart with one directory already deleted and another blocked.
+            fs::remove_dir_all(revision_dir(&root, first)).unwrap();
+            let blocked = revision_dir(&root, state.retired.last().unwrap());
+            fs::remove_dir_all(&blocked).unwrap();
+            fs::write(&blocked, b"unexpected file").unwrap();
+            assert!(prune_backups(&apps, "com.example.app", 1).is_err());
+            assert_eq!(load_state(&root).unwrap(), state);
+            fs::remove_file(blocked).unwrap();
+        } else {
+            let id = &before.revisions[0].revision_id;
+            fs::rename(revision_dir(&root, id), legacy_pruning_dir(&root, id)).unwrap();
+            validate_all(&apps.join(".data")).unwrap();
+        }
+        prune_backups(&apps, "com.example.app", 1).unwrap();
+        let recovered = load_state(&root).unwrap();
+        assert!(recovered.retired.is_empty());
+        assert_eq!(recovered.revisions, before.revisions[2..]);
+        assert_eq!(recovered.active_revision_id, before.active_revision_id);
+        assert_eq!(fs::read_dir(root.join(REVISIONS_DIR)).unwrap().count(), 2);
+        fs::remove_dir_all(apps).unwrap();
+    }
 }
 
 #[test]

@@ -64,10 +64,8 @@ hidden fallback behavior.
   host confirmation. This is a frontend guard, not a single-use attestation
   consumed by the kernel. Capability effects remain provider-declared, so the
   guard does not independently prove that the declared effect matches the
-  app's implementation. Cross-app, external-write,
-  destructive, and unspecified effects continue through normal kernel-owned
-  trusted chrome. The cleaner long-term fix is a single-use kernel-consumed
-  gesture attestation, or removal of the direct-surface approval shortcut.
+  app's implementation. A `requires-approval` grant always prompts separately
+  through trusted chrome, so these requests can require two confirmations.
 - App backends have no general crash-loop or automatic restart policy. The Apps
   screen exposes failed startup state and a manual retry that tears down the
   failed lifecycle and reactivates the same inspected revision through the

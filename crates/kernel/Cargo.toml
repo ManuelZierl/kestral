@@ -1,3 +1,7 @@
+[[bench]]
+name = "schema_validation"
+harness = false
+
 [package]
 name = "app-host-kernel"
 version = "0.1.0-alpha.1"

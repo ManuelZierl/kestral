@@ -41,14 +41,14 @@ use crate::invocation::{
 };
 use crate::manifest::{GrantRequest, SealedManifest};
 use crate::primitives::artifact::{Artifact, ArtifactDataClass, ArtifactDraft, Provenance};
-use crate::primitives::capability::{CapabilityDeclaration, CapabilityEffect, CapabilityRef};
+use crate::primitives::capability::{CapabilityDeclaration, CapabilityRef};
 use crate::primitives::grant::{
     DataScope, DenialReason, Grant, GrantCondition, GrantDuration, GrantOrigin, GrantScope,
     GrantStatusView,
 };
 use crate::primitives::run::{Initiator, RunTerminalState, RunView};
 use crate::primitives::surface::ActionIntent;
-use crate::schema::{validate_against_schema, SchemaViolation};
+use crate::schema::{validate_compiled, SchemaViolation};
 use crate::services::artifacts::ArtifactStore;
 use crate::services::broker::{GrantCheck, IssueResult, PermissionBroker, SecretResolver};
 use crate::services::chrome::{
@@ -87,6 +87,43 @@ pub struct CapabilityUseView {
 pub struct CapabilityAuthorizationView {
     pub data_scope: DataScope,
     pub condition: GrantCondition,
+}
+
+/// Whether a record staged in the same durable transition ends the Run of a
+/// parked approval or resolves the approval itself. The snapshot written with
+/// that record must not keep the request, which is removed only after commit.
+fn resolves_parked(event: &LedgerEvent, pending: &PendingInvocation) -> bool {
+    match event {
+        LedgerEvent::RunEnded { run_id, .. } => *run_id == pending.run_id,
+        LedgerEvent::InvocationCancelled {
+            run_id,
+            capability,
+            data_scope,
+        }
+        | LedgerEvent::InvocationRefused {
+            run_id,
+            capability,
+            data_scope,
+            ..
+        }
+        | LedgerEvent::ApprovalGranted {
+            run_id,
+            capability,
+            data_scope,
+            ..
+        }
+        | LedgerEvent::ApprovalDenied {
+            run_id,
+            capability,
+            data_scope,
+            ..
+        } => {
+            *run_id == pending.run_id
+                && *capability == pending.capability
+                && *data_scope == pending.requested_data_scope
+        }
+        _ => false,
+    }
 }
 
 fn refusal_for(denial: DenialReason) -> RefusalReason {
@@ -361,13 +398,14 @@ pub struct ExecutedInvocation {
 }
 
 struct PendingInvocation {
+    surface: Option<SurfaceBinding>,
     run_id: RunId,
     acting_app: AppId,
     capability: CapabilityRef,
     grant: Grant,
     requested_data_scope: DataScope,
     provider_content_hash: String,
-    output_schema: Option<JsonObject>,
+    output_schema: Option<Arc<jsonschema::Validator>>,
     input: JsonObject,
     cancelled: Arc<AtomicBool>,
     deadline: Instant,
@@ -636,17 +674,37 @@ impl Kernel {
                 let remaining = (parked.deadline - kernel.clock.now())
                     .to_std()
                     .unwrap_or_default();
+                // The durable request records the output contract it was
+                // prepared against; it must still be the installed one, and
+                // the restored invocation uses the registry's compiled form.
+                let declared_output = &kernel
+                    .registry
+                    .capability(&parked.capability)?
+                    .output_schema;
+                if *declared_output != parked.output_schema {
+                    return Err(KernelError::Durability(
+                        "pending approval grant or output contract changed".into(),
+                    ));
+                }
+                let output_schema = kernel
+                    .registry
+                    .capability_schemas(&parked.capability)?
+                    .output
+                    .clone();
                 let cancelled = Arc::new(AtomicBool::new(false));
                 kernel.pending_invocations.insert(
                     parked.id,
                     PendingInvocation {
+                        // Surface bindings are session state; a restored
+                        // approval is resolved from the owner console.
+                        surface: None,
                         run_id: parked.run_id,
                         acting_app: parked.acting_app,
                         capability: parked.capability,
                         grant: parked.grant,
                         requested_data_scope: parked.requested_data_scope,
                         provider_content_hash: parked.provider_content_hash,
-                        output_schema: parked.output_schema,
+                        output_schema,
                         input: parked.input,
                         cancelled,
                         deadline: Instant::now()
@@ -1397,11 +1455,11 @@ impl Kernel {
         request: InvocationRequest,
         timeout: StdDuration,
     ) -> KernelResult<PrepareInvocation> {
-        self.prepare_invocation_with_context(run_id, capability, request, timeout, false)
+        self.prepare_invocation_with_context(run_id, capability, request, timeout, None)
     }
 
     /// Prepare an invocation with host-validated interaction context. The
-    /// surface-action exemption is deliberately private: a public caller can
+    /// same-provider notice exemption is deliberately private: a caller can
     /// record a `SurfaceAction` initiator for attribution, but only
     /// `prepare_surface_action` can prove that the binding is live and the
     /// capability is a declared intent of that surface.
@@ -1411,10 +1469,13 @@ impl Kernel {
         capability: &CapabilityRef,
         request: InvocationRequest,
         timeout: StdDuration,
-        direct_provider_surface_action: bool,
+        surface: Option<&SurfaceBinding>,
     ) -> KernelResult<PrepareInvocation> {
         self.reap_cancelled_pending()?;
         request.data_scope.validate_invocation()?;
+        let deadline = Instant::now()
+            .checked_add(timeout)
+            .ok_or(KernelError::InvalidInvocationTimeout)?;
         let run = self.ledger.run_view(run_id)?;
         if !run.is_active() {
             return Err(KernelError::RunAlreadyEnded(run_id.clone()));
@@ -1426,28 +1487,20 @@ impl Kernel {
         let declaration = self.registry.capability(capability)?;
         let capability_description = declaration.description.clone();
         let capability_effect = declaration.effect;
-        // A click in the provider's own surface is sufficient per-use consent
-        // only when the declared effect is bounded to reads or local writes.
-        // Unknown, external, and destructive effects still need the trusted
-        // chrome owned by the host when the grant requires approval.
-        // This is an interaction policy, not malicious-app containment: the
-        // provider declares the effect and a SurfaceAction does not attest a
-        // physical user gesture.
+        let direct_provider_surface_action =
+            surface.is_some_and(|binding| binding.app_id == capability.provider);
+        // A release of local-only data (or a projection) is never a direct
+        // surface interaction: it always needs the trusted per-use approval.
         let release =
             self.needs_release(&acting_app, &request.data_scope) || declaration.projection;
-        let direct_surface_action_counts_as_approval = direct_provider_surface_action
-            && !release
-            && matches!(
-                declaration.effect,
-                CapabilityEffect::ReadOnly | CapabilityEffect::LocalWrite
-            );
-        validate_against_schema(
+        let schemas = self.registry.capability_schemas(capability)?;
+        validate_compiled(
             &serde_json::Value::Object(request.input.clone()),
-            &declaration.input_schema,
+            &schemas.input,
             SchemaViolation::CapabilityInput,
             &capability.qualified_name(),
         )?;
-        let output_schema = declaration.output_schema.clone();
+        let output_schema = schemas.output.clone();
 
         let grant = match self
             .broker
@@ -1509,9 +1562,7 @@ impl Kernel {
                 .map_err(|error| KernelError::Durability(error.to_string()))?;
         }
 
-        let approval = if grant.condition == GrantCondition::RequiresApproval
-            && !direct_surface_action_counts_as_approval
-        {
+        let approval = if grant.condition == GrantCondition::RequiresApproval {
             let app = self.registry.app(&acting_app)?;
             let (input_summary, input_summary_truncated) = approval_input_summary(&request.input);
             let prompt = CapabilityApprovalPrompt {
@@ -1544,9 +1595,6 @@ impl Kernel {
             })?;
             None
         };
-        let deadline = Instant::now()
-            .checked_add(timeout)
-            .ok_or(KernelError::InvalidInvocationTimeout)?;
         let deadline_at = self
             .clock
             .now()
@@ -1560,6 +1608,7 @@ impl Kernel {
         self.pending_invocations.insert(
             id,
             PendingInvocation {
+                surface: surface.cloned(),
                 run_id: run_id.clone(),
                 acting_app,
                 capability: capability.clone(),
@@ -1812,9 +1861,8 @@ impl Kernel {
             self.pending_invocations.remove(&approval.id);
             return Ok(AuthorizeInvocation::Refused(result?));
         }
-        let requires_approval = self.pending_invocations[&approval.id].grant.condition
-            == GrantCondition::RequiresApproval;
-        if requires_approval {
+        // Only a requested approval deferred recording the invocation.
+        if approval.decision.is_some() {
             let (run_id, capability, grant_id, input, data_scope) = {
                 let pending = &self.pending_invocations[&approval.id];
                 (
@@ -1967,7 +2015,7 @@ impl Kernel {
                     &capability,
                     &grant,
                     &data_scope,
-                    output_schema.as_ref(),
+                    output_schema.as_deref(),
                     outcome,
                 ),
                 Err(HandlerFailure(error)) => {
@@ -2022,6 +2070,11 @@ impl Kernel {
     }
 
     fn revalidate_pending(&self, pending: &PendingInvocation) -> KernelResult<()> {
+        if let Some(binding) = &pending.surface {
+            self.surfaces
+                .require_open(binding)
+                .map_err(|_| KernelError::PreparedInvocationStale)?;
+        }
         if !self.ledger.run_view(&pending.run_id)?.is_active() {
             return Err(KernelError::RunAlreadyEnded(pending.run_id.clone()));
         }
@@ -2111,14 +2164,14 @@ impl Kernel {
         capability: &CapabilityRef,
         grant: &Grant,
         data_scope: &DataScope,
-        output_schema: Option<&JsonObject>,
+        output_schema: Option<&jsonschema::Validator>,
         outcome: CapabilityOutcome,
     ) -> KernelResult<InvocationResult> {
         let CapabilityOutcome { result, artifacts } = outcome;
         // Validate the handler's result against the optional output schema
         // before any artifact processing.
         if let Some(schema) = output_schema {
-            if let Err(error) = validate_against_schema(
+            if let Err(error) = validate_compiled(
                 &result,
                 schema,
                 SchemaViolation::CapabilityOutput,
@@ -2194,12 +2247,12 @@ impl Kernel {
     /// Reject a draft whose type is undeclared or whose content violates the
     /// declared schema — before anything is stored.
     fn validate_draft(&self, provider: &AppId, draft: &ArtifactDraft) -> KernelResult<()> {
-        let declared_type = self
+        let schema = self
             .registry
-            .artifact_type(provider, &draft.artifact_type)?;
-        validate_against_schema(
+            .artifact_schema(provider, &draft.artifact_type)?;
+        validate_compiled(
             &draft.content,
-            &declared_type.json_schema,
+            schema,
             SchemaViolation::ArtifactContent,
             &format!("{} (type '{}')", draft.title, draft.artifact_type),
         )
@@ -2299,7 +2352,6 @@ impl Kernel {
                 capability: intent.capability.clone(),
             });
         }
-        let direct_provider_surface_action = binding.app_id.eq(&intent.capability.provider);
         let run_id = self.start_run(
             Initiator::SurfaceAction {
                 app_id: binding.app_id.clone(),
@@ -2315,7 +2367,7 @@ impl Kernel {
                 data_scope: intent.data_scope,
             },
             DEFAULT_INVOCATION_TIMEOUT,
-            direct_provider_surface_action,
+            Some(binding),
         ) {
             Ok(prepared) => prepared,
             Err(error) => {
@@ -2834,27 +2886,27 @@ impl Kernel {
         Ok(())
     }
 
-    fn record(&mut self, event: LedgerEvent) -> KernelResult<LedgerRecord> {
-        let view = self.event_view(&event)?;
-        let mut ledger = self.ledger.clone();
-        let record = ledger.append(event)?;
-        self.commit_parts(&self.registry, &ledger, &self.broker, &self.artifacts)?;
-        self.ledger = ledger;
-        self.router.publish(view, &self.registry);
-        Ok(record)
+    fn record(&mut self, event: LedgerEvent) -> KernelResult<()> {
+        self.record_batch(vec![event])
     }
 
     /// Commit related records as one ledger transition, then publish their
     /// already-prepared views. Used for artifacts plus completion.
     fn record_batch(&mut self, events: Vec<LedgerEvent>) -> KernelResult<()> {
+        self.require_writable_state()?;
         let views = events
             .iter()
             .map(|event| self.event_view(event))
             .collect::<KernelResult<Vec<_>>>()?;
-        let mut ledger = self.ledger.clone();
-        ledger.append_batch(events)?;
-        self.commit_parts(&self.registry, &ledger, &self.broker, &self.artifacts)?;
-        self.ledger = ledger;
+        let batch = self.ledger.stage(events)?;
+        self.commit_records(
+            &self.registry,
+            &self.ledger,
+            batch.records(),
+            &self.broker,
+            &self.artifacts,
+        )?;
+        self.ledger.apply(batch);
         self.router.publish_batch(views, &self.registry);
         Ok(())
     }
@@ -2868,14 +2920,29 @@ impl Kernel {
             .iter()
             .map(|event| self.event_view(event))
             .collect::<KernelResult<Vec<_>>>()?;
-        let mut ledger = self.ledger.clone();
-        ledger.append_batch(events)?;
+        let batch = self.ledger.stage(events)?;
         let mut artifacts = self.artifacts.clone();
         artifacts.put_all(produced);
-        self.commit_parts(&self.registry, &ledger, &self.broker, &artifacts)?;
-        self.ledger = ledger;
+        self.commit_records(
+            &self.registry,
+            &self.ledger,
+            batch.records(),
+            &self.broker,
+            &artifacts,
+        )?;
+        self.ledger.apply(batch);
         self.artifacts = artifacts;
         self.router.publish_batch(views, &self.registry);
+        Ok(())
+    }
+
+    fn require_writable_state(&self) -> KernelResult<()> {
+        if self.recovery_required.load(Ordering::Acquire) {
+            return Err(KernelError::Durability(
+                "kernel recovery required after an unresolved durable transition; restart the host"
+                    .into(),
+            ));
+        }
         Ok(())
     }
 
@@ -2886,12 +2953,18 @@ impl Kernel {
         broker: &PermissionBroker,
         artifacts: &ArtifactStore,
     ) -> KernelResult<()> {
-        if self.recovery_required.load(Ordering::Acquire) {
-            return Err(KernelError::Durability(
-                "kernel recovery required after an unresolved durable transition; restart the host"
-                    .into(),
-            ));
-        }
+        self.commit_records(registry, ledger, &[], broker, artifacts)
+    }
+
+    fn commit_records(
+        &self,
+        registry: &Registry,
+        ledger: &RunLedger,
+        staged: &[LedgerRecord],
+        broker: &PermissionBroker,
+        artifacts: &ArtifactStore,
+    ) -> KernelResult<()> {
+        self.require_writable_state()?;
         let Some(store) = &self.state_store else {
             return Ok(());
         };
@@ -2899,7 +2972,7 @@ impl Kernel {
             installed_apps: registry.installed_apps().cloned().collect(),
             grants: broker.durable_grants(),
             revoked_grant_ids: broker.durable_revocations(),
-            ledger_records: ledger.records().to_vec(),
+            ledger_records: ledger.records().iter().chain(staged).cloned().collect(),
             artifacts: artifacts.all().cloned().collect(),
             pending_approvals: self
                 .pending_invocations
@@ -2909,6 +2982,9 @@ impl Kernel {
                         && ledger
                             .run_view(&pending.run_id)
                             .is_ok_and(|run| run.is_active())
+                        && !staged
+                            .iter()
+                            .any(|record| resolves_parked(&record.event, pending))
                         && registry.app(&pending.acting_app).is_ok()
                         && registry
                             .app(&pending.capability.provider)
@@ -2923,7 +2999,11 @@ impl Kernel {
                         grant: pending.grant.clone(),
                         requested_data_scope: pending.requested_data_scope.clone(),
                         provider_content_hash: pending.provider_content_hash.clone(),
-                        output_schema: pending.output_schema.clone(),
+                        output_schema: registry
+                            .capability(&pending.capability)
+                            .ok()?
+                            .output_schema
+                            .clone(),
                         input: pending.input.clone(),
                         deadline: pending.deadline_at,
                         prompt: pending.approval_prompt.clone()?,
@@ -3091,9 +3171,9 @@ impl Kernel {
                     "pending approval provider content hash changed".into(),
                 ));
             }
-            validate_against_schema(
+            validate_compiled(
                 &serde_json::Value::Object(pending.input.clone()),
-                &self.registry.capability(&pending.capability)?.input_schema,
+                &self.registry.capability_schemas(&pending.capability)?.input,
                 SchemaViolation::CapabilityInput,
                 &pending.capability.qualified_name(),
             )?;
@@ -3120,12 +3200,11 @@ impl Kernel {
                     "pending approval prompt disagrees with its validated invocation".into(),
                 ));
             }
-            if declaration.output_schema != pending.output_schema
-                || !self
-                    .broker
-                    .grant_statuses_for(&pending.acting_app)
-                    .iter()
-                    .any(|status| status.grant == pending.grant)
+            if !self
+                .broker
+                .grant_statuses_for(&pending.acting_app)
+                .iter()
+                .any(|status| status.grant == pending.grant)
             {
                 return Err(KernelError::Durability(
                     "pending approval grant or output contract changed".into(),
@@ -3141,11 +3220,7 @@ impl Kernel {
     fn event_view(&self, event: &LedgerEvent) -> KernelResult<AppEventEnvelope> {
         let actor = match event {
             LedgerEvent::RunStarted { initiator, .. } => initiator.app_id().clone(),
-            _ => self
-                .ledger
-                .run_view(event.run_id())?
-                .initiating_app()
-                .clone(),
+            _ => self.ledger.initiating_app(event.run_id())?.clone(),
         };
         Ok(AppEventEnvelope::from_event(event, actor))
     }

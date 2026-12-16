@@ -10,6 +10,12 @@ export const appsLoaded = writable(false);
 let nextAppsSequence = 0;
 let appliedAppsSequence = 0;
 
+export function resetApps() {
+  appliedAppsSequence = ++nextAppsSequence;
+  apps.set([]);
+  appsLoaded.set(false);
+}
+
 export async function refreshApps() {
   const sequence = ++nextAppsSequence;
   const next = await listApps();

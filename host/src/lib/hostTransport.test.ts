@@ -64,6 +64,38 @@ describe("remote owner session", () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
+  it.each(["command", "pair", "logout", "restore"] as const)(
+    "ignores a delayed %s from a previous connection",
+    async (operation) => {
+      sessionStorage.setItem("host.remote.url", "https://old.example");
+      let finish!: (response: Response) => void;
+      const delayed = new Promise<Response>((resolve) => { finish = resolve; });
+      const fetch = vi.fn()
+        .mockReturnValueOnce(delayed)
+        .mockResolvedValueOnce(Response.json({ ceremony_id: "new", options: {} }))
+        .mockResolvedValueOnce(Response.json({ authenticated: true }));
+      vi.stubGlobal("fetch", fetch);
+      const pending = {
+        command: () => invokeHost("list_apps"),
+        pair: () => pairRemoteConnection("https://old.example", "code"),
+        logout: signOutRemoteConnection,
+        restore: restoreRemoteConnection,
+      }[operation]();
+      await signInRemoteConnection("https://new.example");
+      finish(operation === "command"
+        ? Response.json({ error: "expired" }, { status: 401 })
+        : Response.json({ authenticated: false, ceremony_id: "old", options: {} }));
+      if (operation === "command" || operation === "pair") {
+        await expect(pending).rejects.toThrow("superseded");
+      } else {
+        await pending;
+      }
+      expect(fetch).toHaveBeenCalledTimes(3);
+      expect(isRemoteConnectionReady()).toBe(true);
+      expect(remoteUrlDefault()).toBe("https://new.example");
+    },
+  );
+
   it("clears the host URL", () => {
     sessionStorage.setItem("host.remote.url", "https://kestral.example");
 

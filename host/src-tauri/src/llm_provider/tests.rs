@@ -379,6 +379,11 @@ fn generation_persists_oauth_rotation_on_success_and_failure() {
             result,
             update: StdMutex::new(Some(credential)),
         };
+        let previous = config
+            .lock()
+            .unwrap()
+            .read_llm_profile_oauth_credential(connector_id)
+            .unwrap();
         let _ = complete_provider_request_and_persist(
             &backend,
             &request,
@@ -386,6 +391,7 @@ fn generation_persists_oauth_rotation_on_success_and_failure() {
             &|| false,
             &config,
             &profile,
+            previous.as_deref(),
         );
         let stored = config
             .lock()
@@ -395,6 +401,47 @@ fn generation_persists_oauth_rotation_on_success_and_failure() {
             .unwrap();
         assert!(stored.contains(access));
     }
+    let previous = config
+        .lock()
+        .unwrap()
+        .read_llm_profile_oauth_credential(connector_id)
+        .unwrap()
+        .unwrap();
+    let updated = OAuthCredential::parse_serialized(
+        r#"{"type":"oauth","access":"listed","refresh":"new","expires":2}"#,
+    )
+    .unwrap();
+    let failure = finish_listing(
+        &config,
+        &profile,
+        Some(&previous),
+        Err(LlmProviderError("catalog offline".into())),
+        Some(updated.clone()),
+    )
+    .unwrap_err();
+    assert!(failure.0.contains("catalog offline"));
+    let stale = persist_oauth_credential(&config, &profile, Some(&previous), Some(updated.clone()))
+        .unwrap_err();
+    assert!(stale.0.contains("credential changed"));
+    assert_eq!(
+        config
+            .lock()
+            .unwrap()
+            .read_llm_profile_oauth_credential(connector_id)
+            .unwrap()
+            .unwrap(),
+        updated.serialize().unwrap()
+    );
+    let first = rotation_lock(&config, &profile).unwrap().unwrap();
+    let second = rotation_lock(&config, &profile).unwrap().unwrap();
+    let _guard = first.lock().unwrap();
+    assert!(second.try_lock().is_err());
+    config
+        .lock()
+        .unwrap()
+        .delete_connector_config(connector_id)
+        .unwrap();
+    assert!(persist_oauth_credential(&config, &profile, None, Some(updated)).is_err());
 }
 
 #[test]

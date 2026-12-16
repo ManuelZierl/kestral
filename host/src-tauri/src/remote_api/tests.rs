@@ -38,6 +38,10 @@ fn dispatched_commands() -> HashSet<String> {
         .find("struct ServerState")
         .expect("dispatch function ends before server state");
     let source = &dispatch[..end];
+    match_keys(source)
+}
+
+fn match_keys(source: &str) -> HashSet<String> {
     let bytes = source.as_bytes();
     let mut keys = HashSet::new();
     let mut index = 0;
@@ -71,6 +75,18 @@ fn dispatched_commands() -> HashSet<String> {
 fn dispatch_covers_every_tauri_command() {
     let registered: HashSet<String> = tauri_command_handlers().into_iter().collect();
     let dispatched = dispatched_commands();
+    let policy = include_str!("../remote_api.rs")
+        .split_once("fn state_change_scopes(")
+        .unwrap()
+        .1
+        .split_once("fn backend_default_root(")
+        .unwrap()
+        .0;
+    assert_eq!(
+        match_keys(policy),
+        dispatched,
+        "classify every command's refresh policy"
+    );
     let missing: Vec<String> = registered.difference(&dispatched).cloned().collect();
     let extra: Vec<String> = dispatched.difference(&registered).cloned().collect();
     assert!(
@@ -124,6 +140,18 @@ fn remote_create_chat_thread_does_not_nest_async_runtimes() {
         .unwrap();
 
     assert!(value["id"].as_str().is_some());
+    {
+        let _held = host.kernel.lock().unwrap();
+        let failure = runtime
+            .block_on(dispatch(&host, &events, "list_artifacts", Map::new()))
+            .unwrap_err();
+        assert_eq!(json!(failure)["code"], "kernel_busy");
+        assert_eq!(json!(failure)["retryable"], true);
+        assert_eq!(
+            json!(CommandError::from(failure.message))["retryable"],
+            false
+        );
+    }
     drop(host);
     let _ = std::fs::remove_dir_all(path);
 }
@@ -193,7 +221,7 @@ fn remote_compare_and_update_app_config_refuses_a_stale_write() {
                 dispatch(&host, &events, "compare_and_update_app_config", arguments).await?,
                 json!({ "kind": "conflict", "current": changed })
             );
-            Ok::<_, String>(())
+            Ok::<_, CommandError>(())
         })
         .unwrap();
 
@@ -242,7 +270,7 @@ fn remote_mcp_server_save_does_not_nest_async_runtimes_or_poison_config() {
         .block_on(async {
             let saved = dispatch(&host, &events, "upsert_mcp_server", arguments).await?;
             let config = dispatch(&host, &events, "get_host_config", Map::new()).await?;
-            Ok::<_, String>((saved, config))
+            Ok::<_, CommandError>((saved, config))
         })
         .unwrap();
 

@@ -4,6 +4,7 @@ import { get } from "svelte/store";
 const eventHandlers = vi.hoisted(() => new Map<string, (payload: unknown) => void>());
 
 vi.mock("$lib/api", () => ({
+  getActiveKestralProfile: vi.fn(async () => ({ profile_id: "profile-a" })),
   bootstrapStartupApps: vi.fn(),
   ledgerRecords: vi.fn(async () => []),
 }));
@@ -16,6 +17,7 @@ vi.mock("$lib/stores/artifacts", () => ({ refreshArtifacts: vi.fn(async () => {}
 vi.mock("$lib/stores/config", () => ({ refreshConfig: vi.fn(async () => {}) }));
 vi.mock("$lib/stores/grants", () => ({ refreshGrants: vi.fn(async () => {}) }));
 vi.mock("$lib/hostTransport", () => ({
+  isRemoteTransport: () => false,
   listenHostEvent: vi.fn(async (event: string, handler: (payload: unknown) => void) => {
     eventHandlers.set(event, handler);
     return () => eventHandlers.delete(event);
@@ -106,6 +108,15 @@ describe("initializeHost", () => {
     await Promise.all([poll, full]);
 
     expect(ledgerRecords).toHaveBeenCalledOnce();
+  });
+
+  it.each(["online", "pageshow"])("reconciles on %s only while connected", async (event) => {
+    startPolling();
+    window.dispatchEvent(new Event(event));
+    await vi.waitFor(() => expect(refreshGrants).toHaveBeenCalledOnce());
+    stopPolling();
+    window.dispatchEvent(new Event(event));
+    expect(refreshApps).toHaveBeenCalledOnce();
   });
 
   it("refreshes only state scopes named by a remote change event", async () => {

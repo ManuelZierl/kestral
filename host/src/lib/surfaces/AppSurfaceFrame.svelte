@@ -1,5 +1,7 @@
 <script lang="ts">
+  import { isKernelBusy } from "$lib/commandError";
   import { onDestroy, onMount } from "svelte";
+  import { frameAttempts } from "./frameAttempts";
 
   import {
     appSurfaceEvents,
@@ -109,37 +111,27 @@
   let listener: ((event: MessageEvent) => void) | null = null;
   let handshakeTimer: ReturnType<typeof setTimeout> | null = null;
   let inboxTimer: ReturnType<typeof setTimeout> | null = null;
-  let startRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  const attempts = frameAttempts();
   let initPayload: SurfaceInitMessage | null = null;
   let destroyed = false;
   // A protocol-version mismatch cannot heal by retrying; every other failure
   // (kernel busy, slow frame boot, transient open failure) may.
   let permanentError = $state(false);
-  // Invalidates an older in-flight start() when retry() begins a new attempt,
-  // so a stale continuation can never claim the component after teardown.
-  let attempt = 0;
   const KERNEL_BUSY_RETRY_MS = 1000;
   const KERNEL_BUSY_WRITE_ATTEMPTS = 3;
 
-  async function retryKernelBusy<T>(operation: () => Promise<T>): Promise<T> {
+  async function retryKernelBusy<T>(opened: SurfaceBinding, operation: () => Promise<T>): Promise<T> {
     for (let attempt = 1; ; attempt += 1) {
+      if (binding !== opened) throw new Error("Surface binding closed");
       try {
         return await operation();
       } catch (failure) {
-        if (attempt >= KERNEL_BUSY_WRITE_ATTEMPTS || !String(failure).includes("kernel busy")) {
+        if (attempt >= KERNEL_BUSY_WRITE_ATTEMPTS || !isKernelBusy(failure)) {
           throw failure;
         }
         await new Promise((resolve) => setTimeout(resolve, KERNEL_BUSY_RETRY_MS));
       }
     }
-  }
-
-  function scheduleStartRetry(myAttempt: number): void {
-    if (destroyed || myAttempt !== attempt || startRetryTimer !== null) return;
-    startRetryTimer = setTimeout(() => {
-      startRetryTimer = null;
-      if (!destroyed && myAttempt === attempt) void start();
-    }, KERNEL_BUSY_RETRY_MS);
   }
 
   function postToFrame(message: HostToAppMessage): void {
@@ -167,8 +159,9 @@
     resolve?.(approved);
   }
 
-  async function attestOwnApprovalAction(intent: ActionIntent): Promise<boolean> {
-    const grants = await retryKernelBusy(() => listGrants());
+  async function attestOwnApprovalAction(opened: SurfaceBinding, intent: ActionIntent): Promise<boolean> {
+    const grants = await retryKernelBusy(opened, () => listGrants());
+    if (binding !== opened) return false;
     if (!needsHostGestureAttestation(
       appId,
       app.manifest.capabilities,
@@ -211,7 +204,7 @@
       const { queued_events } = await eventInboxStatus(opened);
       if (binding === opened && queued_events > 0) postToFrame(eventMessage("inbox-ready"));
     } catch (failure) {
-      if (binding === opened && !String(failure).includes("kernel busy")) {
+      if (binding === opened && !isKernelBusy(failure)) {
         appNotice = `Event inbox unavailable: ${String(failure)}`;
       }
     }
@@ -221,8 +214,8 @@
   }
 
   async function start(): Promise<void> {
-    const myAttempt = ++attempt;
-    const stale = () => destroyed || myAttempt !== attempt;
+    if (destroyed) return;
+    const { stale, retry: retryStart } = attempts.begin();
     // Refuse a bundle written for a bridge version this host doesn't speak.
     if (bundle.protocol_version !== SURFACE_BRIDGE_VERSION) {
       permanentError = true;
@@ -241,8 +234,8 @@
       if (stale()) return;
       // Synchronous kernel commands deliberately fail fast instead of waiting.
       // Contention is transient, so keep loading and retry without user action.
-      if (String(failure).includes("kernel busy")) {
-        scheduleStartRetry(myAttempt);
+      if (isKernelBusy(failure)) {
+        retryStart(KERNEL_BUSY_RETRY_MS, start);
         return;
       }
       // App uninstalled / surface gone: fail visibly, no crash.
@@ -270,8 +263,8 @@
         return;
       }
       releaseBinding();
-      if (String(failure).includes("kernel busy")) {
-        scheduleStartRetry(myAttempt);
+      if (isKernelBusy(failure)) {
+        retryStart(KERNEL_BUSY_RETRY_MS, start);
         return;
       }
       status = "error";
@@ -308,11 +301,11 @@
           // cannot prove that a human actually clicked, so host chrome obtains
           // that physical gesture before forwarding exactly those actions.
           // The kernel still re-checks the grant and remains the authority.
-          if (!(await attestOwnApprovalAction(intent))) {
+          if (!(await attestOwnApprovalAction(openedBinding, intent)) || binding !== openedBinding) {
             throw new Error("Action cancelled before execution.");
           }
-          const outcome = await submitAction(binding!, intent, onProgress);
-          onOutcome?.(outcome);
+          const outcome = await submitAction(openedBinding, intent, onProgress);
+          if (binding === openedBinding) onOutcome?.(outcome);
           // The frame receives this action's result as the invoke return value
           // and updates from it directly. Do NOT echo an `event` back here: a
           // frame that refreshes on `onEvent` (e.g. the Tasks surface) would
@@ -322,19 +315,19 @@
           // frame's own action.
           return outcome;
         },
-        cancelRun: (runId) => cancelSurfaceAction(binding!, runId),
-        getConfig: () => getAppConfig(appId),
-        updateConfig: (next) => retryKernelBusy(() => updateAppConfig(appId, next)),
+        cancelRun: (runId) => cancelSurfaceAction(openedBinding, runId),
+        getConfig: () => getAppConfig(openedBinding.app_id),
+        updateConfig: (next) => retryKernelBusy(openedBinding, () => updateAppConfig(openedBinding.app_id, next)),
         compareUpdateConfig: (expected, next) =>
-          retryKernelBusy(() => compareAndUpdateAppConfig(appId, expected, next)),
-        getState: (key) => getSurfaceState(binding!, key),
+          retryKernelBusy(openedBinding, () => compareAndUpdateAppConfig(openedBinding.app_id, expected, next)),
+        getState: (key) => getSurfaceState(openedBinding, key),
         putState: (key, expectedRevision, value) =>
-          putSurfaceState(binding!, key, expectedRevision, value),
-        managedData: (request) => retryKernelBusy(() => requestManagedData(binding!, request)),
-        listArtifacts: () => listAppArtifacts(appId),
-        listEvents: () => appSurfaceEvents(appId),
-        inboxStatus: () => retryKernelBusy(() => eventInboxStatus(openedBinding)),
-        drainInbox: () => retryKernelBusy(() => drainEventInbox(openedBinding)),
+          putSurfaceState(openedBinding, key, expectedRevision, value),
+        managedData: (request) => retryKernelBusy(openedBinding, () => requestManagedData(openedBinding, request)),
+        listArtifacts: () => listAppArtifacts(openedBinding.app_id),
+        listEvents: () => appSurfaceEvents(openedBinding.app_id),
+        inboxStatus: () => retryKernelBusy(openedBinding, () => eventInboxStatus(openedBinding)),
+        drainInbox: () => retryKernelBusy(openedBinding, () => drainEventInbox(openedBinding)),
       },
       post: postToFrame,
       // Origin + source gate: only messages from THIS frame's window with an
@@ -423,15 +416,10 @@
     }
   }
 
-  function clearStartRetryTimer(): void {
-    if (startRetryTimer !== null) {
-      clearTimeout(startRetryTimer);
-      startRetryTimer = null;
-    }
-  }
-
   // Idempotent: safe to run from both the hang guard and unmount.
   function teardown(): void {
+    attempts.invalidate();
+    bridge?.dispose();
     if (inboxTimer !== null) clearTimeout(inboxTimer);
     inboxTimer = null;
     if (listener) {
@@ -440,7 +428,6 @@
     }
     finishAttestation(false);
     clearHandshakeTimer();
-    clearStartRetryTimer();
     bridge = null;
     releaseBinding();
   }

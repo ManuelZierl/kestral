@@ -12,7 +12,7 @@ use app_host_kernel::invocation::{
     CancellationHandle, CapabilityHandler, CapabilityOutcome, HandlerFailure, InvocationResult,
     ProgressReporter,
 };
-use app_host_kernel::kernel::{AuthorizeInvocation, Kernel, PrepareInvocation};
+use app_host_kernel::kernel::{Kernel, PrepareInvocation};
 use app_host_kernel::primitives::artifact::ArtifactDraft;
 use app_host_kernel::primitives::capability::CapabilityRef;
 use app_host_kernel::primitives::run::{Initiator, RunTerminalState};
@@ -419,6 +419,18 @@ fn upgrade_kernel(kernel: &Weak<Mutex<Kernel>>) -> Result<Arc<Mutex<Kernel>>, St
         .ok_or_else(|| "agent kernel dispatcher stopped".into())
 }
 
+/// Transcription input is owner-recorded audio from the Chat composer; agent
+/// tool calls carry model-generated arguments and may not reach it.
+fn reject_composer_only(capability: &CapabilityRef) -> Result<(), String> {
+    if capability.capability.as_str() == crate::dictation::CAPABILITY {
+        return Err(format!(
+            "{} accepts only owner-recorded composer audio, not agent tool calls",
+            capability.qualified_name()
+        ));
+    }
+    Ok(())
+}
+
 /// Service one invoker request on a worker thread and answer its reply channel.
 fn handle_request(
     kernel: &Weak<Mutex<Kernel>>,
@@ -434,6 +446,13 @@ fn handle_request(
                 let mut available = guard
                     .available_capabilities_for(&app_id)
                     .map_err(|error| error.to_string())?;
+                available.retain(|view| {
+                    reject_composer_only(&CapabilityRef {
+                        provider: view.provider_app_id.clone(),
+                        capability: view.capability.clone(),
+                    })
+                    .is_ok()
+                });
                 crate::permissions_app::contextualize_tools(&guard, &app_id, &mut available)?;
                 crate::artifacts_app::contextualize_tools(&guard, &mut available);
                 Ok(available)
@@ -462,6 +481,7 @@ fn dispatch_invocation(
         progress,
         cancellation,
     } = request;
+    reject_composer_only(&capability)?;
     // The agent runtime is only an execution adapter. Child work belongs to
     // the principal that initiated the delegated agent run, not to the
     // runtime's own app installation.
@@ -509,13 +529,13 @@ fn dispatch_invocation(
             &format!("Invoke {}", capability.qualified_name()),
         )
         .map_err(|error| error.to_string())?;
-    let result = (|| {
+    let prepared = (|| {
         if cancellation.is_cancelled() {
-            return Ok(InvocationResult::Refused {
+            return Ok(PrepareInvocation::Refused(InvocationResult::Refused {
                 reason: app_host_kernel::invocation::RefusalReason::Cancelled,
-            });
+            }));
         }
-        let prepared = {
+        {
             let mut kernel = kernel
                 .lock()
                 .map_err(|_| "kernel lock poisoned".to_string())?;
@@ -537,72 +557,46 @@ fn dispatch_invocation(
                     app_host_kernel::invocation::InvocationRequest { data_scope, input },
                     timeout,
                 )
-                .map_err(|error| error.to_string())?
-        };
-        let prepared = match prepared {
-            PrepareInvocation::Refused(result) => return Ok(result),
-            PrepareInvocation::Prepared(prepared) => prepared,
-        };
-        let approval = prepared.await_approval();
-        let authorized = kernel
-            .lock()
-            .map_err(|_| "kernel lock poisoned".to_string())?
-            .authorize_invocation(approval)
-            .map_err(|error| error.to_string())?;
-        let authorized = match authorized {
-            AuthorizeInvocation::Refused(result) => return Ok(result),
-            AuthorizeInvocation::Authorized(authorized) => authorized,
-        };
-        if cancellation.is_cancelled() {
-            kernel
-                .lock()
-                .map_err(|_| "kernel lock poisoned".to_string())?
-                .cancel_pending_invocations_for_run(&child_run_id);
+                .map_err(|error| error.to_string())
         }
-        let monitor_done = Arc::new(AtomicBool::new(false));
-        let monitor = {
-            let kernel = kernel.clone();
-            let child_run_id = child_run_id.clone();
-            let cancellation = cancellation.clone();
-            let done = monitor_done.clone();
-            thread::spawn(move || {
-                while !done.load(Ordering::Acquire) {
-                    if cancellation.is_cancelled() {
-                        if let Ok(mut kernel) = kernel.lock() {
-                            kernel.cancel_pending_invocations_for_run(&child_run_id);
-                        }
-                        return;
-                    }
-                    thread::sleep(Duration::from_millis(25));
-                }
-            })
-        };
-        let executed = authorized.execute_with_progress(progress);
-        monitor_done.store(true, Ordering::Release);
-        let _ = monitor.join();
-        kernel
-            .lock()
-            .map_err(|_| "kernel lock poisoned".to_string())?
-            .finalize_invocation(executed)
-            .map_err(|error| error.to_string())
     })();
-    let terminal = match &result {
-        Ok(InvocationResult::Completed { .. }) => RunTerminalState::Completed,
-        Ok(InvocationResult::Refused {
-            reason: app_host_kernel::invocation::RefusalReason::Cancelled,
-        }) => RunTerminalState::Cancelled,
-        Ok(_) | Err(_) => RunTerminalState::Failed,
-    };
-    let end = kernel
-        .lock()
-        .map_err(|_| "kernel lock poisoned".to_string())?
-        .end_run(&child_run_id, terminal)
-        .map_err(|error| error.to_string());
-    match (result, end) {
-        (Ok(result), Ok(())) => Ok(result),
-        (Err(error), _) => Err(error),
-        (_, Err(error)) => Err(error),
-    }
+    crate::invocation_executor::execute(
+        kernel,
+        &child_run_id,
+        prepared,
+        RunTerminalState::Failed,
+        |authorized| {
+            if cancellation.is_cancelled() {
+                if let Ok(mut kernel) = kernel.lock() {
+                    kernel.cancel_pending_invocations_for_run(&child_run_id);
+                }
+            }
+            let monitor_done = Arc::new(AtomicBool::new(false));
+            let monitor = {
+                let kernel = kernel.clone();
+                let child_run_id = child_run_id.clone();
+                let cancellation = cancellation.clone();
+                let done = monitor_done.clone();
+                thread::spawn(move || {
+                    while !done.load(Ordering::Acquire) {
+                        if cancellation.is_cancelled() {
+                            if let Ok(mut kernel) = kernel.lock() {
+                                kernel.cancel_pending_invocations_for_run(&child_run_id);
+                            }
+                            return;
+                        }
+                        thread::sleep(Duration::from_millis(25));
+                    }
+                })
+            };
+            let executed = authorized.execute_with_progress(progress);
+            monitor_done.store(true, Ordering::Release);
+            let _ = monitor.join();
+            executed
+        },
+    )
+    .map(|outcome| outcome.result)
+    .map_err(crate::invocation_executor::Failure::message)
 }
 
 struct JobBridge {

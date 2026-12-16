@@ -264,6 +264,10 @@ trusted-chrome issuance path.
 
 ## One action path
 
+Bundled app startup is shared by clients of one host. Concurrent callers wait
+for the same result, even if the initiating client disconnects. Success remains
+ready for the host lifetime. After failure the next call starts a new attempt.
+
 ```text
 prepare -> authorize -> execute -> finalize
 ```
@@ -289,14 +293,12 @@ one kernel cannot be consumed by another.
 Grant interaction conditions apply to delegated authority. When a person uses
 a declared action in the provider app's own live surface, that `SurfaceAction`
 remains a schema-validated, grant-checked, attributable Run and `notify` does
-not create a trusted notice. Under a `requires-approval` grant, the click itself
-counts as approval only for `read-only` and `local-write` effects. `unspecified`,
-`external-write`, and `destructive` effects still enter trusted chrome. Calls to
+not create a trusted notice. Every `requires-approval` invocation enters
+trusted chrome, including same-app reads and local writes. Calls to
 another app or LLM provider, agent and automation work, and all other
 programmatic invocations retain their configured grant condition.
 
-This exception is convenience for an honestly declared, user-driven surface;
-it is not an isolation boundary against a malicious app. Effect metadata comes
+The notice exception is not an isolation boundary. Effect metadata comes
 from the provider, and a custom iframe's bridge message proves the live surface
 binding and declared intent but not a physical user gesture. The host frame adds
 a conservative confirmation before forwarding every custom own-provider
@@ -304,8 +306,16 @@ a conservative confirmation before forwarding every custom own-provider
 grants. The app cannot synthesize that host-owned physical interaction. This
 avoids relying on a frontend grant snapshot that may change before preparation.
 The guard is not a single-use attestation consumed by the kernel and does not
-prove an honestly declared effect. Consolidating it into one authoritative
-kernel policy remains an alpha limitation.
+prove an honestly declared effect. It cannot replace kernel-required approval.
+
+Single appends, batches and recovery use the same per-Run transition checks.
+Preparation checks deadline overflow before recording work. Each invocation
+starts once, after approval if required, and must finish before the Run ends.
+The in-memory index is rebuilt from the existing ledger format on restart.
+
+The registry compiles capability and artifact schemas with each registration.
+Validators are shared across invocations, replaced with their declarations
+and rebuilt on restore. They do not change the durable manifest format.
 
 The ledger records the requested data scope on invocation and approval events.
 

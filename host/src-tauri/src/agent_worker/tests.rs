@@ -1,4 +1,5 @@
 use super::*;
+use app_host_kernel::AuthorizeInvocation;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use app_host_kernel::manifest::{seal, AppManifest, GrantRequest};
@@ -341,4 +342,94 @@ fn trampoline_runs_tools_as_caller_attributed_grandchildren() {
         })
         .count();
     assert_eq!(grandchildren, 1);
+}
+
+#[test]
+fn agent_tools_never_include_or_dispatch_speech_transcription() {
+    let chrome = Arc::new(ApprovingChrome {
+        capability_prompts: AtomicUsize::new(0),
+    });
+    let kernel = Arc::new(Mutex::new(Kernel::new(chrome.clone())));
+    let parent = {
+        let mut kernel = kernel.lock().unwrap();
+        install(
+            &mut kernel,
+            empty_manifest("caller", vec![]),
+            BTreeMap::new(),
+        );
+        let transcribe: CapabilityHandler =
+            Box::new(|_, _| panic!("model-generated audio must never reach the speech provider"));
+        install(
+            &mut kernel,
+            empty_manifest(
+                "speech",
+                vec![CapabilityDeclaration {
+                    output_data_class: None,
+                    projection: false,
+                    name: CapabilityName::new(crate::dictation::CAPABILITY),
+                    description: "Transcribe audio".into(),
+                    input_schema: obj(json!({"type": "object"})),
+                    effect: CapabilityEffect::ExternalWrite,
+                    output_schema: None,
+                }],
+            ),
+            BTreeMap::from([(
+                CapabilityName::new(crate::dictation::CAPABILITY),
+                transcribe,
+            )]),
+        );
+        kernel
+            .issue_grant(
+                &AppId::new("caller"),
+                &GrantRequest {
+                    scope: GrantScope::ExactCapability {
+                        provider: AppId::new("speech"),
+                        capability: CapabilityName::new(crate::dictation::CAPABILITY),
+                    },
+                    data_scope: DataScope::None,
+                    condition: GrantCondition::Silent,
+                    reason: "test".into(),
+                    duration: GrantDuration::NonExpiring,
+                },
+            )
+            .unwrap();
+        kernel
+            .start_run(
+                Initiator::App {
+                    app_id: AppId::new("caller"),
+                    reason: "chat".into(),
+                },
+                "chat",
+            )
+            .unwrap()
+    };
+    let weak = Arc::downgrade(&kernel);
+    let (reply, available) = mpsc::channel();
+    handle_request(
+        &weak,
+        None,
+        InvokerRequest::Available {
+            app_id: AppId::new("caller"),
+            reply,
+        },
+    );
+    assert!(available
+        .recv()
+        .unwrap()
+        .unwrap()
+        .iter()
+        .all(|view| view.capability.as_str() != crate::dictation::CAPABILITY));
+
+    assert!(reject_composer_only(&CapabilityRef {
+        provider: AppId::new("speech"),
+        capability: CapabilityName::new(crate::dictation::CAPABILITY),
+    })
+    .is_err());
+    assert!(kernel
+        .lock()
+        .unwrap()
+        .run_view(&parent)
+        .unwrap()
+        .is_active());
+    assert_eq!(chrome.capability_prompts.load(Ordering::Relaxed), 0);
 }

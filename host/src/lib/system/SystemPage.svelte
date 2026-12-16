@@ -12,6 +12,7 @@
   import TrustedNoticeTable from "$lib/system/TrustedNoticeTable.svelte";
   import { refreshRecords, shellError } from "$lib/stores/hostState";
   import { resetThemeState } from "$lib/stores/theme";
+  import { clearWorkspaceChatStorage } from "$lib/stores/workspace";
   import { resetSidebarLayout } from "$lib/stores/sidebarLayout";
   import { refreshTrustedNotices } from "$lib/stores/trustedNotices";
 
@@ -61,6 +62,7 @@
     if (typeof localStorage === "undefined") return;
     resetThemeState();
     resetSidebarLayout();
+    clearWorkspaceChatStorage();
     localStorage.removeItem("kernel.active-chat-thread");
     localStorage.removeItem("kernel.pending-chat-sends");
   }

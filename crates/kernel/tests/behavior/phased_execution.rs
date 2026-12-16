@@ -406,6 +406,51 @@ fn cancellation_after_authorization_skips_handler_dispatch_and_finalizes_once() 
 }
 
 #[test]
+fn surface_approval_cannot_follow_a_reopened_binding_or_changed_input() {
+    let (mut kernel, chrome, clock) = test_kernel();
+    install_notes(&mut kernel, GrantCondition::RequiresApproval);
+    let binding = kernel
+        .open_surface(&notes_app(), &composer_surface())
+        .unwrap();
+    let (run, prepared) = kernel
+        .prepare_surface_action(&binding, create_note_intent("first"))
+        .unwrap();
+    let app_host_kernel::PrepareInvocation::Prepared(prepared) = prepared else {
+        panic!("live grant")
+    };
+    let approval = prepared.await_approval();
+    kernel.close_surface(&binding);
+    let next = kernel
+        .open_surface(&notes_app(), &composer_surface())
+        .unwrap();
+    assert!(matches!(
+        kernel.authorize_invocation(approval).unwrap(),
+        app_host_kernel::AuthorizeInvocation::Refused(InvocationResult::Refused {
+            reason: RefusalReason::Cancelled
+        })
+    ));
+    kernel.end_run(&run, RunTerminalState::Cancelled).unwrap();
+    chrome.set_capability_decision(ApprovalDecision::Denied);
+    let result = kernel
+        .submit_action(&next, create_note_intent("changed"))
+        .unwrap();
+    assert!(matches!(
+        result.result,
+        InvocationResult::Refused {
+            reason: RefusalReason::ApprovalDenied
+        }
+    ));
+    let prompts = chrome.approval_prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 2);
+    assert_ne!(prompts[0].input_summary, prompts[1].input_summary);
+    assert!(!kernel
+        .records()
+        .iter()
+        .any(|r| matches!(r.event, LedgerEvent::CapabilityInvoked { .. })));
+    RunLedger::restore(clock, kernel.records().to_vec()).unwrap();
+}
+
+#[test]
 fn approval_is_revalidated_before_phased_finalization() {
     let (mut kernel, _chrome, _clock) = test_kernel();
     install_notes(&mut kernel, GrantCondition::RequiresApproval);
@@ -744,4 +789,11 @@ fn unrepresentable_invocation_timeout_is_rejected_without_panicking() {
         ),
         Err(KernelError::InvalidInvocationTimeout)
     ));
+    assert_eq!(kernel.records_for_run(&run_id).count(), 1);
+    kernel.end_run(&run_id, RunTerminalState::Failed).unwrap();
+    app_host_kernel::services::ledger::RunLedger::restore(
+        Arc::new(app_host_kernel::clock::SystemClock),
+        kernel.records().to_vec(),
+    )
+    .unwrap();
 }

@@ -1,4 +1,5 @@
 import { writable } from "svelte/store";
+import { workspaceSession } from "./workspace";
 import {
   discoverConnectorModelsDraft,
   clearSecret,
@@ -23,6 +24,12 @@ export const hostConfig = writable<HostConfig | null>(null);
 export const connectorConfigs = writable<ConnectorConfigView[]>([]);
 let refreshSequence = 0;
 
+export function resetConfig() {
+  refreshSequence += 1;
+  hostConfig.set(null);
+  connectorConfigs.set([]);
+}
+
 export async function refreshConfig() {
   const sequence = ++refreshSequence;
   const [config, connectors] = await Promise.all([
@@ -35,13 +42,17 @@ export async function refreshConfig() {
 }
 
 export async function saveHostPatch(patch: JsonObject) {
+  const session = workspaceSession();
   const config = await updateHostConfig(patch);
+  if (session !== workspaceSession()) return;
   refreshSequence += 1;
   hostConfig.set(config);
 }
 
 export async function saveAppConfig(appId: string, config: JsonObject) {
+  const session = workspaceSession();
   const settings = await updateAppConfig(appId, config);
+  if (session !== workspaceSession()) return;
   refreshSequence += 1;
   hostConfig.update((current) => {
     if (!current) return current;
@@ -60,7 +71,9 @@ export async function saveConnector(
   connector: ConnectorConfigView,
   acknowledgeDataEgress = false,
 ) {
+  const session = workspaceSession();
   const saved = await upsertConnectorConfig(connector, acknowledgeDataEgress);
+  if (session !== workspaceSession()) throw new Error("Workspace changed while saving connector");
   connectorConfigs.update((current) => {
     const index = current.findIndex((existing) => existing.id === saved.id);
     if (index === -1) {
@@ -73,7 +86,9 @@ export async function saveConnector(
 }
 
 export async function removeConnector(connectorId: string) {
+  const session = workspaceSession();
   await deleteConnectorConfig(connectorId);
+  if (session !== workspaceSession()) return;
   connectorConfigs.update((current) => current.filter((connector) => connector.id !== connectorId));
   await refreshConfig();
 }

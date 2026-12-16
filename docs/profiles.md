@@ -34,7 +34,10 @@ permanently removes its root; the UI requires the profile name as confirmation.
 Profile creation and deletion use a persisted transition record around the
 registry and directory changes. Startup completes a committed deletion or
 removes an uncommitted created root before exposing profiles, so an interrupted
-operation cannot leave the registry pointing at deleted data.
+operation cannot leave the registry pointing at deleted data. If a transition
+remains pending, restart Kestral before creating, importing, deleting or
+selecting another profile. If the registry, transition and profile identity
+disagree, startup stops and retains the record and data for recovery.
 
 ## Select a profile at startup
 

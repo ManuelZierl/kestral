@@ -528,6 +528,43 @@ fn file_broker_write_replaces_existing_file_on_windows_safe_path() {
 }
 
 #[test]
+fn broker_replacement_preserves_original_until_rename_and_reports_uncertain_sync() {
+    use crate::atomic_json::{FailingAtomicFileWriter, FailingFileOperation};
+    for (failure, expected, message) in [
+        (FailingFileOperation::Rename, "old", "rename failure"),
+        (
+            FailingFileOperation::SyncParent,
+            "new",
+            "durability is indeterminate",
+        ),
+    ] {
+        let temp = temp_dir("replacement-fault");
+        let file = temp.path().join("root.txt");
+        write_file(&file, "old");
+        let mut service = registry_service(temp.path());
+        let id = service
+            .register_resource(&file)
+            .unwrap()
+            .resource
+            .resource_id;
+        service.writer = std::sync::Arc::new(FailingAtomicFileWriter::new(failure));
+        let error = service.write_file(&id, None, "bmV3", None).unwrap_err();
+        assert!(error.contains(message), "{error}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), expected);
+        assert!(!fs::read_dir(temp.path()).unwrap().any(|entry| {
+            matches!(
+                entry
+                    .unwrap()
+                    .path()
+                    .extension()
+                    .and_then(|ext| ext.to_str()),
+                Some("bak" | "tmp")
+            )
+        }));
+    }
+}
+
+#[test]
 fn file_broker_write_conflict_guard_rejects_wrong_sha() {
     let temp = temp_dir("write-conflict");
     let file_root = temp.path().join("root.txt");

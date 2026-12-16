@@ -1,0 +1,135 @@
+<script lang="ts">
+  import { onDestroy } from "svelte";
+  import { cancelChatAudio, transcribeChatAudio, type CapabilityUseView } from "$lib/api";
+  import { workspaceSession } from "$lib/stores/workspace";
+  import { record, type Clip } from "./recording";
+
+  let { providers, insert }: {
+    providers: CapabilityUseView[];
+    insert: (text: string) => void;
+  } = $props();
+  let selected = $state("");
+  const provider = $derived(providers.find(item => item.provider_app_id === selected) ?? providers[0]);
+  let language = $state("auto");
+  let phase = $state<"idle" | "permission" | "recording" | "ready" | "transcribing">("idle");
+  let failure = $state("");
+  let session: AbortController | undefined;
+  let stop: (() => void) | undefined;
+  let clip: Clip | undefined;
+  let requestId: string | undefined;
+
+  function cancel() {
+    session?.abort();
+    session = undefined;
+    clip = undefined;
+    stop = undefined;
+    phase = "idle";
+    failure = "";
+    if (requestId) {
+      void cancelChatAudio(requestId).catch(error => console.error("Could not cancel transcription", error));
+      requestId = undefined;
+    }
+  }
+  onDestroy(cancel);
+
+  async function begin() {
+    cancel();
+    const current = new AbortController();
+    session = current;
+    phase = "permission";
+    try {
+      const result = await record(current.signal, finish => {
+        stop = finish;
+        phase = "recording";
+      });
+      if (current.signal.aborted) return;
+      clip = result;
+      phase = "ready";
+    } catch (error) {
+      if (current.signal.aborted) return;
+      cancel();
+      failure = error instanceof DOMException && error.name === "NotAllowedError"
+        ? "Microphone permission denied. Check your browser settings."
+        : String(error);
+    }
+  }
+
+  async function transcribe() {
+    if (!clip || !session || phase !== "ready") return;
+    const current = session;
+    const workspace = workspaceSession();
+    failure = "";
+    phase = "transcribing";
+    try {
+      requestId = crypto.randomUUID();
+      const text = await transcribeChatAudio(provider.provider_app_id, requestId, { ...clip, language });
+      if (current.signal.aborted || workspace !== workspaceSession()) return;
+      requestId = undefined;
+      insert(text);
+      cancel();
+    } catch (error) {
+      if (current.signal.aborted || workspace !== workspaceSession()) return;
+      requestId = undefined;
+      failure = String(error);
+      phase = "ready";
+    }
+  }
+</script>
+
+<div class="dictation">
+  {#if phase === "idle"}
+    <button type="button" onclick={begin}>Dictate</button>
+  {:else if phase === "permission"}
+    <span role="status">Waiting for microphone permission…</span>
+  {:else if phase === "recording"}
+    <span role="status">Recording · up to 2 minutes / 720 KB</span>
+    <button type="button" onclick={() => stop?.()}>Stop</button>
+  {:else if phase === "ready"}
+    <span role="status">Recording ready</span>
+    <button type="button" onclick={transcribe}>Transcribe</button>
+  {:else}
+    <span role="status">Transcribing…</span>
+  {/if}
+  {#if phase !== "idle"}
+    <button type="button" onclick={cancel}>Cancel</button>
+  {/if}
+  {#if phase === "idle" || phase === "ready"}
+    <select aria-label="Speech provider" bind:value={selected}>
+      {#each providers as item}
+        <option value={item.provider_app_id}>{item.provider_display_name}</option>
+      {/each}
+    </select>
+    <select aria-label="Spoken language" bind:value={language}>
+      <option value="auto">Detect language</option>
+      <option value="en">English</option>
+      <option value="de">German</option>
+      <option value="fr">French</option>
+      <option value="es">Spanish</option>
+      <option value="it">Italian</option>
+    </select>
+  {/if}
+  {#if phase === "ready"}
+    <small>Transcribe sends audio to your host and {provider.provider_app_id}, which may process it remotely. {provider.description}</small>
+  {/if}
+  {#if failure}<span role="alert">{failure}</span>{/if}
+</div>
+
+<style>
+  .dictation {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+    overflow-wrap: anywhere;
+    margin-bottom: 0.5rem;
+  }
+  button, select {
+    min-height: 2rem;
+    max-width: 100%;
+    background: var(--color-surface-raised);
+    color: var(--color-text);
+    border: 1px solid var(--color-border-subtle);
+    border-radius: 0.375rem;
+    cursor: pointer;
+  }
+</style>

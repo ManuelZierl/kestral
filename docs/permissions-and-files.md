@@ -153,22 +153,18 @@ and leaves it unchecked by default. Each update is a Run. Chat also revalidates
 the update's original grant before every send, so revocation disables stored
 text and a replacement grant does not revive it.
 
-Grant interaction policies govern delegated access. Clicking an action in the
-provider app's own surface is already your explicit instruction, so Kestral
-does not show a `notify` notice for that same-app action. If the policy requires
-approval, the click itself is enough only for an action declared `read-only` or
-`local-write`. An action declared `unspecified`, `external-write`, or
-`destructive` still opens trusted chrome for confirmation. Every action still
+Kestral skips `notify` notices for same-provider surface actions. If the policy
+requires approval, trusted chrome asks you before each invocation, even for
+reads and local writes. Every action still
 follows the normal validated Run path and is auditable. Calls from another app,
 Chat or an LLM workflow, an agent, automation, or other programmatic code
 continue to use the grant's configured silent, notify, or approval-required
 policy.
 
 {: .warning }
-This shortcut is not proof that a person clicked. Effect labels come from the
-installed provider, and a custom surface can submit its declared intent through
-the bridge without a verifiable browser user gesture. Treat custom apps as code
-you trust; the alpha does not make this exception a malicious-app sandbox.
+For a custom app's own reads and local writes you may see two prompts.
+The first confirms you want to forward the request. The second approves
+the invocation when required by the grant. Effect labels come from the app.
 
 ## Let Chat use artifacts
 
@@ -224,6 +220,10 @@ files and folders can be granted to different apps independently.
 One list call accepts at most 1,024 directory entries. Reads and create-or-replace
 writes accept at most 1 MiB per call; register a narrower folder or split larger
 work instead of sending an unbounded broker request.
+The broker syncs a temporary file in the same directory and renames it over
+the target in one step. A failed rename leaves the original in place. If
+the write succeeds but directory sync fails, check the file before retrying:
+the new contents are visible but may not survive a power loss.
 
 Grant access to **Chat** when you want a conversation to use that file or
 folder. Chat and the optional Agent Engine pass the selected resource ID through

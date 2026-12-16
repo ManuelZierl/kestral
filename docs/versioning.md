@@ -38,6 +38,12 @@ blobs, staged batches, and mutation receipts are new v2-owned state; malformed
 or unknown v2 state refuses startup. A published v2 state is not silently read
 by a v1 package.
 
+On the first chunk read, Kestral verifies the full document digest and keeps
+only 64 KiB block hashes for the most recently read blob in memory. Later
+reads check the file length and hash every block containing requested bytes.
+Corruption outside that range is detected when those blocks are read or on
+full profile validation. No cache files or new persistent formats are needed.
+
 V2 proposal bindings are part of the managed-data contract digest. Changing a
 proposal capability, artifact type, target binding, payload schema, or payload
 bound therefore participates in the normal managed-data contract compatibility
@@ -140,12 +146,13 @@ new candidate and new external evidence.
 | Profile registry, transition, and profile identity | v1 |
 | Remote owner passkeys | v1 |
 | Pending system reset | v1 |
-| Portable workspace archive and import journal | v1 |
+| Portable workspace archive | v1 |
+| Portable import journal | v2 (reads v1) |
 | Portable post-import recovery index | v1 |
 | MCP gateway audit event | v1 JSONL record |
 | Browser custom color profiles | v2 |
 | Browser sidebar layout | v2 |
-| Browser pending-send recovery | v1 |
+| Browser pending-send recovery | v2 |
 | Named identities (`identities.json`) | v1 |
 | Routine definitions, budgets and history (`routines-v1.json`) | v1 |
 | Private surface state | v2 |
@@ -313,10 +320,14 @@ to `hidden`; all existing collapse, order, and other visibility choices remain
 unchanged. Version 2 then preserves an explicit choice to show that destination
 after its server is connected.
 
-Pending-send recovery v1 is also device-local. It stores only a thread-keyed
-idempotency request ID and exact message so a manual retry can reuse the same
-backend request identity. It is not a Run, grant, owner session, or authority to
-replay work automatically.
+Pending-send recovery v2 is device-local. The host address (or desktop) and
+authenticated profile ID scope the active thread and retry records. Each
+pending send stores a thread ID, request ID and SHA-256 digest of the text,
+not the text itself. A manual retry of that message reuses the request ID.
+No automatic replay occurs. The client clears entries for deleted threads
+and completed requests it observes. The unscoped v1 keys remain untouched:
+their owner cannot be verified. Check the original conversation before
+retrying a pre-upgrade send whose result was uncertain.
 
 Each MCP gateway audit line is a strict v1 envelope with `format_version`, an
 RFC 3339 `at` timestamp, and an `event` object whose required `event` name and
@@ -339,6 +350,10 @@ state projection. Unknown fields, unsupported versions, checksum errors,
 duplicate identities, non-contiguous ledger sequences, invalid Runs, and
 artifact/provenance disagreement abort startup. Kestral never replaces corrupt
 state with an empty profile.
+
+Run status and record positions are indexed in memory and rebuilt from the
+validated ledger on startup. These indexes do not change the stored format.
+Durable writes still scale with the complete snapshot size.
 
 On Unix, the shared host JSON persistence boundary creates files with mode
 `0600` and repairs existing files to that mode before reading them. This keeps
@@ -440,11 +455,21 @@ re-authentication.
 
 Fresh import creates a new managed identity under `profiles/<profile-id>/`,
 validates its current stores, commits it through the profile creation journal,
-and selects it for the next launch. Current-profile overwrite writes a v1 import
+and selects it for the next launch. Current-profile overwrite writes a v2 import
 journal and validated candidate, then runs before profile migration and before
 operational stores open. It retains the original under
 `.kestral-profile-backups/<transaction-id>/`; persisted phases make backup,
 commit, validation, and cleanup repeatable after interruption.
+The journal records the original operational files' digest before deletion.
+Profile identity, registry, other managed profiles and coordination files
+stay in place. Failure during removal, copying or validation switches the
+journal to `restoring`. Startup retries restoration without needing the
+candidate. A failed restore or mismatched backup stops startup with the
+journal and backup intact. After verified restoration, restart once more to
+open the original. A v1 staged request or verified pre-commit backup upgrades
+before replacement. An interrupted v1 commit without a verifiable original
+stops for manual recovery; completed imports are validated before cleanup.
+The portable archive and recovery index remain v1.
 
 A Run without `RunEnded` is durably closed once as `interrupted` before the host
 exposes recovered state. Pending invocations, leases, surfaces, event inboxes,
@@ -495,6 +520,12 @@ rollback phases so every boundary is idempotently recoverable after restart.
 The global **Settings → Kestral profiles → App-data backups** count controls
 retention, with a minimum and default of one prior revision per app. Old backups
 are pruned only after the replacement migration and code transition commit.
+During pruning the v1 index has an optional `retired` list of revision IDs
+disjoint from the active and retained revisions. The host commits that index
+before deleting any directory. If persistence is uncertain, it leaves the
+directories alone. Update recovery retries cleanup and clears the list after
+deletion. An interrupted older `.pruning-<revision-id>` rename is recoverable
+for an indexed backup whose normal directory is absent.
 There is no general restore UI yet. A lower code version is refused after an
 incompatible data migration unless the active newer package declares the exact
 reverse edge and tests it; code-only reversion with an unchanged data format

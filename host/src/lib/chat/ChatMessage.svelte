@@ -1,9 +1,11 @@
 <script lang="ts">
   import { onDestroy, tick } from "svelte";
+  import { commentOperation } from "./commentOperation";
   import type { ChatMessageView, JsonObject } from "$lib/api";
   import ArtifactInlineCard from "$lib/chat/ArtifactInlineCard.svelte";
   import PermissionProposalCard from "$lib/chat/PermissionProposalCard.svelte";
   import { renderMarkdown } from "$lib/chat/markdown";
+  import { linkSources, searchSources } from "$lib/chat/searchSources";
   import ChatExtensionSlot from "$lib/chat/ChatExtensionSlot.svelte";
   import {
     MAX_TEXT_COMMENT_CHARACTERS,
@@ -62,6 +64,7 @@
     readingObservation,
   }: Props = $props();
 
+  const sources = $derived($artifactsLoaded ? searchSources(message, $artifacts) : []);
   const artifactCards = $derived(
     chatArtifactCards(message, $artifactsLoaded, $artifacts, showMetadata),
   );
@@ -93,7 +96,7 @@
   let commentEditor = $state<CommentEditor | null>(null);
   let commentInputElement = $state<HTMLTextAreaElement | null>(null);
   let commentReturnFocus: HTMLElement | null = null;
-  let commentOperationTimer: ReturnType<typeof setTimeout> | null = null;
+  const commentWrite = commentOperation(failPendingComment);
   let selectionStartedHere = false;
   let extensionSlot = $state<
     { sendExtensionEvent: (extensionKey: string, payload: JsonObject) => boolean } | undefined
@@ -255,18 +258,14 @@
     if (
       commentEditor?.extensionKey === extensionKey &&
       commentEditor.operationId &&
-      marks.commentOperation?.id === commentEditor.operationId
+      marks.commentOperation?.id === commentEditor.operationId &&
+      commentWrite.matches(extensionKey, marks.commentOperation.id)
     ) {
       if (marks.commentOperation.status === "completed") {
         closeCommentEditor();
       } else if (marks.commentOperation.status === "failed") {
-        clearCommentOperationTimer();
-        commentEditor = {
-          ...commentEditor,
-          operationId: null,
-          error: marks.commentOperation.error ?? "Could not save the comment.",
-        };
-        void tick().then(() => commentInputElement?.focus());
+        commentWrite.clear();
+        failPendingComment(marks.commentOperation.error ?? "Could not save the comment.");
       }
     }
   }
@@ -317,12 +316,7 @@
     // The frame that owed us a reply is gone; nothing will resolve a write
     // that was still in flight, so release the editor instead of leaving it
     // pending on an app that no longer exists.
-    if (commentEditor?.extensionKey === extensionKey && commentEditor.operationId) {
-      clearCommentOperationTimer();
-      failPendingComment(
-        `${commentEditor.appName} is no longer available. Your comment was not saved.`,
-      );
-    }
+    commentWrite.removed(extensionKey);
     if (!(extensionKey in textMarks)) return;
     const next = { ...textMarks };
     delete next[extensionKey];
@@ -526,6 +520,7 @@
   }
 
   function openCommentEditor(target: CommentTarget, returnFocus?: HTMLElement): void {
+    commentWrite.clear();
     if (returnFocus) commentReturnFocus = returnFocus;
     selectedCommentTargets = [];
     selectedRanges = [];
@@ -541,7 +536,7 @@
   }
 
   function closeCommentEditor(): void {
-    clearCommentOperationTimer();
+    commentWrite.clear();
     const closedRange = commentEditor?.ranges[0];
     commentEditor = null;
     selectedCommentTargets = [];
@@ -567,11 +562,6 @@
     return crypto.randomUUID();
   }
 
-  /// A comment write is completed by the extension frame, which is userland
-  /// code the host does not control: it can be disabled mid-edit, fail to
-  /// load, or simply never answer. Every wait therefore has to end on its own.
-  const COMMENT_OPERATION_TIMEOUT_MS = 15_000;
-
   function failPendingComment(reason: string): void {
     if (!commentEditor?.operationId) return;
     commentEditor = { ...commentEditor, operationId: null, error: reason };
@@ -582,30 +572,10 @@
   /// leaves its pending state, whether the frame answers, is already gone, or
   /// stays silent.
   function beginCommentOperation(operationId: string, payload: JsonObject): void {
-    clearCommentOperationTimer();
-    const delivered = extensionSlot?.sendExtensionEvent(
-      commentEditor!.extensionKey,
-      payload,
-    );
-    if (!delivered) {
-      failPendingComment(
-        `${commentEditor!.appName} isn’t available right now. Your comment was not saved.`,
-      );
-      return;
-    }
-    commentOperationTimer = setTimeout(() => {
-      commentOperationTimer = null;
-      if (commentEditor?.operationId !== operationId) return;
-      failPendingComment(
-        `${commentEditor.appName} did not respond. Your comment was not saved.`,
-      );
-    }, COMMENT_OPERATION_TIMEOUT_MS);
-  }
-
-  function clearCommentOperationTimer(): void {
-    if (commentOperationTimer === null) return;
-    clearTimeout(commentOperationTimer);
-    commentOperationTimer = null;
+    if (!commentEditor) return;
+    const { extensionKey, appName } = commentEditor;
+    commentWrite.begin(extensionKey, operationId, appName,
+      () => extensionSlot?.sendExtensionEvent(extensionKey, payload) ?? false);
   }
 
   function saveComment(): void {
@@ -647,9 +617,7 @@
     if (event.key === "Escape") closeCommentEditor();
   }
 
-  onDestroy(() => {
-    clearCommentOperationTimer();
-  });
+  onDestroy(commentWrite.clear);
 
   const roleLabel = $derived(
     message.role === "user"
@@ -748,17 +716,30 @@
           </p>
         {:else if annotators.length > 0 && parts.length > 0}
           <div class="text markdown" bind:this={messageBody} use:trackTextSelection>
-            {@html renderMarkdownWithMarks(message.text, annotators.flatMap(([, annotation]) => [
+            {@html linkSources(renderMarkdownWithMarks(message.text, annotators.flatMap(([, annotation]) => [
               ...annotation.ranges.map((range) => ({
                 ...range,
                 start: partOffsets[range.part] + range.start,
                 end: partOffsets[range.part] + range.end,
               })),
               ...parts.flatMap((part) => commentActionRanges(annotation, part.index)),
-            ]))}
+            ])), sources)}
           </div>
         {:else}
-          <div class="text markdown">{@html renderMarkdown(message.text)}</div>
+          <div class="text markdown">{@html linkSources(renderMarkdown(message.text), sources)}</div>
+        {/if}
+        {#if sources.length}
+          <details class="search-sources">
+            <summary>Retrieved sources ({sources.length})</summary>
+            {#each sources as source (source.id)}
+              <p>
+                <a href={source.url} target="_blank" rel="noreferrer noopener">{source.title}</a>
+                · {new URL(source.url).hostname} · {source.author}
+                <br />{source.excerpt}
+                <br /><small>[src:{source.id}] · {source.provider} · {source.retrieved_at}</small>
+              </p>
+            {/each}
+          </details>
         {/if}
         {/if}
         {#if presentationActive}
@@ -921,6 +902,17 @@
 </article>
 
 <style>
+  .search-sources {
+    overflow-wrap: anywhere;
+    margin-block: 0.75rem;
+  }
+  .search-sources summary {
+    cursor: pointer;
+    min-height: 1.5rem;
+  }
+  .search-sources a {
+    color: var(--color-text);
+  }
   .entry {
     display: flex;
     gap: 0.85rem;

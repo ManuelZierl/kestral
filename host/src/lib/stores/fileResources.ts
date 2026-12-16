@@ -1,4 +1,5 @@
 import { writable } from "svelte/store";
+import { workspaceSession } from "./workspace";
 import {
   grantFileResourceAccess,
   listTrustedFileResources,
@@ -12,7 +13,10 @@ export const fileResources = writable<TrustedFileResourceView[]>([]);
 export const fileResourcesLoaded = writable(false);
 
 export async function refreshFileResources() {
-  fileResources.set(await listTrustedFileResources());
+  const session = workspaceSession();
+  const resources = await listTrustedFileResources();
+  if (session !== workspaceSession()) return;
+  fileResources.set(resources);
   fileResourcesLoaded.set(true);
 }
 

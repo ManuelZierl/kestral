@@ -1,3 +1,4 @@
+import { CommandError } from "$lib/commandError";
 import { render, screen, waitFor } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -259,7 +260,7 @@ describe("Apps manager", () => {
   it("waits and retries automatically while trusted chrome owns the kernel", async () => {
     vi.useFakeTimers();
     listInstalledApps
-      .mockRejectedValueOnce(new Error("kernel busy: a trusted-chrome decision is pending"))
+      .mockRejectedValueOnce(new CommandError("kernel_busy", "kernel busy", true))
       .mockResolvedValueOnce([status({ display_name: "Available after approval" })]);
     render(AppsPage);
 
@@ -342,7 +343,7 @@ describe("Apps manager", () => {
     apps.set([withSurface]);
     activeAppId.set("com.example.thing");
     listInstalledApps
-      .mockRejectedValueOnce(new Error("kernel busy: a trusted-chrome decision is pending"))
+      .mockRejectedValueOnce(new CommandError("kernel_busy", "kernel busy", true))
       .mockResolvedValueOnce([status()]);
     listApps.mockResolvedValue([withSurface]);
 

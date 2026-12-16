@@ -4,7 +4,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use jsonschema::validator_for;
-use reqwest::{blocking::Client, Url};
+use reqwest::blocking::Client;
+mod endpoint;
+mod provider_credentials;
+#[cfg(test)]
+use endpoint::is_local_base_url;
+pub(crate) use endpoint::runtime_base_url;
+use endpoint::{
+    active_llm_connector_id, cloud_profile_acknowledged, connector_is_cloud,
+    validate_cloud_llm_activation_change, validate_connector_view,
+};
 use serde::{de::Deserializer, Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::Digest;
@@ -750,7 +759,7 @@ impl LlmEgressZone {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct LlmProfileRuntime {
     pub connector_id: String,
@@ -805,6 +814,7 @@ struct HostConfigStoreDocument {
 }
 
 pub struct HostConfigService {
+    oauth_locks: BTreeMap<String, std::sync::Weak<std::sync::Mutex<()>>>,
     path: Option<PathBuf>,
     secrets_path: Option<PathBuf>,
     document: HostConfig,
@@ -815,6 +825,7 @@ pub struct HostConfigService {
 impl Default for HostConfigService {
     fn default() -> Self {
         Self {
+            oauth_locks: BTreeMap::new(),
             path: None,
             secrets_path: None,
             document: default_host_config(),
@@ -945,6 +956,7 @@ impl HostConfigService {
         }
 
         let service = Self {
+            oauth_locks: BTreeMap::new(),
             path: Some(config_path),
             secrets_path: Some(secrets_path),
             document,
@@ -1098,9 +1110,9 @@ impl HostConfigService {
                 continue;
             };
             for (existing_id, existing) in &self.document.connectors {
-                if existing_id != &connector.id
-                    && existing.secret_refs.get(key_kind) == Some(incoming_ref)
-                {
+                if existing.secret_refs.iter().any(|(kind, name)| {
+                    name == incoming_ref && (existing_id != &connector.id || kind != key_kind)
+                }) {
                     return Err(format!(
                         "the {key_kind} secret name '{incoming_ref}' is already used by connector '{existing_id}'; choose a different name"
                     ));
@@ -1108,6 +1120,15 @@ impl HostConfigService {
             }
         }
         let mut next = self.document.clone();
+        if next.connectors.get(&connector.id).is_none_or(|old| {
+            old.kind != connector.kind
+                || runtime_base_url(old.kind, &old.base_url)
+                    != runtime_base_url(connector.kind, &connector.base_url)
+        }) {
+            next.host
+                .cloud_llm_egress_accepted_profiles
+                .retain(|id| id != &connector.id);
+        }
         next.connectors.insert(
             connector.id.clone(),
             ConnectorConfig {
@@ -1640,6 +1661,19 @@ impl HostConfigService {
             .connectors
             .get(connector_id)
             .ok_or_else(|| format!("unknown LLM profile: {connector_id}"))?;
+        for name in connector.secret_refs.values() {
+            if self.document.connectors.iter().any(|(id, other)| {
+                id != connector_id
+                    && other
+                        .secret_refs
+                        .values()
+                        .any(|candidate| candidate == name)
+            }) {
+                return Err(format!(
+                    "LLM profile '{connector_id}' shares a credential with another profile"
+                ));
+            }
+        }
         let egress_zone = if connector_is_cloud(connector) {
             LlmEgressZone::Cloud
         } else {
@@ -1692,184 +1726,6 @@ impl HostConfigService {
             return Ok(true);
         }
         Ok(active_llm_connector_id(&self.document).as_deref() == Some(connector_id))
-    }
-
-    /// Read an OAuth credential for a configured LLM profile. Backend-only:
-    /// callers receive the serialized credential only inside trusted Rust.
-    pub fn read_llm_profile_oauth_credential(
-        &self,
-        connector_id: &str,
-    ) -> Result<Option<String>, String> {
-        let profile = self.llm_profile(connector_id)?;
-        let local_name = profile
-            .oauth_secret_ref
-            .ok_or_else(|| format!("LLM profile '{connector_id}' has no OAuth secret reference"))?;
-        self.secrets.read(&SecretRef {
-            owner: AppId::new("llm-provider"),
-            name: SecretName::new(local_name),
-        })
-    }
-
-    /// Persist a profile OAuth credential without exposing it to a frontend.
-    /// Kernel alias synchronization is deliberately separate for handler-side
-    /// rotations, which execute without access to the kernel mutex.
-    pub fn write_llm_profile_oauth_credential_persisted(
-        &mut self,
-        connector_id: &str,
-        credential: String,
-    ) -> Result<(), String> {
-        let credential =
-            crate::llm_client::OAuthCredential::parse_serialized(&credential)?.serialize()?;
-        let profile = self.llm_profile(connector_id)?;
-        let local_name = profile
-            .oauth_secret_ref
-            .ok_or_else(|| format!("LLM profile '{connector_id}' has no OAuth secret reference"))?;
-        self.secrets.write(
-            &SecretRef {
-                owner: AppId::new("llm-provider"),
-                name: SecretName::new(local_name),
-            },
-            credential,
-        )
-    }
-
-    pub fn write_llm_profile_oauth_credential(
-        &mut self,
-        kernel: &mut Kernel,
-        connector_id: &str,
-        credential: String,
-    ) -> Result<(), String> {
-        self.write_llm_profile_oauth_credential_persisted(connector_id, credential)?;
-        self.refresh_active_llm_secret(kernel);
-        Ok(())
-    }
-
-    pub fn sync_active_llm_secret(&self, kernel: &mut Kernel) -> Result<(), String> {
-        let Some(profile) = self.current_llm_profile()? else {
-            kernel.clear_secret(&SecretRef {
-                owner: AppId::new("llm-provider"),
-                name: active_llm_api_key_secret(),
-            });
-            return Ok(());
-        };
-        let Some(local_name) = profile.api_key_secret_ref.or(profile.oauth_secret_ref) else {
-            return Ok(());
-        };
-        let owner = AppId::new("llm-provider");
-        let ref_ = SecretRef {
-            owner: owner.clone(),
-            name: SecretName::new(&local_name),
-        };
-        let Some(secret_value) = self.secrets.read(&ref_)? else {
-            return Err(format!(
-                "active LLM profile '{}' requires stored secret '{}'",
-                profile.connector_id, local_name
-            ));
-        };
-        let active_ref = SecretRef {
-            owner: AppId::new("llm-provider"),
-            name: active_llm_api_key_secret(),
-        };
-        kernel.put_secret(active_ref, secret_value);
-        Ok(())
-    }
-
-    /// Sync every configured LLM profile's credentials into the kernel broker
-    /// under its canonical per-profile secret name (`llm_profile:<id>:api_key`
-    /// and `llm_profile:<id>:oauth`). Transient secret-store read errors leave
-    /// any existing broker entry intact.
-    pub fn refresh_llm_profile_secrets(&self, kernel: &mut Kernel) {
-        let owner = AppId::new("llm-provider");
-        for (connector_id, connector) in &self.document.connectors {
-            let pairs = [
-                (
-                    connector.secret_refs.get("api_key").map(String::as_str),
-                    llm_profile_api_key_secret(connector_id),
-                ),
-                (
-                    connector.secret_refs.get("oauth").map(String::as_str),
-                    llm_profile_oauth_secret(connector_id),
-                ),
-            ];
-            for (local_ref, broker_name) in pairs {
-                let broker_ref = SecretRef {
-                    owner: owner.clone(),
-                    name: broker_name,
-                };
-                let Some(local_name) = local_ref else {
-                    kernel.clear_secret(&broker_ref);
-                    continue;
-                };
-                let stored_ref = SecretRef {
-                    owner: owner.clone(),
-                    name: SecretName::new(local_name),
-                };
-                match self.secrets.read(&stored_ref) {
-                    Ok(Some(secret_value)) => kernel.put_secret(broker_ref, secret_value),
-                    Ok(None) => kernel.clear_secret(&broker_ref),
-                    Err(_) => {}
-                }
-            }
-        }
-    }
-
-    /// Clear per-profile broker credentials for a removed LLM connector profile.
-    pub fn clear_llm_profile_secrets(kernel: &mut Kernel, connector_id: &str) {
-        let owner = AppId::new("llm-provider");
-        kernel.clear_secret(&SecretRef {
-            owner: owner.clone(),
-            name: llm_profile_api_key_secret(connector_id),
-        });
-        kernel.clear_secret(&SecretRef {
-            owner,
-            name: llm_profile_oauth_secret(connector_id),
-        });
-    }
-
-    /// Keep the broker's per-profile LLM credentials and active LLM alias
-    /// current. A profile may validly have no API key until the user enters
-    /// one; handlers requiring it fail when invoked, while callers that
-    /// require it up front use `sync_active_llm_secret`.
-    pub fn refresh_active_llm_secret(&self, kernel: &mut Kernel) {
-        self.refresh_llm_profile_secrets(kernel);
-        let active_ref = SecretRef {
-            owner: AppId::new("llm-provider"),
-            name: active_llm_api_key_secret(),
-        };
-        // Resolve the active profile's key BEFORE mutating the broker. The old
-        // clear-then-maybe-reput order left the alias empty whenever any step
-        // failed — including a transient store read — silently breaking chat
-        // even though the key was on disk. Decide first, mutate once.
-        let local_name = match self.current_llm_profile() {
-            Ok(Some(profile)) => profile.api_key_secret_ref.or(profile.oauth_secret_ref),
-            Ok(None) => {
-                kernel.clear_secret(&active_ref);
-                return;
-            }
-            // No usable active profile: the alias must not linger.
-            Err(_) => {
-                kernel.clear_secret(&active_ref);
-                return;
-            }
-        };
-        let Some(local_name) = local_name else {
-            // The active profile intentionally has no key (e.g. a local model).
-            kernel.clear_secret(&active_ref);
-            return;
-        };
-        let ref_ = SecretRef {
-            owner: AppId::new("llm-provider"),
-            name: SecretName::new(&local_name),
-        };
-        match self.secrets.read(&ref_) {
-            // Key present: publish it under the active alias.
-            Ok(Some(secret_value)) => kernel.put_secret(active_ref, secret_value),
-            // Credential genuinely absent: reflect that the key is unavailable.
-            Ok(None) => kernel.clear_secret(&active_ref),
-            // Transient store error: keep whatever the broker already holds
-            // rather than destroying a working key.
-            Err(_) => {}
-        }
     }
 
     /// Rehydrate all persisted secrets into the kernel broker and sync the
@@ -2094,6 +1950,7 @@ fn send_probe(
         .as_ref()
         .ok_or_else(|| unsupported_direct_probe(probe.kind))?;
     let client = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(15))
         .build()
         .map_err(|error| format!("http client setup failed: {error}"))?;
@@ -2339,175 +2196,6 @@ fn mcp_http_auth_ref(server_id: &str) -> SecretRef {
 
 fn mcp_http_auth_owner() -> AppId {
     AppId::new("com.ma-zierl.host.mcp-client")
-}
-
-fn active_llm_connector_id(config: &HostConfig) -> Option<String> {
-    config
-        .host
-        .default_llm_profile
-        .as_ref()
-        .map(|profile| format!("{}/{}", config.host.default_llm_provider, profile))
-}
-
-fn connector_is_cloud(connector: &ConnectorConfig) -> bool {
-    match connector.kind {
-        ConnectorKind::Ollama | ConnectorKind::OpenAiCompatible => {
-            !is_local_base_url(&runtime_base_url(connector.kind, &connector.base_url))
-        }
-        ConnectorKind::Openai
-        | ConnectorKind::Anthropic
-        | ConnectorKind::AnthropicOauth
-        | ConnectorKind::OpenaiCodex
-        | ConnectorKind::GithubCopilot
-        | ConnectorKind::Openrouter
-        | ConnectorKind::Google
-        | ConnectorKind::Mistral
-        | ConnectorKind::AmazonBedrock => true,
-    }
-}
-
-fn is_local_base_url(base_url: &str) -> bool {
-    // Keep local-endpoint detection aligned with
-    // host/src/lib/settings/connectorProfiles.ts.
-    let Ok(url) = Url::parse(base_url) else {
-        return false;
-    };
-    let Some(host) = url.host_str() else {
-        return false;
-    };
-    let unbracketed = host
-        .strip_prefix('[')
-        .and_then(|rest| rest.strip_suffix(']'))
-        .unwrap_or(host);
-    if let Ok(ip) = unbracketed.parse::<std::net::IpAddr>() {
-        return match ip {
-            std::net::IpAddr::V4(v4) => {
-                v4.is_loopback() || v4.is_private() || v4.is_unspecified() || v4.is_link_local()
-            }
-            std::net::IpAddr::V6(v6) => {
-                let first = v6.segments()[0];
-                let is_unique_local = (first & 0xfe00) == 0xfc00;
-                let is_link_local = (first & 0xffc0) == 0xfe80;
-                v6.is_loopback() || v6.is_unspecified() || is_unique_local || is_link_local
-            }
-        };
-    }
-    let domain = unbracketed.trim_end_matches('.');
-    domain.eq_ignore_ascii_case("localhost") || domain.to_ascii_lowercase().ends_with(".local")
-}
-
-fn cloud_profile_acknowledged(config: &HostConfig, connector_id: &str) -> bool {
-    config
-        .host
-        .cloud_llm_egress_accepted_profiles
-        .iter()
-        .any(|accepted| accepted == connector_id)
-}
-
-fn validate_cloud_llm_activation_change(
-    current: &HostConfig,
-    next: &HostConfig,
-) -> Result<(), String> {
-    let Some(next_connector_id) = active_llm_connector_id(next) else {
-        return Ok(());
-    };
-    let Some(next_connector) = next.connectors.get(&next_connector_id) else {
-        return Err(format!("missing default LLM profile: {next_connector_id}"));
-    };
-    if !connector_is_cloud(next_connector) || cloud_profile_acknowledged(next, &next_connector_id) {
-        return Ok(());
-    }
-
-    let current_connector_id = active_llm_connector_id(current);
-    let current_is_same_unacknowledged_cloud = current_connector_id.as_deref()
-        == Some(next_connector_id.as_str())
-        && current_connector_id
-            .as_ref()
-            .and_then(|id| current.connectors.get(id))
-            .map(connector_is_cloud)
-            .unwrap_or(false)
-        && current_connector_id
-            .as_ref()
-            .is_some_and(|id| !cloud_profile_acknowledged(current, id));
-    if current_is_same_unacknowledged_cloud {
-        return Ok(());
-    }
-
-    Err(format!(
-        "cloud LLM profile '{next_connector_id}' may send chat context, tool inputs/results, and selected artifacts to an external provider. Chat's llm.generate grant is app-static today, so acknowledge the data-egress policy in Settings before making this the default profile"
-    ))
-}
-
-fn validate_connector_view(connector: &ConnectorConfigView) -> Result<(), String> {
-    let mut parts = connector.id.split('/');
-    let provider = parts.next().unwrap_or_default().trim();
-    let profile = parts.next().unwrap_or_default().trim();
-    if provider.is_empty() || profile.is_empty() || parts.next().is_some() {
-        return Err("connector id must be '<provider>/<profile>'".into());
-    }
-    if connector.base_url.trim().is_empty() {
-        return Err(format!("{} base URL is required", connector.id));
-    }
-    if connector.default_model.trim().is_empty() {
-        return Err(format!("{} default model is required", connector.id));
-    }
-    if connector.kind.defaults().api_key_required
-        && connector
-            .secret_refs
-            .get("api_key")
-            .is_none_or(|secret_ref| secret_ref.trim().is_empty())
-    {
-        return Err(format!(
-            "{} API key secret reference is required",
-            connector.id
-        ));
-    }
-    if connector.kind.defaults().oauth_credential_required
-        && connector
-            .secret_refs
-            .get("oauth")
-            .is_none_or(|secret_ref| secret_ref.trim().is_empty())
-    {
-        return Err(format!(
-            "{} OAuth secret reference is required",
-            connector.id
-        ));
-    }
-    if connector.kind.defaults().oauth_credential_required
-        && connector
-            .secret_refs
-            .get("api_key")
-            .is_some_and(|secret_ref| !secret_ref.trim().is_empty())
-    {
-        return Err(format!(
-            "{} cannot configure both API key and OAuth secret references",
-            connector.id
-        ));
-    }
-    Ok(())
-}
-
-pub(crate) fn runtime_base_url(kind: ConnectorKind, base_url: &str) -> String {
-    match kind {
-        ConnectorKind::Ollama => {
-            let trimmed = base_url.trim_end_matches('/');
-            if trimmed.ends_with("/v1") {
-                trimmed.to_string()
-            } else {
-                format!("{trimmed}/v1")
-            }
-        }
-        ConnectorKind::OpenaiCodex => ConnectorKind::OpenaiCodex.defaults().base_url.into(),
-        ConnectorKind::OpenAiCompatible
-        | ConnectorKind::Openai
-        | ConnectorKind::Anthropic
-        | ConnectorKind::AnthropicOauth
-        | ConnectorKind::GithubCopilot
-        | ConnectorKind::Openrouter
-        | ConnectorKind::Google
-        | ConnectorKind::Mistral
-        | ConnectorKind::AmazonBedrock => base_url.trim_end_matches('/').to_string(),
-    }
 }
 
 fn validate_app_config(

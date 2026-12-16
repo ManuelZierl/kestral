@@ -329,6 +329,13 @@ The minimum acceptance result is:
 1. The connection screen completes passkey pairing and the Kestral shell loads.
 2. Apps, Settings, Artifacts, and System views load without remote transport errors.
 3. **Sign out** revokes the server session and returns to the connection screen.
+
+Starting another connection closes the previous event stream. A late response
+from an earlier pairing, sign-in or sign-out attempt cannot change the active
+connection in the client.
+Signing out stops workspace polling and clears in-memory workspace data,
+including unsent drafts. Signing back in loads the active profile again.
+Chat selection and pending retry IDs are scoped to that host and profile.
 4. Reconnecting and restarting `host-server` preserves the test profile.
 5. Install a compatible test app package from its own checkout or release,
    approve its grants, and invoke one action from its custom surface. The final
@@ -384,9 +391,28 @@ approvals and missed events are recovered when SSE connects or reconnects.
 Approval events retain only a wake-up ID in that replay feed; the browser fetches
 full prompts from the authoritative current-pending endpoint, so resolved input
 previews cannot be replayed as stale dialogs.
-State-changing commands emit scoped refresh notifications; a visible browser
+State-changing commands emit scoped refresh notifications even on failure,
+because an operation can commit before its status refresh fails. A refresh
+does not imply success. Clients retry kernel contention only for a structured
+`kernel_busy` error with `retryable: true` returned before work begins. Plain
+text from older hosts does not trigger a retry. This requires no data migration.
+A visible browser
 also performs an infrequent authoritative reconciliation as a safety net. The
 Ubuntu backend remains the durable authority even when the browser disconnects.
+
+### Using a phone or tablet
+
+Open the same trusted HTTPS address used for pairing. Where available, choose
+**Add to Home Screen** or **Install app** in the browser menu. If the installed
+window has its own cookie storage, sign in with your passkey again. Kestral
+needs a network connection and does not install an offline service worker.
+
+Returning to a visible page or regaining connectivity refreshes workspace
+state without resending messages. Mobile browsers can suspend streaming in
+the background. Check the thread before retrying an interrupted send. Unsent
+text survives a refresh of the thread in the same live session, but closing,
+reloading or evicting the page can discard it. Copy important drafts before
+leaving. Physical iOS and Android home-screen workflows are not yet qualified.
 
 The SSE stream uses the same HttpOnly owner-session cookie as command requests.
 The backend revalidates that session every 15 seconds and closes the stream when

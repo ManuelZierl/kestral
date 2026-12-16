@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { get } from "svelte/store";
+import { webcrypto } from "node:crypto";
+import { bindWorkspaceStorage, endWorkspaceSession, workspaceKey } from "./workspace";
 
 import type { Artifact, ChatStreamEvent, ChatThread, ChatThreadSummary } from "$lib/api";
 
@@ -130,6 +132,7 @@ import {
   ensureChatThread,
   renameExistingChatThread,
   parsePendingSends,
+  resetChatThreads,
   selectAssistantProfile,
   selectChatThread,
   sendMessageToActiveThread,
@@ -139,6 +142,8 @@ import {
 
 describe("chatThreads store", () => {
   beforeEach(() => {
+    vi.stubGlobal("crypto", webcrypto);
+    bindWorkspaceStorage("https://a.example", "profile-1");
     backend.nextId = 1;
     backend.threads = [];
     backend.artifacts = [];
@@ -163,11 +168,11 @@ describe("chatThreads store", () => {
 
   it("rejects corrupt or unknown pending-send recovery formats", () => {
     expect(() => parsePendingSends("{}")).toThrow("unsupported storage format");
-    expect(() => parsePendingSends(JSON.stringify({ version: 2, sends: {} }))).toThrow(
+    expect(() => parsePendingSends(JSON.stringify({ version: 3, sends: {} }))).toThrow(
       "unsupported storage format",
     );
     expect(() => parsePendingSends(JSON.stringify({
-      version: 1,
+      version: 2,
       sends: { "thread-1": { requestId: "", message: "hello" } },
     }))).toThrow("incomplete");
   });
@@ -276,7 +281,7 @@ describe("chatThreads store", () => {
         ],
       },
     ];
-    globalThis.localStorage.setItem("kernel.active-chat-thread", "thread-persisted");
+    globalThis.localStorage.setItem(workspaceKey("kernel.active-chat-thread"), "thread-persisted");
 
     await ensureChatThread();
 
@@ -408,19 +413,43 @@ describe("chatThreads store", () => {
     await createNewChatThread();
     const threadId = get(activeChatThreadId)!;
     globalThis.localStorage.setItem(
-      "kernel.pending-chat-sends",
+      workspaceKey("kernel.pending-chat-sends"),
       JSON.stringify({
-        version: 1,
-        sends: { [threadId]: { requestId: "durable-request", message: "hello" } },
+        version: 2,
+        sends: { [threadId]: { requestId: "durable-request", digest: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824" } },
       }),
     );
 
     await sendMessageToActiveThread("hello");
 
     expect(vi.mocked(sendChatMessage).mock.calls.at(-1)![2]).toBe("durable-request");
-    expect(globalThis.localStorage.getItem("kernel.pending-chat-sends")).toBe(
-      JSON.stringify({ version: 1, sends: {} }),
+    expect(globalThis.localStorage.getItem(workspaceKey("kernel.pending-chat-sends"))).toBe(
+      JSON.stringify({ version: 2, sends: {} }),
     );
+  });
+
+  it("isolates pending requests by host and profile and clears deleted retries", async () => {
+    const thread = await createNewChatThread();
+    vi.mocked(sendChatMessage).mockRejectedValueOnce(new Error("offline"));
+    await expect(sendMessageToActiveThread("private text")).rejects.toThrow("offline");
+    const key = workspaceKey("kernel.pending-chat-sends");
+    const stored = localStorage.getItem(key)!;
+    expect(stored).not.toContain("private text");
+    const request = parsePendingSends(stored)[thread.id].requestId;
+    for (const [host, profile] of [["https://b.example", "profile-1"], ["https://a.example", "profile-2"]]) {
+      endWorkspaceSession();
+      resetChatThreads();
+      bindWorkspaceStorage(host, profile);
+      await selectChatThread(thread.id);
+      await sendMessageToActiveThread("private text");
+      expect(vi.mocked(sendChatMessage).mock.calls.at(-1)![2]).not.toBe(request);
+      expect(localStorage.getItem(key)).toBe(stored);
+    }
+    endWorkspaceSession();
+    resetChatThreads();
+    bindWorkspaceStorage("https://a.example", "profile-1");
+    await deleteExistingChatThread(thread.id);
+    expect(parsePendingSends(localStorage.getItem(key)!)).toEqual({});
   });
 
   it("sends only the visible message through the private Chat command", async () => {

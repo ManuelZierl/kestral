@@ -8,12 +8,18 @@ const KESTRAL_BROWSER_STATE_KEYS = [
 ] as const;
 
 export function applyDevelopmentCleanStart(
-  storage: Pick<Storage, "getItem" | "removeItem" | "setItem">,
+  storage: Storage,
   cleanStartId: string | undefined,
 ): boolean {
   if (!cleanStartId || storage.getItem(CLEAN_START_MARKER_KEY) === cleanStartId) return false;
 
   for (const key of KESTRAL_BROWSER_STATE_KEYS) storage.removeItem(key);
+  for (let index = storage.length - 1; index >= 0; index--) {
+    const key = storage.key(index);
+    if (key?.startsWith("kernel.active-chat-thread:") || key?.startsWith("kernel.pending-chat-sends:")) {
+      storage.removeItem(key);
+    }
+  }
   storage.setItem(CLEAN_START_MARKER_KEY, cleanStartId);
   return true;
 }

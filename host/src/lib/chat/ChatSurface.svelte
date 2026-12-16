@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { onMount, tick } from "svelte";
+  import { isKernelBusy } from "$lib/commandError";
+  import { onDestroy, onMount, tick } from "svelte";
+  import { latestRead } from "./latestRead";
   import {
     getChatPromptPreview,
     bindThreadIdentity,
@@ -13,6 +15,7 @@
   } from "$lib/api";
   import { mostInteractiveCondition } from "$lib/apps/capabilityAccess";
   import ChatMessage from "$lib/chat/ChatMessage.svelte";
+  import Dictation from "$lib/chat/Dictation.svelte";
   import {
     attachChatReadingObserver,
     createReadingOpportunityTracker,
@@ -28,6 +31,7 @@
   import ChatExtensionSlot from "$lib/chat/ChatExtensionSlot.svelte";
   import KestralMark from "$lib/shell/KestralMark.svelte";
   import { hostInitialized, refreshHost } from "$lib/stores/hostState";
+  import { workspaceSession } from "$lib/stores/workspace";
   import { pendingChromeRequests } from "$lib/stores/chromeState";
   import { apps } from "$lib/stores/apps";
   import { appConfigEntry, hostConfig } from "$lib/stores/config";
@@ -64,6 +68,7 @@
   let threadActionError = $state<string | null>(null);
   let sendError = $state<string | null>(null);
   let availableTools = $state<CapabilityUseView[]>([]);
+  let speechProviders = $state<CapabilityUseView[]>([]);
   let toolsError = $state<string | null>(null);
   let toolsOpen = $state(false);
   let modelContextOpen = $state(false);
@@ -116,13 +121,18 @@
   let availableModelProfiles = $state<import("$lib/api").ChatModelProfileView[]>([]);
   let availableAgentEngines = $state<import("$lib/api").ChatAgentEngineView[]>([]);
   let chatChoicesError = $state<string | null>(null);
-  let chatChoicesRequestVersion = 0;
-  let chatChoicesLoadInFlight: Promise<void> | null = null;
-  let chatChoicesReloadRequested = false;
+  const choices = latestRead(readChoices);
+  const tools = latestRead(readTools);
+  const loadChatChoices = choices.load;
+  const loadAvailableTools = tools.load;
+  let configurationVersion = 0;
+  function invalidateConfiguration() {
+    configurationVersion++;
+    choices.invalidate();
+    tools.invalidate();
+  }
+  onDestroy(invalidateConfiguration);
   let identityError = $state<string | null>(null);
-  let toolsRequestVersion = 0;
-  let toolsLoadInFlight: Promise<void> | null = null;
-  let toolsReloadRequested = false;
   let selectedAssistantProfile = $derived($activeChatThread?.assistant_profile_ref ?? "standard");
   const usableProfiles = $derived(availableProfiles.filter((profile) => profile.availability === "available"));
   const usableModelProfiles = $derived(availableModelProfiles.filter((profile) => profile.available));
@@ -294,18 +304,20 @@
   $effect(() => {
     $grantsRevision;
     $hostConfig;
+    // An identity-bound thread lists its identity's tools, not Chat's.
+    $activeChatThread?.identity_id;
     const installed = $apps.some((app) => app.manifest.app_id === "chat");
     if ($hostInitialized && installed) {
       void loadChatConfiguration();
     } else {
       availableTools = [];
+      speechProviders = [];
       availableProfiles = [];
       availableModelProfiles = [];
       availableAgentEngines = [];
       toolsError = null;
       chatChoicesError = null;
-      chatChoicesRequestVersion += 1;
-      toolsRequestVersion += 1;
+      invalidateConfiguration();
     }
   });
 
@@ -319,8 +331,9 @@
   });
 
   async function loadChatConfiguration() {
+    const version = ++configurationVersion;
     await loadChatChoices();
-    await loadAvailableTools();
+    if (version === configurationVersion) await loadAvailableTools();
   }
 
   const activeIdentity = $derived(
@@ -340,42 +353,27 @@
     }
   }
 
-  function loadAvailableTools(): Promise<void> {
-    toolsRequestVersion += 1;
-    if (toolsLoadInFlight) {
-      toolsReloadRequested = true;
-      return toolsLoadInFlight;
-    }
-    const load = loadAvailableToolsUntilCurrent().finally(() => {
-      if (toolsLoadInFlight === load) toolsLoadInFlight = null;
-    });
-    toolsLoadInFlight = load;
-    return load;
+  function toolHolder() {
+    return $activeChatThread?.identity_id ?? "chat";
   }
 
-  async function loadAvailableToolsUntilCurrent() {
-    for (;;) {
-      toolsReloadRequested = false;
-      const requestVersion = toolsRequestVersion;
-      try {
-        const holder = $activeChatThread?.identity_id ?? "chat";
-        const tools = await retryKernelBusy(() => availableCapabilitiesFor(holder));
-        if (holder !== ($activeChatThread?.identity_id ?? "chat")) continue;
-        if (requestVersion !== toolsRequestVersion) {
-          if (!toolsReloadRequested) return;
-          continue;
-        }
-        availableTools = tools;
-        toolsError = null;
-      } catch (error) {
-        if (requestVersion !== toolsRequestVersion) {
-          if (!toolsReloadRequested) return;
-          continue;
-        }
-        console.error(error);
-        toolsError = "Couldn't load the tool list. Try again.";
-      }
-      if (!toolsReloadRequested) return;
+  async function readTools(current: () => boolean) {
+    const holder = toolHolder();
+    try {
+      const result = await retryKernelBusy(() => availableCapabilitiesFor(holder), current);
+      // Dictation is a composer operation that always runs as Chat, even in a
+      // thread bound to an identity.
+      const chatTools =
+        holder === "chat" ? result : await retryKernelBusy(() => availableCapabilitiesFor("chat"), current);
+      if (!current() || holder !== toolHolder()) return;
+      speechProviders = chatTools.filter(tool => tool.capability === "speech.transcribe" &&
+        tool.authorizations.some(grant => grant.data_scope.kind === "none"));
+      availableTools = result.filter(tool => tool.capability !== "speech.transcribe");
+      toolsError = null;
+    } catch (error) {
+      if (!current()) return;
+      console.error(error);
+      toolsError = "Couldn't load the tool list. Try again.";
     }
   }
 
@@ -400,48 +398,22 @@
     }
   }
 
-  function loadChatChoices(): Promise<void> {
-    chatChoicesRequestVersion += 1;
-    if (chatChoicesLoadInFlight) {
-      chatChoicesReloadRequested = true;
-      return chatChoicesLoadInFlight;
-    }
-    const load = loadChatChoicesUntilCurrent().finally(() => {
-      if (chatChoicesLoadInFlight === load) chatChoicesLoadInFlight = null;
-    });
-    chatChoicesLoadInFlight = load;
-    return load;
-  }
-
-  async function loadChatChoicesUntilCurrent() {
+  async function readChoices(current: () => boolean) {
     const api = await import("$lib/api");
-    for (;;) {
-      chatChoicesReloadRequested = false;
-      const requestVersion = chatChoicesRequestVersion;
-      const profiles = await settled(() => retryKernelBusy(api.listChatProfiles));
-      if (requestVersion !== chatChoicesRequestVersion) {
-        if (!chatChoicesReloadRequested) return;
-        continue;
-      }
-      const modelProfiles = await settled(() => retryKernelBusy(api.listChatModelProfiles));
-      if (requestVersion !== chatChoicesRequestVersion) {
-        if (!chatChoicesReloadRequested) return;
-        continue;
-      }
-      const engines = await settled(() => retryKernelBusy(api.listChatAgentEngines));
-      if (requestVersion !== chatChoicesRequestVersion) {
-        if (!chatChoicesReloadRequested) return;
-        continue;
-      }
-      if (profiles.status === "fulfilled") availableProfiles = profiles.value;
-      if (modelProfiles.status === "fulfilled") availableModelProfiles = modelProfiles.value;
-      if (engines.status === "fulfilled") availableAgentEngines = engines.value;
-      const failures = [profiles, modelProfiles, engines]
-        .filter((result): result is PromiseRejectedResult => result.status === "rejected");
-      for (const failure of failures) console.error(failure.reason);
-      chatChoicesError = failures.length > 0 ? "Couldn't load all Chat choices. Try again." : null;
-      if (!chatChoicesReloadRequested) return;
-    }
+    if (!current()) return;
+    const profiles = await settled(() => retryKernelBusy(api.listChatProfiles, current));
+    if (!current()) return;
+    const modelProfiles = await settled(() => retryKernelBusy(api.listChatModelProfiles, current));
+    if (!current()) return;
+    const engines = await settled(() => retryKernelBusy(api.listChatAgentEngines, current));
+    if (!current()) return;
+    if (profiles.status === "fulfilled") availableProfiles = profiles.value;
+    if (modelProfiles.status === "fulfilled") availableModelProfiles = modelProfiles.value;
+    if (engines.status === "fulfilled") availableAgentEngines = engines.value;
+    const failures = [profiles, modelProfiles, engines]
+      .filter((result): result is PromiseRejectedResult => result.status === "rejected");
+    for (const failure of failures) console.error(failure.reason);
+    chatChoicesError = failures.length > 0 ? "Couldn't load all Chat choices. Try again." : null;
   }
 
   async function settled<T>(operation: () => Promise<T>): Promise<PromiseSettledResult<T>> {
@@ -452,13 +424,14 @@
     }
   }
 
-  async function retryKernelBusy<T>(operation: () => Promise<T>): Promise<T> {
+  async function retryKernelBusy<T>(operation: () => Promise<T>, current: () => boolean): Promise<T> {
     for (let attempt = 1; ; attempt += 1) {
       try {
         return await operation();
       } catch (error) {
-        if (attempt >= 3 || !String(error).includes("kernel busy")) throw error;
+        if (attempt >= 3 || !isKernelBusy(error)) throw error;
         await new Promise((resolve) => setTimeout(resolve, 250));
+        if (!current()) throw error;
       }
     }
   }
@@ -485,9 +458,11 @@
     // message while the assistant works, and that text must survive.
     clearChatDraft(threadId);
     deleteConfirmThreadId = null;
+    const session = workspaceSession();
     try {
       await sendMessageToActiveThread(submittedDraft.text);
     } catch (error) {
+      if (session !== workspaceSession()) return;
       const currentDraft = $chatDrafts.get(threadId);
       setChatDraft(threadId, {
         text: [submittedDraft.text, currentDraft?.text ?? ""].filter((text) => text !== "").join("\n\n"),
@@ -497,7 +472,7 @@
       sendError = describeChatActionError("send", error);
       console.error(error);
     } finally {
-      await refreshHost();
+      if (session === workspaceSession()) await refreshHost();
     }
   }
 
@@ -547,6 +522,19 @@
     const nextHeight = Math.min(composer.scrollHeight, maxHeightPx);
     composer.style.height = `${nextHeight}px`;
     composer.style.overflowY = composer.scrollHeight > maxHeightPx ? "auto" : "hidden";
+  }
+
+  function insertTranscript(text: string) {
+    if (!composer) return;
+    const cursor = composer.selectionStart;
+    const value = activeDraft.text;
+    updateDraftText(value.slice(0, cursor) + text + value.slice(cursor));
+    const target = composer;
+    void tick().then(() => {
+      if (target !== composer) return;
+      target.focus();
+      target.setSelectionRange(cursor + text.length, cursor + text.length);
+    });
   }
 
   function updateDraftText(text: string) {
@@ -1327,6 +1315,11 @@
             {/if}
           </p>
         {/if}
+      {/if}
+      {#if $activeChatThread && speechProviders.length}
+        {#key JSON.stringify([$activeChatThread.id, speechProviders.map(item => item.provider_app_id)])}
+          <Dictation providers={speechProviders} insert={insertTranscript} />
+        {/key}
       {/if}
       <div class="composer-box">
         <textarea
