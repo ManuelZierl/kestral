@@ -378,6 +378,22 @@ describe("AppSurfaceFrame guards", () => {
     expect(await screen.findByTitle("Weather: Weather panel")).toBeTruthy();
   });
 
+  it("does not retry a config write or reply after its binding closes", async () => {
+    vi.useFakeTimers();
+    updateAppConfig.mockRejectedValueOnce(new Error("kernel busy"));
+    const { unmount } = render(AppSurfaceFrame, props());
+    const iframe = await frame();
+    const post = vi.spyOn(iframe.contentWindow!, "postMessage");
+    window.dispatchEvent(requestEventFrom(iframe.contentWindow, 7, {
+      kind: "update-config", config: { profiles: [] },
+    }));
+    await vi.waitFor(() => expect(updateAppConfig).toHaveBeenCalledOnce());
+    unmount();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(updateAppConfig).toHaveBeenCalledOnce();
+    expect(post).not.toHaveBeenCalledWith(expect.objectContaining({ requestId: 7 }), "*");
+  });
+
   it("retries a config write when the kernel is briefly busy", async () => {
     vi.useFakeTimers();
     updateAppConfig

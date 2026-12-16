@@ -329,6 +329,10 @@ The minimum acceptance result is:
 1. The connection screen completes passkey pairing and the Kestral shell loads.
 2. Apps, Settings, Artifacts, and System views load without remote transport errors.
 3. **Sign out** revokes the server session and returns to the connection screen.
+
+Starting another connection closes the previous event stream. A late response
+from an earlier pairing, sign-in or sign-out attempt cannot change the active
+connection in the client.
 4. Reconnecting and restarting `host-server` preserves the test profile.
 5. Install a compatible test app package from its own checkout or release,
    approve its grants, and invoke one action from its custom surface. The final

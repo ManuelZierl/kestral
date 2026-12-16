@@ -71,6 +71,7 @@ export interface SurfaceResponseMessage {
   protocol: typeof SURFACE_BRIDGE_PROTOCOL;
   v: number;
   type: "response";
+  instanceId?: string;
   requestId: number;
   ok: boolean;
   /// Present when ok; the op's result value.
@@ -91,6 +92,7 @@ export interface SurfaceProgressMessage {
   protocol: typeof SURFACE_BRIDGE_PROTOCOL;
   v: number;
   type: "progress";
+  instanceId?: string;
   requestId: number;
   value: JsonValue;
 }
