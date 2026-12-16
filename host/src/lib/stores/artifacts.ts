@@ -13,6 +13,12 @@ export const artifactsLoaded = writable(false);
 let nextArtifactsSequence = 0;
 let appliedArtifactsSequence = 0;
 
+export function resetArtifacts() {
+  appliedArtifactsSequence = ++nextArtifactsSequence;
+  artifacts.set([]);
+  artifactsLoaded.set(false);
+}
+
 async function loadArtifacts(invalidateOlder: boolean): Promise<Artifact[]> {
   const sequence = ++nextArtifactsSequence;
   if (invalidateOlder) {

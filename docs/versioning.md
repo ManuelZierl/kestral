@@ -145,7 +145,7 @@ new candidate and new external evidence.
 | MCP gateway audit event | v1 JSONL record |
 | Browser custom color profiles | v2 |
 | Browser sidebar layout | v2 |
-| Browser pending-send recovery | v1 |
+| Browser pending-send recovery | v2 |
 | Private surface state | v2 |
 | Host-managed app data | v1 records; v2 records, receipts, staged batches, and content-addressed document blobs |
 | App package | format 1 |
@@ -296,10 +296,14 @@ to `hidden`; all existing collapse, order, and other visibility choices remain
 unchanged. Version 2 then preserves an explicit choice to show that destination
 after its server is connected.
 
-Pending-send recovery v1 is also device-local. It stores only a thread-keyed
-idempotency request ID and exact message so a manual retry can reuse the same
-backend request identity. It is not a Run, grant, owner session, or authority to
-replay work automatically.
+Pending-send recovery v2 is device-local. The host address (or desktop) and
+authenticated profile ID scope the active thread and retry records. Each
+pending send stores a thread ID, request ID and SHA-256 digest of the text,
+not the text itself. A manual retry of that message reuses the request ID.
+No automatic replay occurs. The client clears entries for deleted threads
+and completed requests it observes. The unscoped v1 keys remain untouched:
+their owner cannot be verified. Check the original conversation before
+retrying a pre-upgrade send whose result was uncertain.
 
 Each MCP gateway audit line is a strict v1 envelope with `format_version`, an
 RFC 3339 `at` timestamp, and an `event` object whose required `event` name and

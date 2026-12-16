@@ -21,6 +21,7 @@ import {
 import type { ChatContribution, ChatProfileReceipt } from "$lib/api";
 import { synchronizeArtifactReferences } from "$lib/stores/artifacts";
 import { writable, get } from "svelte/store";
+import { workspaceKey, workspaceSession } from "./workspace";
 
 const ACTIVE_THREAD_STORAGE_KEY = "kernel.active-chat-thread";
 const PENDING_SEND_STORAGE_KEY = "kernel.pending-chat-sends";
@@ -44,12 +45,27 @@ export const chatDrafts = writable<ReadonlyMap<string, ChatDraft>>(new Map());
 const threadMutationEpochs = new Map<string, number>();
 const threadMutationsInFlight = new Map<string, number>();
 
+export function resetChatThreads() {
+  selectRequestSequence += 1;
+  ensureChatThreadInFlight = null;
+  createNewChatThreadInFlight = null;
+  threadMutationEpochs.clear();
+  threadMutationsInFlight.clear();
+  chatThreads.set([]);
+  activeChatThread.set(null);
+  activeChatThreadId.set(null);
+  sendingChatThreadIds.set(new Set());
+  streamingChatReplies.set(new Map());
+  chatDrafts.set(new Map());
+}
+
 function beginThreadMutation(threadId: string): () => void {
+  const session = workspaceSession();
   threadMutationEpochs.set(threadId, (threadMutationEpochs.get(threadId) ?? 0) + 1);
   threadMutationsInFlight.set(threadId, (threadMutationsInFlight.get(threadId) ?? 0) + 1);
   let finished = false;
   return () => {
-    if (finished) return;
+    if (finished || session !== workspaceSession()) return;
     finished = true;
     threadMutationEpochs.set(threadId, (threadMutationEpochs.get(threadId) ?? 0) + 1);
     const remaining = (threadMutationsInFlight.get(threadId) ?? 1) - 1;
@@ -123,20 +139,28 @@ function markThreadSending(threadId: string, sending: boolean) {
 
 function restoreActiveThreadId(): string | null {
   if (typeof localStorage === "undefined") return null;
-  return localStorage.getItem(ACTIVE_THREAD_STORAGE_KEY);
+  return localStorage.getItem(workspaceKey(ACTIVE_THREAD_STORAGE_KEY));
 }
 
 function persistActiveThreadId(threadId: string | null) {
   if (typeof localStorage === "undefined") return;
   if (threadId === null) {
-    localStorage.removeItem(ACTIVE_THREAD_STORAGE_KEY);
+    localStorage.removeItem(workspaceKey(ACTIVE_THREAD_STORAGE_KEY));
     return;
   }
-  localStorage.setItem(ACTIVE_THREAD_STORAGE_KEY, threadId);
+  localStorage.setItem(workspaceKey(ACTIVE_THREAD_STORAGE_KEY), threadId);
 }
 
 export async function refreshChatThreads() {
+  const session = workspaceSession();
   const summaries = await listChatThreads();
+  if (session !== workspaceSession()) return;
+  const pending = readPendingSends();
+  for (const id of Object.keys(pending)) {
+    if (!summaries.some((thread) => thread.id === id) && !threadMutationsInFlight.has(id)) {
+      persistPendingSend(id, null);
+    }
+  }
   chatThreads.set(summaries);
   const currentId = get(activeChatThreadId) ?? restoreActiveThreadId();
   const nextId = summaries.some((thread) => thread.id === currentId)
@@ -160,6 +184,7 @@ export async function selectChatThread(threadId: string) {
   const requestId = ++selectRequestSequence;
   const mutationEpoch = threadMutationEpochs.get(threadId) ?? 0;
   const thread = await getChatThread(threadId);
+  if (requestId !== selectRequestSequence) return;
   try {
     await synchronizeArtifactReferences(thread.messages.flatMap((message) => message.artifact_ids));
   } catch {
@@ -174,6 +199,10 @@ export async function selectChatThread(threadId: string) {
   ) {
     return;
   }
+  const retry = pendingSend(threadId);
+  if (retry && thread.messages.some((message) =>
+    message.client_request_id === retry.requestId && message.status !== "pending"
+  )) persistPendingSend(threadId, null);
   activeChatThread.set(thread);
   activeChatThreadId.set(threadId);
   persistActiveThreadId(threadId);
@@ -188,9 +217,11 @@ let ensureChatThreadInFlight: Promise<void> | null = null;
 let createNewChatThreadInFlight: Promise<ChatThread> | null = null;
 
 async function ensureChatThreadOnce() {
+  const session = workspaceSession();
   const currentThreadId = get(activeChatThreadId) ?? restoreActiveThreadId();
   const currentThread = get(activeChatThread);
   const summaries = await listChatThreads();
+  if (session !== workspaceSession()) return;
   chatThreads.set(summaries);
 
   const nextId = summaries.some((thread) => thread.id === currentThreadId)
@@ -212,10 +243,11 @@ async function ensureChatThreadOnce() {
 
 export function ensureChatThread(): Promise<void> {
   if (ensureChatThreadInFlight) return ensureChatThreadInFlight;
-  ensureChatThreadInFlight = ensureChatThreadOnce().finally(() => {
-    ensureChatThreadInFlight = null;
+  const request = ensureChatThreadOnce().finally(() => {
+    if (ensureChatThreadInFlight === request) ensureChatThreadInFlight = null;
   });
-  return ensureChatThreadInFlight;
+  ensureChatThreadInFlight = request;
+  return request;
 }
 
 function isUntouchedChatDraft(thread: ChatThread): boolean {
@@ -227,20 +259,28 @@ function isUntouchedChatDraft(thread: ChatThread): boolean {
 }
 
 async function createNewChatThreadOnce(): Promise<ChatThread> {
+  const session = workspaceSession();
+  const requireCurrentSession = () => {
+    if (session !== workspaceSession()) throw new Error("Workspace changed while opening Chat");
+  };
   const current = get(activeChatThread);
   if (current && isUntouchedChatDraft(current)) return current;
 
   const summaries = await listChatThreads();
+  requireCurrentSession();
   for (const summary of summaries) {
     if (summary.message_count !== 0 || summary.id === current?.id) continue;
     const candidate = await getChatThread(summary.id);
+    requireCurrentSession();
     if (!isUntouchedChatDraft(candidate)) continue;
     await selectChatThread(candidate.id);
+    requireCurrentSession();
     const selected = get(activeChatThread);
     if (selected && isUntouchedChatDraft(selected)) return selected;
   }
 
   const thread = await createChatThread();
+  requireCurrentSession();
   selectRequestSequence += 1;
   activeChatThread.set(thread);
   activeChatThreadId.set(thread.id);
@@ -261,19 +301,28 @@ export function createNewChatThread(): Promise<ChatThread> {
   return trackedCreation;
 }
 
-export async function renameExistingChatThread(threadId: string, title: string) {
+async function mutateThread(threadId: string, updateDraft: boolean, mutate: () => Promise<ChatThread>) {
+  const session = workspaceSession();
   const finishMutation = beginThreadMutation(threadId);
   try {
-    const thread = await renameChatThread(threadId, title);
-    applyThreadResult(threadId, thread, false);
+    const thread = await mutate();
+    if (session !== workspaceSession()) throw new Error("Workspace changed while updating Chat");
+    applyThreadResult(threadId, thread, updateDraft);
     return thread;
   } finally {
     finishMutation();
   }
 }
 
+export function renameExistingChatThread(threadId: string, title: string) {
+  return mutateThread(threadId, false, () => renameChatThread(threadId, title));
+}
+
 export async function deleteExistingChatThread(threadId: string) {
+  const session = workspaceSession();
   await deleteChatThread(threadId);
+  if (session !== workspaceSession()) return;
+  persistPendingSend(threadId, null);
   clearChatDraft(threadId);
   const nextState = deleteThreadAndChooseNext(
     {
@@ -295,10 +344,10 @@ export async function deleteExistingChatThread(threadId: string) {
 /// Idempotency keys for sends whose response was lost. Keyed by thread; a
 /// resend of the same text reuses the key, so the host can recognize a
 /// retry of already-executed work instead of running it twice.
-type PendingSend = { requestId: string; message: string };
+type PendingSend = { requestId: string; digest: string };
 
 interface StoredPendingSends {
-  version: 1;
+  version: 2;
   sends: Record<string, PendingSend>;
 }
 
@@ -308,7 +357,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 export function parsePendingSends(value: string): Record<string, PendingSend> {
   const parsed: unknown = JSON.parse(value);
-  if (!isRecord(parsed) || Object.keys(parsed).sort().join(",") !== "sends,version" || parsed.version !== 1 || !isRecord(parsed.sends)) {
+  if (!isRecord(parsed) || Object.keys(parsed).sort().join(",") !== "sends,version" || parsed.version !== 2 || !isRecord(parsed.sends)) {
     throw new Error("Pending Chat sends use an unsupported storage format.");
   }
   const sends: Record<string, PendingSend> = {};
@@ -316,21 +365,22 @@ export function parsePendingSends(value: string): Record<string, PendingSend> {
     if (
       !threadId
       || !isRecord(pending)
-      || Object.keys(pending).sort().join(",") !== "message,requestId"
+      || Object.keys(pending).sort().join(",") !== "digest,requestId"
       || typeof pending.requestId !== "string"
       || !pending.requestId
-      || typeof pending.message !== "string"
+      || typeof pending.digest !== "string"
+      || !/^[0-9a-f]{64}$/.test(pending.digest)
     ) {
       throw new Error("Pending Chat send recovery data is incomplete.");
     }
-    sends[threadId] = { requestId: pending.requestId, message: pending.message };
+    sends[threadId] = { requestId: pending.requestId, digest: pending.digest };
   }
   return sends;
 }
 
 function readPendingSends(): Record<string, PendingSend> {
   if (typeof localStorage === "undefined") return {};
-  const stored = localStorage.getItem(PENDING_SEND_STORAGE_KEY);
+  const stored = localStorage.getItem(workspaceKey(PENDING_SEND_STORAGE_KEY));
   return stored ? parsePendingSends(stored) : {};
 }
 
@@ -343,16 +393,13 @@ function persistPendingSend(threadId: string, value: PendingSend | null) {
   const sends = readPendingSends();
   if (value) sends[threadId] = value;
   else delete sends[threadId];
-  const stored: StoredPendingSends = { version: 1, sends };
-  localStorage.setItem(PENDING_SEND_STORAGE_KEY, JSON.stringify(stored));
+  const stored: StoredPendingSends = { version: 2, sends };
+  localStorage.setItem(workspaceKey(PENDING_SEND_STORAGE_KEY), JSON.stringify(stored));
 }
 
-function requestIdFor(threadId: string, message: string): string {
-  const failed = pendingSend(threadId);
-  if (failed && failed.message === message) {
-    return failed.requestId;
-  }
-  return crypto.randomUUID();
+async function messageDigest(message: string): Promise<string> {
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(message));
+  return Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 export async function sendMessageToActiveThread(
@@ -363,11 +410,15 @@ export async function sendMessageToActiveThread(
     throw new Error("No active chat thread");
   }
   const composedMessage = message;
-  const requestId = requestIdFor(threadId, composedMessage);
+  const session = workspaceSession();
+  const digest = await messageDigest(message);
+  if (session !== workspaceSession()) throw new Error("Workspace changed before sending");
+  const retry = pendingSend(threadId);
+  const requestId = retry?.digest === digest ? retry.requestId : crypto.randomUUID();
   const finishMutation = beginThreadMutation(threadId);
   const optimisticMessageId = `pending-user-${requestId}`;
   try {
-    persistPendingSend(threadId, { requestId, message: composedMessage });
+    persistPendingSend(threadId, { requestId, digest });
     markThreadSending(threadId, true);
     updateStreamingReply(threadId, { text: "", reasoning: "" });
     // Show the user's message immediately rather than waiting for the whole
@@ -398,6 +449,7 @@ export async function sendMessageToActiveThread(
       );
     }
     const result = await sendChatMessage(threadId, composedMessage, requestId, (event) => {
+      if (session !== workspaceSession()) return;
       if (event.kind === "llm-stream-start") {
         updateStreamingReply(threadId, { text: "", reasoning: "" });
         return;
@@ -408,6 +460,7 @@ export async function sendMessageToActiveThread(
         reasoning: current.reasoning + event.reasoning,
       });
     });
+    if (session !== workspaceSession()) return;
     try {
       await synchronizeArtifactReferences(
         result.thread.messages.flatMap((message) => message.artifact_ids),
@@ -417,12 +470,13 @@ export async function sendMessageToActiveThread(
       // artifact synchronization without turning a transport failure into a
       // failed send or an unsafe resend.
     }
+    if (session !== workspaceSession()) return;
     persistPendingSend(threadId, null);
     applyThreadResult(threadId, result.thread, true);
   } catch (error) {
     // Roll back the optimistic user message so a failed send leaves no ghost
     // message behind (the caller restores the draft text for a retry).
-    if (get(activeChatThreadId) === threadId) {
+    if (session === workspaceSession() && get(activeChatThreadId) === threadId) {
       activeChatThread.update((thread) =>
         thread && thread.id === threadId
           ? {
@@ -434,50 +488,28 @@ export async function sendMessageToActiveThread(
     }
     throw error;
   } finally {
-    updateStreamingReply(threadId, null);
-    markThreadSending(threadId, false);
+    if (session === workspaceSession()) {
+      updateStreamingReply(threadId, null);
+      markThreadSending(threadId, false);
+    }
     finishMutation();
   }
 }
 
 export async function selectAssistantProfile(threadId: string, appId: string, profileName: string) {
-  const finishMutation = beginThreadMutation(threadId);
-  try {
-    const thread = await setChatThreadProfile(threadId, appId, profileName);
-    applyThreadResult(threadId, thread, true);
-  } finally {
-    finishMutation();
-  }
+  await mutateThread(threadId, true, () => setChatThreadProfile(threadId, appId, profileName));
 }
 
 export async function selectModelProfile(threadId: string, profileRef: string | null) {
-  const finishMutation = beginThreadMutation(threadId);
-  try {
-    const thread = await setChatModelProfile(threadId, profileRef);
-    applyThreadResult(threadId, thread, false);
-  } finally {
-    finishMutation();
-  }
+  await mutateThread(threadId, false, () => setChatModelProfile(threadId, profileRef));
 }
 
 export async function selectChatAgentEngine(threadId: string, appId: string | null) {
-  const finishMutation = beginThreadMutation(threadId);
-  try {
-    const thread = await setChatAgentEngine(threadId, appId);
-    applyThreadResult(threadId, thread, false);
-  } finally {
-    finishMutation();
-  }
+  await mutateThread(threadId, false, () => setChatAgentEngine(threadId, appId));
 }
 
 export async function attachChatArtifactToThread(threadId: string, artifactId: string, title: string) {
-  const finishMutation = beginThreadMutation(threadId);
-  try {
-    const { thread } = await attachChatArtifact(threadId, artifactId, title);
-    applyThreadResult(threadId, thread, true);
-  } finally {
-    finishMutation();
-  }
+  await mutateThread(threadId, true, async () => (await attachChatArtifact(threadId, artifactId, title)).thread);
 }
 
 export async function removeChatContributionFromThread(
@@ -486,13 +518,7 @@ export async function removeChatContributionFromThread(
   kind: ChatContribution["kind"],
   itemId: string,
 ) {
-  const finishMutation = beginThreadMutation(threadId);
-  try {
-    const thread = await removeChatContribution(threadId, sourceAppId, kind, itemId);
-    applyThreadResult(threadId, thread, true);
-  } finally {
-    finishMutation();
-  }
+  await mutateThread(threadId, true, () => removeChatContribution(threadId, sourceAppId, kind, itemId));
 }
 
 export async function cancelMessageForActiveThread() {

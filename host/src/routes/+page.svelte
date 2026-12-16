@@ -18,15 +18,19 @@
     initializeHost,
     shellError,
     startPolling,
-    stopPolling,
+    disconnectWorkspace,
     type Tab,
   } from "$lib/stores/hostState";
+  import { workspaceSession } from "$lib/stores/workspace";
 
   let mounted = $state(false);
   const connected = $derived(!needsRemoteConnection() || $remoteConnectionAuthenticated);
 
   onMount(() => {
     let active = true;
+    const unsubscribe = remoteConnectionAuthenticated.subscribe((authenticated) => {
+      if (needsRemoteConnection() && !authenticated) disconnectWorkspace();
+    });
     void (async () => {
       if (needsRemoteConnection()) await restoreRemoteConnection();
       if (!active) return;
@@ -34,7 +38,8 @@
     })();
     return () => {
       active = false;
-      stopPolling();
+      unsubscribe();
+      disconnectWorkspace();
     };
   });
 
@@ -43,8 +48,9 @@
   }
 
   async function hostReady() {
+    const session = workspaceSession();
     await initializeHost();
-    startPolling();
+    if (session === workspaceSession() && connected) startPolling();
   }
 
   function selectTab(tab: Tab) {
