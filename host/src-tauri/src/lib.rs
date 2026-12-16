@@ -26,10 +26,13 @@ pub mod chat_model_profiles;
 mod chat_runtime;
 pub mod chat_store;
 mod chrome;
+mod command_error;
+use command_error::CommandError;
 pub mod config;
 mod file_resources;
 mod git_source;
 pub(crate) mod host_paths;
+mod invocation_executor;
 mod kernel_state;
 mod llm_client;
 pub mod llm_provider;
@@ -85,8 +88,7 @@ use app_host_kernel::ids::{
 };
 use app_host_kernel::invocation::CapabilityHandler;
 use app_host_kernel::kernel::{
-    CapabilityUseView, Kernel, PrepareInvocation, PreparedGrant, PreparedInstall,
-    SurfaceActionOutcome,
+    CapabilityUseView, Kernel, PreparedGrant, PreparedInstall, SurfaceActionOutcome,
 };
 use app_host_kernel::manifest::GrantRequest;
 use app_host_kernel::primitives::artifact::Artifact;
@@ -349,20 +351,12 @@ fn now_rfc3339() -> String {
 fn with_kernel_now<T>(
     host: &Arc<Host>,
     operation: impl FnOnce(&mut Kernel) -> Result<T, String>,
-) -> Result<T, String> {
+) -> Result<T, CommandError> {
     // This must stay a non-blocking acquire: some handler paths run under the
     // kernel lock and may reach back into host config, so waiting here while a
     // config lock is held would turn lock inversion into a deadlock.
-    let mut kernel = match host.kernel.try_lock() {
-        Ok(kernel) => kernel,
-        Err(std::sync::TryLockError::WouldBlock) => {
-            return Err("kernel busy: another host operation owns the kernel".into());
-        }
-        Err(std::sync::TryLockError::Poisoned(_)) => {
-            return Err("kernel lock poisoned".into());
-        }
-    };
-    operation(&mut kernel)
+    let mut kernel = host.kernel.try_lock().map_err(CommandError::lock)?;
+    operation(&mut kernel).map_err(Into::into)
 }
 
 /// Kernel access for short state transitions. Operations that wait for trusted
@@ -378,6 +372,24 @@ async fn with_kernel_blocking<T: Send + 'static>(
     })
     .await
     .map_err(|error| format!("kernel task failed: {error}"))?
+}
+
+// Admission and the synchronous update share the send registry lock. A new
+// Chat send either observes the completed change or prevents it altogether.
+async fn with_provider_change<T: Send + 'static>(
+    host: Arc<Host>,
+    provider: bool,
+    operation: impl FnOnce(&mut Kernel) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let active = host.active_chat_sends.clone();
+    with_kernel_blocking(host, move |kernel| {
+        if !provider { return operation(kernel); }
+        let sends = active.lock().map_err(|_| "chat execution lock poisoned".to_string())?;
+        if !sends.is_empty() {
+            return Err("cancel or finish running Chat messages before changing provider settings or credentials".into());
+        }
+        operation(kernel)
+    }).await
 }
 
 async fn install_kernel_app_phased(
@@ -1528,18 +1540,8 @@ async fn update_host_config(
     host: HostState<'_>,
     patch: app_host_kernel::JsonObject,
 ) -> Result<HostConfig, String> {
-    let has_active_sends = !host
-        .active_chat_sends
-        .lock()
-        .map_err(|_| "chat execution lock poisoned".to_string())?
-        .is_empty();
-    if has_active_sends {
-        return Err(
-            "cancel or finish running Chat messages before changing provider settings".into(),
-        );
-    }
     let config = host.config.clone();
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
+    with_provider_change(host.inner().clone(), true, move |kernel| {
         let mut config = config
             .lock()
             .map_err(|_| "config lock poisoned".to_string())?;
@@ -2089,18 +2091,8 @@ async fn upsert_connector_config(
     connector: ConnectorConfigView,
     acknowledge_data_egress: bool,
 ) -> Result<ConnectorConfigView, String> {
-    let has_active_sends = !host
-        .active_chat_sends
-        .lock()
-        .map_err(|_| "chat execution lock poisoned".to_string())?
-        .is_empty();
-    if has_active_sends {
-        return Err(
-            "cancel or finish running Chat messages before changing provider settings".into(),
-        );
-    }
     let config = host.config.clone();
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
+    with_provider_change(host.inner().clone(), true, move |kernel| {
         let mut config = config
             .lock()
             .map_err(|_| "config lock poisoned".to_string())?;
@@ -2117,18 +2109,8 @@ async fn upsert_connector_config(
 
 #[tauri::command]
 async fn delete_connector_config(host: HostState<'_>, connector_id: String) -> Result<(), String> {
-    let has_active_sends = !host
-        .active_chat_sends
-        .lock()
-        .map_err(|_| "chat execution lock poisoned".to_string())?
-        .is_empty();
-    if has_active_sends {
-        return Err(
-            "cancel or finish running Chat messages before changing provider settings".into(),
-        );
-    }
     let config = host.config.clone();
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
+    with_provider_change(host.inner().clone(), true, move |kernel| {
         let mut config = config
             .lock()
             .map_err(|_| "config lock poisoned".to_string())?;
@@ -2149,24 +2131,17 @@ async fn put_secret(
 ) -> Result<(), String> {
     let _transition_guard = host.managed_app_transition.lock().await;
     require_secret_owner(host.inner(), &owner).await?;
-    let provider_send_active = owner == AppId::new("llm-provider")
-        && !host
-            .active_chat_sends
-            .lock()
-            .map_err(|_| "chat execution lock poisoned".to_string())?
-            .is_empty();
-    if provider_send_active {
-        return Err(
-            "cancel or finish running Chat messages before changing provider credentials".into(),
-        );
-    }
     let config = host.config.clone();
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
-        config
-            .lock()
-            .map_err(|_| "config lock poisoned".to_string())?
-            .put_secret(kernel, &owner, &secret_name, value)
-    })
+    with_provider_change(
+        host.inner().clone(),
+        owner == AppId::new("llm-provider"),
+        move |kernel| {
+            config
+                .lock()
+                .map_err(|_| "config lock poisoned".to_string())?
+                .put_secret(kernel, &owner, &secret_name, value)
+        },
+    )
     .await
 }
 
@@ -2332,24 +2307,17 @@ async fn clear_secret(
 ) -> Result<(), String> {
     let _transition_guard = host.managed_app_transition.lock().await;
     require_secret_owner(host.inner(), &owner).await?;
-    let provider_send_active = owner == AppId::new("llm-provider")
-        && !host
-            .active_chat_sends
-            .lock()
-            .map_err(|_| "chat execution lock poisoned".to_string())?
-            .is_empty();
-    if provider_send_active {
-        return Err(
-            "cancel or finish running Chat messages before changing provider credentials".into(),
-        );
-    }
     let config = host.config.clone();
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
-        config
-            .lock()
-            .map_err(|_| "config lock poisoned".to_string())?
-            .clear_secret(kernel, &owner, &secret_name)
-    })
+    with_provider_change(
+        host.inner().clone(),
+        owner == AppId::new("llm-provider"),
+        move |kernel| {
+            config
+                .lock()
+                .map_err(|_| "config lock poisoned".to_string())?
+                .clear_secret(kernel, &owner, &secret_name)
+        },
+    )
     .await
 }
 
@@ -2425,7 +2393,7 @@ async fn discover_connector_models_draft(
 }
 
 #[tauri::command]
-fn list_apps(host: HostState<'_>) -> Result<Vec<InstalledAppView>, String> {
+fn list_apps(host: HostState<'_>) -> Result<Vec<InstalledAppView>, CommandError> {
     let presentations = host
         .app_manager
         .lock()
@@ -2507,7 +2475,7 @@ async fn validate_extension_context(
 }
 
 #[tauri::command]
-fn list_grants(host: HostState<'_>) -> Result<Vec<GrantView>, String> {
+fn list_grants(host: HostState<'_>) -> Result<Vec<GrantView>, CommandError> {
     with_kernel_now(host.inner(), |kernel| {
         let apps: Vec<InstalledApp> = kernel.installed_apps().cloned().collect();
         let holders: Vec<AppId> = apps.iter().map(|app| app.manifest.app_id.clone()).collect();
@@ -2548,12 +2516,12 @@ fn list_grants(host: HostState<'_>) -> Result<Vec<GrantView>, String> {
 }
 
 #[tauri::command]
-fn ledger_records(host: HostState<'_>) -> Result<Vec<LedgerRecord>, String> {
+fn ledger_records(host: HostState<'_>) -> Result<Vec<LedgerRecord>, CommandError> {
     with_kernel_now(host.inner(), |kernel| Ok(kernel.records().to_vec()))
 }
 
 #[tauri::command]
-fn list_artifacts(host: HostState<'_>) -> Result<Vec<Artifact>, String> {
+fn list_artifacts(host: HostState<'_>) -> Result<Vec<Artifact>, CommandError> {
     with_kernel_now(host.inner(), |kernel| {
         Ok(kernel.artifacts().cloned().collect())
     })
@@ -2563,7 +2531,7 @@ fn list_artifacts(host: HostState<'_>) -> Result<Vec<Artifact>, String> {
 /// kernel-written provenance (`produced_by`), which apps cannot forge — the
 /// bridge never hands a surface another app's artifacts.
 #[tauri::command]
-fn list_app_artifacts(host: HostState<'_>, app_id: AppId) -> Result<Vec<Artifact>, String> {
+fn list_app_artifacts(host: HostState<'_>, app_id: AppId) -> Result<Vec<Artifact>, CommandError> {
     with_kernel_now(host.inner(), |kernel| {
         Ok(kernel
             .artifacts()
@@ -2592,7 +2560,7 @@ fn require_subscriber(kernel: &Kernel, binding: &SurfaceBinding) -> Result<(), S
 fn event_inbox_status(
     host: HostState<'_>,
     binding: SurfaceBinding,
-) -> Result<EventInboxStatus, String> {
+) -> Result<EventInboxStatus, CommandError> {
     with_kernel_now(host.inner(), |kernel| {
         require_subscriber(kernel, &binding)?;
         kernel
@@ -2605,7 +2573,7 @@ fn event_inbox_status(
 fn drain_event_inbox(
     host: HostState<'_>,
     binding: SurfaceBinding,
-) -> Result<Vec<AppEventEnvelope>, String> {
+) -> Result<Vec<AppEventEnvelope>, CommandError> {
     with_kernel_now(host.inner(), |kernel| {
         require_subscriber(kernel, &binding)?;
         kernel
@@ -2619,7 +2587,10 @@ fn drain_event_inbox(
 /// read-only from the ledger and scoped to runs the app initiated, so a
 /// sandboxed surface observes only its own work.
 #[tauri::command]
-fn app_surface_events(host: HostState<'_>, app_id: AppId) -> Result<Vec<AppEventEnvelope>, String> {
+fn app_surface_events(
+    host: HostState<'_>,
+    app_id: AppId,
+) -> Result<Vec<AppEventEnvelope>, CommandError> {
     with_kernel_now(host.inner(), |kernel| {
         // Map each run to its initiating app from the RunStarted event, then
         // emit minimized views for events belonging to this app's runs.
@@ -3083,7 +3054,7 @@ async fn close_surface(host: HostState<'_>, binding: SurfaceBinding) -> Result<(
 
 // -- App manager (install / inspect / lifecycle) ------------------------------
 
-fn app_status_views_now(host: &Arc<Host>) -> Result<Vec<AppStatusView>, String> {
+fn app_status_views_now(host: &Arc<Host>) -> Result<Vec<AppStatusView>, CommandError> {
     // Read presentation state first, then try the kernel. The reverse order can
     // hold the entire kernel unavailable while backend startup owns the manager.
     let manager = host
@@ -3099,7 +3070,7 @@ fn app_status_views_now(host: &Arc<Host>) -> Result<Vec<AppStatusView>, String> 
 
 /// The full manager list: bundled apps (read-only) plus every managed app.
 #[tauri::command]
-fn list_installed_apps(host: HostState<'_>) -> Result<Vec<AppStatusView>, String> {
+fn list_installed_apps(host: HostState<'_>) -> Result<Vec<AppStatusView>, CommandError> {
     app_status_views_now(host.inner())
 }
 
@@ -3175,13 +3146,13 @@ async fn install_app(
                 .lock()
                 .map_err(|_| "app manager lock poisoned".to_string())?
                 .record_failure(&record.id, reason);
-            return app_status_views_now(host.inner());
+            return app_status_views_now(host.inner()).map_err(|error| error.message);
         }
     };
 
     let record_id = record.id.clone();
     activate_managed_app(host.inner().clone(), record_id, prepared).await?;
-    app_status_views_now(host.inner())
+    app_status_views_now(host.inner()).map_err(|error| error.message)
 }
 
 /// Enable or disable a managed app. Enabling may prompt for grants.
@@ -3205,7 +3176,7 @@ async fn set_app_enabled(
         })
         .await?
         {
-            return app_status_views_now(host.inner());
+            return app_status_views_now(host.inner()).map_err(|error| error.message);
         }
         let preparation = manager
             .lock()
@@ -3248,7 +3219,7 @@ async fn set_app_enabled(
             .set_enabled_state(&app_id, false)?;
     }
 
-    app_status_views_now(host.inner())
+    app_status_views_now(host.inner()).map_err(|error| error.message)
 }
 
 /// Uninstall a managed app, purging secrets / app data per the user's choice.
@@ -3290,14 +3261,14 @@ async fn uninstall_app(
         .lock()
         .map_err(|_| "app manager lock poisoned".to_string())?
         .finish_uninstall(&mut config, &app_id)?;
-    app_status_views_now(host.inner())
+    app_status_views_now(host.inner()).map_err(|error| error.message)
 }
 
 #[tauri::command]
 fn plan_managed_app_transition(
     host: HostState<'_>,
     request: ManagedAppTransitionRequest,
-) -> Result<ManagedAppTransitionPlan, String> {
+) -> Result<ManagedAppTransitionPlan, CommandError> {
     let mut manager = host
         .app_manager
         .lock()
@@ -3339,10 +3310,10 @@ async fn apply_managed_app_transition(
         .map_err(|_| "app manager lock poisoned".to_string())?
         .begin_journaled_transition(plan)?;
     let Some(journal) = journal else {
-        return app_status_views_now(host.inner());
+        return app_status_views_now(host.inner()).map_err(|error| error.message);
     };
     continue_journaled_transition(host.inner(), journal, true).await?;
-    app_status_views_now(host.inner())
+    app_status_views_now(host.inner()).map_err(|error| error.message)
 }
 
 /// One chat message → one run through the public action path. May block on
@@ -3507,141 +3478,40 @@ async fn send_chat_message_with_progress(
 }
 
 /// Map a finished invocation to the terminal state its Run should end in.
-/// Shared by the "prepared" and "refused" branches of `submit_action` so the
-/// two paths can never diverge on how a result closes its Run.
-fn terminal_state_for(
-    result: &app_host_kernel::invocation::InvocationResult,
-) -> app_host_kernel::primitives::run::RunTerminalState {
-    use app_host_kernel::invocation::InvocationResult;
-    use app_host_kernel::primitives::run::RunTerminalState;
-    match result {
-        InvocationResult::Completed { .. } => RunTerminalState::Completed,
-        InvocationResult::Failed { .. } => RunTerminalState::Failed,
-        InvocationResult::Refused { .. } => RunTerminalState::Cancelled,
-    }
-}
-
-async fn fail_started_run(host: Arc<Host>, run_id: RunId, error: String) -> String {
-    match with_kernel_blocking(host, move |kernel| {
-        kernel
-            .end_run(
-                &run_id,
-                app_host_kernel::primitives::run::RunTerminalState::Failed,
-            )
-            .map_err(|value| value.to_string())
-    })
-    .await
-    {
-        Ok(()) => error,
-        Err(end_error) => format!("{error}; failed to close run: {end_error}"),
-    }
-}
-
 async fn submit_action_inner(
     host_state: Arc<Host>,
     binding: SurfaceBinding,
     intent: ActionIntent,
     progress: app_host_kernel::ProgressReporter,
 ) -> Result<SurfaceActionOutcome, String> {
-    let (run_id, prepared) = with_kernel_blocking(host_state.clone(), move |kernel| {
-        kernel
+    tauri::async_runtime::spawn_blocking(move || {
+        let (run_id, prepared) = host_state
+            .kernel
+            .lock()
+            .map_err(|_| "kernel lock poisoned".to_string())?
             .prepare_surface_action(&binding, intent)
-            .map_err(|error| error.to_string())
-    })
-    .await?;
-    progress.report(serde_json::json!({
-        "kind": "invocation-start",
-        "run_id": run_id.to_string(),
-    }));
-    let was_refused = matches!(&prepared, PrepareInvocation::Refused(_));
-    let result = match prepared {
-        PrepareInvocation::Refused(result) => result,
-        PrepareInvocation::Prepared(prepared) => {
-            let approval =
-                match tauri::async_runtime::spawn_blocking(move || prepared.await_approval()).await
-                {
-                    Ok(approval) => approval,
-                    Err(error) => {
-                        return Err(fail_started_run(
-                            host_state.clone(),
-                            run_id.clone(),
-                            format!("approval task failed: {error}"),
-                        )
-                        .await);
-                    }
-                };
-            let authorized = match with_kernel_blocking(host_state.clone(), move |kernel| {
-                kernel
-                    .authorize_invocation(approval)
-                    .map_err(|error| error.to_string())
-            })
-            .await
-            {
-                Ok(authorized) => authorized,
-                Err(error) => {
-                    return Err(fail_started_run(host_state.clone(), run_id.clone(), error).await);
-                }
-            };
-            let ending_run_id = run_id.clone();
-            let result = match authorized {
-                app_host_kernel::AuthorizeInvocation::Refused(result) => result,
-                app_host_kernel::AuthorizeInvocation::Authorized(authorized) => {
-                    let executed = match tauri::async_runtime::spawn_blocking(move || {
-                        authorized.execute_with_progress(progress)
-                    })
-                    .await
-                    {
-                        Ok(executed) => executed,
-                        Err(error) => {
-                            return Err(fail_started_run(
-                                host_state.clone(),
-                                run_id.clone(),
-                                format!("invocation task failed: {error}"),
-                            )
-                            .await);
-                        }
-                    };
-                    match with_kernel_blocking(host_state.clone(), move |kernel| {
-                        kernel
-                            .finalize_invocation(executed)
-                            .map_err(|error| error.to_string())
-                    })
-                    .await
-                    {
-                        Ok(result) => result,
-                        Err(error) => {
-                            return Err(fail_started_run(
-                                host_state.clone(),
-                                run_id.clone(),
-                                error,
-                            )
-                            .await);
-                        }
-                    }
-                }
-            };
-            let terminal_state = terminal_state_for(&result);
-            with_kernel_blocking(host_state.clone(), move |kernel| {
-                kernel
-                    .end_run(&ending_run_id, terminal_state)
-                    .map_err(|error| error.to_string())?;
-                Ok(())
-            })
-            .await?;
-            result
-        }
-    };
-    if was_refused {
-        let terminal_state = terminal_state_for(&result);
-        let ending_run_id = run_id.clone();
-        with_kernel_blocking(host_state.clone(), move |kernel| {
-            kernel
-                .end_run(&ending_run_id, terminal_state)
-                .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        progress.report(serde_json::json!({
+            "kind": "invocation-start",
+            "run_id": run_id.to_string(),
+        }));
+        let outcome = invocation_executor::execute(
+            &host_state.kernel,
+            &run_id,
+            Ok(prepared),
+            app_host_kernel::primitives::run::RunTerminalState::Cancelled,
+            |token| token.execute_with_progress(progress),
+        )
+        .map_err(invocation_executor::Failure::message)?;
+        Ok(SurfaceActionOutcome {
+            run_id,
+            result: outcome.result,
         })
-        .await?;
-    }
-    Ok(SurfaceActionOutcome { run_id, result })
+    })
+    .await
+    .map_err(|error| {
+        format!("surface action task failed; check the Run before retrying: {error}")
+    })?
 }
 
 /// The surface -> kernel action path (spec section 3.4). May block on an
@@ -3753,7 +3623,7 @@ async fn managed_data_request(
     host: HostState<'_>,
     binding: SurfaceBinding,
     request: managed_data::ManagedDataCommand,
-) -> Result<Value, String> {
+) -> Result<Value, CommandError> {
     let host = host.inner().clone();
     tokio::task::spawn_blocking(move || {
         // Keep the active package generation and live binding stable while
@@ -3766,14 +3636,11 @@ async fn managed_data_request(
         let contract = data
             .host_managed()
             .ok_or_else(|| "app does not declare host-managed data".to_string())?;
-        let kernel = host
-            .kernel
-            .try_lock()
-            .map_err(|_| "kernel busy".to_string())?;
+        let kernel = host.kernel.try_lock().map_err(CommandError::lock)?;
         kernel
             .require_open_surface(&binding)
             .map_err(|error| error.to_string())?;
-        match request {
+        let result = match request {
             managed_data::ManagedDataCommand::V1(request) => host
                 .managed_data
                 .lock()
@@ -3786,7 +3653,8 @@ async fn managed_data_request(
                 if contract_version != 1 {
                     return Err(format!(
                         "unsupported managed-data command contract version {contract_version}"
-                    ));
+                    )
+                    .into());
                 }
                 host.managed_data
                     .lock()
@@ -3800,14 +3668,16 @@ async fn managed_data_request(
                 if contract_version != 2 {
                     return Err(format!(
                         "unsupported managed-data command contract version {contract_version}"
-                    ));
+                    )
+                    .into());
                 }
                 host.managed_data
                     .lock()
                     .map_err(|_| "managed data lock poisoned".to_string())?
                     .request_v2(&binding.app_id, contract, request)
             }
-        }
+        };
+        result.map_err(CommandError::from)
     })
     .await
     .map_err(|error| format!("managed-data worker failed: {error}"))?
@@ -3844,11 +3714,19 @@ fn resolve_install_approval(
 
 #[tauri::command]
 async fn start_llm_oauth(host: HostState<'_>, connector_id: String) -> Result<String, String> {
-    let profile = host
-        .config
-        .lock()
-        .map_err(|_| "config lock poisoned".to_string())?
-        .llm_profile(&connector_id)?;
+    let (profile, previous) = {
+        let config = host
+            .config
+            .lock()
+            .map_err(|_| "config lock poisoned".to_string())?;
+        let profile = config.llm_profile(&connector_id)?;
+        let previous = if profile.kind.defaults().oauth_credential_required {
+            config.read_llm_profile_oauth_credential(&connector_id)?
+        } else {
+            None
+        };
+        (profile, previous)
+    };
     if !profile.kind.defaults().oauth_credential_required {
         return Err(format!(
             "LLM profile '{connector_id}' is not an OAuth profile"
@@ -3874,7 +3752,7 @@ async fn start_llm_oauth(host: HostState<'_>, connector_id: String) -> Result<St
         let result = llm_client::run_oauth_login(
             &task_session_id,
             profile.kind,
-            profile.base_url,
+            profile.base_url.clone(),
             &host.oauth,
             controls,
         );
@@ -3886,10 +3764,26 @@ async fn start_llm_oauth(host: HostState<'_>, connector_id: String) -> Result<St
                         .kernel
                         .lock()
                         .map_err(|_| "kernel lock poisoned".to_string())?;
-                    host.config
+                    let sends = host
+                        .active_chat_sends
                         .lock()
-                        .map_err(|_| "config lock poisoned".to_string())?
-                        .write_llm_profile_oauth_credential(&mut kernel, &connector_id, serialized)
+                        .map_err(|_| "chat execution lock poisoned".to_string())?;
+                    if !sends.is_empty() {
+                        return Err(
+                            "finish running Chat messages before changing provider credentials"
+                                .into(),
+                        );
+                    }
+                    let mut config = host
+                        .config
+                        .lock()
+                        .map_err(|_| "config lock poisoned".to_string())?;
+                    config.require_current_credential(&profile, previous.as_deref())?;
+                    config.write_llm_profile_oauth_credential(
+                        &mut kernel,
+                        &connector_id,
+                        serialized,
+                    )
                 })();
                 match persist {
                     Ok(()) => {

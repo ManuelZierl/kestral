@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isKernelBusy } from "$lib/commandError";
   import { onDestroy, onMount, tick } from "svelte";
   import { latestRead } from "./latestRead";
   import {
@@ -384,7 +385,7 @@
       try {
         return await operation();
       } catch (error) {
-        if (attempt >= 3 || !String(error).includes("kernel busy")) throw error;
+        if (attempt >= 3 || !isKernelBusy(error)) throw error;
         await new Promise((resolve) => setTimeout(resolve, 250));
         if (!current()) throw error;
       }

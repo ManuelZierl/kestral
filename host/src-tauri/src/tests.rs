@@ -14,6 +14,7 @@ use app_host_kernel::services::chrome::{
     EventSubscriptionPrompt, GrantIssuancePrompt, TrustedChrome,
 };
 use app_host_kernel::services::ledger::{LedgerEvent, LedgerRecord};
+use app_host_kernel::PrepareInvocation;
 use chrono::Utc;
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;

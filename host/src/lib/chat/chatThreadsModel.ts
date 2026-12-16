@@ -1,3 +1,4 @@
+import { isKernelBusy } from "$lib/commandError";
 import type { ChatThread, ChatThreadSummary } from "$lib/api";
 
 export interface ChatWorkspaceState {
@@ -79,6 +80,6 @@ export function describeChatActionError(action: ChatThreadAction, error: unknown
                 : action === "engine"
                   ? "Couldn't change the agent engine."
                   : "Couldn't send your message.";
-  const busy = String(error).includes("kernel busy");
+  const busy = isKernelBusy(error);
   return busy ? `${failure} The host is busy — try again.` : `${failure} Try again.`;
 }

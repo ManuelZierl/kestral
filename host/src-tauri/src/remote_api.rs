@@ -320,8 +320,11 @@ fn optional_argument<T: DeserializeOwned>(
         .map_err(|error| format!("invalid command argument '{name}': {error}"))
 }
 
-fn output<T: Serialize>(value: T) -> Result<Value, String> {
-    serde_json::to_value(value).map_err(|error| format!("serialize command result failed: {error}"))
+use crate::CommandError;
+
+fn output<T: Serialize>(value: T) -> Result<Value, CommandError> {
+    serde_json::to_value(value)
+        .map_err(|error| format!("serialize command result failed: {error}").into())
 }
 
 /// Route a remote command to the same command function the Tauri IPC layer
@@ -336,7 +339,7 @@ async fn dispatch(
     events: &Arc<RemoteEventHub>,
     command: &str,
     arguments: Map<String, Value>,
-) -> Result<Value, String> {
+) -> Result<Value, CommandError> {
     macro_rules! state {
         () => {
             HostState::direct(host)
@@ -859,7 +862,7 @@ async fn dispatch(
             optional_argument(&arguments, "eventApproved")?,
             argument(&arguments, "grantApprovals")?
         )),
-        _ => Err(format!("unknown host command '{command}'")),
+        _ => Err(format!("unknown host command '{command}'").into()),
     }
 }
 
@@ -935,6 +938,62 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         "create_kestral_profile" | "delete_kestral_profile" | "import_portable_profile" => {
             Some(&["profiles"])
         }
+        // Reads and operations with private state or their own event channel.
+        // Command parity tests require an explicit choice for each addition.
+        "app_surface_events"
+        | "available_capabilities_for"
+        | "cancel_llm_oauth"
+        | "close_surface"
+        | "discover_connector_models_draft"
+        | "drain_event_inbox"
+        | "event_inbox_status"
+        | "export_portable_profile"
+        | "get_active_kestral_profile"
+        | "get_app_config"
+        | "get_chat_prompt_preview"
+        | "get_chat_thread"
+        | "get_config_storage_info"
+        | "get_host_config"
+        | "get_portable_recovery_status"
+        | "get_surface_state"
+        | "get_surface_ui"
+        | "has_mcp_export_token"
+        | "has_mcp_http_auth_secret"
+        | "has_secret"
+        | "inspect_git_package"
+        | "inspect_package"
+        | "ledger_records"
+        | "list_app_artifacts"
+        | "list_apps"
+        | "list_artifacts"
+        | "list_chat_agent_engines"
+        | "list_chat_model_profiles"
+        | "list_chat_profiles"
+        | "list_chat_threads"
+        | "list_connector_configs"
+        | "list_file_resources"
+        | "list_grants"
+        | "list_installed_apps"
+        | "list_kestral_profiles"
+        | "list_managed_app_revisions"
+        | "list_mcp_export_profiles"
+        | "list_mcp_servers"
+        | "list_publisher_trust"
+        | "list_trusted_file_resources"
+        | "list_trusted_notices"
+        | "managed_data_request"
+        | "mcp_export_recent_activity"
+        | "mcp_gateway_status"
+        | "open_surface"
+        | "plan_managed_app_transition"
+        | "put_surface_state"
+        | "request_system_reset"
+        | "resolve_approval"
+        | "resolve_install_approval"
+        | "resolve_llm_oauth_prompt"
+        | "start_llm_oauth"
+        | "test_connector_config"
+        | "validate_extension_context" => None,
         _ => None,
     }
 }
@@ -1436,16 +1495,20 @@ async fn handle_request(
         Err(failure) => return auth_failure_response(failure, origin.as_deref()),
     };
     let result = dispatch(&state.host, &state.events, command, arguments).await;
+    // A command may fail after committing a change (e.g. status refresh).
+    // Invalidate conservatively; this event never authorizes a replay.
+    if let Some(scopes) = state_change_scopes(command) {
+        let _ = state
+            .events
+            .publish(HOST_STATE_CHANGED_EVENT, &HostStateChanged { scopes });
+    }
     match result {
-        Ok(value) => {
-            if let Some(scopes) = state_change_scopes(command) {
-                let _ = state
-                    .events
-                    .publish(HOST_STATE_CHANGED_EVENT, &HostStateChanged { scopes });
-            }
-            json_response(200, value, origin.as_deref())
+        Ok(value) => json_response(200, value, origin.as_deref()),
+        Err(error) => {
+            let mut body = json!(error);
+            body["error"] = Value::String(error.message);
+            json_response(400, body, origin.as_deref())
         }
-        Err(error) => json_response(400, json!({ "error": error }), origin.as_deref()),
     }
 }
 

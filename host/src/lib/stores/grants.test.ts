@@ -1,3 +1,4 @@
+import { CommandError } from "$lib/commandError";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { get } from "svelte/store";
 
@@ -73,7 +74,7 @@ describe("grants store", () => {
 
   it("retries a transient busy read after a successful mutation", async () => {
     vi.mocked(listGrants)
-      .mockRejectedValueOnce(new Error("kernel busy: another host operation owns the kernel"))
+      .mockRejectedValueOnce(new CommandError("kernel_busy", "kernel busy", true))
       .mockResolvedValueOnce([grant]);
 
     await revokeGrantAndRefresh("grant-1");

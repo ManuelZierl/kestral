@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isKernelBusy } from "$lib/commandError";
   import { onMount, untrack } from "svelte";
   import {
     listInstalledApps,
@@ -63,7 +64,7 @@
       loaded = true;
     } catch (failure) {
       const message = String(failure);
-      if (message.includes("kernel busy")) {
+      if (isKernelBusy(failure)) {
         error = null;
         waitingForKernel = true;
         busyMessage = "Waiting for the host…";
@@ -120,7 +121,7 @@
       showInstaller = false;
     } catch (failure) {
       const message = String(failure);
-      if (message.includes("kernel busy")) {
+      if (isKernelBusy(failure)) {
         waitingForKernel = true;
         busyMessage = "Waiting for the host…";
         scheduleBusyRetry();

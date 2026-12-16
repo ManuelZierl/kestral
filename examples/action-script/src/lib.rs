@@ -727,8 +727,8 @@ impl Session {
         kernel: &mut Kernel,
         terminal: RunTerminalState,
     ) -> Result<(), ScriptError> {
-        self.ended = true;
         kernel.end_run(&self.run_id, terminal)?;
+        self.ended = true;
         Ok(())
     }
 }

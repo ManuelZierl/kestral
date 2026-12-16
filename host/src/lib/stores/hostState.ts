@@ -1,3 +1,4 @@
+import { isKernelBusy } from "$lib/commandError";
 import { get, writable } from "svelte/store";
 import { bootstrapStartupApps, getActiveKestralProfile, ledgerRecords, type LedgerRecord } from "$lib/api";
 import { isRemoteTransport, listenHostEvent, remoteUrlDefault } from "$lib/hostTransport";
@@ -74,7 +75,7 @@ async function refreshHostOnce(includeRecords: boolean) {
   } catch (error) {
     if (session !== workspaceSession()) return;
     const message = String(error);
-    if (!message.includes("kernel busy")) {
+    if (!isKernelBusy(error)) {
       shellError.set(message);
     }
   }
@@ -115,7 +116,7 @@ async function refreshChangedState(scopes: ReadonlySet<StateScope>): Promise<voi
   } catch (error) {
     if (session !== workspaceSession()) return;
     const message = String(error);
-    if (!message.includes("kernel busy")) shellError.set(message);
+    if (!isKernelBusy(error)) shellError.set(message);
   }
 }
 

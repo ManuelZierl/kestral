@@ -1905,7 +1905,6 @@ impl ChatSession {
         invocation: PreparedChatInvocation,
         result: InvocationResult,
     ) -> Result<Option<ChatReply>, String> {
-        let parent_run_id = invocation.parent_run_id.clone();
         let terminal_state = match &result {
             InvocationResult::Completed { .. } => RunTerminalState::Completed,
             InvocationResult::Failed { .. } => RunTerminalState::Failed,
@@ -1917,6 +1916,15 @@ impl ChatSession {
         kernel
             .end_run(&invocation.child_run_id, terminal_state)
             .map_err(|error| error.to_string())?;
+        self.accept_result(invocation, result)
+    }
+
+    pub(crate) fn accept_result(
+        &mut self,
+        invocation: PreparedChatInvocation,
+        result: InvocationResult,
+    ) -> Result<Option<ChatReply>, String> {
+        let parent_run_id = invocation.parent_run_id.clone();
         if matches!(
             &result,
             InvocationResult::Refused {

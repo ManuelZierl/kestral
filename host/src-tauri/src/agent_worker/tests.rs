@@ -1,4 +1,5 @@
 use super::*;
+use app_host_kernel::AuthorizeInvocation;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use app_host_kernel::manifest::{seal, AppManifest, GrantRequest};

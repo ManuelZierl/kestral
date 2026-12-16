@@ -285,7 +285,11 @@ registers only the selected provider.
 OAuth is host-mediated: trusted chrome displays URLs, device codes, progress,
 and prompts. Opaque credential state returns directly to OS-backed profile
 storage, including token rotation on failed operations, and never passes through
-frontend state. Worker messages reject unknown fields and fail closed.
+frontend state. Generation and model listing serialize OAuth use per profile.
+Writeback checks the original profile and credential before replacing it;
+a stale worker or login cannot replace a different current credential.
+Connector and credential edits are excluded during active Chat sends.
+Worker messages reject unknown fields and fail closed.
 Cancellation requests graceful worker cancellation, then terminates the process
 after a bounded grace period; late output still cannot pass kernel finalization.
 
@@ -298,7 +302,9 @@ account eligibility, model availability, quota enforcement, and revocation;
 Kestral does not infer remaining quota or fall back to API-key billing.
 
 Profiles remain explicit authority and policy choices. Cloud profiles require
-the data-egress acknowledgement. Ollama and OpenAI-compatible endpoints at
+the data-egress acknowledgement. Changing the provider kind or effective
+endpoint invalidates the previous acknowledgement. Direct Settings probes
+and fetch-based catalog discovery reject redirects. Ollama and OpenAI-compatible endpoints at
 loopback, private or link-local IPv4 addresses, unique-local or link-local IPv6
 addresses, `localhost`, or `.local` hosts are treated as local. Other DNS
 hosts, including names that begin with private-address-looking labels such as

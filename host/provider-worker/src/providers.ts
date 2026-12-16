@@ -59,7 +59,7 @@ async function discoverOpenAiCompatibleModels(
     : `${configuredBase.replace(/\/$/, "")}/models`;
   const headers = new Headers({ accept: "application/json" });
   if (config.api_key) headers.set("authorization", `Bearer ${config.api_key}`);
-  const response = await fetch(url, { headers, signal: AbortSignal.timeout(15_000) });
+  const response = await fetch(url, { headers, redirect: "error", signal: AbortSignal.timeout(15_000) });
   if (!response.ok) throw new Error(`model discovery returned HTTP ${response.status}`);
   const body: unknown = await response.json();
   if (typeof body !== "object" || body === null || Array.isArray(body)) throw new Error("model discovery response must be an object");

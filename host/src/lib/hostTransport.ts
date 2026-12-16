@@ -1,4 +1,5 @@
 import { Channel, invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { CommandError, decodeCommandError } from "./commandError";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import { openUrl as tauriOpenUrl } from "@tauri-apps/plugin-opener";
 import { createPasskey, getPasskey } from "$lib/remotePasskeys";
@@ -122,6 +123,8 @@ async function responseValue<T>(response: Response): Promise<T> {
     );
   }
   if (!response.ok) {
+    const failure = decodeCommandError(body);
+    if (failure instanceof CommandError) throw failure;
     const message = typeof body === "object" && body !== null && "error" in body
       ? String(body.error)
       : `Remote host request failed (${response.status})`;
@@ -132,7 +135,11 @@ async function responseValue<T>(response: Response): Promise<T> {
 
 export async function invokeHost<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
   if (!isRemoteTransport()) {
-    return tauriInvoke<T>(command, args);
+    try {
+      return await tauriInvoke<T>(command, args);
+    } catch (error) {
+      throw decodeCommandError(error);
+    }
   }
   const generation = eventGeneration;
   const response = await remoteFetch(`/api/invoke/${encodeURIComponent(command)}`, {

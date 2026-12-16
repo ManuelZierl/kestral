@@ -1,3 +1,4 @@
+import { CommandError } from "$lib/commandError";
 import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -162,7 +163,7 @@ describe("AppSurfaceFrame sandboxing", () => {
     const source = (await frame()).contentWindow!;
     const post = vi.spyOn(source, "postMessage");
     vi.useFakeTimers();
-    vi.mocked(api.eventInboxStatus).mockRejectedValueOnce("kernel busy");
+    vi.mocked(api.eventInboxStatus).mockRejectedValueOnce(new CommandError("kernel_busy", "kernel busy", true));
     window.dispatchEvent(readyEventFrom(source));
     window.dispatchEvent(readyEventFrom(source));
     await vi.advanceTimersByTimeAsync(1000);
@@ -335,8 +336,8 @@ describe("AppSurfaceFrame guards", () => {
   it("retries surface startup automatically when the kernel is briefly busy", async () => {
     vi.useFakeTimers();
     openSurface
-      .mockRejectedValueOnce(new Error("kernel busy: another host operation owns the kernel"))
-      .mockRejectedValueOnce(new Error("kernel busy: another host operation owns the kernel"));
+      .mockRejectedValueOnce(new CommandError("kernel_busy", "kernel busy", true))
+      .mockRejectedValueOnce(new CommandError("kernel_busy", "kernel busy", true));
     render(AppSurfaceFrame, props());
 
     await vi.waitFor(() => expect(openSurface).toHaveBeenCalledOnce());
@@ -354,7 +355,7 @@ describe("AppSurfaceFrame guards", () => {
 
   it("cancels a pending kernel-busy retry when the surface unmounts", async () => {
     vi.useFakeTimers();
-    openSurface.mockRejectedValueOnce(new Error("kernel busy: another host operation owns the kernel"));
+    openSurface.mockRejectedValueOnce(new CommandError("kernel_busy", "kernel busy", true));
     const { unmount } = render(AppSurfaceFrame, props());
 
     await vi.waitFor(() => expect(openSurface).toHaveBeenCalledOnce());
@@ -366,7 +367,7 @@ describe("AppSurfaceFrame guards", () => {
 
   it("retries surface startup when host context is briefly blocked by the kernel", async () => {
     vi.useFakeTimers();
-    loadSurfaceHostContext.mockRejectedValueOnce("kernel busy: another host operation owns the kernel");
+    loadSurfaceHostContext.mockRejectedValueOnce(new CommandError("kernel_busy", "busy", true));
     render(AppSurfaceFrame, props());
 
     await vi.waitFor(() => expect(loadSurfaceHostContext).toHaveBeenCalledOnce());
@@ -380,7 +381,7 @@ describe("AppSurfaceFrame guards", () => {
 
   it("does not retry a config write or reply after its binding closes", async () => {
     vi.useFakeTimers();
-    updateAppConfig.mockRejectedValueOnce(new Error("kernel busy"));
+    updateAppConfig.mockRejectedValueOnce(new CommandError("kernel_busy", "kernel busy", true));
     const { unmount } = render(AppSurfaceFrame, props());
     const iframe = await frame();
     const post = vi.spyOn(iframe.contentWindow!, "postMessage");
@@ -394,11 +395,24 @@ describe("AppSurfaceFrame guards", () => {
     expect(post).not.toHaveBeenCalledWith(expect.objectContaining({ requestId: 7 }), "*");
   });
 
+  it("does not replay a possibly committed write based on error text", async () => {
+    vi.useFakeTimers();
+    updateAppConfig.mockRejectedValueOnce(new Error("kernel busy after commit"));
+    render(AppSurfaceFrame, props());
+    const iframe = await frame();
+    window.dispatchEvent(requestEventFrom(iframe.contentWindow, 8, {
+      kind: "update-config", config: { profiles: [] },
+    }));
+    await vi.waitFor(() => expect(updateAppConfig).toHaveBeenCalledOnce());
+    await vi.advanceTimersByTimeAsync(3500);
+    expect(updateAppConfig).toHaveBeenCalledOnce();
+  });
+
   it("retries a config write when the kernel is briefly busy", async () => {
     vi.useFakeTimers();
     updateAppConfig
-      .mockRejectedValueOnce(new Error("kernel busy: another host operation owns the kernel"))
-      .mockRejectedValueOnce(new Error("kernel busy: another host operation owns the kernel"));
+      .mockRejectedValueOnce(new CommandError("kernel_busy", "kernel busy", true))
+      .mockRejectedValueOnce(new CommandError("kernel_busy", "kernel busy", true));
     render(AppSurfaceFrame, props());
     const iframe = await frame();
 

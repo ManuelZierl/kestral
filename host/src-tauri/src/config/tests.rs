@@ -748,6 +748,38 @@ fn selecting_cloud_default_succeeds_after_acknowledgement() {
 }
 
 #[test]
+fn endpoint_changes_require_fresh_consent_and_secrets_cannot_cross_kinds() {
+    let mut service = HostConfigService::default();
+    let mut endpoint = ConnectorConfigView {
+        id: "llm-provider/work".into(),
+        kind: ConnectorKind::OpenAiCompatible,
+        base_url: "https://first.example/v1".into(),
+        default_model: "model".into(),
+        default_variant: None,
+        default_text_verbosity: None,
+        secret_refs: BTreeMap::from([("api_key".into(), "work-key".into())]),
+    };
+    service
+        .upsert_connector_config_with_egress_acknowledgement(endpoint.clone())
+        .unwrap();
+    assert!(service
+        .llm_profile_cloud_egress_allowed(&endpoint.id)
+        .unwrap());
+    endpoint.base_url = "https://second.example/v1".into();
+    service.upsert_connector_config(endpoint.clone()).unwrap();
+    assert!(!service
+        .llm_profile_cloud_egress_allowed(&endpoint.id)
+        .unwrap());
+    endpoint.kind = ConnectorKind::OpenaiCodex;
+    endpoint.secret_refs = BTreeMap::from([("oauth".into(), "work-key".into())]);
+    endpoint.id = "llm-provider/personal".into();
+    assert!(service
+        .upsert_connector_config(endpoint)
+        .unwrap_err()
+        .contains("already used"));
+}
+
+#[test]
 fn changing_active_profile_to_cloud_can_acknowledge_atomically() {
     let mut service = HostConfigService::default();
     configure_local_ollama(&mut service);
