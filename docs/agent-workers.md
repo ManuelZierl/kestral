@@ -40,6 +40,44 @@ that policy to the initiating app's live grant-aware capability catalog before
 starting the worker. The worker receives only the resulting tool definitions;
 neither policy field can add authority.
 
+## Optional Antigravity ACP example
+
+The [Antigravity example](https://github.com/ManuelZierl/kestral/tree/develop/examples/antigravity)
+delegates a task to the official CLI using
+[Google's ACP interface](https://antigravity.google/docs/ide/extensions/acp/).
+It is an external agent. The Google AI connector remains a separately
+billed Gemini API-key profile. Kestral has no confirmed participating-app
+entitlement for direct Google AI Ultra inference.
+
+1. On the host, install the official CLI, verify `agy --version` and run
+   `agy acp --login` interactively using an eligible personal account.
+   Check `/usage`, `/config` and the active model in `agy`. Disable credit
+   overages and paid provider overrides if you require plan-only usage.
+   [Google's plans](https://antigravity.google/docs/plans/) govern quota,
+   model availability and any overages.
+2. From `examples/antigravity` run `node build.mjs /absolute/path/to/agy`
+   using Node.js 22+. On Windows use the absolute path to the executable.
+   Inspect the generated `dist` package. It pins the path, not the CLI bytes.
+3. Use **Apps → Install an app** with that directory. The unsigned
+   package requires the unsafe native backend opt-in. Keep Chat's
+   `agent.run` grant approval-required. Select **Antigravity (external CLI)**
+   in **Agent engine**. Do not select this cloud agent for local-only work.
+4. For manual verification, start a fresh test thread, submit a simple
+   question and review the outgoing context before approval. Confirm the
+   reply, transcript and Run. Cancel a second task and inspect `/usage`.
+   Disable the app to disconnect Kestral; manage logout and reconnect in
+   the CLI. This example has automated protocol tests but has not been
+   qualified against a live eligible account.
+
+Each invocation sends thread text and system instructions to a new
+`agy acp --process-per-session --sandbox` session in an empty temporary
+directory. It reports progress, declines ACP permission requests, supplies
+no Kestral tools or API keys, and stops on authentication, quota or task
+failure. The CLI selects its own model. CLI settings, globally allowed tools,
+hooks, account storage and retained sessions remain outside Kestral grants.
+The terminal sandbox is not process isolation. Kestral cannot verify the
+CLI's active billing source or manage its account, quotas or models.
+
 ## Host commands
 
 Every command has a unique non-empty `request_id`.
