@@ -264,6 +264,10 @@ trusted-chrome issuance path.
 
 ## One action path
 
+Bundled app startup is shared by clients of one host. Concurrent callers wait
+for the same result, even if the initiating client disconnects. Success remains
+ready for the host lifetime. After failure the next call starts a new attempt.
+
 ```text
 prepare -> authorize -> execute -> finalize
 ```
@@ -308,6 +312,10 @@ Single appends, batches and recovery use the same per-Run transition checks.
 Preparation checks deadline overflow before recording work. Each invocation
 starts once, after approval if required, and must finish before the Run ends.
 The in-memory index is rebuilt from the existing ledger format on restart.
+
+The registry compiles capability and artifact schemas with each registration.
+Validators are shared across invocations, replaced with their declarations
+and rebuilt on restore. They do not change the durable manifest format.
 
 The ledger records the requested data scope on invocation and approval events.
 Invocation input and result bodies are not duplicated into audit history; the
