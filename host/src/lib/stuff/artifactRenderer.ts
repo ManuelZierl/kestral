@@ -17,5 +17,6 @@ export function readableArtifactPreview(content: Artifact["content"]): string {
 }
 
 export function artifactPreview(artifact: Artifact): string {
+  if (artifact.purge) return `Content purged on ${new Date(artifact.purge.at).toLocaleString()}`;
   return readableArtifactPreview(artifact.content);
 }

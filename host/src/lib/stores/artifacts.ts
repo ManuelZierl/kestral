@@ -2,10 +2,13 @@ import { get, writable } from "svelte/store";
 import {
   grantArtifactAccess,
   listArtifacts,
+  purgeArtifact,
+  setArtifactRetention,
   type Artifact,
   type ArtifactAccessTarget,
 } from "$lib/api";
 import { refreshGrants } from "$lib/stores/grants";
+import { workspaceSession } from "$lib/stores/workspace";
 
 export const artifacts = writable<Artifact[]>([]);
 export const artifactsLoaded = writable(false);
@@ -38,6 +41,22 @@ async function loadArtifacts(invalidateOlder: boolean): Promise<Artifact[]> {
 
 export async function refreshArtifacts(): Promise<void> {
   await loadArtifacts(false);
+}
+
+export async function purgePayload(id: string) {
+  const session = workspaceSession();
+  const tombstone = await purgeArtifact(id);
+  if (session !== workspaceSession()) return;
+  appliedArtifactsSequence = ++nextArtifactsSequence;
+  artifacts.update(items => items.map(item => item.artifact_id === id ? tombstone : item));
+}
+
+export async function changeRetention(kind: string, days: number | null) {
+  const session = workspaceSession();
+  await setArtifactRetention(kind, days);
+  if (session !== workspaceSession()) return;
+  artifacts.set([]);
+  await loadArtifacts(true);
 }
 
 export async function grantArtifactAccessAndRefresh(

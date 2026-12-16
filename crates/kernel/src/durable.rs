@@ -25,6 +25,8 @@ pub struct DurableKernelState {
     pub revoked_grant_ids: Vec<GrantId>,
     pub ledger_records: Vec<LedgerRecord>,
     pub artifacts: Vec<Artifact>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub artifact_retention_days: std::collections::BTreeMap<String, u32>,
     /// Host-owned approval UI is not restored; only the validated request is.
     #[serde(default)]
     pub pending_approvals: Vec<DurablePendingApproval>,
@@ -54,6 +56,7 @@ impl DurableKernelState {
             revoked_grant_ids: Vec::new(),
             ledger_records: Vec::new(),
             artifacts: Vec::new(),
+            artifact_retention_days: Default::default(),
             pending_approvals: Vec::new(),
         }
     }

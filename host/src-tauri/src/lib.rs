@@ -1160,6 +1160,9 @@ async fn attach_chat_artifact(
             .find(|artifact| artifact.artifact_id == artifact_id)
             .cloned()
             .ok_or_else(|| format!("unknown artifact: {artifact_id}"))?;
+        if artifact.purge.is_some() {
+            return Err("The artifact content has been purged".into());
+        }
         let source_app = kernel
             .installed_app(&artifact.provenance.produced_by)
             .map(|app| (app.manifest.version.clone(), app.content_hash.clone()))
@@ -2601,6 +2604,38 @@ fn list_grants(host: HostState<'_>) -> Result<Vec<GrantView>, CommandError> {
 #[tauri::command]
 fn ledger_records(host: HostState<'_>) -> Result<Vec<LedgerRecord>, CommandError> {
     with_kernel_now(host.inner(), |kernel| Ok(kernel.records().to_vec()))
+}
+
+#[tauri::command]
+async fn artifact_retention(host: HostState<'_>) -> Result<BTreeMap<String, u32>, String> {
+    with_kernel_blocking(host.inner().clone(), |kernel| {
+        Ok(kernel.artifact_retention_days().clone())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn set_artifact_retention(
+    host: HostState<'_>,
+    kind: String,
+    days: Option<u32>,
+) -> Result<(), String> {
+    with_kernel_blocking(host.inner().clone(), move |kernel| {
+        kernel
+            .apply_artifact_retention(Some((kind, days)))
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn purge_artifact(host: HostState<'_>, artifact_id: ArtifactId) -> Result<Artifact, String> {
+    with_kernel_blocking(host.inner().clone(), move |kernel| {
+        kernel
+            .purge_artifact(&artifact_id)
+            .map_err(|error| error.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -4155,6 +4190,9 @@ fn build_host_with_lock(
         kernel_state::FileKernelStateStore::open_with_lock(paths.kernel_state_path(), profile_lock);
     let mut kernel =
         Kernel::with_state_store(chrome.clone(), state_store).map_err(|error| error.to_string())?;
+    kernel
+        .apply_artifact_retention(None)
+        .map_err(|e| e.to_string())?;
     egress::refresh(&mut kernel, &config);
     // A crash between kernel install and identity-store commit must not
     // strand durable authority. Only the reserved UUID namespace is ours.
@@ -4590,6 +4628,9 @@ pub fn run() {
             list_mcp_export_profiles,
             ledger_records,
             list_artifacts,
+            purge_artifact,
+            artifact_retention,
+            set_artifact_retention,
             list_app_artifacts,
             app_surface_events,
             event_inbox_status,

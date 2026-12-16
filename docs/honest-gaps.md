@@ -135,8 +135,9 @@ hidden fallback behavior.
 - Durable kernel state rewrites the complete projection, making commits
   O(total state).
 - Invocation input/result bodies are digest-only in the ledger, but artifacts
-  and app-owned stores still retain product content. There is no selective
-  artifact payload purge policy or encrypted per-payload audit store.
+  and app-owned stores still retain product content. Artifact purge covers
+  the active snapshot, not copies or backups. Type retention runs on rule
+  changes and host startup. There is no encrypted per-payload audit store.
 - JSON Schemas are compiled per validation. Large long-lived profiles need
   future validator caching; durable commits still rewrite the complete state
   projection as described above.

@@ -505,6 +505,26 @@ fn artifact_snapshot_query_is_stable_and_cursor_strict() {
 }
 
 #[test]
+fn purged_payload_is_not_readable_as_json_null() {
+    let mut artifact = artifact_with_id("artifact-1");
+    artifact.purge = Some(app_host_kernel::primitives::artifact::ArtifactPurge::V1 {
+        at: Utc::now(),
+        content_sha256: "a".repeat(64),
+    });
+    assert!(ArtifactStore::restore(vec![artifact.clone()]).is_err());
+    artifact.title = "Purged artifact".into();
+    artifact.content = json!(null);
+    let id = artifact.artifact_id.clone();
+    let store = ArtifactStore::restore(vec![artifact]).unwrap();
+    let resolver = store
+        .snapshot_resolver_for(&DataScope::resources(vec![ResourceId::new("artifact-1")]).unwrap());
+    assert!(matches!(
+        resolver.read(&id),
+        Err(KernelError::ArtifactPurged(_))
+    ));
+}
+
+#[test]
 fn artifact_snapshot_read_bounds_content() {
     let mut store = ArtifactStore::new();
     let mut artifact = artifact_with_id("artifact-1");
@@ -523,6 +543,7 @@ fn artifact_with_id(id: &str) -> app_host_kernel::primitives::artifact::Artifact
         artifact_type: ArtifactTypeName::new("note"),
         title: id.into(),
         content: json!({"text": id}),
+        purge: None,
         provenance: app_host_kernel::primitives::artifact::Provenance {
             run_id: new_run_id(),
             capability: CapabilityRef {

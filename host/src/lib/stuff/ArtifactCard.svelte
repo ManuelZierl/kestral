@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Artifact } from "$lib/api";
+  import { purgePayload } from "$lib/stores/artifacts";
   import ArtifactRenderer from "$lib/stuff/ArtifactRenderer.svelte";
   import { artifactPreview } from "$lib/stuff/artifactRenderer";
   import ProvenanceLine from "$lib/stuff/ProvenanceLine.svelte";
@@ -23,6 +24,21 @@
   }: Props = $props();
 
   let copied = $state(false);
+  let confirming = $state(false);
+  let purging = $state(false);
+  let failure = $state("");
+
+  async function purge() {
+    purging = true;
+    failure = "";
+    try {
+      await purgePayload(artifact.artifact_id);
+    } catch (error) {
+      failure = String(error);
+    } finally {
+      purging = false;
+    }
+  }
   let resetTimer: ReturnType<typeof setTimeout> | undefined;
 
   async function copyId() {
@@ -98,7 +114,9 @@
           </svg>
         {/if}
       </button>
-      {#if chatCanAccess}
+      {#if artifact.purge}
+        <span class="access-status">Purged</span>
+      {:else if chatCanAccess}
         <span class="access-status">Available to Chat</span>
       {:else}
         <button type="button" disabled={!chatAccessReady || grantingChatAccess} onclick={onGrantChat}>
@@ -109,10 +127,22 @@
   </div>
   <p class="preview">{artifactPreview(artifact)}</p>
   <ProvenanceLine {artifact} />
-  <details>
-    <summary>View raw data</summary>
-    <ArtifactRenderer {artifact} />
-  </details>
+  {#if artifact.purge}
+    <p class="preview">Content SHA-256: {artifact.purge.content_sha256}</p>
+  {:else}
+    <details>
+      <summary>View raw data</summary>
+      <ArtifactRenderer {artifact} />
+    </details>
+    {#if confirming}
+      <p>Remove this title and content permanently from the active workspace? Run history and provenance remain. Backups and existing copies are unaffected.</p>
+      <button disabled={purging} onclick={purge}>Purge permanently</button>
+      <button disabled={purging} onclick={() => { confirming = false; failure = ""; }}>Cancel</button>
+      {#if failure}<p role="alert">{failure}</p>{/if}
+    {:else}
+      <button onclick={() => confirming = true}>Purge content</button>
+    {/if}
+  {/if}
 </article>
 
 <style>

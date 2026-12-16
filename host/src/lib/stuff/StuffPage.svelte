@@ -4,6 +4,7 @@
   import {
     artifacts,
     artifactsLoaded,
+    changeRetention,
     grantArtifactAccessAndRefresh,
   } from "$lib/stores/artifacts";
   import { grants, grantsLoaded } from "$lib/stores/grants";
@@ -13,7 +14,7 @@
   import { artifactPreview } from "$lib/stuff/artifactRenderer";
   import EmptyState from "$lib/shell/EmptyState.svelte";
   import LoadingIndicator from "$lib/shell/LoadingIndicator.svelte";
-  import type { ArtifactAccessTarget } from "$lib/api";
+  import { artifactRetention, type ArtifactAccessTarget } from "$lib/api";
   import {
     CHAT_APP_ID,
     chatCanAccessAllArtifacts,
@@ -22,6 +23,37 @@
 
   let query = $state("");
   let selectedType = $state("");
+  let days = $state<number | undefined>();
+  let policyStatus = $state("");
+  let editing = $state(false);
+  let saving = $state(false);
+  async function editPolicy() {
+    const kind = selectedType;
+    saving = true;
+    try {
+      const rules = await artifactRetention();
+      if (kind !== selectedType) return;
+      days = Object.hasOwn(rules, kind) ? rules[kind] : undefined;
+      policyStatus = days ? `Current retention: ${days} days.` : "No automatic purge.";
+      editing = true;
+    } catch (error) {
+      policyStatus = String(error);
+    } finally {
+      saving = false;
+    }
+  }
+  async function savePolicy() {
+    saving = true;
+    try {
+      await changeRetention(selectedType, days ?? null);
+      policyStatus = days ? `Retention set to ${days} days.` : "Automatic purge disabled.";
+      editing = false;
+    } catch (error) {
+      policyStatus = String(error);
+    } finally {
+      saving = false;
+    }
+  }
   let selectedProducer = $state("");
   let grantingTarget = $state<string | null>(null);
   let accessError = $state<string | null>(null);
@@ -123,7 +155,7 @@
       </label>
       <label>
         <span>Type</span>
-        <select bind:value={selectedType}>
+        <select bind:value={selectedType} disabled={saving} onchange={() => { editing = false; policyStatus = ""; }}>
           <option value="">All types</option>
           {#each artifactTypes as type}<option value={type}>{type}</option>{/each}
         </select>
@@ -136,6 +168,21 @@
         </select>
       </label>
     </div>
+    {#if selectedType}
+      {#if editing}
+        <form onsubmit={event => { event.preventDefault(); void savePolicy(); }}>
+          <label>Keep for days (blank disables)
+            <input type="number" min="1" max="36500" bind:value={days} disabled={saving} />
+          </label>
+          <p>Saving permanently purges expired titles and content for <strong>{selectedType}</strong> across all apps, including hidden results. Checked again at host startup. Backups are unaffected.</p>
+          <button disabled={saving}>Apply retention</button>
+          <button type="button" disabled={saving} onclick={() => editing = false}>Cancel</button>
+        </form>
+      {:else}
+        <button disabled={saving} onclick={editPolicy}>Manage retention</button>
+      {/if}
+      <span role="status">{policyStatus}</span>
+    {/if}
     <p class="result-count" aria-live="polite">
       {filteredArtifacts.length} {filteredArtifacts.length === 1 ? "artifact" : "artifacts"}
     </p>
@@ -156,6 +203,8 @@
 
 <style>
   .stack {
+    overflow-wrap: anywhere;
+    grid-template-columns: minmax(0, 1fr);
     min-width: 0;
     margin-top: 1rem;
     display: grid;
@@ -200,7 +249,7 @@
     font-size: 0.82rem;
     line-height: 1.45;
   }
-  .chat-access button {
+  button {
     min-height: 2.25rem;
     border: 1px solid var(--color-accent-border);
     border-radius: 0.6rem;
@@ -210,7 +259,7 @@
     font: inherit;
     font-weight: 650;
   }
-  .chat-access button:disabled {
+  button:disabled {
     cursor: wait;
     opacity: 0.7;
   }

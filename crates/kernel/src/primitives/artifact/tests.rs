@@ -18,11 +18,13 @@ fn alpha_artifact_wire_data_defaults_to_local_only() {
     let artifact: Artifact = serde_json::from_value(value).unwrap();
     assert_eq!(artifact.data_class, ArtifactDataClass::LocalOnly);
     assert!(artifact.derived_from.is_empty());
+    assert!(artifact.purge.is_none());
 }
 
 #[test]
 fn local_only_defaults_are_omitted_from_new_wire_data() {
     let artifact = Artifact {
+        purge: None,
         artifact_id: ArtifactId::new("artifact-1"),
         artifact_type: ArtifactTypeName::new("summary"),
         title: "Summary".into(),

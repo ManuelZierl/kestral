@@ -367,6 +367,21 @@ kernel validates their declared schema and stamps the producing app,
 capability, Run, grant, and time. Use **Artifacts** to search and filter by type
 or producer. Use **System** to inspect the complete Run that produced one.
 
+To remove one artifact's title and payload, choose **Purge content** and
+confirm **Purge permanently**. Its card keeps the ID, type, provenance,
+purge time and content digest. Later reads report that the content was
+purged. This cannot be undone in the active workspace.
+
+For automatic cleanup, select a **Type** and choose **Manage retention**.
+Enter 1–36500 days since production and choose **Apply retention**. This
+immediately purges expired content of that type across **all** apps, even
+when other filters hide it. Kestral checks again at host startup, not
+continuously. Leave the field blank and apply to disable the rule.
+
+Purging doesn't remove existing copies in Chat, derived artifacts, app
+stores, in-flight reads, backups or exports. Restoring an older backup
+can restore the payload. This is not a secure disk wipe.
+
 To let Chat use an artifact, choose **Allow Chat** on its card. Choose **Allow
 all artifacts** in the Chat access panel only when Chat should use every current
 and future artifact. Kestral asks you to review the list and read permissions

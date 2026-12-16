@@ -379,6 +379,17 @@ input/result bodies. Every invocation, result, refusal, cancellation, and
 approval event includes its requested data-scope field. Missing digest or scope
 fields are invalid.
 
+The v1 kernel projection accepts an optional `artifact_retention_days` map
+from existing artifact type to 1–36500 whole days. Missing means no rules.
+Artifacts without a `purge` marker retain their original content, including
+JSON null. A marker with `version: "1"` records UTC `at` and the SHA-256
+of serialized JSON content in `content_sha256`. The title must then be
+`Purged artifact` and content must be null. The host rejects inconsistent
+markers. These additive defaults require no rewrite on read. Older readers
+that reject unknown fields cannot open snapshots containing rules or markers.
+Owner edits and affected tombstones commit together; startup applies existing
+rules after recovery. Migration validation alone does not run cleanup.
+
 Artifact egress classification is alpha-compatible: old artifact records omit
 `data_class` and `derived_from`, and deserialize as `local-only` with no source
 links. New local-only records omit both default fields when serialized, keeping

@@ -664,6 +664,9 @@ impl Kernel {
             kernel.broker =
                 PermissionBroker::restore(clock, chrome, state.grants, state.revoked_grant_ids)?;
             kernel.artifacts = ArtifactStore::restore(state.artifacts)?;
+            for (kind, days) in state.artifact_retention_days {
+                kernel.artifacts.set_retention(kind, Some(days))?;
+            }
             for parked in state.pending_approvals {
                 if kernel.pending_invocations.contains_key(&parked.id) {
                     return Err(KernelError::Durability(format!(
@@ -2297,6 +2300,7 @@ impl Kernel {
             artifact_type: draft.artifact_type,
             title: draft.title,
             content: draft.content,
+            purge: None,
             provenance: Provenance {
                 run_id: run_id.clone(),
                 capability: capability.clone(),
@@ -2311,6 +2315,53 @@ impl Kernel {
 
     pub fn artifact(&self, artifact_id: &ArtifactId) -> KernelResult<&Artifact> {
         self.artifacts.get(artifact_id)
+    }
+
+    /// Owner administration only. Keep the durable production record and
+    /// identity, and expose the tombstone only after the commit succeeds.
+    pub fn purge_artifact(&mut self, id: &ArtifactId) -> KernelResult<Artifact> {
+        let mut candidate = self.artifacts.clone();
+        candidate.purge(id, self.clock.now())?;
+        self.commit_parts(&self.registry, &self.ledger, &self.broker, &candidate)?;
+        self.artifacts = candidate;
+        self.artifact(id).cloned()
+    }
+
+    pub fn artifact_retention_days(&self) -> &BTreeMap<String, u32> {
+        &self.artifacts.retention_days
+    }
+
+    /// Apply at host startup or when the owner edits a rule. Never run
+    /// destructive maintenance merely because a migration validates a store.
+    pub fn apply_artifact_retention(
+        &mut self,
+        change: Option<(String, Option<u32>)>,
+    ) -> KernelResult<()> {
+        if change.is_none() && self.artifacts.retention_days.is_empty() {
+            return Ok(());
+        }
+        let mut candidate = self.artifacts.clone();
+        if let Some((kind, days)) = &change {
+            candidate.set_retention(kind.clone(), *days)?;
+        }
+        let now = self.clock.now();
+        let mut expired = candidate.expired(now);
+        if let Some((kind, _)) = change {
+            expired.retain(|id| {
+                candidate
+                    .get(id)
+                    .is_ok_and(|a| a.artifact_type.as_str() == kind)
+            });
+        }
+        if expired.is_empty() && candidate.retention_days == self.artifacts.retention_days {
+            return Ok(());
+        }
+        for id in expired {
+            candidate.purge(&id, now)?;
+        }
+        self.commit_parts(&self.registry, &self.ledger, &self.broker, &candidate)?;
+        self.artifacts = candidate;
+        Ok(())
     }
 
     // -- surfaces ------------------------------------------------------------
@@ -2974,6 +3025,7 @@ impl Kernel {
             revoked_grant_ids: broker.durable_revocations(),
             ledger_records: ledger.records().iter().chain(staged).cloned().collect(),
             artifacts: artifacts.all().cloned().collect(),
+            artifact_retention_days: artifacts.retention_days.clone(),
             pending_approvals: self
                 .pending_invocations
                 .iter()
