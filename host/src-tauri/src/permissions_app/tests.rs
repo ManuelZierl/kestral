@@ -19,6 +19,8 @@ fn proposal_artifact(content: serde_json::Value) -> Artifact {
             produced_by: permissions_app_id(),
             recorded_at: Utc::now(),
         },
+        data_class: Default::default(),
+        derived_from: Vec::new(),
     }
 }
 

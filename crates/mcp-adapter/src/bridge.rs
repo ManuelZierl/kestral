@@ -85,6 +85,8 @@ pub fn manifest_for_mcp_server(
             // trusted chrome.
             effect: CapabilityEffect::Unspecified,
             output_schema: tool.output_schema.clone(),
+            output_data_class: None,
+            projection: false,
         })
         .collect();
     let mut surfaces: Vec<SurfaceDeclaration> = tools

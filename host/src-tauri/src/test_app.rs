@@ -42,6 +42,8 @@ fn declaration(
     input_schema: Value,
 ) -> CapabilityDeclaration {
     CapabilityDeclaration {
+        output_data_class: None,
+        projection: false,
         name: CapabilityName::new(name),
         description: description.into(),
         input_schema: schema(input_schema),

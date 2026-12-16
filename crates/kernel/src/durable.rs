@@ -8,9 +8,12 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
-use crate::ids::GrantId;
+use crate::ids::{AppId, GrantId, RunId};
 use crate::primitives::artifact::Artifact;
+use crate::primitives::capability::CapabilityRef;
+use crate::primitives::grant::DataScope;
 use crate::primitives::grant::Grant;
+use crate::services::chrome::CapabilityApprovalPrompt;
 use crate::services::ledger::LedgerRecord;
 use crate::services::registry::InstalledApp;
 
@@ -22,6 +25,25 @@ pub struct DurableKernelState {
     pub revoked_grant_ids: Vec<GrantId>,
     pub ledger_records: Vec<LedgerRecord>,
     pub artifacts: Vec<Artifact>,
+    /// Host-owned approval UI is not restored; only the validated request is.
+    #[serde(default)]
+    pub pending_approvals: Vec<DurablePendingApproval>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DurablePendingApproval {
+    pub id: u64,
+    pub run_id: RunId,
+    pub acting_app: AppId,
+    pub capability: CapabilityRef,
+    pub grant: Grant,
+    pub requested_data_scope: DataScope,
+    pub provider_content_hash: String,
+    pub output_schema: Option<crate::JsonObject>,
+    pub input: crate::JsonObject,
+    pub deadline: chrono::DateTime<chrono::Utc>,
+    pub prompt: CapabilityApprovalPrompt,
 }
 
 impl DurableKernelState {
@@ -32,6 +54,7 @@ impl DurableKernelState {
             revoked_grant_ids: Vec::new(),
             ledger_records: Vec::new(),
             artifacts: Vec::new(),
+            pending_approvals: Vec::new(),
         }
     }
 }

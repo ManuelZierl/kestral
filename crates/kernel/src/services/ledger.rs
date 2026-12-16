@@ -410,6 +410,7 @@ impl RunLedger {
             approvals: Vec::new(),
             artifacts_produced: Vec::new(),
             terminal_state: None,
+            waiting_for_approval: false,
         };
 
         for record in self.records_for_run(run_id) {
@@ -748,6 +749,40 @@ impl RunLedger {
                 return Err(KernelError::Durability(format!(
                     "child run attribution '{app_id}' disagrees with parent '{parent_run_id}'"
                 )));
+            }
+        }
+        if let LedgerEvent::RunStarted {
+            initiator:
+                Initiator::DelegatedRun {
+                    app_id,
+                    parent_run_id,
+                    delegated_by,
+                },
+            ..
+        } = event
+        {
+            let parent = staged_runs
+                .get(parent_run_id)
+                .or_else(|| runs.get(parent_run_id))
+                .ok_or_else(|| {
+                    KernelError::Durability(format!(
+                        "delegated run references unknown parent '{parent_run_id}'"
+                    ))
+                })?;
+            if !parent.active {
+                return Err(KernelError::Durability(format!(
+                    "delegated run references ended parent '{parent_run_id}'"
+                )));
+            }
+            if &parent.initiating_app != delegated_by {
+                return Err(KernelError::Durability(format!(
+                    "delegated run caller '{delegated_by}' disagrees with parent '{parent_run_id}'"
+                )));
+            }
+            if app_id == delegated_by {
+                return Err(KernelError::Durability(
+                    "delegated run must target a different app".into(),
+                ));
             }
         }
         if staged_runs.contains_key(event.run_id()) {

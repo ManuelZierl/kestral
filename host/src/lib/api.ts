@@ -10,6 +10,10 @@ import {
   resolveHostResourceUrl,
 } from "$lib/hostTransport";
 
+// Bundled app adapters may use the same typed host transport without
+// duplicating the invoke boundary.
+export { invoke };
+
 export type JsonValue =
   | null
   | boolean
@@ -68,7 +72,7 @@ export type GrantDuration =
   | { kind: "non-expiring" }
   | { kind: "expires-after"; seconds: number };
 
-export type DenialReason = "no-grant" | "expired" | "revoked";
+export type DenialReason = "no-grant" | "expired" | "revoked" | "data-egress-blocked";
 
 export interface Grant {
   grant_id: string;
@@ -469,6 +473,7 @@ export interface FileResourceView {
   kind: FileResourceKind;
   created_at: string;
   status: FileResourceStatus;
+  watch_enabled: boolean;
 }
 
 export interface TrustedFileResourceView extends FileResourceView {
@@ -581,7 +586,8 @@ export type ArtifactAccessTarget =
 export type Initiator =
   | { kind: "surface-action"; app_id: string; surface: string }
   | { kind: "app"; app_id: string; reason: string }
-  | { kind: "run"; app_id: string; parent_run_id: string };
+  | { kind: "run"; app_id: string; parent_run_id: string }
+  | { kind: "delegated-run"; app_id: string; parent_run_id: string; delegated_by: string };
 
 export type RunTerminalState = "completed" | "failed" | "cancelled" | "interrupted";
 
@@ -927,7 +933,8 @@ export type RefusalReason =
   | "grant-expired"
   | "grant-revoked"
   | "approval-denied"
-  | "cancelled";
+  | "cancelled"
+  | "data-egress-blocked";
 
 export type InvocationResult =
   | { kind: "completed"; result: JsonValue; artifacts: Artifact[] }
@@ -1040,6 +1047,12 @@ export type ChromeNotice =
       resource: string;
       holding_run: string;
       requesting_run: string;
+    }
+  | {
+      kind: "routine-status";
+      routine_name: string;
+      message: string;
+      run_id: string | null;
     };
 
 export interface TrustedNoticeRecord {
@@ -1372,6 +1385,20 @@ export interface ChatThread {
   chat_agent_engine_ref?: string | null;
   chat_agent_engine_receipt?: ChatAgentEngineReceipt | null;
   chat_agent_engine_state?: { status: string; fallback_reason?: string | null } | null;
+  identity_id?: string | null;
+}
+
+export interface IdentitySpec {
+  display_name: string;
+  agent_app_id: string;
+  profile_id: string;
+  instructions: string;
+  skills: string[];
+}
+
+export interface Identity extends IdentitySpec {
+  id: string;
+  zone: "local" | "cloud";
 }
 
 export interface ChatThreadRef {
@@ -1581,6 +1608,12 @@ export const importPortableProfile = (archivePath: string, target: PortableImpor
 export const getPortableRecoveryStatus = () =>
   invoke<PortableRecoveryStatus | null>("get_portable_recovery_status");
 export const listChatThreads = () => invoke<ChatThreadSummary[]>("list_chat_threads");
+export const listIdentities = () => invoke<Identity[]>("list_identities");
+export const createIdentity = (request: IdentitySpec) =>
+  invoke<void>("create_identity", { request });
+export const deleteIdentity = (id: string) => invoke<void>("delete_identity", { id });
+export const bindThreadIdentity = (threadId: string, identityId: string) =>
+  invoke<void>("bind_thread_identity", { threadId, identityId });
 export const getChatThread = (threadId: string) => invoke<ChatThread>("get_chat_thread", { threadId });
 export const getChatPromptPreview = (candidateConfig?: JsonObject, threadId?: string) =>
   (candidateConfig
@@ -1689,6 +1722,8 @@ export const grantFileResourceAccess = (
   resourceId: string,
   operations: FileResourceGrantOperation[],
 ) => invoke<void>("grant_file_resource_access", { holder, resourceId, operations });
+export const setFileResourceWatch = (resourceId: string, enabled: boolean) =>
+  invoke<TrustedFileResourceView>("set_file_resource_watch", { resourceId, enabled });
 export const testConnectorConfig = (connectorId: string) =>
   invoke<ConnectionTestResult>("test_connector_config", { connectorId });
 export const startLlmOAuth = (connectorId: string) =>
@@ -1712,8 +1747,8 @@ export const clearMcpHttpAuthSecret = (serverId: string) =>
   invoke<void>("clear_mcp_http_auth_secret", { serverId });
 export const hasMcpHttpAuthSecret = (serverId: string) =>
   invoke<boolean>("has_mcp_http_auth_secret", { serverId });
-export const connectMcpServer = (serverId: string) =>
-  invoke<void>("connect_mcp_server", { serverId });
+export const connectMcpServer = (serverId: string, allowUnsafeStdio = false) =>
+  invoke<void>("connect_mcp_server", { serverId, allowUnsafeStdio });
 export const disconnectMcpServer = (serverId: string) =>
   invoke<void>("disconnect_mcp_server", { serverId });
 export const listMcpExportProfiles = () => invoke<McpExportProfileView[]>("list_mcp_export_profiles");

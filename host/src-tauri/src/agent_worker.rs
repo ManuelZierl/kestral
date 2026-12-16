@@ -135,6 +135,8 @@ fn test_agent_manifest() -> app_host_kernel::manifest::AppManifest {
         display_name: "Test agent engine".into(),
         description: "Host-owned agent adapter fixture".into(),
         capabilities: vec![CapabilityDeclaration {
+            output_data_class: None,
+            projection: false,
             name: CapabilityName::new(AGENT_RUN),
             description: "Run a test agent".into(),
             input_schema: object(supported_agent_run_input_schema()),
@@ -452,7 +454,7 @@ fn dispatch_invocation(
     request: ChildInvocation,
 ) -> Result<InvocationResult, String> {
     let ChildInvocation {
-        app_id,
+        app_id: agent_app_id,
         parent_run_id,
         capability,
         input,
@@ -460,6 +462,22 @@ fn dispatch_invocation(
         progress,
         cancellation,
     } = request;
+    // The agent runtime is only an execution adapter. Child work belongs to
+    // the principal that initiated the delegated agent run, not to the
+    // runtime's own app installation.
+    let app_id = kernel
+        .lock()
+        .map_err(|_| "kernel lock poisoned".to_string())?
+        .run_view(&parent_run_id)
+        .map_err(|error| error.to_string())?
+        .initiating_app()
+        .clone();
+    if agent_app_id != app_id {
+        return Err(format!(
+            "agent child caller mismatch: {} is not the initiating app {}",
+            agent_app_id, app_id
+        ));
+    }
     let llm_target = if capability.provider == crate::llm_provider::llm_provider_app_id() {
         host_config
             .and_then(Weak::upgrade)

@@ -1,6 +1,6 @@
 //! Resolve assistant profiles and agent engines against live registrations and grants.
 use super::{
-    chat_app_id, profile_skill_selections, selected_profile_view, BTreeSet, CapabilityName,
+    chat_app_id, profile_skill_selections, selected_profile_view, AppId, BTreeSet, CapabilityName,
     CapabilityRef, ChatSkillSelection, Kernel, AGENT_RUN, CHAT_AGENT_ENGINE_CONTRACT,
 };
 
@@ -88,6 +88,14 @@ pub fn resolve_chat_agent_engine_selection(
     kernel: &Kernel,
     app_id: &str,
 ) -> Result<crate::chat_store::ChatAgentEngineReceipt, String> {
+    resolve_engine_for(kernel, app_id, &chat_app_id())
+}
+
+pub(crate) fn resolve_engine_for(
+    kernel: &Kernel,
+    app_id: &str,
+    holder: &AppId,
+) -> Result<crate::chat_store::ChatAgentEngineReceipt, String> {
     let app_id = app_host_kernel::ids::AppId::new(app_id);
     let app = kernel
         .installed_app(&app_id)
@@ -110,7 +118,7 @@ pub fn resolve_chat_agent_engine_selection(
         ));
     }
     let granted = kernel
-        .available_capabilities_for(&chat_app_id())
+        .available_capabilities_for(holder)
         .map_err(|error| format!("capability introspection failed: {error}"))?
         .iter()
         .any(|view| {
@@ -119,7 +127,7 @@ pub fn resolve_chat_agent_engine_selection(
         });
     if !granted {
         return Err(format!(
-            "Chat does not have an active agent.run grant for this engine: {}",
+            "{holder} does not have an active agent.run grant for this engine: {}",
             app.manifest.app_id
         ));
     }

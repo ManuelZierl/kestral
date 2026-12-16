@@ -97,12 +97,13 @@ Before adding host behavior, ask:
 - Apps never call each other directly.
 - Cross-app work happens through capability invocation under grants.
 - Grant interaction conditions mediate delegated authority. A declared same-app
-  `SurfaceAction` does not show a `notify` notice. Under a `requires-approval`
-  grant, its click counts as approval only for `read-only` and `local-write`
-  effects; `unspecified`, `external-write`, and `destructive` effects still
-  require trusted chrome. Cross-app, LLM, agent, automation, and other
-  programmatic calls remain fully grant-conditioned.
-- The direct-surface exception is interaction policy, not malicious-app
+  `SurfaceAction` does not show a `notify` notice. A surface click never counts
+  as approval: every invocation under a `requires-approval` grant, including
+  same-app reads and local writes, needs per-use trusted chrome, and the kernel
+  rechecks that the originating surface binding is still open at authorization
+  and finalization. Cross-app, LLM, agent, automation, and other programmatic
+  calls remain fully grant-conditioned.
+- The `notify` suppression is interaction policy, not malicious-app
   containment. Capability effects are provider-declared, and the custom-surface
   bridge validates a live binding and intent. The host frame conservatively
   requires a physical host-owned confirmation for every custom own-provider
