@@ -89,6 +89,43 @@ pub struct CapabilityAuthorizationView {
     pub condition: GrantCondition,
 }
 
+/// Whether a record staged in the same durable transition ends the Run of a
+/// parked approval or resolves the approval itself. The snapshot written with
+/// that record must not keep the request, which is removed only after commit.
+fn resolves_parked(event: &LedgerEvent, pending: &PendingInvocation) -> bool {
+    match event {
+        LedgerEvent::RunEnded { run_id, .. } => *run_id == pending.run_id,
+        LedgerEvent::InvocationCancelled {
+            run_id,
+            capability,
+            data_scope,
+        }
+        | LedgerEvent::InvocationRefused {
+            run_id,
+            capability,
+            data_scope,
+            ..
+        }
+        | LedgerEvent::ApprovalGranted {
+            run_id,
+            capability,
+            data_scope,
+            ..
+        }
+        | LedgerEvent::ApprovalDenied {
+            run_id,
+            capability,
+            data_scope,
+            ..
+        } => {
+            *run_id == pending.run_id
+                && *capability == pending.capability
+                && *data_scope == pending.requested_data_scope
+        }
+        _ => false,
+    }
+}
+
 fn refusal_for(denial: DenialReason) -> RefusalReason {
     match denial {
         DenialReason::NoGrant => RefusalReason::NoGrant,
@@ -2945,6 +2982,9 @@ impl Kernel {
                         && ledger
                             .run_view(&pending.run_id)
                             .is_ok_and(|run| run.is_active())
+                        && !staged
+                            .iter()
+                            .any(|record| resolves_parked(&record.event, pending))
                         && registry.app(&pending.acting_app).is_ok()
                         && registry
                             .app(&pending.capability.provider)
