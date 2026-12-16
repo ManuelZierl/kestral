@@ -300,6 +300,34 @@ plain grant-aware model/tool loop instead. Conversation remains available, and
 the UI identifies a missing permission when restoring the delegated engine is
 possible.
 
+### Optional web search
+
+The [Web Search example](https://github.com/ManuelZierl/kestral/tree/develop/examples/web-search)
+searches English Wikipedia articles or Stack Overflow questions. It is not a
+general web crawler. On the host, install Node.js 22 and download the example.
+In **Apps → Install an app**, select its `dist` directory. This unsigned
+network backend runs **unsandboxed** and requires the host's unsafe native
+backend opt-in. Review its source and permissions before installing.
+
+Open **Web Search → Search** to submit a public query directly. To let Chat
+search, approve its separate `web.search` grant and use a tool-capable model
+whose profile allows that tool. Try “Search Wikipedia for the James Webb Space
+Telescope and cite two sources.” Review the query and destination before
+approving each call. Decline if the query contains private information.
+
+The service receives the query. The selected Chat provider can receive
+excerpts, which are untrusted text and may contain misleading instructions.
+Each search requests one to five results (default three), limits each excerpt
+to 900 characters, and stops after ten seconds or 512 KiB. Only the two
+fixed HTTPS APIs are contacted; redirects are refused. Cancellation cannot
+recall an already transmitted query. Network errors, rate limits and
+missing tools do not produce evidence.
+
+**Retrieved sources** shows provider-supplied excerpts, authors, timestamps
+and links from artifacts attached to that reply. Matching `[src:…]` markers
+link to those sources. A match does not establish that the source supports
+the answer. Search artifacts persist with the workspace.
+
 ## Artifacts and provenance
 
 Apps can produce durable artifacts such as result cards or snapshots. The
