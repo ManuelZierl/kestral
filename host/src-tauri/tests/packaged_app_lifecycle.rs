@@ -114,6 +114,63 @@ fn submit(
 
 // -- tests --------------------------------------------------------------------
 
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires examples/documents/build.py, Bubblewrap and the local parser environment"]
+fn documents_preview_and_index_through_packaged_surface() {
+    let scratch = Scratch::new();
+    let mut kernel = Kernel::new(Arc::new(ApproveAll));
+    let mut ui = SurfaceUiRegistry::new();
+    let mut manager = AppManager::new(
+        scratch.root.join("store.json"),
+        scratch.root.join("trust.json"),
+        scratch.root.join("apps"),
+        scratch.root.join("journal.json"),
+        true,
+    )
+    .unwrap();
+    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/documents/dist");
+    let inspection = manager.inspect(&package).unwrap();
+    assert!(inspection.installable, "{:?}", inspection.blocking_error);
+    manager
+        .install(
+            &mut kernel,
+            &mut ui,
+            &inspection.staged_id,
+            &inspection.package_digest,
+            "2026-07-10T00:00:00Z",
+        )
+        .unwrap();
+    let id = "com.ma-zierl.documents";
+    let mut call = |tool, input| match submit(&mut kernel, id, "library", id, tool, obj(input)) {
+        InvocationResult::Completed { result, artifacts } => {
+            assert_eq!(artifacts[0].content, result);
+            result
+        }
+        other => panic!("{other:?}"),
+    };
+    let preview = call(
+        "preview",
+        json!({
+            "resource_id":"fixture", "path":"notes.txt", "format":"txt", "pages":1,
+            "content_base64":"aGVsbG8=", "total_bytes":5,
+            "sha256":"2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        }),
+    );
+    assert_eq!(preview["preview"][0][3], "hello");
+    assert_eq!(
+        call("index", json!({"token":preview["token"]}))["indexed"],
+        1
+    );
+    assert_eq!(
+        call(
+            "remove",
+            json!({"resource_id":"fixture","path":"notes.txt"})
+        )["removed"],
+        1
+    );
+}
+
 #[test]
 fn packaged_mcp_app_inspects_without_running_code() {
     let scratch = Scratch::new();

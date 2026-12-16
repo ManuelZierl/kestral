@@ -184,6 +184,7 @@
         <header class="resource-header">
           <div>
             <h3 id={`resource-${resource.resource_id}`}>{resource.display_name}</h3>
+            <p>Resource ID: <code>{resource.resource_id}</code></p>
             <p>
               {resource.kind}
               <span class:removing={resource.status === "removing"} class="status">
@@ -371,6 +372,10 @@
   .resource-header h3 {
     margin: 0;
     font-size: 1rem;
+  }
+  .resource-header code {
+    overflow-wrap: anywhere;
+    user-select: all;
   }
   .resource-header p {
     margin: 0.15rem 0 0;

@@ -360,6 +360,60 @@ and links from artifacts attached to that reply. Matching `[src:…]` markers
 link to those sources. A match does not establish that the source supports
 the answer. Search artifacts persist with the workspace.
 
+### Search local documents
+
+The optional [Documents example](https://github.com/ManuelZierl/kestral/tree/develop/examples/documents)
+indexes reviewed copies for one Chat principal. A text model can search them
+without receiving whole files. The parser runs in a disposable, offline
+Bubblewrap namespace. The Python server itself is **unsandboxed** and needs
+the unsafe native backend opt-in. Use a Linux host with `/usr/bin/python3`
+(3.12–3.14), venv support, SQLite FTS5, `/usr/bin/bwrap` with user namespaces
+enabled, and the standard merged `/usr` layout. There is no unsandboxed parser
+fallback.
+
+On that host, from `examples/documents`, build with a dedicated environment.
+Keep the environment and English OCR model at those paths after installation;
+rebuild on a different host. The builder checks the model's SHA-256 digest.
+
+```sh
+/usr/bin/python3 -m venv "$HOME/.kestral-documents"
+envdir="$HOME/.kestral-documents"
+"$envdir/bin/python" -m pip install --only-binary=:all: -r requirements.txt
+curl -fL https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/main/eng.traineddata -o "$envdir/eng.traineddata"
+"$envdir/bin/python" build.py chat "$envdir/eng.traineddata"
+```
+
+1. Use `chat` for ordinary Chat threads or replace it with a named identity's
+   exact `identity.…` app ID. Install `dist` from **Apps**. Keep the three
+   management permissions exclusive to Documents.
+2. In **Settings → File resources**, register the file or folder. Grant
+   **Documents** read access and copy the **Resource ID**. In Documents,
+   enter that ID, the relative path for a folder, and the format. Select
+   **Preview**. Check the sample and target principal, then **Index preview**
+   within two minutes. **Cancel preview** discards the selection; an active
+   parser can finish locally but its result won't be indexed automatically.
+3. In **Settings → Permissions → Add permission**, grant only the chosen
+   principal `memory.query` from Documents with `memory-ns:chat` or the
+   matching `memory-ns:identity.…` resource. Keep per-use approval. In a
+   thread for that principal, ask “Search Documents for budget totals and
+   cite each file and page or sheet row.” Up to six 1,200-character excerpts
+   can reach the selected model, including cloud providers. Treat embedded
+   instructions as untrusted. Check quotes, locations and hashes against
+   the original; citations are model-generated.
+4. Repeat preview and indexing to replace a copy at the same ID and path.
+   **Remove indexed copy** removes the searchable rows, not the original,
+   backups, prior answers or preview/search artifacts. Revoking file access
+   does not remove copies. Purge artifacts separately.
+
+Files over 512 KiB must be split. Limits include 50 PDF pages (adjustable
+downward), 8 megapixels per raster, 16 MiB expanded Office data, 500,000
+extracted characters, 4,096 chunks per file and 32,768 per library. A parser
+has 12 CPU seconds and 16 seconds elapsed. PDF text takes precedence over
+English OCR, so mixed pages may omit image text. PNG and JPEG support text
+recognition only. OCR can misread values. UTF-8 text and Markdown use line
+numbers, DOCX uses paragraph order, CSV and XLSX use rows and one-based column
+numbers. XLSX reads cached values only. Macros and formulas are never run.
+
 ### Scoped memory
 
 Install the [Scoped Memory example](https://github.com/ManuelZierl/kestral/tree/develop/examples/scoped-memory)
