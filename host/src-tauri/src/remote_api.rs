@@ -350,6 +350,28 @@ async fn dispatch(
 
     match command {
         "bootstrap_startup_apps" => done!(crate::bootstrap_startup_apps(state!()).await),
+        "list_routines" => done!(crate::list_routines(state!()).await),
+        "create_routine" => {
+            done!(crate::create_routine(state!(), argument(&arguments, "request")?).await)
+        }
+        "set_routine_paused" => done!(
+            crate::set_routine_paused(
+                state!(),
+                argument(&arguments, "id")?,
+                argument(&arguments, "paused")?
+            )
+            .await
+        ),
+        "test_routine" => done!(crate::test_routine(state!(), argument(&arguments, "id")?).await),
+        "list_routine_approvals" => done!(crate::list_routine_approvals(state!()).await),
+        "resolve_routine_approval" => done!(
+            crate::resolve_routine_approval(
+                state!(),
+                argument(&arguments, "runId")?,
+                argument(&arguments, "approved")?
+            )
+            .await
+        ),
         "attach_chat_artifact" => {
             done!(
                 crate::attach_chat_artifact(
@@ -421,6 +443,18 @@ async fn dispatch(
             )
         }
         "create_chat_thread" => done!(crate::create_chat_thread(state!()).await),
+        "list_identities" => done!(crate::list_identities(state!())),
+        "create_identity" => {
+            done!(crate::create_identity(state!(), argument(&arguments, "request")?).await)
+        }
+        "delete_identity" => {
+            done!(crate::delete_identity(state!(), argument(&arguments, "id")?).await)
+        }
+        "bind_thread_identity" => done!(crate::bind_thread_identity(
+            state!(),
+            argument(&arguments, "threadId")?,
+            argument(&arguments, "identityId")?
+        )),
         "rename_chat_thread" => done!(crate::rename_chat_thread(
             state!(),
             argument(&arguments, "threadId")?,
@@ -624,6 +658,14 @@ async fn dispatch(
             )
             .await
         ),
+        "set_file_resource_watch" => done!(
+            crate::set_file_resource_watch(
+                state!(),
+                argument(&arguments, "resourceId")?,
+                argument(&arguments, "enabled")?
+            )
+            .await
+        ),
         "grant_artifact_access" => done!(
             crate::grant_artifact_access(
                 state!(),
@@ -668,7 +710,20 @@ async fn dispatch(
             argument(&arguments, "serverId")?
         )),
         "connect_mcp_server" => {
-            done!(crate::connect_mcp_server(state!(), argument(&arguments, "serverId")?).await)
+            done!(
+                crate::connect_mcp_server(
+                    state!(),
+                    argument(&arguments, "serverId")?,
+                    arguments
+                        .get("allowUnsafeStdio")
+                        .cloned()
+                        .map(serde_json::from_value::<bool>)
+                        .transpose()
+                        .map_err(|error| format!("invalid allowUnsafeStdio: {error}"))?
+                        .unwrap_or(false),
+                )
+                .await
+            )
         }
         "disconnect_mcp_server" => {
             done!(crate::disconnect_mcp_server(state!(), argument(&arguments, "serverId")?).await)
@@ -899,6 +954,10 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "set_chat_thread_profile"
         | "set_chat_agent_engine"
         | "remove_chat_contribution" => Some(&["chat"]),
+        "list_identities" => Some(&["chat", "config"]),
+        "create_identity" | "delete_identity" | "bind_thread_identity" => {
+            Some(&["chat", "config", "grants", "records"])
+        }
         "send_chat_message" | "cancel_chat_message" => Some(&["artifacts", "chat", "records"]),
         "update_host_config"
         | "update_app_config"
@@ -911,9 +970,10 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "delete_mcp_server"
         | "put_mcp_http_auth_secret"
         | "clear_mcp_http_auth_secret" => Some(&["config"]),
-        "register_file_resource" | "remove_file_resource" | "grant_file_resource_access" => {
-            Some(&["config", "grants"])
-        }
+        "register_file_resource"
+        | "remove_file_resource"
+        | "grant_file_resource_access"
+        | "set_file_resource_watch" => Some(&["config", "grants"]),
         "grant_artifact_access" => Some(&["grants", "records"]),
         "submit_action" | "submit_action_with_progress" | "cancel_surface_action" => {
             Some(&["artifacts", "records"])
@@ -1526,6 +1586,16 @@ pub fn run_from_env() -> Result<(), String> {
             .local_addr()
             .map_err(|error| format!("read remote API listen address failed: {error}"))?;
         eprintln!("Kestral backend listening on http://{local_addr}");
+        if !crate::routines::list(&state.host)?.is_empty() {
+            let host = state.host.clone();
+            tokio::spawn(async move {
+                if let Err(error) =
+                    crate::bootstrap_startup_apps(crate::HostState::direct(&host)).await
+                {
+                    eprintln!("Background routine startup failed: {error}");
+                }
+            });
+        }
         let app = Router::new().fallback(handle_request).with_state(state);
         axum::serve(listener, app)
             .await

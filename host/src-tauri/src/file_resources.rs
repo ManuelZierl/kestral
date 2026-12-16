@@ -1,8 +1,10 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
 
 use app_host_kernel::ids::{AppId, CapabilityName, ResourceId};
 use app_host_kernel::invocation::{CapabilityHandler, CapabilityOutcome, HandlerFailure};
@@ -63,6 +65,8 @@ pub struct FileResourceRecord {
     pub kind: FileResourceKind,
     pub canonical_path: String,
     pub created_at: DateTime<Utc>,
+    #[serde(default)]
+    pub watch_enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -73,6 +77,7 @@ pub struct FileResourceView {
     pub kind: FileResourceKind,
     pub created_at: DateTime<Utc>,
     pub status: FileResourceStatus,
+    pub watch_enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -81,6 +86,122 @@ pub struct TrustedFileResourceView {
     #[serde(flatten)]
     pub resource: FileResourceView,
     pub canonical_path: String,
+}
+
+const WATCH_INTERVAL: Duration = Duration::from_secs(2);
+const MAX_WATCH_ENTRIES: usize = MAX_DIRECTORY_ENTRIES;
+type FolderSnapshot = BTreeMap<String, WatchedFileState>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WatchedFileState {
+    size: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+fn folder_change(
+    previous: &BTreeMap<String, WatchedFileState>,
+    current: &BTreeMap<String, WatchedFileState>,
+) -> app_host_kernel::services::router::AppDataChangeKind {
+    use app_host_kernel::services::router::AppDataChangeKind::*;
+    match (
+        current.keys().any(|key| !previous.contains_key(key)),
+        previous.keys().any(|key| !current.contains_key(key)),
+    ) {
+        (true, false) => Created,
+        (false, true) => Deleted,
+        _ => Updated, // Modified files or mixed changes, including renames.
+    }
+}
+
+/// Bounded polling watcher for explicitly opted-in directory resources.
+///
+/// The watcher observes metadata only and publishes the directory's exact
+/// resource ID. It deliberately does not read file contents or depend on a
+/// window/frontend being open.
+pub struct FileResourceWatcher {
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl FileResourceWatcher {
+    pub fn start(
+        kernel: Arc<Mutex<Kernel>>,
+        registry: Arc<Mutex<FileResourceRegistryService>>,
+    ) -> Self {
+        use std::sync::atomic::Ordering;
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_thread = stop.clone();
+        let thread = thread::Builder::new()
+            .name("kestral-file-resource-watcher".into())
+            .spawn(move || {
+                let mut known = HashMap::<ResourceId, BTreeMap<String, WatchedFileState>>::new();
+                let mut revisions = HashMap::<ResourceId, u64>::new();
+                while !stop_thread.load(Ordering::Acquire) {
+                    let resources = match registry.lock() {
+                        Ok(registry) => registry.watched_directory_snapshots(),
+                        Err(_) => {
+                            thread::park_timeout(WATCH_INTERVAL);
+                            continue;
+                        }
+                    };
+                    for (resource_id, snapshot) in &resources {
+                        let snapshot = match snapshot {
+                            Ok(snapshot) => snapshot,
+                            Err(error) => {
+                                eprintln!("file resource watcher scan failed: {error}");
+                                // A failed directory scan may be incomplete.
+                                // Re-baseline this folder after recovery
+                                // instead of publishing a synthetic change;
+                                // other watched folders keep their events.
+                                known.remove(resource_id);
+                                continue;
+                            }
+                        };
+                        let previous = known.insert(resource_id.clone(), snapshot.clone());
+                        if let Some(previous) = previous {
+                            if previous != *snapshot {
+                                let revision = revisions.entry(resource_id.clone()).or_insert(0);
+                                *revision = revision.saturating_add(1);
+                                let change_kind = folder_change(&previous, snapshot);
+                                if let Ok(mut kernel) = kernel.lock() {
+                                    if let Err(error) = kernel.publish_app_data_change(
+                                        &file_broker_app_id(),
+                                        resource_id.as_str(),
+                                        *revision,
+                                        change_kind,
+                                    ) {
+                                        // The file broker may not be installed during early
+                                        // startup. The next poll still observes future changes.
+                                        eprintln!("file resource watcher publish failed: {error}");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    known
+                        .retain(|resource_id, _| resources.iter().any(|(id, _)| id == resource_id));
+                    revisions
+                        .retain(|resource_id, _| resources.iter().any(|(id, _)| id == resource_id));
+                    thread::park_timeout(WATCH_INTERVAL);
+                }
+            })
+            .expect("file resource watcher thread must start");
+        Self {
+            stop,
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for FileResourceWatcher {
+    fn drop(&mut self) {
+        use std::sync::atomic::Ordering;
+        self.stop.store(true, Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            thread.thread().unpark();
+            let _ = thread.join();
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -271,6 +392,110 @@ impl FileResourceRegistryService {
             .find(|resource| &resource.resource_id == resource_id)
     }
 
+    pub fn set_watch_enabled(
+        &mut self,
+        resource_id: &ResourceId,
+        enabled: bool,
+    ) -> Result<TrustedFileResourceView, String> {
+        let index = self
+            .document
+            .resources
+            .iter()
+            .position(|resource| &resource.resource_id == resource_id)
+            .ok_or_else(|| format!("unknown file resource: {resource_id}"))?;
+        if self.document.pending_removals.contains(resource_id) {
+            return Err(format!("file resource '{resource_id}' is being removed"));
+        }
+        if enabled && self.document.resources[index].kind != FileResourceKind::Directory {
+            return Err("file resource watching requires a directory resource".into());
+        }
+        let previous = self.document.clone();
+        self.document.resources[index].watch_enabled = enabled;
+        if let Err(error) = self.persist() {
+            if !error.is_indeterminate() {
+                self.document = previous;
+            }
+            return Err(error.into_message());
+        }
+        let record = self.document.resources[index].clone();
+        Ok(TrustedFileResourceView {
+            resource: self.view_for(&record),
+            canonical_path: record.canonical_path,
+        })
+    }
+
+    /// One unreadable folder (for example an unplugged drive) must not hide
+    /// changes in the other opted-in folders, so each scan result is separate.
+    fn watched_directory_snapshots(&self) -> Vec<(ResourceId, Result<FolderSnapshot, String>)> {
+        self.document
+            .resources
+            .iter()
+            .filter(|resource| {
+                resource.watch_enabled
+                    && resource.kind == FileResourceKind::Directory
+                    && !self
+                        .document
+                        .pending_removals
+                        .contains(&resource.resource_id)
+            })
+            .map(|resource| {
+                (
+                    resource.resource_id.clone(),
+                    Self::watched_directory_snapshot(resource),
+                )
+            })
+            .collect()
+    }
+
+    fn watched_directory_snapshot(resource: &FileResourceRecord) -> Result<FolderSnapshot, String> {
+        let root = Path::new(&resource.canonical_path);
+        resolve_existing_within_root(root, root)?;
+        let entries = fs::read_dir(root).map_err(|error| {
+            format!(
+                "read watched directory '{}' failed: {error}",
+                root.display()
+            )
+        })?;
+        let mut snapshot = BTreeMap::new();
+        for (index, entry) in entries.enumerate() {
+            if index == MAX_WATCH_ENTRIES {
+                return Err(format!(
+                    "watched directory '{}' contains more than {MAX_WATCH_ENTRIES} entries",
+                    root.display()
+                ));
+            }
+            let entry = entry.map_err(|error| {
+                format!(
+                    "read watched directory entry in '{}' failed: {error}",
+                    root.display()
+                )
+            })?;
+            let metadata = fs::symlink_metadata(entry.path()).map_err(|error| {
+                format!(
+                    "inspect watched file '{}' failed: {error}",
+                    entry.path().display()
+                )
+            })?;
+            if !metadata.file_type().is_file() {
+                continue;
+            }
+            let modified = metadata.modified().map_err(|error| {
+                format!(
+                    "inspect modification time for watched file '{}' failed: {error}",
+                    entry.path().display()
+                )
+            })?;
+            snapshot.insert(
+                entry.file_name().to_string_lossy().into_owned(),
+                WatchedFileState {
+                    size: metadata.len(),
+                    modified: Some(modified),
+                },
+            );
+        }
+        Ok(snapshot)
+    }
+
     pub fn active_resource(&self, resource_id: &ResourceId) -> Result<&FileResourceRecord, String> {
         let resource = self
             .resource(resource_id)
@@ -316,6 +541,7 @@ impl FileResourceRegistryService {
             kind,
             canonical_path,
             created_at: Utc::now(),
+            watch_enabled: false,
         };
         let previous = self.document.clone();
         self.document.resources.push(record.clone());
@@ -693,6 +919,7 @@ impl FileResourceRegistryService {
             } else {
                 FileResourceStatus::Active
             },
+            watch_enabled: resource.watch_enabled,
         }
     }
 }
@@ -810,6 +1037,8 @@ pub fn file_broker_manifest() -> AppManifest {
 
 fn capability(name: &str, description: &str, effect: CapabilityEffect) -> CapabilityDeclaration {
     CapabilityDeclaration {
+        output_data_class: None,
+        projection: false,
         name: CapabilityName::new(name),
         description: description.into(),
         input_schema: capability_input_schema(name),

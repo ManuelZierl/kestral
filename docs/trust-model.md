@@ -13,9 +13,9 @@ nav_order: 1
 
 {: .warning }
 Grants, Runs, and provenance constrain actions mediated by Kestral. Unsandboxed
-native app backends and standalone stdio tool servers retain the backend
-operating-system account's filesystem and network authority. A sandboxed app
-surface does not sandbox its backend.
+native app backends and stdio tool servers explicitly connected without
+isolation retain the backend operating-system account's filesystem and network
+authority. A sandboxed app surface does not sandbox its backend.
 
 ## Trust zones
 
@@ -79,6 +79,22 @@ surface does not sandbox its backend.
   invoke with that wildcard; each invocation must still name exact resources.
 - **Kernel-written provenance:** apps propose content; the kernel stamps the
   producer, capability, Run, grant, and time after validating every artifact.
+- **Artifact egress classes:** artifacts are kernel-stamped `local-only` by
+  default. Only host-reviewed providers may declare a projection policy for
+  `standard` output, but it must also be marked as a projection and use a
+  `requires-approval` grant. The kernel links projected artifacts to exact
+  artifact resources read by the producing Run without copying raw content into
+  provenance.
+- **Cloud attachment boundary:** if the holder has any live cloud model
+  permission, including an exact cloud profile, it cannot resolve local-only
+  artifacts under silent or notify grants. Chat refuses direct attachment and
+  checks accepted artifact references again at send time.
+  Trusted Chrome approval is the only per-use boundary crossing. Wildcard or
+  unknown scopes remain conservative; missing classification is local-only.
+  Only LLM Provider permissions make a holder cloud-bound. Permissions for
+  other apps, bridged tool servers or native backends that can reach the
+  network do not, so a holder with only local model access can still pass
+  local-only content to such a capability under its ordinary grant.
 - **Artifact snapshots:** handlers receive only a read-only snapshot resolver
   scoped to the exact artifact resource IDs authorized for that invocation.
   Query can list only metadata and provenance; read returns bounded content for
@@ -317,6 +333,21 @@ Vertex application-default credentials, and arbitrary provider environment
 lookup are disabled. A new multi-field credential form requires an explicit
 host config and secret schema before support is enabled.
 
+The first interactive Chat send without a covering permission asks for a
+grant to the selected profile. Legacy unscoped grants do not authorize a
+configured endpoint. Revoke exact profile grants before changing an endpoint.
+An identity's grants are distinct from Chat's and from the engine's. A local
+summary release requires review of the entire bounded text, source and
+recipient. Review is a human declassification decision, not a guarantee
+that a model removed sensitive details. Labels apply to mediated artifact
+references, not arbitrary pasted text or direct native backend access.
+
+Routine definitions and parked requests include plaintext inputs in the
+profile. Use broker-managed credentials rather than embedding secrets.
+Trigger subscription grants no capability access. A scheduled invocation
+uses the chosen principal's ordinary permissions; approving a parked Run
+cannot restore a revoked grant or extend its deadline.
+
 No provider is selected in a fresh profile. An unconfigured `llm.generate`
 invocation fails visibly without reading a credential, starting the provider
 worker, probing local ports, or contacting a network endpoint. Chat translates
@@ -340,10 +371,10 @@ owner can edit or delete the saved server without contacting it.
 ## Residual native-code authority
 
 {: .warning }
-Unsandboxed native backends and standalone stdio tool servers run as the backend
-operating-system account. Kernel grants
-constrain actions sent through the host, not direct OS filesystem or network
-access by that process. Sandboxed app UI does not make its backend sandboxed.
+Unsandboxed native backends and stdio tool servers explicitly connected without
+isolation run as the backend operating-system account. Kernel grants constrain
+actions sent through the host, not direct OS filesystem or network access by
+that process. Sandboxed app UI does not make its backend sandboxed.
 
 On supported Linux x86-64 and ARM64 hosts, a packaged `mcp-stdio` or
 `executable` backend with `authority_mode: "sandboxed"` uses Bubblewrap. It has
@@ -357,6 +388,18 @@ filesystem supplied by the host. It does not enforce resource quotas or
 reverse-isolate app data from other unsandboxed processes on the host. If the
 required isolation cannot be established, Kestral refuses to run the backend;
 it does not retry without the sandbox.
+
+Configured stdio tool servers use the same Linux Bubblewrap policy by default.
+Because they are not packaged with a declared payload, the launcher mounts only
+the command's explicitly referenced absolute executable/script/asset files
+read-only and gives the process a private writable data directory inside the
+profile, never a shared temporary path. Relative
+script and asset paths cannot be resolved in this mode. If Bubblewrap is
+unavailable, or the command needs that unsupported layout, Kestral refuses the
+normal connection and shows an explicit **Connect without isolation** choice.
+That choice is an owner confirmation of residual filesystem and network
+authority; it is never an automatic fallback. Windows and other unsupported
+platforms do not claim OS isolation for configured stdio servers.
 
 Package-declared app-data migration commands are native backend code with the
 same authority mode as their app backend. They are not kernel capabilities and

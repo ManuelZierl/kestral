@@ -207,6 +207,8 @@ fn proposal_contract() -> (
         max_payload_bytes: 4096,
     };
     let capability = CapabilityDeclaration {
+        output_data_class: None,
+        projection: false,
         name: proposal.capability.clone(),
         description: proposal.description.clone(),
         input_schema: crate::package::managed_proposal_input_schema(&proposal),
@@ -767,6 +769,8 @@ fn generated_reads_use_exact_resource_grants_and_the_kernel_action_path() {
         _ => unreachable!(),
     };
     let capability = CapabilityDeclaration {
+        output_data_class: None,
+        projection: false,
         name: app_host_kernel::ids::CapabilityName::new("list_items"),
         description: "List items by group".into(),
         input_schema: crate::package::managed_export_input_schema(

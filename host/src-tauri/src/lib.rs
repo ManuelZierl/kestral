@@ -27,9 +27,12 @@ mod chat_runtime;
 pub mod chat_store;
 mod chrome;
 pub mod config;
+mod egress;
 mod file_resources;
 mod git_source;
 pub(crate) mod host_paths;
+pub mod identities;
+pub mod identity;
 mod kernel_state;
 mod llm_client;
 pub mod llm_provider;
@@ -47,6 +50,7 @@ pub(crate) mod profiles;
 pub mod publisher_trust;
 pub mod remote_api;
 mod remote_auth;
+mod routines;
 mod surface_state;
 pub mod surface_ui;
 mod system_reset;
@@ -67,7 +71,7 @@ use config::{
 use file_resources::{
     file_broker_handlers, file_broker_manifest, file_resource_grant_request,
     file_resource_registry_path, FileResourceGrantOperation, FileResourceRegistryService,
-    FileResourceView, TrustedFileResourceView,
+    FileResourceView, FileResourceWatcher, TrustedFileResourceView,
 };
 use mcp::{McpConnections, McpServerStatusView};
 use mcp_gateway::{AuditLog, BearerProfileAuth, GatewayContext, RunningGateway};
@@ -137,12 +141,15 @@ pub(crate) struct Host {
     kernel_invoker: agent_worker::KernelInvokerClient,
     config: Arc<Mutex<HostConfigService>>,
     chat_store: Arc<Mutex<ChatStore>>,
+    pub(crate) identities: Arc<Mutex<identities::Store>>,
     active_chat_sends: Arc<Mutex<std::collections::HashMap<String, ActiveChatSend>>>,
     pending: Arc<PendingApprovals>,
     oauth: Arc<PendingOAuthSessions>,
     notices: Arc<Mutex<TrustedNoticeStore>>,
     profiles: Arc<Mutex<ProfileRegistryService>>,
     startup_apps_installed: Mutex<bool>,
+    routines: Mutex<routines::Store>,
+    routine_chrome: Arc<dyn app_host_kernel::services::chrome::TrustedChrome>,
     mcp_export_transition: tauri::async_runtime::Mutex<()>,
     mcp_connections: Arc<McpConnections>,
     mcp_gateway: Mutex<Option<RunningGateway>>,
@@ -151,6 +158,7 @@ pub(crate) struct Host {
     /// gateway stop/start and can be read by the Settings UI.
     mcp_audit: Arc<AuditLog>,
     file_resources: Arc<Mutex<FileResourceRegistryService>>,
+    file_resource_watcher: Mutex<Option<FileResourceWatcher>>,
     file_resource_transition: tauri::async_runtime::Mutex<()>,
     /// Static custom app-surface UI bundles, served to sandboxed frames. Not
     /// kernel state — pure host presentation over the grant-checked action
@@ -486,6 +494,13 @@ async fn install_bundled_apps_phased(
     )
     .await?;
 
+    install_kernel_app_phased(
+        host.clone(),
+        app_host_kernel::manifest::seal(routines::manifest(None)),
+        BTreeMap::new(),
+        GrantOrigin::SystemBundled,
+    )
+    .await?;
     let chat_manifest = with_kernel_blocking(host.clone(), |kernel| {
         Ok(chat_app::chat_manifest_for_kernel(kernel))
     })
@@ -853,6 +868,27 @@ async fn issue_grant_phased_result(
     holder: AppId,
     request: GrantRequest,
 ) -> Result<IssueResult, String> {
+    if identities::valid_id(holder.as_str())
+        && request.scope.provider() == &llm_provider::llm_provider_app_id()
+    {
+        let identity = identities::get(&host, holder.as_str())?;
+        let pinned = DataScope::Resources {
+            resource_ids: vec![llm_provider::llm_profile_resource_id(
+                &identity.spec.profile_id,
+            )],
+        };
+        if request.data_scope != pinned {
+            return Err("Named identities can only use their pinned model profile".into());
+        }
+    }
+    if identities::valid_id(request.scope.provider().as_str())
+        && (!matches!(request.scope, GrantScope::ExactCapability { .. })
+            || request.condition != GrantCondition::RequiresApproval)
+    {
+        return Err(
+            "Identity handoffs require an exact capability and approval on each use".into(),
+        );
+    }
     let prepared = with_kernel_blocking(host.clone(), move |kernel| {
         kernel
             .prepare_grant(&holder, request)
@@ -1027,6 +1063,7 @@ async fn bootstrap_startup_apps(host: HostState<'_>) -> Result<(), String> {
             .map_err(|_| "app manager lock poisoned".to_string())?
             .pending_uninstall_ids();
         for id in pending_uninstalls {
+            remove_agent_identities(&bootstrap_host, &id).await?;
             let secret_names = manager_state
                 .lock()
                 .map_err(|_| "app manager lock poisoned".to_string())?
@@ -1080,9 +1117,51 @@ async fn bootstrap_startup_apps(host: HostState<'_>) -> Result<(), String> {
         }
     }
     if result.is_ok() {
+        identities::rebind(host_state.clone()).await?;
+        start_file_resource_watcher(HostState::direct(&host_state))?;
+        routines::start(&host_state)?;
         startup_claim.complete();
     }
     result.map(|_| ())
+}
+
+#[tauri::command]
+async fn list_routines(host: HostState<'_>) -> Result<Vec<routines::Routine>, String> {
+    let host = host.inner().clone();
+    routines::blocking(move || routines::list(&host)).await
+}
+
+#[tauri::command]
+async fn create_routine(host: HostState<'_>, request: routines::RoutineSpec) -> Result<(), String> {
+    routines::create(host.inner().clone(), request).await
+}
+
+#[tauri::command]
+async fn set_routine_paused(host: HostState<'_>, id: String, paused: bool) -> Result<(), String> {
+    let host = host.inner().clone();
+    routines::blocking(move || routines::pause(&host, &id, paused)).await
+}
+
+#[tauri::command]
+async fn test_routine(host: HostState<'_>, id: String) -> Result<(), String> {
+    let host = host.inner().clone();
+    routines::blocking(move || routines::fire(&host, &id, true)).await
+}
+
+#[tauri::command]
+async fn list_routine_approvals(host: HostState<'_>) -> Result<Vec<routines::Pending>, String> {
+    let host = host.inner().clone();
+    routines::blocking(move || routines::approvals(&host)).await
+}
+
+#[tauri::command]
+async fn resolve_routine_approval(
+    host: HostState<'_>,
+    run_id: RunId,
+    approved: bool,
+) -> Result<(), String> {
+    let host = host.inner().clone();
+    routines::blocking(move || routines::resolve(&host, run_id, approved)).await
 }
 
 #[tauri::command]
@@ -1105,6 +1184,9 @@ async fn attach_chat_artifact(
         Ok((artifact, source_app))
     })
     .await?;
+    if artifact.data_class == app_host_kernel::primitives::artifact::ArtifactDataClass::LocalOnly {
+        egress::check_attachment(host.inner(), &thread_id).await?;
+    }
     let content_digest = format!(
         "{:x}",
         Sha256::digest(
@@ -2093,12 +2175,24 @@ async fn upsert_connector_config(
         let mut config = config
             .lock()
             .map_err(|_| "config lock poisoned".to_string())?;
+        // A previously local profile must never transfer its exact grants to
+        // a different endpoint. Require explicit removal and re-authorization.
+        if let Some(old) = config.list_connector_configs().iter().find(|c| c.id == connector.id) {
+            if (old.kind != connector.kind || old.base_url != connector.base_url)
+                && kernel.installed_apps().any(|app| kernel.grants_for(&app.manifest.app_id).iter().any(|grant|
+                    grant.scope.provider() == &llm_provider::llm_provider_app_id()
+                    && matches!(&grant.data_scope, DataScope::Resources { resource_ids }
+                        if resource_ids.contains(&llm_provider::llm_profile_resource_id(&connector.id))))) {
+                return Err("Revoke exact profile permissions before changing the provider endpoint.".into());
+            }
+        }
         let connector = if acknowledge_data_egress {
             config.upsert_connector_config_with_egress_acknowledgement(connector)?
         } else {
             config.upsert_connector_config(connector)?
         };
         config.refresh_active_llm_secret(kernel);
+        egress::refresh(kernel, &config);
         Ok(connector)
     })
     .await
@@ -2121,9 +2215,13 @@ async fn delete_connector_config(host: HostState<'_>, connector_id: String) -> R
         let mut config = config
             .lock()
             .map_err(|_| "config lock poisoned".to_string())?;
+        kernel
+            .revoke_grants_for_resource(&llm_provider::llm_profile_resource_id(&connector_id))
+            .map_err(|error| error.to_string())?;
         config.delete_connector_config(&connector_id)?;
         HostConfigService::clear_llm_profile_secrets(kernel, &connector_id);
         config.refresh_active_llm_secret(kernel);
+        egress::refresh(kernel, &config);
         Ok(())
     })
     .await
@@ -2200,6 +2298,31 @@ async fn register_file_resource(
         .lock()
         .map_err(|_| "file resource registry lock poisoned".to_string())?
         .register_resource(Path::new(&path))
+}
+
+#[tauri::command]
+async fn set_file_resource_watch(
+    host: HostState<'_>,
+    resource_id: ResourceId,
+    enabled: bool,
+) -> Result<TrustedFileResourceView, String> {
+    let _transition_guard = host.file_resource_transition.lock().await;
+    host.file_resources
+        .lock()
+        .map_err(|_| "file resource registry lock poisoned".to_string())?
+        .set_watch_enabled(&resource_id, enabled)
+}
+
+fn start_file_resource_watcher(host: HostState<'_>) -> Result<(), String> {
+    let mut watcher_slot = host
+        .file_resource_watcher
+        .lock()
+        .map_err(|_| "file resource watcher lock poisoned".to_string())?;
+    if watcher_slot.is_none() {
+        let watcher = FileResourceWatcher::start(host.kernel.clone(), host.file_resources.clone());
+        *watcher_slot = Some(watcher);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -2964,11 +3087,19 @@ fn has_mcp_http_auth_secret(host: HostState<'_>, server_id: String) -> Result<bo
 }
 
 #[tauri::command]
-async fn connect_mcp_server(host: HostState<'_>, server_id: String) -> Result<(), String> {
-    connect_mcp_server_for_host(host.inner().clone(), server_id).await
+async fn connect_mcp_server(
+    host: HostState<'_>,
+    server_id: String,
+    allow_unsafe_stdio: bool,
+) -> Result<(), String> {
+    connect_mcp_server_for_host(host.inner().clone(), server_id, allow_unsafe_stdio).await
 }
 
-async fn connect_mcp_server_for_host(host: Arc<Host>, server_id: String) -> Result<(), String> {
+async fn connect_mcp_server_for_host(
+    host: Arc<Host>,
+    server_id: String,
+    allow_unsafe_stdio: bool,
+) -> Result<(), String> {
     let connections = host.mcp_connections.clone();
     connections.begin(&server_id)?;
     let config_snapshot = {
@@ -2996,8 +3127,14 @@ async fn connect_mcp_server_for_host(host: Arc<Host>, server_id: String) -> Resu
     // Dial + handshake + tool discovery with no host lock held.
     let dialed = {
         let server_config = server_config.clone();
+        let stdio_data_dir = mcp::stdio_data_dir(host.paths.root(), &server_id);
         tauri::async_runtime::spawn_blocking(move || {
-            mcp::dial_server(&server_config, http_auth_header)
+            mcp::dial_server(
+                &stdio_data_dir,
+                &server_config,
+                http_auth_header,
+                allow_unsafe_stdio,
+            )
         })
         .await
         .map_err(|error| format!("MCP dial task failed: {error}"))
@@ -3270,6 +3407,15 @@ async fn set_app_enabled(
 }
 
 /// Uninstall a managed app, purging secrets / app data per the user's choice.
+async fn remove_agent_identities(host: &Arc<Host>, app_id: &str) -> Result<(), String> {
+    for identity in identities::list(host)? {
+        if identity.spec.agent_app_id == app_id {
+            identities::delete(host.clone(), identity.id).await?;
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 async fn uninstall_app(
     host: HostState<'_>,
@@ -3285,6 +3431,7 @@ async fn uninstall_app(
         .lock()
         .map_err(|_| "app manager lock poisoned".to_string())?
         .begin_uninstall(&app_id, purge_secrets, purge_data)?;
+    remove_agent_identities(host.inner(), &app_id).await?;
     let runtime_app_id = app_id.clone();
     let runtime_manager = manager.clone();
     let runtime_surface_ui = surface_ui.clone();
@@ -3415,6 +3562,44 @@ async fn create_chat_thread(host: HostState<'_>) -> Result<ChatThread, String> {
     )
     .await;
     Ok(thread)
+}
+
+#[tauri::command]
+fn list_identities(host: HostState<'_>) -> Result<Vec<identities::Identity>, String> {
+    identities::list(host.inner())
+}
+
+#[tauri::command]
+async fn create_identity(
+    host: HostState<'_>,
+    request: identities::IdentitySpec,
+) -> Result<(), String> {
+    identities::create(host.inner().clone(), request)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+async fn delete_identity(host: HostState<'_>, id: String) -> Result<(), String> {
+    identities::delete(host.inner().clone(), id).await
+}
+
+#[tauri::command]
+fn bind_thread_identity(
+    host: HostState<'_>,
+    thread_id: String,
+    identity_id: String,
+) -> Result<(), String> {
+    let identity = if identity_id.is_empty() {
+        None
+    } else {
+        Some(identities::get(host.inner(), &identity_id)?.id)
+    };
+    host.chat_store
+        .lock()
+        .map_err(|_| "chat store lock poisoned".to_string())?
+        .bind_identity(&thread_id, identity)
+        .map(|_| ())
 }
 
 #[tauri::command]
@@ -3555,13 +3740,47 @@ async fn fail_started_run(host: Arc<Host>, run_id: RunId, error: String) -> Stri
     }
 }
 
+/// Model providers no longer accept unscoped authority. A surface that asks
+/// for `llm-provider` work without naming a resource is resolved here to the
+/// exact profile (or its egress zone) the provider will use, exactly like Chat
+/// and agent model calls, so the kernel checks the grant for that endpoint.
+/// An explicit app-supplied scope is left for the kernel and handler to check.
+fn surface_intent_with_llm_scope(
+    kernel: &Kernel,
+    config: &Mutex<HostConfigService>,
+    holder: &AppId,
+    mut intent: ActionIntent,
+) -> Result<ActionIntent, String> {
+    if intent.capability.provider != llm_provider::llm_provider_app_id()
+        || intent.data_scope != DataScope::None
+    {
+        return Ok(intent);
+    }
+    let (profile, zone) = {
+        let config = config
+            .lock()
+            .map_err(|_| "config lock poisoned".to_string())?;
+        llm_provider::resolve_target_profile_and_zone(&intent.input, &config)
+    };
+    intent.data_scope = llm_provider::invocation_data_scope_for_target(
+        kernel,
+        holder,
+        &intent.capability,
+        profile.as_deref(),
+        zone,
+    );
+    Ok(intent)
+}
+
 async fn submit_action_inner(
     host_state: Arc<Host>,
     binding: SurfaceBinding,
     intent: ActionIntent,
     progress: app_host_kernel::ProgressReporter,
 ) -> Result<SurfaceActionOutcome, String> {
+    let config = host_state.config.clone();
     let (run_id, prepared) = with_kernel_blocking(host_state.clone(), move |kernel| {
+        let intent = surface_intent_with_llm_scope(kernel, &config, &binding.app_id, intent)?;
         kernel
             .prepare_surface_action(&binding, intent)
             .map_err(|error| error.to_string())
@@ -4045,6 +4264,7 @@ fn build_host_with_lock(
         paths.profile_id().to_string(),
     )?;
     let chat_store = ChatStore::new(paths.chat_store_path().to_path_buf())?;
+    let identities = identities::Store::open(paths.root().join("identities.json"))?;
     let file_resources = Arc::new(Mutex::new(FileResourceRegistryService::new(
         file_resource_registry_path(paths.root()).to_path_buf(),
     )?));
@@ -4058,7 +4278,20 @@ fn build_host_with_lock(
     let state_store =
         kernel_state::FileKernelStateStore::open_with_lock(paths.kernel_state_path(), profile_lock);
     let mut kernel =
-        Kernel::with_state_store(chrome, state_store).map_err(|error| error.to_string())?;
+        Kernel::with_state_store(chrome.clone(), state_store).map_err(|error| error.to_string())?;
+    egress::refresh(&mut kernel, &config);
+    // A crash between kernel install and identity-store commit must not
+    // strand durable authority. Only the reserved UUID namespace is ours.
+    let orphaned: Vec<_> = kernel
+        .installed_apps()
+        .map(|app| app.manifest.app_id.clone())
+        .filter(|id| identities::valid_id(id.as_str()) && identities.get(id.as_str()).is_none())
+        .collect();
+    for id in orphaned {
+        kernel
+            .uninstall(&id)
+            .map_err(|e| format!("remove incomplete identity {id}: {e}"))?;
+    }
     // MCP connections are explicitly user-initiated and their handlers are
     // process-local. Remove durable bridged principals on restart instead of
     // exposing a stale app with grants but no live transport.
@@ -4090,16 +4323,20 @@ fn build_host_with_lock(
             .reconcile_with_kernel(&mut kernel_guard)?;
     }
     Ok(Arc::new(Host {
+        routines: Mutex::new(routines::Store::open(paths.root())?),
+        routine_chrome: chrome,
         kernel,
         kernel_invoker,
         config,
         chat_store: Arc::new(Mutex::new(chat_store)),
+        identities: Arc::new(Mutex::new(identities)),
         active_chat_sends: Arc::new(Mutex::new(std::collections::HashMap::new())),
         pending,
         oauth: Arc::new(PendingOAuthSessions::default()),
         notices,
         profiles,
         file_resources,
+        file_resource_watcher: Mutex::new(None),
         startup_apps_installed: Mutex::new(false),
         mcp_export_transition: tauri::async_runtime::Mutex::new(()),
         mcp_connections: Arc::new(McpConnections::default()),
@@ -4416,10 +4653,20 @@ pub fn run() {
             available_capabilities_for,
             validate_extension_context,
             bootstrap_startup_apps,
+            list_routines,
+            create_routine,
+            set_routine_paused,
+            test_routine,
+            list_routine_approvals,
+            resolve_routine_approval,
             attach_chat_artifact,
             clear_secret,
             connect_mcp_server,
             create_chat_thread,
+            list_identities,
+            create_identity,
+            delete_identity,
+            bind_thread_identity,
             create_kestral_profile,
             cancel_chat_message,
             cancel_llm_oauth,
@@ -4451,6 +4698,7 @@ pub fn run() {
             has_mcp_http_auth_secret,
             grant_artifact_access,
             grant_file_resource_access,
+            set_file_resource_watch,
             list_file_resources,
             list_kestral_profiles,
             list_trusted_file_resources,

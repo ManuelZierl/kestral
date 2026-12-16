@@ -1,0 +1,168 @@
+use crate::chat_store::{ChatContributionKind, ChatContributionLifecycle, ChatThread};
+use crate::config::{HostConfigService, LlmEgressZone, LlmProfileRuntime};
+use crate::{llm_provider, Host};
+use app_host_kernel::ids::{AppId, ArtifactId};
+use app_host_kernel::primitives::artifact::ArtifactDataClass;
+use app_host_kernel::Kernel;
+use std::sync::Arc;
+
+pub fn refresh(kernel: &mut Kernel, config: &HostConfigService) {
+    let mut local = vec![llm_provider::llm_zone_resource_id(LlmEgressZone::Local)];
+    for connector in config.list_connector_configs() {
+        if config
+            .llm_profile(&connector.id)
+            .is_ok_and(|p| p.egress_zone == LlmEgressZone::Local)
+        {
+            local.push(llm_provider::llm_profile_resource_id(&connector.id));
+        }
+    }
+    kernel.set_egress_provider(llm_provider::llm_provider_app_id(), local);
+}
+
+fn thread(host: &Host, id: &str) -> Result<ChatThread, String> {
+    host.chat_store
+        .lock()
+        .map_err(|_| "chat store lock poisoned")?
+        .get_thread(id)
+}
+
+fn external(kernel: &Kernel, thread: &ChatThread) -> bool {
+    kernel.has_external_access(&AppId::new(thread.identity_id.as_deref().unwrap_or("chat")))
+}
+
+const BLOCKED: &str =
+    "Local-only artifact: use a local-only identity or attach an approved summary.";
+
+/// Old unscoped grants are not upgraded. Only an interactive send in an
+/// unbound thread can request a new, exact provider permission for Chat.
+/// `profile` must be the profile the send will actually use, after any stale
+/// thread receipt has fallen back to the default.
+pub async fn request_chat_profile(
+    host: &Arc<Host>,
+    thread_id: &str,
+    profile: &LlmProfileRuntime,
+) -> Result<(), String> {
+    use app_host_kernel::ids::CapabilityName;
+    use app_host_kernel::primitives::capability::CapabilityRef;
+    use app_host_kernel::primitives::grant::{
+        DataScope, GrantCondition, GrantDuration, GrantScope,
+    };
+    use app_host_kernel::services::broker::IssueResult;
+    let holder = crate::chat_app::chat_app_id();
+    let capability = CapabilityRef {
+        provider: llm_provider::llm_provider_app_id(),
+        capability: CapabilityName::new("llm.generate"),
+    };
+    let scope = DataScope::Resources {
+        resource_ids: vec![llm_provider::llm_profile_resource_id(&profile.connector_id)],
+    };
+    let zone = DataScope::Resources {
+        resource_ids: vec![llm_provider::llm_zone_resource_id(profile.egress_zone)],
+    };
+    let covered = {
+        let (holder, capability, scope, zone) = (
+            holder.clone(),
+            capability.clone(),
+            scope.clone(),
+            zone.clone(),
+        );
+        crate::with_kernel_blocking(host.clone(), move |kernel| {
+            Ok(kernel.grants_for(&holder).iter().any(|g| {
+                g.scope.covers(&capability)
+                    && (g.data_scope.covers(&scope) || g.data_scope.covers(&zone))
+            }))
+        })
+        .await?
+    };
+    if covered {
+        return Ok(());
+    }
+    check_thread(host, thread_id, profile.egress_zone == LlmEgressZone::Cloud).await?;
+    let request = app_host_kernel::manifest::GrantRequest {
+        scope: GrantScope::ExactCapability {
+            provider: capability.provider,
+            capability: capability.capability,
+        },
+        data_scope: scope,
+        condition: GrantCondition::Silent,
+        duration: GrantDuration::NonExpiring,
+        reason: format!(
+            "Send Chat messages to {} ({})",
+            profile.connector_id,
+            profile.egress_zone.as_str()
+        ),
+    };
+    match crate::issue_grant_phased_result(host.clone(), holder, request).await? {
+        IssueResult::Issued(_) => Ok(()),
+        IssueResult::Refused => Err("Chat profile permission declined.".into()),
+    }
+}
+
+pub async fn check_attachment(host: &Arc<Host>, id: &str) -> Result<(), String> {
+    let thread = thread(host, id)?;
+    let identity_profile = match &thread.identity_id {
+        Some(identity) => Some(crate::identities::get(host, identity)?.spec.profile_id),
+        None => None,
+    };
+    let cloud = {
+        let config = host.config.lock().map_err(|_| "config lock poisoned")?;
+        let profile = if let Some(id) = identity_profile {
+            Some(config.llm_profile(&id)?)
+        } else {
+            // A pinned receipt whose profile is gone falls back to the
+            // default at send time; classify against that same profile.
+            match thread
+                .model_profile_receipt
+                .as_ref()
+                .and_then(|receipt| config.llm_profile(&receipt.connector_id).ok())
+            {
+                Some(profile) => Some(profile),
+                None => config.current_llm_profile()?,
+            }
+        };
+        profile.is_some_and(|p| p.egress_zone == LlmEgressZone::Cloud)
+    };
+    if cloud {
+        return Err(BLOCKED.into());
+    }
+    crate::with_kernel_blocking(host.clone(), move |kernel| {
+        if external(kernel, &thread) {
+            return Err(BLOCKED.into());
+        }
+        Ok(())
+    })
+    .await
+}
+
+pub async fn check_thread(host: &Arc<Host>, thread_id: &str, cloud: bool) -> Result<(), String> {
+    let thread = thread(host, thread_id)?;
+    crate::with_kernel_blocking(host.clone(), move |kernel| {
+        check_thread_with(kernel, thread, cloud)
+    })
+    .await
+}
+
+fn check_thread_with(kernel: &Kernel, thread: ChatThread, cloud: bool) -> Result<(), String> {
+    if !cloud && !external(kernel, &thread) {
+        return Ok(());
+    }
+    for item in thread.contributions {
+        if item.kind != ChatContributionKind::ArtifactRef
+            || item.lifecycle != ChatContributionLifecycle::Accepted
+        {
+            continue;
+        }
+        let id = item
+            .body
+            .get("artifact_id")
+            .and_then(|id| id.as_str())
+            .ok_or("Missing artifact ID")?;
+        let artifact = kernel
+            .artifact(&ArtifactId::new(id))
+            .map_err(|e| e.to_string())?;
+        if artifact.data_class == ArtifactDataClass::LocalOnly {
+            return Err(BLOCKED.into());
+        }
+    }
+    Ok(())
+}

@@ -68,6 +68,8 @@ fn host_managed_exports_require_exact_read_only_capability_contracts() {
         equals_host_input: Some(ManagedDataExportHostInput::CurrentChatThreadId),
     };
     let capability = CapabilityDeclaration {
+        output_data_class: None,
+        projection: false,
         name: export.capability.clone(),
         description: "List matching items".into(),
         input_schema: managed_export_input_schema(
@@ -205,6 +207,8 @@ fn host_managed_proposals_require_exact_generated_contracts() {
         },
     };
     let capability = CapabilityDeclaration {
+        output_data_class: None,
+        projection: false,
         name: proposal.capability.clone(),
         description: proposal.description.clone(),
         input_schema: managed_proposal_input_schema(&proposal),

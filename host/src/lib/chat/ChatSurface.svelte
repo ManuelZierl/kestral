@@ -2,6 +2,7 @@
   import { onMount, tick } from "svelte";
   import {
     getChatPromptPreview,
+    bindThreadIdentity,
     availableCapabilitiesFor,
     type CapabilityUseView,
     type ChatPromptPreview,
@@ -32,6 +33,7 @@
   import { appConfigEntry, hostConfig } from "$lib/stores/config";
   import { openAppSettings } from "$lib/stores/navigation";
   import { grantsRevision } from "$lib/stores/grants";
+  import { identities, refreshIdentities } from "$lib/stores/identities";
   import {
     activeChatThread,
     chatDrafts,
@@ -109,6 +111,7 @@
   let promptPreviewError = $state<string | null>(null);
   let promptPreviewStatus = $state<"idle" | "loading" | "error" | "ready">("idle");
   let promptPreviewRequestVersion = 0;
+  let promptPreviewThreadId: string | null | undefined = undefined;
   let availableProfiles = $state<import("$lib/api").ChatProfileView[]>([]);
   let availableModelProfiles = $state<import("$lib/api").ChatModelProfileView[]>([]);
   let availableAgentEngines = $state<import("$lib/api").ChatAgentEngineView[]>([]);
@@ -116,6 +119,7 @@
   let chatChoicesRequestVersion = 0;
   let chatChoicesLoadInFlight: Promise<void> | null = null;
   let chatChoicesReloadRequested = false;
+  let identityError = $state<string | null>(null);
   let toolsRequestVersion = 0;
   let toolsLoadInFlight: Promise<void> | null = null;
   let toolsReloadRequested = false;
@@ -278,6 +282,7 @@
   onMount(() => {
     resizeComposer();
     if (activeDraft.contributions.length > 0) composer?.focus();
+    void refreshIdentities().catch((failure) => (identityError = String(failure)));
   });
 
   $effect(() => {
@@ -307,12 +312,32 @@
   $effect(() => {
     $grantsRevision;
     $hostConfig;
+    // Prompt context belongs to the selected thread; refresh it when the
+    // selection changes even if the host configuration is unchanged.
+    $activeChatThread?.id;
     if (modelContextOpen) void loadPromptPreview();
   });
 
   async function loadChatConfiguration() {
     await loadChatChoices();
     await loadAvailableTools();
+  }
+
+  const activeIdentity = $derived(
+    $identities.find((identity) => identity.id === $activeChatThread?.identity_id) ?? null,
+  );
+
+  async function bindIdentity(identityId: string) {
+    const thread = $activeChatThread;
+    if (!thread || thread.messages.length > 0) return;
+    identityError = null;
+    try {
+      await bindThreadIdentity(thread.id, identityId);
+      await selectChatThread(thread.id);
+      await refreshIdentities();
+    } catch (failure) {
+      identityError = String(failure);
+    }
   }
 
   function loadAvailableTools(): Promise<void> {
@@ -333,7 +358,9 @@
       toolsReloadRequested = false;
       const requestVersion = toolsRequestVersion;
       try {
-        const tools = await retryKernelBusy(() => availableCapabilitiesFor("chat"));
+        const holder = $activeChatThread?.identity_id ?? "chat";
+        const tools = await retryKernelBusy(() => availableCapabilitiesFor(holder));
+        if (holder !== ($activeChatThread?.identity_id ?? "chat")) continue;
         if (requestVersion !== toolsRequestVersion) {
           if (!toolsReloadRequested) return;
           continue;
@@ -353,12 +380,15 @@
   }
 
   async function loadPromptPreview() {
+    const threadId = $activeChatThread?.id;
+    if (promptPreviewThreadId === threadId && promptPreviewStatus === "loading") return;
+    promptPreviewThreadId = threadId;
     const requestVersion = ++promptPreviewRequestVersion;
     promptPreviewStatus = "loading";
     promptPreviewError = null;
     promptPreview = null;
     try {
-      const preview = await getChatPromptPreview(undefined, $activeChatThread?.id);
+      const preview = await getChatPromptPreview(undefined, threadId);
       if (requestVersion !== promptPreviewRequestVersion) return;
       promptPreview = preview;
       promptPreviewStatus = "ready";
@@ -854,7 +884,16 @@
 
   <div class="conversation">
     <header class="conversation-header">
-      <h2>{$activeChatThread?.title ?? "New chat"}</h2>
+      <div class="conversation-title">
+        <h2>{$activeChatThread?.title ?? "New chat"}</h2>
+        <span class="identity-zone" title="Host-owned active thread identity">
+          {#if activeIdentity}
+            {activeIdentity.display_name} · {activeIdentity.zone}
+          {:else}
+            No identity
+          {/if}
+        </span>
+      </div>
       <div class="header-right">
         {#if activeThreadWorking || waitingForApproval}
           <span class="running {waitingForApproval ? 'waiting' : ''}">
@@ -888,6 +927,26 @@
         </button>
       </div>
     </header>
+
+    {#if $activeChatThread && $activeChatThread.messages.length === 0}
+      <div class="identity-binding" aria-label="Bind an identity to this empty thread">
+        <label for="active-identity">Identity</label>
+        <select
+          id="active-identity"
+          value={$activeChatThread.identity_id ?? ""}
+          onchange={(event) => {
+            void bindIdentity(event.currentTarget.value);
+          }}
+        >
+          <option value="">No identity</option>
+          {#each $identities as identity}
+            <option value={identity.id}>{identity.display_name} · {identity.zone}</option>
+          {/each}
+        </select>
+        <span class="binding-note">Identity binding is available only before the first message.</span>
+      </div>
+    {/if}
+    {#if identityError}<p class="identity-error" role="alert">{identityError}</p>{/if}
 
     {#if activeThreadWorking || waitingForApproval}
       <div class="activity-banner" class:waiting={waitingForApproval} role="status" aria-live="polite">
@@ -1543,6 +1602,48 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .conversation-title {
+    min-width: 0;
+    display: grid;
+    gap: 0.18rem;
+  }
+  .identity-zone {
+    width: fit-content;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    border: 1px solid var(--color-accent-border);
+    border-radius: 999px;
+    background: var(--color-accent-soft);
+    color: var(--color-accent-text);
+    padding: 0.16rem 0.5rem;
+    font-size: 0.7rem;
+    font-weight: 700;
+  }
+  .identity-binding {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    padding: 0.55rem 1.25rem;
+    border-bottom: 1px solid var(--color-border-subtle);
+    background: var(--color-surface-muted);
+    color: var(--color-text-muted);
+    font-size: 0.78rem;
+  }
+  .identity-binding label { font-weight: 700; color: var(--color-text); }
+  .identity-binding select {
+    min-width: min(100%, 14rem);
+    border: 1px solid var(--color-border-strong);
+    border-radius: 0.4rem;
+    background: var(--color-surface-raised);
+    color: var(--color-text);
+    padding: 0.35rem 0.5rem;
+    font: inherit;
+  }
+  .binding-note { color: var(--color-text-faint); }
+  .identity-error { margin: 0; padding: 0.5rem 1.25rem; color: var(--color-danger-text); font-size: 0.8rem; }
   .header-right {
     display: flex;
     align-items: center;

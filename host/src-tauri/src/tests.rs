@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use uuid::Uuid;
 
-struct StartupTestChrome;
+pub(super) struct StartupTestChrome;
 
 impl TrustedChrome for StartupTestChrome {
     fn confirm_grant(&self, _prompt: GrantIssuancePrompt) -> ApprovalDecision {
@@ -39,7 +39,7 @@ impl TrustedChrome for StartupTestChrome {
     }
 }
 
-fn startup_test_dir(label: &str) -> PathBuf {
+pub(super) fn startup_test_dir(label: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!("host-startup-{label}-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&path).unwrap();
     path
@@ -522,7 +522,7 @@ fn seed_stale_mcp_app(path: &std::path::Path) -> Vec<u8> {
     std::fs::read(state_path).unwrap()
 }
 
-fn build_test_host(path: PathBuf) -> Result<Arc<Host>, String> {
+pub(super) fn build_test_host(path: PathBuf) -> Result<Arc<Host>, String> {
     let notices_path = path.join("trusted-notices.json");
     let paths =
         HostPaths::resolve_startup_from(path, std::iter::empty::<std::ffi::OsString>(), |_| None)?;
@@ -861,6 +861,8 @@ fn submitted_permission_proposal_issues_an_exact_approval_required_grant() {
                     display_name: "Notes".into(),
                     description: "Permission proposal fixture".into(),
                     capabilities: vec![CapabilityDeclaration {
+                        output_data_class: None,
+                        projection: false,
                         name: notes_capability.clone(),
                         description: "Create a note".into(),
                         input_schema: serde_json::json!({

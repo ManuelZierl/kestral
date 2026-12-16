@@ -1,0 +1,109 @@
+import { invoke } from "$lib/api";
+import type { CapabilityEffect, CapabilityRef, DataScope, JsonObject } from "$lib/api";
+
+export type RoutineTrigger =
+  | { kind: "interval"; seconds: number }
+  | { kind: "cron"; expression: string }
+  | { kind: "event"; topic: string; resource_ref: string | null };
+
+export interface RoutineBudget {
+  max_runs: number;
+  window_seconds: number;
+  max_concurrent: number;
+  max_children: number;
+  max_failures: number;
+}
+
+export interface RoutineSpec {
+  name: string;
+  identity_id: string | null;
+  capability: CapabilityRef;
+  input: JsonObject;
+  data_scope: DataScope;
+  trigger: RoutineTrigger;
+  budget: RoutineBudget;
+  approval_ttl_seconds: number;
+}
+
+export interface RoutineIdentity {
+  id: string;
+  display_name: string;
+  zone: "local" | "cloud";
+}
+
+export interface RoutineHistoryEntry {
+  at: string;
+  run_id: string | null;
+  message: string;
+}
+
+export interface Routine {
+  id: string;
+  spec: RoutineSpec;
+  paused: boolean;
+  pause_reason: string | null;
+  history: RoutineHistoryEntry[];
+}
+
+export interface PendingRoutineApproval {
+  run_id: string;
+  routine_name: string;
+  capability: CapabilityRef;
+  input: JsonObject;
+  data_scope: DataScope;
+  expires_at: string;
+  holder: string;
+  effect: CapabilityEffect;
+  description: string;
+}
+
+export const listRoutines = () => invoke<Routine[]>("list_routines", {});
+export const listIdentities = () => invoke<RoutineIdentity[]>("list_identities", {});
+export const createRoutine = (request: RoutineSpec) =>
+  invoke<void>("create_routine", { request });
+export const setRoutinePaused = (id: string, paused: boolean) =>
+  invoke<void>("set_routine_paused", { id, paused });
+export const testRoutine = (id: string) => invoke<void>("test_routine", { id });
+export const listRoutineApprovals = () =>
+  invoke<PendingRoutineApproval[]>("list_routine_approvals", {});
+export const resolveRoutineApproval = (runId: string, approved: boolean) =>
+  invoke<void>("resolve_routine_approval", { runId, approved });
+
+export function validateCronExpression(expression: string): string | null {
+  if (expression.trim().split(/\s+/).length !== 5) {
+    return "Cron expressions must contain exactly five UTC fields.";
+  }
+  return null;
+}
+
+export function validateRoutineSpec(spec: RoutineSpec): string | null {
+  if (!spec.name.trim()) return "Give the routine a name.";
+  if (!spec.capability.provider.trim() || !spec.capability.capability.trim()) {
+    return "Enter both a capability provider and capability name.";
+  }
+  if (spec.trigger.kind === "interval" && (!Number.isInteger(spec.trigger.seconds) || spec.trigger.seconds < 1)) {
+    return "The interval must be a positive whole number of seconds.";
+  }
+  if (spec.trigger.kind === "cron") {
+    const error = validateCronExpression(spec.trigger.expression);
+    if (error) return error;
+  }
+  if (spec.trigger.kind === "event" && !spec.trigger.topic.trim()) {
+    return "Enter an event topic.";
+  }
+  const budgetValues = Object.entries(spec.budget);
+  if (budgetValues.some(([key, value]) => !Number.isInteger(value) || value < (key === "max_children" ? 0 : 1))) {
+    return "Budget limits must be positive whole numbers.";
+  }
+  if (!Number.isInteger(spec.approval_ttl_seconds) || spec.approval_ttl_seconds < 1) {
+    return "Approval expiry must be a positive whole number of seconds.";
+  }
+  if (spec.data_scope.kind === "all-resources") {
+    return "Routines may use no resource scope or an exact list of resources.";
+  }
+  if (spec.data_scope.kind === "resources" &&
+      (spec.data_scope.resource_ids.length === 0 || spec.data_scope.resource_ids.some((id) => !id.trim()))) {
+    return "Enter at least one exact resource ID.";
+  }
+  return null;
+}

@@ -308,6 +308,19 @@ prove an honestly declared effect. Consolidating it into one authoritative
 kernel policy remains an alpha limitation.
 
 The ledger records the requested data scope on invocation and approval events.
+
+Named identities are ordinary `identity.<uuid>` principals with independent
+grants. The engine is an execution adapter. A same-principal child inherits
+attribution; a delegated child requires a live approved invocation of its
+target provider, records its caller and parent, and checks the target's grants.
+For local summaries the target invokes the artifact reader, pinned model and
+approval-gated release capability. Intermediate content is not caller output.
+
+The bundled Routines app owns scheduling, fixed inputs, trigger filters,
+admission limits and failure policy. Separate grant-free topic subscribers
+receive bounded event metadata. The host starts the scheduler after app
+bootstrap. The kernel supplies child Run limits and durable parking of prepared
+approval requests; it does not interpret cron expressions or execute workflows.
 Invocation input and result bodies are not duplicated into audit history; the
 ledger retains their SHA-256 digests while artifacts hold durable content.
 `all-resources` exists only as a standing grant scope. Trusted chrome presents

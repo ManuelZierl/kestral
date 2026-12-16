@@ -31,6 +31,8 @@ pub struct ArtifactSnapshotSummary {
     pub artifact_type: crate::ids::ArtifactTypeName,
     pub title: String,
     pub provenance: crate::primitives::artifact::Provenance,
+    pub data_class: crate::primitives::artifact::ArtifactDataClass,
+    pub derived_from: Vec<ArtifactId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -48,6 +50,8 @@ pub struct ArtifactSnapshot {
     pub title: String,
     pub content: serde_json::Value,
     pub provenance: crate::primitives::artifact::Provenance,
+    pub data_class: crate::primitives::artifact::ArtifactDataClass,
+    pub derived_from: Vec<ArtifactId>,
 }
 
 #[derive(Clone)]
@@ -133,6 +137,8 @@ impl ArtifactSnapshotResolver {
                 artifact_type: artifact.artifact_type.clone(),
                 title: artifact.title.clone(),
                 provenance: artifact.provenance.clone(),
+                data_class: artifact.data_class,
+                derived_from: artifact.derived_from.clone(),
             })
             .collect();
         items.sort_by(|a, b| a.artifact_id.cmp(&b.artifact_id));
@@ -175,6 +181,8 @@ impl ArtifactSnapshotResolver {
             title: artifact.title.clone(),
             content: artifact.content.clone(),
             provenance: artifact.provenance.clone(),
+            data_class: artifact.data_class,
+            derived_from: artifact.derived_from.clone(),
         })
     }
 }

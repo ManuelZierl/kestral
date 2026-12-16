@@ -7,6 +7,9 @@
     if (record.notice.kind === "grant-use") {
       return `${record.notice.app_id} used ${record.notice.capability.provider}/${record.notice.capability.capability}`;
     }
+    if (record.notice.kind === "routine-status") {
+      return `${record.notice.routine_name}: ${record.notice.message}`;
+    }
     return `Lease conflict on ${record.notice.resource}`;
   }
 
