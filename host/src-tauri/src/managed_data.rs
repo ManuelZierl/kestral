@@ -15,6 +15,10 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+mod blob;
+mod stage;
+use stage::staged_content;
+
 use crate::atomic_json::{
     load_json_document, persist_json_document, standard_writer, AtomicFileWriter, AtomicJsonError,
 };
@@ -401,6 +405,7 @@ struct ManagedDataDocument {
 }
 
 pub struct ManagedDataStore {
+    verified_blocks: Mutex<Option<blob::BlockIndex>>,
     data_root: PathBuf,
     lock_root: PathBuf,
     writer: Arc<dyn AtomicFileWriter>,
@@ -414,6 +419,7 @@ impl ManagedDataStore {
     pub(crate) fn with_writer(data_root: PathBuf, writer: Arc<dyn AtomicFileWriter>) -> Self {
         let lock_root = stable_path_identity(&data_root);
         Self {
+            verified_blocks: Mutex::default(),
             data_root,
             lock_root,
             writer,
@@ -452,7 +458,7 @@ impl ManagedDataStore {
             }
             ManagedDataRequest::List { collection, query } => {
                 require_operation(contract, &collection, ManagedDataOperation::List)?;
-                let result = list_records(&document, contract, &collection, query)?;
+                let result = list_records(&document.collections, contract, &collection, query)?;
                 serde_json::to_value(result)
                     .map_err(|error| format!("serialize managed-data list failed: {error}"))
             }
@@ -838,17 +844,7 @@ fn read_snapshot_result(
         }
         ManagedDataV2Read::RecordList { collection, query } => {
             require_operation(contract, collection, ManagedDataOperation::List)?;
-            let result = list_records(
-                &ManagedDataDocument {
-                    version: STORE_VERSION,
-                    generation: state.generation.max(1),
-                    contract_digest: state.contract_digest.clone(),
-                    collections: state.collections.clone(),
-                },
-                contract,
-                collection,
-                query.clone(),
-            )?;
+            let result = list_records(&state.collections, contract, collection, query.clone())?;
             Ok(ManagedDataV2ReadResult::RecordList {
                 records: result
                     .records
@@ -912,21 +908,11 @@ fn read_snapshot_result(
                 .get(collection)
                 .and_then(|documents| documents.get(id))
                 .ok_or_else(|| format!("managed-data document '{id}' does not exist"))?;
-            let content = store.read_blob(app_id, document)?;
-            let end = offset
-                .checked_add(u64::from(*length))
-                .ok_or_else(|| "managed-data document chunk range overflow".to_string())?;
-            if *length as usize > V2_MAX_CHUNK_BYTES || end > document.content_length {
-                return Err(format!(
-                    "managed-data document chunk must be at most {V2_MAX_CHUNK_BYTES} bytes and within the document"
-                ));
-            }
-            let start = usize::try_from(*offset).map_err(|_| "document offset is too large")?;
-            let end = usize::try_from(end).map_err(|_| "document end is too large")?;
+            let chunk = store.read_chunk(app_id, document, *offset, *length)?;
             Ok(ManagedDataV2ReadResult::DocumentContent {
                 document: ManagedDocumentRecordView::from(document),
                 offset: *offset,
-                content_base64: BASE64.encode(&content[start..end]),
+                content_base64: BASE64.encode(chunk),
                 content_length: document.content_length,
             })
         }
@@ -1467,7 +1453,7 @@ fn apply_delete(
 }
 
 fn list_records(
-    document: &ManagedDataDocument,
+    collections: &BTreeMap<String, BTreeMap<String, ManagedDataRecord>>,
     contract: HostManagedDataRef<'_>,
     collection: &str,
     query: Option<ManagedDataQuery>,
@@ -1514,7 +1500,7 @@ fn list_records(
         return Err("managed-data query limit must be positive".into());
     }
     let empty = BTreeMap::new();
-    let records = document.collections.get(collection).unwrap_or(&empty);
+    let records = collections.get(collection).unwrap_or(&empty);
     let mut matches = records
         .iter()
         .filter(|(id, _)| query.after.as_ref().is_none_or(|after| *id > after))
@@ -1550,7 +1536,21 @@ fn validate_envelope(document: &ManagedDataDocument) -> Result<(), String> {
     if document.contract_digest.is_empty() {
         return Err("managed-data store contains an empty contract digest".into());
     }
-    for (collection, records) in &document.collections {
+    validate_record_envelope(&document.collections)?;
+    let bytes = serde_json::to_vec_pretty(document)
+        .map_err(|error| format!("serialize managed-data store failed: {error}"))?;
+    if bytes.len() > MAX_DOCUMENT_BYTES {
+        return Err(format!(
+            "managed-data store exceeds the {MAX_DOCUMENT_BYTES}-byte host limit"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_record_envelope(
+    collections: &BTreeMap<String, BTreeMap<String, ManagedDataRecord>>,
+) -> Result<(), String> {
+    for (collection, records) in collections {
         if collection.is_empty() || collection.len() > 64 {
             return Err("managed-data store contains an invalid collection name".into());
         }
@@ -1575,13 +1575,6 @@ fn validate_envelope(document: &ManagedDataDocument) -> Result<(), String> {
             }
         }
     }
-    let bytes = serde_json::to_vec_pretty(document)
-        .map_err(|error| format!("serialize managed-data store failed: {error}"))?;
-    if bytes.len() > MAX_DOCUMENT_BYTES {
-        return Err(format!(
-            "managed-data store exceeds the {MAX_DOCUMENT_BYTES}-byte host limit"
-        ));
-    }
     Ok(())
 }
 
@@ -1590,7 +1583,15 @@ fn validate_document(
     contract: HostManagedDataRef<'_>,
 ) -> Result<(), String> {
     validate_envelope(document)?;
-    for (collection, records) in &document.collections {
+    validate_records(&document.collections, contract)?;
+    validate_document_limits(document, contract)
+}
+
+fn validate_records(
+    collections: &BTreeMap<String, BTreeMap<String, ManagedDataRecord>>,
+    contract: HostManagedDataRef<'_>,
+) -> Result<(), String> {
+    for (collection, records) in collections {
         let declaration = contract.collections.get(collection).ok_or_else(|| {
             format!("managed-data store contains undeclared collection '{collection}'")
         })?;
@@ -1603,14 +1604,30 @@ fn validate_document(
             validate_value(&record.value, declaration, collection)?;
         }
     }
-    validate_document_limits(document, contract)
+    Ok(())
 }
 
 fn validate_document_limits(
     document: &ManagedDataDocument,
     contract: HostManagedDataRef<'_>,
 ) -> Result<(), String> {
-    for (collection, records) in &document.collections {
+    validate_unique_indexes(&document.collections, contract)?;
+    let bytes = serde_json::to_vec_pretty(document)
+        .map_err(|error| format!("serialize managed-data store failed: {error}"))?;
+    let limit = usize::try_from(contract.limits.total_bytes)
+        .unwrap_or(usize::MAX)
+        .min(MAX_DOCUMENT_BYTES);
+    if bytes.len() > limit {
+        return Err(format!("managed-data store exceeds its {limit}-byte limit"));
+    }
+    Ok(())
+}
+
+fn validate_unique_indexes(
+    collections: &BTreeMap<String, BTreeMap<String, ManagedDataRecord>>,
+    contract: HostManagedDataRef<'_>,
+) -> Result<(), String> {
+    for (collection, records) in collections {
         let declaration = contract.collections.get(collection).ok_or_else(|| {
             format!("managed-data store contains undeclared collection '{collection}'")
         })?;
@@ -1637,14 +1654,6 @@ fn validate_document_limits(
                 }
             }
         }
-    }
-    let bytes = serde_json::to_vec_pretty(document)
-        .map_err(|error| format!("serialize managed-data store failed: {error}"))?;
-    let limit = usize::try_from(contract.limits.total_bytes)
-        .unwrap_or(usize::MAX)
-        .min(MAX_DOCUMENT_BYTES);
-    if bytes.len() > limit {
-        return Err(format!("managed-data store exceeds its {limit}-byte limit"));
     }
     Ok(())
 }
@@ -1899,17 +1908,7 @@ impl ManagedDataStore {
             } => {
                 check_generation(state.generation, expected_generation)?;
                 require_operation(contract, &collection, ManagedDataOperation::List)?;
-                let result = list_records(
-                    &ManagedDataDocument {
-                        version: STORE_VERSION,
-                        generation: state.generation.max(1),
-                        contract_digest: digest.clone(),
-                        collections: state.collections.clone(),
-                    },
-                    contract,
-                    &collection,
-                    query,
-                )?;
+                let result = list_records(&state.collections, contract, &collection, query)?;
                 serde_json::to_value(serde_json::json!({
                     "generation": state.generation,
                     "records": result
@@ -1936,18 +1935,7 @@ impl ManagedDataStore {
                     .get(&collection)
                     .and_then(|documents| documents.get(&id))
                     .ok_or_else(|| format!("managed-data document '{id}' does not exist"))?;
-                let content = self.read_blob(app_id, document)?;
-                let end = offset
-                    .checked_add(u64::from(length))
-                    .ok_or_else(|| "managed-data document chunk range overflow".to_string())?;
-                if length as usize > V2_MAX_CHUNK_BYTES || end > document.content_length {
-                    return Err(format!(
-                        "managed-data document chunk must be at most {V2_MAX_CHUNK_BYTES} bytes and within the document"
-                    ));
-                }
-                let start = usize::try_from(offset).map_err(|_| "document offset is too large")?;
-                let end = usize::try_from(end).map_err(|_| "document end is too large")?;
-                let chunk = &content[start..end];
+                let chunk = self.read_chunk(app_id, document, offset, length)?;
                 Ok(serde_json::json!({
                     "generation": state.generation,
                     "document": ManagedDocumentRecordView::from(document),
@@ -2412,7 +2400,7 @@ impl ManagedDataStore {
                 version: STORE_VERSION,
                 generation: candidate.generation.max(1),
                 contract_digest: contract_digest.to_string(),
-                collections: candidate.collections.clone(),
+                collections: std::mem::take(&mut candidate.collections),
             };
             for operation in stage.records {
                 let (collection, required) = mutation_operation(&operation);
@@ -2736,107 +2724,6 @@ impl ManagedDataStore {
         Ok(())
     }
 
-    fn persist_stage(&self, app_id: &AppId, stage: &ManagedDataStage) -> Result<(), String> {
-        self.validate_stage_size(stage)?;
-        persist_json_document(
-            &self.stage_path(app_id),
-            stage,
-            "managed data v2 batch",
-            self.writer.as_ref(),
-        )
-        .map_err(AtomicJsonError::into_message)
-    }
-
-    fn load_stage(&self, app_id: &AppId) -> Result<Option<ManagedDataStage>, String> {
-        if !self.stage_path(app_id).exists() {
-            return Ok(None);
-        }
-        let stage: ManagedDataStage =
-            load_json_document(&self.stage_path(app_id), "managed data v2 batch")?
-                .ok_or_else(|| "managed data v2 batch disappeared".to_string())?;
-        if stage.version != V2_STORE_VERSION {
-            return Err("unsupported managed-data v2 batch version".into());
-        }
-        self.validate_stage_size(&stage)?;
-        Ok(Some(stage))
-    }
-
-    fn cleanup_expired_stage(&self, app_id: &AppId) -> Result<(), String> {
-        if let Some(stage) = self.load_stage(app_id)? {
-            if stage.expires_at <= now_epoch_seconds() {
-                std::fs::remove_file(self.stage_path(app_id)).map_err(|error| {
-                    format!("remove expired managed-data batch failed: {error}")
-                })?;
-            }
-        }
-        Ok(())
-    }
-
-    fn validate_stage_size(&self, stage: &ManagedDataStage) -> Result<(), String> {
-        if stage.records.len().saturating_add(stage.documents.len())
-            > MAX_MANAGED_DATA_BATCH_OPERATIONS as usize
-        {
-            return Err(format!(
-                "managed-data batch exceeds the {MAX_MANAGED_DATA_BATCH_OPERATIONS}-operation host limit"
-            ));
-        }
-        let bytes = serde_json::to_vec(stage)
-            .map_err(|error| format!("serialize managed-data batch failed: {error}"))?;
-        if bytes.len() > V2_MAX_STAGE_BYTES {
-            return Err(format!(
-                "managed-data batch exceeds the {V2_MAX_STAGE_BYTES}-byte limit"
-            ));
-        }
-        let mut decoded_total = 0usize;
-        for document in stage.documents.values() {
-            if matches!(
-                &document.operation,
-                ManagedDataV2DocumentOperation::UpdateMetadata { .. }
-                    | ManagedDataV2DocumentOperation::Delete { .. }
-            ) && !document.chunks.is_empty()
-            {
-                return Err(
-                    "managed-data metadata-only and delete operations cannot contain content chunks"
-                        .into(),
-                );
-            }
-            for chunk in document.chunks.values() {
-                let decoded = BASE64
-                    .decode(chunk.as_bytes())
-                    .map_err(|_| "managed-data staged chunk is invalid base64".to_string())?;
-                if decoded.is_empty() || decoded.len() > V2_MAX_CHUNK_BYTES {
-                    return Err(format!(
-                        "managed-data staged chunks must be 1-{V2_MAX_CHUNK_BYTES} decoded bytes"
-                    ));
-                }
-                decoded_total = decoded_total
-                    .checked_add(decoded.len())
-                    .ok_or_else(|| "managed-data staged content quota overflow".to_string())?;
-            }
-        }
-        if decoded_total > V2_MAX_STAGE_DECODED_BYTES {
-            return Err("managed-data staged decoded content exceeds the 64 MiB host limit".into());
-        }
-        Ok(())
-    }
-
-    fn read_blob(
-        &self,
-        app_id: &AppId,
-        document: &ManagedDocumentRecord,
-    ) -> Result<Vec<u8>, String> {
-        let path = self.blob_path(app_id, &document.content_sha256);
-        self.reject_linked_path(&path, "managed data blob")?;
-        let bytes = std::fs::read(&path)
-            .map_err(|error| format!("read managed-data document blob failed: {error}"))?;
-        if bytes.len() as u64 != document.content_length
-            || format!("sha256-{:x}", Sha256::digest(&bytes)) != document.content_sha256
-        {
-            return Err("managed-data document blob failed integrity validation".into());
-        }
-        Ok(bytes)
-    }
-
     fn reject_v2_links(&self, app_id: &AppId) -> Result<(), String> {
         self.reject_linked_path(&self.v2_path(app_id), "managed data v2")?;
         self.reject_linked_path(&self.stage_path(app_id), "managed data v2 batch")?;
@@ -3109,30 +2996,6 @@ fn validate_document_operation_input(
     Ok(())
 }
 
-fn staged_content(
-    stage: &ManagedDataStageDocument,
-    length: u64,
-    hash: &str,
-) -> Result<Vec<u8>, String> {
-    let mut bytes = Vec::new();
-    for (expected, (index, value)) in stage.chunks.iter().enumerate() {
-        if *index as usize != expected {
-            return Err("managed-data document chunks are incomplete or out of order".into());
-        }
-        bytes.extend(
-            BASE64
-                .decode(value.as_bytes())
-                .map_err(|_| "managed-data staged chunk is invalid base64".to_string())?,
-        );
-    }
-    if bytes.len() as u64 != length || format!("sha256-{:x}", Sha256::digest(&bytes)) != hash {
-        return Err(
-            "managed-data document content length or digest does not match its declaration".into(),
-        );
-    }
-    Ok(bytes)
-}
-
 fn is_sha256(value: &str) -> bool {
     value.len() == 71
         && value.starts_with("sha256-")
@@ -3199,13 +3062,10 @@ fn validate_v2_state(
     if state.contract_digest.is_empty() {
         return Err("managed-data v2 store contains an empty contract digest".into());
     }
-    let legacy = ManagedDataDocument {
-        version: STORE_VERSION,
-        generation: state.generation.max(1),
-        contract_digest: state.contract_digest.clone(),
-        collections: state.collections.clone(),
-    };
-    validate_document(&legacy, contract)?;
+    // The full v2 envelope (including records and receipts) is sized below.
+    validate_record_envelope(&state.collections)?;
+    validate_records(&state.collections, contract)?;
+    validate_unique_indexes(&state.collections, contract)?;
     let mut content_total = 0u64;
     for (collection, documents) in &state.documents {
         let declaration = contract.documents.get(collection).ok_or_else(|| {
