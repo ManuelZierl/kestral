@@ -718,137 +718,67 @@ async fn execute_chat_session(
                     None
                 };
 
-                let approval = tauri::async_runtime::spawn_blocking(move || {
-                    let mut invocation = invocation;
-                    let approval = invocation
-                        .prepared
-                        .take()
-                        .expect("chat invocation token is present")
-                        .await_approval();
-                    (invocation, approval)
+                let kernel = host.kernel.clone();
+                let token = invocation
+                    .prepared
+                    .take()
+                    .expect("chat invocation token is present");
+                let on_event = Arc::clone(&on_event);
+                let progress = app_host_kernel::ProgressReporter::new(move |value| {
+                    let kind = value
+                        .get("kind")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("");
+                    if !kind.starts_with("llm-stream-") {
+                        return;
+                    }
+                    on_event(ChatStreamEvent {
+                        kind: kind.to_string(),
+                        content: value
+                            .get("content")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        reasoning: value
+                            .get("reasoning")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                    });
+                });
+                let outcome = tauri::async_runtime::spawn_blocking(move || {
+                    crate::invocation_executor::execute(
+                        &kernel,
+                        &child_run_id,
+                        Ok(app_host_kernel::PrepareInvocation::Prepared(token)),
+                        app_host_kernel::primitives::run::RunTerminalState::Failed,
+                        |authorized| authorized.execute_with_progress(progress),
+                    )
+                    .map_err(crate::invocation_executor::Failure::message)
                 })
                 .await
-                .map_err(|error| format!("chat approval task failed: {error}"));
-
-                let (invocation, approval) = match approval {
-                    Ok(value) => value,
-                    Err(error) => {
-                        failure =
-                            Some(fail_child_run(host.clone(), child_run_id.clone(), error).await);
+                .map_err(|error| {
+                    format!("chat invocation task failed; check the Run before retrying: {error}")
+                })
+                .and_then(|result| result);
+                let finalized = outcome.and_then(|outcome| {
+                    let reply = session
+                        .lock()
+                        .map_err(|_| "chat session lock poisoned".to_string())?
+                        .accept_result(*invocation, outcome.result)?;
+                    if outcome.dispatched && uses_system_prompt {
+                        prompt_was_sent = true;
+                    }
+                    Ok(reply)
+                });
+                match finalized {
+                    Ok(Some(completed)) => {
+                        reply = Some(completed);
                         break;
                     }
-                };
-
-                let authorized = with_kernel_blocking(host.clone(), move |kernel| {
-                    kernel
-                        .authorize_invocation(approval)
-                        .map_err(|error| error.to_string())
-                })
-                .await;
-
-                match authorized {
-                    Ok(app_host_kernel::AuthorizeInvocation::Authorized(authorized)) => {
-                        let on_event = Arc::clone(&on_event);
-                        let executed = tauri::async_runtime::spawn_blocking(move || {
-                            authorized.execute_with_progress(
-                                app_host_kernel::ProgressReporter::new(move |value| {
-                                    let kind = value
-                                        .get("kind")
-                                        .and_then(serde_json::Value::as_str)
-                                        .unwrap_or("");
-                                    if !kind.starts_with("llm-stream-") {
-                                        return;
-                                    }
-                                    on_event(ChatStreamEvent {
-                                        kind: kind.to_string(),
-                                        content: value
-                                            .get("content")
-                                            .and_then(serde_json::Value::as_str)
-                                            .unwrap_or("")
-                                            .to_string(),
-                                        reasoning: value
-                                            .get("reasoning")
-                                            .and_then(serde_json::Value::as_str)
-                                            .unwrap_or("")
-                                            .to_string(),
-                                    });
-                                }),
-                            )
-                        })
-                        .await
-                        .map_err(|error| format!("chat invocation task failed: {error}"));
-
-                        let executed = match executed {
-                            Ok(executed) => executed,
-                            Err(error) => {
-                                failure = Some(
-                                    fail_child_run(host.clone(), child_run_id.clone(), error).await,
-                                );
-                                break;
-                            }
-                        };
-
-                        let finalized = with_kernel_blocking(host.clone(), {
-                            let session = session.clone();
-                            move |kernel| {
-                                let result = kernel
-                                    .finalize_invocation(executed)
-                                    .map_err(|error| error.to_string())?;
-                                session
-                                    .lock()
-                                    .map_err(|_| "chat session lock poisoned".to_string())?
-                                    .finalize_next(kernel, *invocation, result)
-                                    .map_err(|error| error.to_string())
-                            }
-                        })
-                        .await;
-
-                        if finalized.is_ok() && uses_system_prompt {
-                            prompt_was_sent = true;
-                        }
-
-                        match finalized {
-                            Ok(Some(completed)) => {
-                                reply = Some(completed);
-                                break;
-                            }
-                            Ok(None) => continue,
-                            Err(error) => {
-                                failure = Some(
-                                    fail_child_run(host.clone(), child_run_id.clone(), error).await,
-                                );
-                                break;
-                            }
-                        }
-                    }
-                    Ok(app_host_kernel::AuthorizeInvocation::Refused(result)) => {
-                        let finalized = with_kernel_blocking(host.clone(), {
-                            let session = session.clone();
-                            move |kernel| {
-                                session
-                                    .lock()
-                                    .map_err(|_| "chat session lock poisoned".to_string())?
-                                    .finalize_next(kernel, *invocation, result)
-                                    .map_err(|error| error.to_string())
-                            }
-                        })
-                        .await;
-
-                        match finalized {
-                            Ok(Some(completed)) => {
-                                reply = Some(completed);
-                                break;
-                            }
-                            Ok(None) => continue,
-                            Err(error) => {
-                                failure = Some(error);
-                                break;
-                            }
-                        }
-                    }
+                    Ok(None) => continue,
                     Err(error) => {
-                        failure =
-                            Some(fail_child_run(host.clone(), child_run_id.clone(), error).await);
+                        failure = Some(error);
                         break;
                     }
                 }

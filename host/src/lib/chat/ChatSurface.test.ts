@@ -1,3 +1,4 @@
+import { CommandError } from "$lib/commandError";
 import { render, screen, fireEvent } from "@testing-library/svelte";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { get, type Writable } from "svelte/store";
@@ -288,7 +289,7 @@ describe("ChatSurface tool discovery", () => {
 
   it("retries transient kernel contention while loading Chat choices", async () => {
     vi.spyOn(api, "listChatProfiles")
-      .mockRejectedValueOnce(new Error("kernel busy: another host operation owns the kernel"))
+      .mockRejectedValueOnce(new CommandError("kernel_busy", "kernel busy", true))
       .mockResolvedValue([]);
     vi.spyOn(api, "listChatAgentEngines").mockResolvedValue([]);
 
@@ -335,7 +336,7 @@ describe("ChatSurface tool discovery", () => {
 
   it("retries transient kernel contention while loading tools", async () => {
     availableCapabilitiesFor
-      .mockRejectedValueOnce(new Error("kernel busy: another host operation owns the kernel"))
+      .mockRejectedValueOnce(new CommandError("kernel_busy", "kernel busy", true))
       .mockResolvedValueOnce([]);
 
     render(ChatSurface);
@@ -585,7 +586,7 @@ describe("ChatSurface agent engine selector", () => {
       available: true,
       availability_reason: null,
     }]);
-    selectChatAgentEngine.mockRejectedValueOnce(new Error("kernel busy"));
+    selectChatAgentEngine.mockRejectedValueOnce(new CommandError("kernel_busy", "kernel busy", true));
     seedActiveThread();
     render(ChatSurface);
 
@@ -728,7 +729,7 @@ describe("ChatSurface composer", () => {
 
   it("restores the draft and shows a compact error when sending fails", async () => {
     seedActiveThread();
-    sendMessageToActiveThread.mockRejectedValueOnce(new Error("kernel busy"));
+    sendMessageToActiveThread.mockRejectedValueOnce(new CommandError("kernel_busy", "kernel busy", true));
     render(ChatSurface);
     const composer = screen.getByLabelText("chat message");
 
@@ -853,7 +854,7 @@ describe("ChatSurface thread management", () => {
 
   it("keeps the rename editor open with an error when renaming fails", async () => {
     seedActiveThread();
-    renameExistingChatThread.mockRejectedValueOnce(new Error("kernel busy"));
+    renameExistingChatThread.mockRejectedValueOnce(new CommandError("kernel_busy", "kernel busy", true));
     render(ChatSurface);
 
     await fireEvent.click(screen.getByLabelText("rename chat"));
@@ -880,7 +881,7 @@ describe("ChatSurface thread management", () => {
 
   it("deletes only after confirmation and keeps the confirm open on failure", async () => {
     seedActiveThread();
-    deleteExistingChatThread.mockRejectedValueOnce(new Error("kernel busy"));
+    deleteExistingChatThread.mockRejectedValueOnce(new CommandError("kernel_busy", "kernel busy", true));
     render(ChatSurface);
 
     await fireEvent.click(screen.getByLabelText("delete chat"));

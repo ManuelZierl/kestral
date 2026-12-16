@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isKernelBusy } from "$lib/commandError";
   import { onDestroy, onMount } from "svelte";
   import { frameAttempts } from "./frameAttempts";
 
@@ -125,7 +126,7 @@
       try {
         return await operation();
       } catch (failure) {
-        if (attempt >= KERNEL_BUSY_WRITE_ATTEMPTS || !String(failure).includes("kernel busy")) {
+        if (attempt >= KERNEL_BUSY_WRITE_ATTEMPTS || !isKernelBusy(failure)) {
           throw failure;
         }
         await new Promise((resolve) => setTimeout(resolve, KERNEL_BUSY_RETRY_MS));
@@ -203,7 +204,7 @@
       const { queued_events } = await eventInboxStatus(opened);
       if (binding === opened && queued_events > 0) postToFrame(eventMessage("inbox-ready"));
     } catch (failure) {
-      if (binding === opened && !String(failure).includes("kernel busy")) {
+      if (binding === opened && !isKernelBusy(failure)) {
         appNotice = `Event inbox unavailable: ${String(failure)}`;
       }
     }
@@ -233,7 +234,7 @@
       if (stale()) return;
       // Synchronous kernel commands deliberately fail fast instead of waiting.
       // Contention is transient, so keep loading and retry without user action.
-      if (String(failure).includes("kernel busy")) {
+      if (isKernelBusy(failure)) {
         retryStart(KERNEL_BUSY_RETRY_MS, start);
         return;
       }
@@ -262,7 +263,7 @@
         return;
       }
       releaseBinding();
-      if (String(failure).includes("kernel busy")) {
+      if (isKernelBusy(failure)) {
         retryStart(KERNEL_BUSY_RETRY_MS, start);
         return;
       }

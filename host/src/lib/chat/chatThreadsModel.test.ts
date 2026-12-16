@@ -1,3 +1,4 @@
+import { CommandError } from "$lib/commandError";
 import { describe, expect, it } from "vitest";
 
 import type { ChatThread } from "$lib/api";
@@ -60,10 +61,10 @@ describe("chatThreadsModel", () => {
     expect(describeChatActionError("rename", new Error("boom"))).toBe(
       "Couldn't rename the chat. Try again.",
     );
-    expect(describeChatActionError("send", new Error("kernel busy"))).toBe(
+    expect(describeChatActionError("send", new CommandError("kernel_busy", "kernel busy", true))).toBe(
       "Couldn't send your message. The host is busy — try again.",
     );
-    expect(describeChatActionError("create", "kernel busy")).toContain("host is busy");
+    expect(describeChatActionError("create", new CommandError("kernel_busy", "kernel busy", true))).toContain("host is busy");
     expect(describeChatActionError("profile", new Error("boom"))).toBe(
       "Couldn't change the assistant profile. Try again.",
     );

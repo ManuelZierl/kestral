@@ -35,7 +35,7 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
 use app_host_kernel::invocation::InvocationResult;
-use app_host_kernel::kernel::{Kernel, PrepareInvocation};
+use app_host_kernel::kernel::Kernel;
 use app_host_kernel::primitives::capability::{CapabilityEffect, CapabilityRef};
 use app_host_kernel::primitives::run::{Initiator, RunTerminalState};
 use app_host_kernel::JsonObject;
@@ -859,94 +859,36 @@ fn tools_call_response(
                 &format!("Remote MCP call: {name}"),
             )
             .map_err(|error| (-32000, error.to_string()))?;
-        let prepared = match kernel.prepare_invocation_with_timeout(
-            &run_id,
-            &capability,
-            app_host_kernel::invocation::InvocationRequest {
-                input,
-                data_scope: app_host_kernel::primitives::grant::DataScope::None,
-            },
-            CALL_TIMEOUT,
-        ) {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                let _ = kernel.end_run(&run_id, RunTerminalState::Failed);
-                return Err((-32000, error.to_string()));
-            }
-        };
+        let prepared = kernel
+            .prepare_invocation_with_timeout(
+                &run_id,
+                &capability,
+                app_host_kernel::invocation::InvocationRequest {
+                    input,
+                    data_scope: app_host_kernel::primitives::grant::DataScope::None,
+                },
+                CALL_TIMEOUT,
+            )
+            .map_err(|error| error.to_string());
         (run_id, prepared)
     };
-    let mut tool_executed = false;
-    let result = match prepared {
-        PrepareInvocation::Refused(result) => result,
-        PrepareInvocation::Prepared(prepared) => {
-            let approval = prepared.await_approval();
-            // End the lock guard's lifetime before error cleanup takes the
-            // same mutex. A match scrutinee would retain it through the arms.
-            let authorization = state
-                .context
-                .kernel
-                .lock()
-                .map_err(|_| (-32000, "kernel lock poisoned".into()))?
-                .authorize_invocation(approval);
-            let authorized = match authorization {
-                Ok(authorized) => authorized,
-                Err(error) => {
-                    if let Ok(mut kernel) = state.context.kernel.lock() {
-                        let _ = kernel.end_run(&run_id, RunTerminalState::Failed);
-                    }
-                    return Err((-32000, error.to_string()));
-                }
-            };
-            match authorized {
-                app_host_kernel::AuthorizeInvocation::Refused(result) => result,
-                app_host_kernel::AuthorizeInvocation::Authorized(authorized) => {
-                    tool_executed = true;
-                    let executed = authorized.execute();
-                    // From here on the external action has already happened.
-                    // Failures below are recording failures, not execution
-                    // failures, and must say so — a plain error would invite
-                    // the remote caller to retry a non-idempotent action.
-                    let finalized = state
-                        .context
-                        .kernel
-                        .lock()
-                        .map_err(|_| recording_failure("kernel lock poisoned"))?
-                        .finalize_invocation(executed);
-                    match finalized {
-                        Ok(result) => result,
-                        Err(error) => {
-                            if let Ok(mut kernel) = state.context.kernel.lock() {
-                                let _ = kernel.end_run(&run_id, RunTerminalState::Failed);
-                            }
-                            return Err(recording_failure(&error.to_string()));
-                        }
-                    }
-                }
-            }
-        }
-    };
-    let terminal = match &result {
-        InvocationResult::Completed { .. } => RunTerminalState::Completed,
-        InvocationResult::Failed { .. } => RunTerminalState::Failed,
-        InvocationResult::Refused { .. } => RunTerminalState::Cancelled,
-    };
-    // Auditing stays fail-closed, but once the tool ran the error must carry
-    // the executed-but-unrecorded signal instead of a plain failure.
-    let bookkeeping_failure = |message: String| {
-        if tool_executed {
-            recording_failure(&message)
+    let classify = |dispatched: bool, detail: String| {
+        if dispatched {
+            recording_failure(&detail)
         } else {
-            (-32000, message)
+            (-32000, detail)
         }
     };
-    state
-        .context
-        .kernel
-        .lock()
-        .map_err(|_| bookkeeping_failure("kernel lock poisoned".into()))?
-        .end_run(&run_id, terminal)
-        .map_err(|error| bookkeeping_failure(error.to_string()))?;
+    let outcome = crate::invocation_executor::execute(
+        &state.context.kernel,
+        &run_id,
+        prepared,
+        RunTerminalState::Cancelled,
+        |token| token.execute(),
+    )
+    .map_err(|failure| classify(failure.dispatched, failure.detail))?;
+    let result = outcome.result;
+    let bookkeeping_failure = |detail| classify(outcome.dispatched, detail);
     state
         .context
         .audit

@@ -1,3 +1,4 @@
+import { isKernelBusy } from "$lib/commandError";
 import { get, writable } from "svelte/store";
 import {
   issueEditorGrant,
@@ -41,7 +42,7 @@ async function listGrantsAfterContention(batch: RefreshBatch): Promise<GrantView
     try {
       return await listGrants();
     } catch (failure) {
-      if (attempt >= BUSY_REFRESH_ATTEMPTS || !String(failure).includes("kernel busy")) {
+      if (attempt >= BUSY_REFRESH_ATTEMPTS || !isKernelBusy(failure)) {
         throw failure;
       }
       await delay(BUSY_REFRESH_DELAY_MS);

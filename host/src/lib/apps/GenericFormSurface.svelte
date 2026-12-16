@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isKernelBusy } from "$lib/commandError";
   import {
     availableCapabilitiesFor,
     closeSurface,
@@ -110,7 +111,7 @@
       availableCapabilities = next;
     } catch (failure) {
       if (requestId !== capabilityRequestId) return;
-      if (!String(failure).includes("kernel busy")) {
+      if (!isKernelBusy(failure)) {
         error = String(failure);
       }
     }

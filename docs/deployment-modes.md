@@ -391,7 +391,12 @@ approvals and missed events are recovered when SSE connects or reconnects.
 Approval events retain only a wake-up ID in that replay feed; the browser fetches
 full prompts from the authoritative current-pending endpoint, so resolved input
 previews cannot be replayed as stale dialogs.
-State-changing commands emit scoped refresh notifications; a visible browser
+State-changing commands emit scoped refresh notifications even on failure,
+because an operation can commit before its status refresh fails. A refresh
+does not imply success. Clients retry kernel contention only for a structured
+`kernel_busy` error with `retryable: true` returned before work begins. Plain
+text from older hosts does not trigger a retry. This requires no data migration.
+A visible browser
 also performs an infrequent authoritative reconciliation as a safety net. The
 Ubuntu backend remains the durable authority even when the browser disconnects.
 

@@ -578,14 +578,23 @@ pub fn llm_provider_handlers(
 
         let max_tokens = input.get("max_output_tokens").and_then(Value::as_u64);
 
-        let oauth_credential = read_profile_oauth_credential(&generate_config, &profile)?;
+        let lock = rotation_lock(&generate_config, &profile)?;
+        let _rotation = lock
+            .as_ref()
+            .map(|lock| lock.lock())
+            .transpose()
+            .map_err(|_| HandlerFailure("OAuth coordinator poisoned".into()))?;
+        let oauth_credential = capture_credentials(&generate_config, &profile, &context.secrets)?;
+        if context.cancellation.is_cancelled() {
+            return Err(HandlerFailure("LLM request cancelled".into()));
+        }
         let backend = backend_from_profile_secrets(
             &context.secrets,
             &profile.connector_id,
             profile.kind,
             profile.base_url.clone(),
             profile.api_key_secret_ref.is_some(),
-            oauth_credential,
+            oauth_credential.clone(),
         )
         .map_err(|e| HandlerFailure(format!("LLM backend init failed: {e}")))?;
 
@@ -614,6 +623,7 @@ pub fn llm_provider_handlers(
             &|| context.cancellation.is_cancelled(),
             &generate_config,
             &profile,
+            oauth_credential.as_deref(),
         );
         let response = response?;
         if context.cancellation.is_cancelled() {
@@ -704,27 +714,36 @@ fn models_handler(host_config: Arc<Mutex<HostConfigService>>, refresh: bool) -> 
             .ok_or_else(|| HandlerFailure(NO_PROVIDER_CONFIGURED_ERROR.into()))?;
         enforce_authorized_profile_scope(&context.authorized_data_scope, &profile)?;
         let needs_api_key = profile.api_key_secret_ref.is_some();
-        let oauth_credential = read_profile_oauth_credential(&host_config, &profile)?;
+        let lock = rotation_lock(&host_config, &profile)?;
+        let _rotation = lock
+            .as_ref()
+            .map(|lock| lock.lock())
+            .transpose()
+            .map_err(|_| HandlerFailure("OAuth coordinator poisoned".into()))?;
+        let oauth_credential = capture_credentials(&host_config, &profile, &context.secrets)?;
+        if context.cancellation.is_cancelled() {
+            return Err(HandlerFailure("LLM models request cancelled".into()));
+        }
         let result = models_from_profile_secrets(
             &context.secrets,
             &profile.connector_id,
             profile.kind,
             profile.base_url.clone(),
             needs_api_key,
-            oauth_credential,
+            oauth_credential.clone(),
             refresh,
         );
         let (models, update) = match result {
             Ok(value) => value,
             Err(error) => return Err(HandlerFailure(format!("LLM models call failed: {error}"))),
         };
-        let models =
-            models.map_err(|error| HandlerFailure(format!("LLM models call failed: {error}")))?;
-        // Persist any OAuth rotation best-effort: a transient host-config lock
-        // must not discard a successful result (the write retries next call).
-        if let Err(error) = persist_oauth_credential(&host_config, &profile, update) {
-            eprintln!("[llm-provider] {}", error.0);
-        }
+        let models = finish_listing(
+            &host_config,
+            &profile,
+            oauth_credential.as_deref(),
+            models,
+            update,
+        )?;
         if context.cancellation.is_cancelled() {
             return Err(HandlerFailure("LLM models request cancelled".into()));
         }
@@ -737,6 +756,17 @@ fn models_handler(host_config: Arc<Mutex<HostConfigService>>, refresh: bool) -> 
 
 // Model variants are host profile metadata. Keep the sealed 0.3 capability
 // contract stable while Settings uses the richer direct discovery view.
+fn finish_listing(
+    config: &Arc<Mutex<HostConfigService>>,
+    profile: &LlmProfileRuntime,
+    previous: Option<&str>,
+    models: Result<Vec<NormalizedModel>, LlmProviderError>,
+    update: Option<OAuthCredential>,
+) -> Result<Vec<NormalizedModel>, HandlerFailure> {
+    persist_oauth_credential(config, profile, previous, update)?;
+    models.map_err(|error| HandlerFailure(format!("LLM models call failed: {error}")))
+}
+
 fn models_capability_result(models: Vec<NormalizedModel>, refreshed: bool) -> Value {
     let models = models
         .into_iter()
@@ -753,43 +783,78 @@ fn models_capability_result(models: Vec<NormalizedModel>, refreshed: bool) -> Va
     json!({"models": models, "refreshed": refreshed})
 }
 
-fn read_profile_oauth_credential(
+fn rotation_lock(
     host_config: &Arc<Mutex<HostConfigService>>,
     profile: &LlmProfileRuntime,
-) -> Result<Option<String>, HandlerFailure> {
+) -> Result<Option<Arc<Mutex<()>>>, HandlerFailure> {
     if profile.oauth_secret_ref.is_none() {
         return Ok(None);
     }
-    host_config
-        .lock()
-        .map_err(|_| HandlerFailure("host config lock poisoned".into()))?
-        .read_llm_profile_oauth_credential(&profile.connector_id)
-        .map_err(HandlerFailure)
+    Ok(Some(
+        host_config
+            .lock()
+            .map_err(|_| HandlerFailure("host config lock poisoned".into()))?
+            .oauth_lock(&profile.connector_id),
+    ))
 }
 
-fn persist_credential_update(
+fn capture_credentials(
     host_config: &Arc<Mutex<HostConfigService>>,
     profile: &LlmProfileRuntime,
-    backend: &dyn LlmBackend,
-) -> Result<(), HandlerFailure> {
-    let update = backend
-        .take_credential_update()
-        .map_err(|error| HandlerFailure(format!("read OAuth rotation failed: {error}")))?;
-    persist_oauth_credential(host_config, profile, update)
+    resolver: &app_host_kernel::services::broker::SecretResolver,
+) -> Result<Option<String>, HandlerFailure> {
+    let config = host_config
+        .lock()
+        .map_err(|_| HandlerFailure("host config lock poisoned".into()))?;
+    if !config
+        .llm_profile_cloud_egress_allowed(&profile.connector_id)
+        .map_err(HandlerFailure)?
+    {
+        return Err(HandlerFailure(
+            "provider egress acknowledgement changed".into(),
+        ));
+    }
+    let oauth = if profile.oauth_secret_ref.is_some() {
+        config
+            .read_llm_profile_oauth_credential(&profile.connector_id)
+            .map_err(HandlerFailure)?
+    } else {
+        None
+    };
+    let expected = if profile.api_key_secret_ref.is_some() {
+        Some(
+            resolver
+                .resolve(&crate::config::llm_profile_api_key_secret(
+                    &profile.connector_id,
+                ))
+                .map_err(|error| HandlerFailure(format!("missing configured API key: {error}")))?,
+        )
+    } else {
+        oauth.as_deref()
+    };
+    config
+        .require_current_credential(profile, expected)
+        .map_err(HandlerFailure)?;
+    Ok(oauth)
 }
 
 fn persist_oauth_credential(
     host_config: &Arc<Mutex<HostConfigService>>,
     profile: &LlmProfileRuntime,
+    expected: Option<&str>,
     update: Option<OAuthCredential>,
 ) -> Result<(), HandlerFailure> {
     let Some(update) = update else {
         return Ok(());
     };
     let serialized = update.serialize().map_err(HandlerFailure)?;
-    host_config
+    let mut config = host_config
         .lock()
-        .map_err(|_| HandlerFailure("host config lock poisoned".into()))?
+        .map_err(|_| HandlerFailure("host config lock poisoned".into()))?;
+    config
+        .require_current_credential(profile, expected)
+        .map_err(HandlerFailure)?;
+    config
         .write_llm_profile_oauth_credential_persisted(&profile.connector_id, serialized)
         .map_err(|error| HandlerFailure(format!("persist OAuth rotation failed: {error}")))
 }
@@ -810,14 +875,14 @@ fn complete_provider_request_and_persist(
     is_cancelled: &dyn Fn() -> bool,
     host_config: &Arc<Mutex<HostConfigService>>,
     profile: &LlmProfileRuntime,
+    expected: Option<&str>,
 ) -> Result<crate::llm_client::LlmResponse, HandlerFailure> {
     let result = complete_provider_request(backend, request, on_delta, is_cancelled)
         .map_err(|error| HandlerFailure(error.to_string()));
-    // Persist any OAuth rotation best-effort: a transient host-config lock must
-    // not discard a successful completion (the write retries next call).
-    if let Err(error) = persist_credential_update(host_config, profile, backend) {
-        eprintln!("[llm-provider] {}", error.0);
-    }
+    let update = backend
+        .take_credential_update()
+        .map_err(|error| HandlerFailure(format!("read OAuth rotation failed: {error}")))?;
+    persist_oauth_credential(host_config, profile, expected, update)?;
     result
 }
 
