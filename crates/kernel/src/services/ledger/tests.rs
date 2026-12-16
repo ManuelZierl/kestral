@@ -137,13 +137,31 @@ fn restore_rebuilds_the_active_run_index() {
             .unwrap();
     }
     ledger
-        .append(LedgerEvent::RunEnded {
+        .append_batch(vec![LedgerEvent::RunEnded {
             run_id: ended_run.clone(),
             terminal_state: RunTerminalState::Completed,
-        })
+        }])
         .unwrap();
 
     let mut restored = RunLedger::restore(clock, ledger.records().to_vec()).unwrap();
+
+    for history in [&ledger, &restored] {
+        assert_eq!(
+            history
+                .records_for_run(&active_run)
+                .map(|r| r.sequence)
+                .collect::<Vec<_>>(),
+            [0]
+        );
+        assert_eq!(
+            history
+                .records_for_run(&ended_run)
+                .map(|r| r.sequence)
+                .collect::<Vec<_>>(),
+            [1, 2]
+        );
+        assert!(!history.run_view(&ended_run).unwrap().is_active());
+    }
 
     assert_eq!(restored.active_run_ids(), vec![active_run]);
     assert!(matches!(
