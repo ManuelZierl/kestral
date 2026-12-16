@@ -8,40 +8,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 
-use crate::atomic_json::{
-    load_json_document, persist_json_document, standard_writer, AtomicFileWriter, AtomicJsonError,
-};
+use crate::atomic_json::load_json_document;
 use crate::profiles::PROFILE_REGISTRY_LOCK_FILE;
 
 const FORMAT_VERSION: u32 = 1;
 
-/// A [`standard_writer`] that skips the shared post-rename directory sync.
-///
-/// Every other store treats a failed directory sync as a failed write. This
-/// one cannot: by then the rename has landed, so the transition may well be
-/// durable, and saying `NotCommitted` would be a false negative the kernel
-/// would act on. It therefore performs that sync itself, via
-/// [`FileKernelStateStore::sync_committed_file`], and reports the failure as
-/// [`CommitOutcome::Indeterminate`].
-struct DeferredDirSyncWriter(Arc<dyn AtomicFileWriter>);
-
-impl AtomicFileWriter for DeferredDirSyncWriter {
-    fn write_and_sync(&self, path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-        self.0.write_and_sync(path, bytes)
-    }
-
-    fn rename(&self, from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
-        self.0.rename(from, to)
-    }
-
-    fn remove_file(&self, path: &std::path::Path) -> std::io::Result<()> {
-        self.0.remove_file(path)
-    }
-
-    fn sync_parent_dir(&self, _path: &std::path::Path) -> std::io::Result<()> {
-        Ok(())
-    }
-}
+mod sqlite;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -126,6 +98,7 @@ impl ProfileLock {
 }
 
 pub struct FileKernelStateStore {
+    database: std::sync::Mutex<Option<sqlite::Database>>,
     path: PathBuf,
     _profile_lock: Arc<ProfileLock>,
 }
@@ -139,15 +112,13 @@ impl FileKernelStateStore {
 
     pub(crate) fn open_with_lock(path: PathBuf, profile_lock: Arc<ProfileLock>) -> Arc<Self> {
         Arc::new(Self {
+            database: std::sync::Mutex::new(None),
             path,
             _profile_lock: profile_lock,
         })
     }
 
-    fn checksum(state: &DurableKernelState) -> Result<String, String> {
-        Self::checksum_serializable(state)
-    }
-
+    #[cfg(test)]
     fn checksum_serializable(state: &impl Serialize) -> Result<String, String> {
         let bytes = serde_json::to_vec(state)
             .map_err(|error| format!("serialize kernel state checksum input failed: {error}"))?;
@@ -182,9 +153,32 @@ impl FileKernelStateStore {
         Self::read_persisted(path).map(|_| ())
     }
 
+    /// Called only after the kernel has replayed and validated the old state.
+    /// Interruption recovery may already have converted it in one commit.
+    pub(crate) fn finish_migration(&self) -> Result<(), String> {
+        if self
+            .database
+            .lock()
+            .map_err(|_| "kernel store lock poisoned")?
+            .is_some()
+        {
+            return Ok(());
+        }
+        if let Some(state) = Self::read_persisted(&self.path)? {
+            match self.commit(&state) {
+                CommitOutcome::Committed => (),
+                CommitOutcome::NotCommitted(e) | CommitOutcome::Indeterminate(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn read_persisted(
         path: &std::path::Path,
     ) -> Result<Option<DurableKernelState>, String> {
+        if sqlite::is_database(path)? {
+            return sqlite::Database::open(path)?.read().map(Some);
+        }
         let Some(document) =
             load_json_document::<KernelStateDocument<Box<RawValue>>>(path, "durable kernel state")?
         else {
@@ -227,58 +221,66 @@ impl FileKernelStateStore {
 
 impl KernelStateStore for FileKernelStateStore {
     fn load(&self) -> Result<Option<DurableKernelState>, String> {
-        let Some(document) = load_json_document::<KernelStateDocument<Box<RawValue>>>(
-            &self.path,
-            "durable kernel state",
-        )?
-        else {
-            return Ok(None);
-        };
-        if document.format_version != FORMAT_VERSION {
-            return Err(format!(
-                "unsupported durable kernel state version: {}",
-                document.format_version
-            ));
+        let mut db = self
+            .database
+            .lock()
+            .map_err(|_| "kernel store lock poisoned")?;
+        if sqlite::is_database(&self.path)? {
+            let mut opened = sqlite::Database::open(&self.path)?;
+            let state = opened.read()?;
+            *db = Some(opened);
+            return Ok(Some(state));
         }
-        // Checksum the raw bytes before Serde parses them, so a corrupted
-        // file is caught before deserialization attempts to interpret it.
-        let actual = Self::checksum_raw(&document.state);
-        if actual != document.state_sha256 {
-            return Err(format!(
-                "durable kernel state checksum mismatch; preserved '{}'",
-                self.path.display()
-            ));
-        }
-        serde_json::from_str(document.state.get())
-            .map(Some)
-            .map_err(|error| format!("parse durable kernel state failed: {error}"))
+        Self::read_persisted(&self.path)
     }
 
     fn commit(&self, state: &DurableKernelState) -> CommitOutcome {
-        let document = KernelStateDocument {
-            format_version: FORMAT_VERSION,
-            state_sha256: match Self::checksum(state) {
-                Ok(checksum) => checksum,
-                Err(error) => return CommitOutcome::NotCommitted(error),
-            },
-            state: state.clone(),
+        self.commit_transition(&[], state.clone())
+    }
+
+    fn append(
+        &self,
+        prior_len: usize,
+        batch: &[app_host_kernel::services::ledger::LedgerRecord],
+        produced: &[app_host_kernel::primitives::artifact::Artifact],
+    ) -> Option<CommitOutcome> {
+        let Ok(mut guard) = self.database.lock() else {
+            return Some(CommitOutcome::Indeterminate(
+                "kernel store lock poisoned".into(),
+            ));
         };
-        match persist_json_document(
-            &self.path,
-            &document,
-            "durable kernel state",
-            &DeferredDirSyncWriter(standard_writer()),
-        ) {
-            Ok(()) => {}
-            Err(AtomicJsonError::NotCommitted(error)) => {
-                return CommitOutcome::NotCommitted(error);
-            }
-            Err(AtomicJsonError::Indeterminate(error)) => {
-                return CommitOutcome::Indeterminate(error);
-            }
+        let db = guard.as_mut()?;
+        if db.has_approvals {
+            return None;
         }
-        match self.sync_committed_file() {
-            Ok(()) => CommitOutcome::Committed,
+        Some(db.write(prior_len, batch, produced, None))
+    }
+
+    fn commit_transition(
+        &self,
+        prefix: &[app_host_kernel::services::ledger::LedgerRecord],
+        mut state: DurableKernelState,
+    ) -> CommitOutcome {
+        let Ok(mut guard) = self.database.lock() else {
+            return CommitOutcome::Indeterminate("kernel store lock poisoned".into());
+        };
+        if let Some(db) = guard.as_mut() {
+            let batch = std::mem::take(&mut state.ledger_records);
+            let artifacts = std::mem::take(&mut state.artifacts);
+            return db.write(prefix.len(), &batch, &artifacts, Some(&state));
+        }
+        state.ledger_records.splice(..0, prefix.iter().cloned());
+        if let Err(error) = sqlite::stage_and_replace(&self.path, state) {
+            return CommitOutcome::NotCommitted(error);
+        }
+        match self
+            .sync_committed_file()
+            .and_then(|_| sqlite::Database::open(&self.path))
+        {
+            Ok(db) => {
+                *guard = Some(db);
+                CommitOutcome::Committed
+            }
             Err(error) => CommitOutcome::Indeterminate(error),
         }
     }

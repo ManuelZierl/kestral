@@ -518,7 +518,7 @@ implementation, not a privileged runtime class.
 The host persists one authoritative, versioned, checksummed kernel projection.
 It contains installed manifests and seals, immutable grants and revocations,
 the complete sequenced Run ledger, and artifacts with provenance. Each logical
-mutation builds candidate service views, writes the full projection, and only
+mutation builds candidate service views, commits its changes, and only
 then swaps the in-memory views. Invocation completion commits artifacts and all
 corresponding ledger events together. A definitely failed write leaves both
 memory and the previous file unchanged. If an adapter cannot determine whether
@@ -540,9 +540,10 @@ only when recovered manifest bytes and seals match. Pending invocations, leases,
 surfaces, and event inboxes are session state and are not restored, so a crash
 cannot preserve lease authority.
 
-This full transactional snapshot is intentionally simpler than independent
-service files or an append-only persistence log, at the cost of rewriting all
-durable state per transition. Other host-owned stores use strict versioned JSON
+The host uses SQLite transactions for kernel state. Ordinary Run transitions
+append sequenced ledger rows and insert newly produced artifacts. Changes
+to grants, installation, retention or parked requests replace the non-ledger
+projection and append any ledger suffix in one transaction. Other host-owned stores use strict versioned JSON
 and atomic write-then-rename. App update transitions use a journal so an
 interrupted update can resume or roll back at startup. Publisher-owned app bytes
 live in host-indexed revision directories. For a declared format edge, the app

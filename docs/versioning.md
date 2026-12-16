@@ -134,7 +134,7 @@ new candidate and new external evidence.
 |---|---|
 | Host config storage envelope | v3 (config document v2) |
 | Secret reference index | v2 |
-| Durable kernel state | v1 |
+| Durable kernel state | SQLite v2; v1 JSON import and portable interchange |
 | Installed-app registry | v4 |
 | App update journal | v2 |
 | App-data active revision and backup index | v1 |
@@ -344,16 +344,30 @@ exact current protocol version is accepted.
 
 ## Crash behavior
 
-Host-owned JSON stores use atomic write, flush, and rename. Durable kernel state
-is one `format_version: 1` document containing `state_sha256` and the complete
-state projection. Unknown fields, unsupported versions, checksum errors,
+Host-owned JSON stores use atomic write, flush, and rename. Kernel state
+retains the historical `kernel-state-v1.json` path and lifetime lock to
+prevent older hosts from treating a migrated profile as empty. After
+migration this file is **SQLite**, not editable JSON. SQLite `user_version`
+2 stores a metadata projection, sequenced ledger rows and ID-keyed artifact
+rows. Each body has a SHA-256 checksum. Counts, row keys and ledger order
+are checked on load. Unknown fields, unsupported versions, checksum errors,
 duplicate identities, non-contiguous ledger sequences, invalid Runs, and
 artifact/provenance disagreement abort startup. Kestral never replaces corrupt
 state with an empty profile.
 
+Startup verifies the alpha.1 `format_version: 1` JSON envelope's
+`state_sha256` and replays its contents before conversion. It writes a
+sibling database, reopens it and compares the complete projection before
+atomic replacement. Interruption recovery can commit with that conversion.
+Failure before replacement preserves the original. Older hosts cannot
+read the migrated database. Portable export reads a consistent transaction
+and serializes v1 JSON; importing uses the same forward conversion.
+
 Run status and record positions are indexed in memory and rebuilt from the
-validated ledger on startup. These indexes do not change the stored format.
-Durable writes still scale with the complete snapshot size.
+validated ledger on startup. Ordinary Run commits append rows, without
+copying prior events. SQLite uses a rollback journal and full synchronization;
+allow SQLite to recover a journal left by a crash. Never copy a running
+profile's database as a backup.
 
 On Unix, the shared host JSON persistence boundary creates files with mode
 `0600` and repairs existing files to that mode before reading them. This keeps
@@ -367,10 +381,10 @@ the running process's immutable runtime profile identity. Profile creation and
 deletion use a v1 transition record so startup can remove an uncommitted
 created root or finish cleanup after a committed registry deletion.
 
-Each kernel mutation writes and syncs complete candidate service views before
+Each kernel mutation commits the affected service views before
 replacing memory. Invocation completion commits produced artifacts and their
-ledger events together. Failure before file replacement leaves the old file and
-memory unchanged. A post-replacement failure is indeterminate: the live kernel
+ledger events together. A successful rollback leaves the old state and
+memory unchanged. A commit or rollback with uncertain outcome is indeterminate: the live kernel
 refuses further durable transitions and requires restart rather than retrying
 from stale memory. Restart loads whichever checksummed transition is durable.
 

@@ -2950,13 +2950,15 @@ impl Kernel {
             .map(|event| self.event_view(event))
             .collect::<KernelResult<Vec<_>>>()?;
         let batch = self.ledger.stage(events)?;
-        self.commit_records(
-            &self.registry,
-            &self.ledger,
-            batch.records(),
-            &self.broker,
-            &self.artifacts,
-        )?;
+        if !self.try_append(batch.records(), &[])? {
+            self.commit_records(
+                &self.registry,
+                &self.ledger,
+                batch.records(),
+                &self.broker,
+                &self.artifacts,
+            )?;
+        }
         self.ledger.apply(batch);
         self.router.publish_batch(views, &self.registry);
         Ok(())
@@ -2972,19 +2974,40 @@ impl Kernel {
             .map(|event| self.event_view(event))
             .collect::<KernelResult<Vec<_>>>()?;
         let batch = self.ledger.stage(events)?;
-        let mut artifacts = self.artifacts.clone();
-        artifacts.put_all(produced);
-        self.commit_records(
-            &self.registry,
-            &self.ledger,
-            batch.records(),
-            &self.broker,
-            &artifacts,
-        )?;
+        if !self.try_append(batch.records(), &produced)? {
+            let mut artifacts = self.artifacts.clone();
+            artifacts.put_all(produced.iter().cloned());
+            self.commit_records(
+                &self.registry,
+                &self.ledger,
+                batch.records(),
+                &self.broker,
+                &artifacts,
+            )?;
+        }
         self.ledger.apply(batch);
-        self.artifacts = artifacts;
+        self.artifacts.put_all(produced);
         self.router.publish_batch(views, &self.registry);
         Ok(())
+    }
+
+    fn try_append(&self, batch: &[LedgerRecord], produced: &[Artifact]) -> KernelResult<bool> {
+        self.require_writable_state()?;
+        let Some(store) = &self.state_store else {
+            return Ok(true);
+        };
+        if self
+            .pending_invocations
+            .values()
+            .any(|pending| pending.parked)
+        {
+            return Ok(false);
+        }
+        let Some(outcome) = store.append(self.ledger.records().len(), batch, produced) else {
+            return Ok(false);
+        };
+        self.check_commit(outcome)?;
+        Ok(true)
     }
 
     fn require_writable_state(&self) -> KernelResult<()> {
@@ -3019,50 +3042,63 @@ impl Kernel {
         let Some(store) = &self.state_store else {
             return Ok(());
         };
-        match store.commit(&DurableKernelState {
-            installed_apps: registry.installed_apps().cloned().collect(),
-            grants: broker.durable_grants(),
-            revoked_grant_ids: broker.durable_revocations(),
-            ledger_records: ledger.records().iter().chain(staged).cloned().collect(),
-            artifacts: artifacts.all().cloned().collect(),
-            artifact_retention_days: artifacts.retention_days.clone(),
-            pending_approvals: self
-                .pending_invocations
-                .iter()
-                .filter(|(_, pending)| {
-                    pending.parked
-                        && ledger
-                            .run_view(&pending.run_id)
-                            .is_ok_and(|run| run.is_active())
-                        && !staged
-                            .iter()
-                            .any(|record| resolves_parked(&record.event, pending))
-                        && registry.app(&pending.acting_app).is_ok()
-                        && registry
-                            .app(&pending.capability.provider)
-                            .is_ok_and(|app| app.content_hash == pending.provider_content_hash)
-                })
-                .filter_map(|(id, pending)| {
-                    Some(DurablePendingApproval {
-                        id: *id,
-                        run_id: pending.run_id.clone(),
-                        acting_app: pending.acting_app.clone(),
-                        capability: pending.capability.clone(),
-                        grant: pending.grant.clone(),
-                        requested_data_scope: pending.requested_data_scope.clone(),
-                        provider_content_hash: pending.provider_content_hash.clone(),
-                        output_schema: registry
-                            .capability(&pending.capability)
-                            .ok()?
-                            .output_schema
-                            .clone(),
-                        input: pending.input.clone(),
-                        deadline: pending.deadline_at,
-                        prompt: pending.approval_prompt.clone()?,
+        let prefix = self.ledger.records();
+        let outcome = store.commit_transition(
+            prefix,
+            DurableKernelState {
+                installed_apps: registry.installed_apps().cloned().collect(),
+                grants: broker.durable_grants(),
+                revoked_grant_ids: broker.durable_revocations(),
+                ledger_records: ledger.records()[prefix.len()..]
+                    .iter()
+                    .chain(staged)
+                    .cloned()
+                    .collect(),
+                artifacts: artifacts.all().cloned().collect(),
+                artifact_retention_days: artifacts.retention_days.clone(),
+                pending_approvals: self
+                    .pending_invocations
+                    .iter()
+                    .filter(|(_, pending)| {
+                        pending.parked
+                            && ledger
+                                .run_view(&pending.run_id)
+                                .is_ok_and(|run| run.is_active())
+                            && !staged
+                                .iter()
+                                .any(|record| resolves_parked(&record.event, pending))
+                            && registry.app(&pending.acting_app).is_ok()
+                            && registry
+                                .app(&pending.capability.provider)
+                                .is_ok_and(|app| app.content_hash == pending.provider_content_hash)
                     })
-                })
-                .collect(),
-        }) {
+                    .filter_map(|(id, pending)| {
+                        Some(DurablePendingApproval {
+                            id: *id,
+                            run_id: pending.run_id.clone(),
+                            acting_app: pending.acting_app.clone(),
+                            capability: pending.capability.clone(),
+                            grant: pending.grant.clone(),
+                            requested_data_scope: pending.requested_data_scope.clone(),
+                            provider_content_hash: pending.provider_content_hash.clone(),
+                            output_schema: registry
+                                .capability(&pending.capability)
+                                .ok()?
+                                .output_schema
+                                .clone(),
+                            input: pending.input.clone(),
+                            deadline: pending.deadline_at,
+                            prompt: pending.approval_prompt.clone()?,
+                        })
+                    })
+                    .collect(),
+            },
+        );
+        self.check_commit(outcome)
+    }
+
+    fn check_commit(&self, outcome: CommitOutcome) -> KernelResult<()> {
+        match outcome {
             CommitOutcome::Committed => Ok(()),
             CommitOutcome::NotCommitted(error) => Err(KernelError::Durability(error)),
             CommitOutcome::Indeterminate(error) => {

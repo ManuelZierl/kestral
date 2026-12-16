@@ -1268,7 +1268,7 @@ up to eight ranked facts with `artifact_id`, `source_run`, `writer`,
 `indexed_run`, `excerpt` and `truncated`. Private namespaces must equal the
 caller. Names starting with `shared.` admit only the writer's standard
 `identity-summary` artifacts for put. Grant readers query or summarize only.
-See [using memory]({% link user-guide.md %}#scoped-memory).
+See [using memory]({{ internal_link_prefix }}{% link user-guide.md %}#scoped-memory).
 
 ## Backend kinds
 

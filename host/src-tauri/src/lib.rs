@@ -4189,8 +4189,9 @@ fn build_host_with_lock(
     )?;
     let state_store =
         kernel_state::FileKernelStateStore::open_with_lock(paths.kernel_state_path(), profile_lock);
-    let mut kernel =
-        Kernel::with_state_store(chrome.clone(), state_store).map_err(|error| error.to_string())?;
+    let mut kernel = Kernel::with_state_store(chrome.clone(), state_store.clone())
+        .map_err(|error| error.to_string())?;
+    state_store.finish_migration()?;
     kernel
         .apply_artifact_retention(None)
         .map_err(|e| e.to_string())?;
