@@ -48,7 +48,7 @@ use crate::primitives::grant::{
 };
 use crate::primitives::run::{Initiator, RunTerminalState, RunView};
 use crate::primitives::surface::ActionIntent;
-use crate::schema::{validate_against_schema, SchemaViolation};
+use crate::schema::{validate_compiled, SchemaViolation};
 use crate::services::artifacts::ArtifactStore;
 use crate::services::broker::{GrantCheck, IssueResult, PermissionBroker, SecretResolver};
 use crate::services::chrome::{
@@ -367,7 +367,7 @@ struct PendingInvocation {
     grant: Grant,
     requested_data_scope: DataScope,
     provider_content_hash: String,
-    output_schema: Option<JsonObject>,
+    output_schema: Option<Arc<jsonschema::Validator>>,
     input: JsonObject,
     cancelled: Arc<AtomicBool>,
     deadline: Instant,
@@ -1245,13 +1245,14 @@ impl Kernel {
         let capability_effect = declaration.effect;
         let direct_provider_surface_action =
             surface.is_some_and(|binding| binding.app_id == capability.provider);
-        validate_against_schema(
+        let schemas = self.registry.capability_schemas(capability)?;
+        validate_compiled(
             &serde_json::Value::Object(request.input.clone()),
-            &declaration.input_schema,
+            &schemas.input,
             SchemaViolation::CapabilityInput,
             &capability.qualified_name(),
         )?;
-        let output_schema = declaration.output_schema.clone();
+        let output_schema = schemas.output.clone();
 
         let grant = match self
             .broker
@@ -1595,7 +1596,7 @@ impl Kernel {
                     &capability,
                     &grant,
                     &data_scope,
-                    output_schema.as_ref(),
+                    output_schema.as_deref(),
                     outcome,
                 ),
                 Err(HandlerFailure(error)) => {
@@ -1737,14 +1738,14 @@ impl Kernel {
         capability: &CapabilityRef,
         grant: &Grant,
         data_scope: &DataScope,
-        output_schema: Option<&JsonObject>,
+        output_schema: Option<&jsonschema::Validator>,
         outcome: CapabilityOutcome,
     ) -> KernelResult<InvocationResult> {
         let CapabilityOutcome { result, artifacts } = outcome;
         // Validate the handler's result against the optional output schema
         // before any artifact processing.
         if let Some(schema) = output_schema {
-            if let Err(error) = validate_against_schema(
+            if let Err(error) = validate_compiled(
                 &result,
                 schema,
                 SchemaViolation::CapabilityOutput,
@@ -1820,12 +1821,12 @@ impl Kernel {
     /// Reject a draft whose type is undeclared or whose content violates the
     /// declared schema — before anything is stored.
     fn validate_draft(&self, provider: &AppId, draft: &ArtifactDraft) -> KernelResult<()> {
-        let declared_type = self
+        let schema = self
             .registry
-            .artifact_type(provider, &draft.artifact_type)?;
-        validate_against_schema(
+            .artifact_schema(provider, &draft.artifact_type)?;
+        validate_compiled(
             &draft.content,
-            &declared_type.json_schema,
+            schema,
             SchemaViolation::ArtifactContent,
             &format!("{} (type '{}')", draft.title, draft.artifact_type),
         )
