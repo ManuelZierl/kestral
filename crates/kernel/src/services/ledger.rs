@@ -193,6 +193,7 @@ pub struct RunLedger {
 struct RunIndexEntry {
     initiating_app: AppId,
     active: bool,
+    outstanding: OutstandingActions,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -209,7 +210,7 @@ struct InvocationKey {
     data_scope: DataScope,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct OutstandingActions {
     requested_approvals: Vec<ApprovalKey>,
     granted_approvals: Vec<ApprovalKey>,
@@ -226,13 +227,13 @@ impl RunLedger {
     }
 
     pub fn append(&mut self, event: LedgerEvent) -> KernelResult<LedgerRecord> {
-        Self::validate_append(&self.runs, &event)?;
+        Self::validate_batch_append(&self.runs, &BTreeMap::new(), &event)?;
         let record = LedgerRecord {
             sequence: self.records.len() as u64,
             recorded_at: self.clock.now(),
             event,
         };
-        Self::index_event(&mut self.runs, &record.event);
+        Self::index_event(&mut self.runs, &record.event)?;
         self.records.push(record.clone());
         Ok(record)
     }
@@ -255,7 +256,7 @@ impl RunLedger {
                 recorded_at: self.clock.now(),
                 event,
             };
-            Self::index_event(&mut staged_runs, &record.event);
+            Self::index_event(&mut staged_runs, &record.event)?;
             records.push(record);
         }
         for (run_id, state) in staged_runs {
@@ -279,35 +280,10 @@ impl RunLedger {
                     record.sequence, expected
                 )));
             }
-            if let LedgerEvent::RunStarted {
-                initiator:
-                    Initiator::Run {
-                        app_id,
-                        parent_run_id,
-                    },
-                ..
-            } = &record.event
-            {
-                let parent = validator.runs.get(parent_run_id).ok_or_else(|| {
-                    KernelError::Durability(format!(
-                        "child run references unknown parent '{parent_run_id}'"
-                    ))
-                })?;
-                if !parent.active {
-                    return Err(KernelError::Durability(format!(
-                        "child run references ended parent '{parent_run_id}'"
-                    )));
-                }
-                if &parent.initiating_app != app_id {
-                    return Err(KernelError::Durability(format!(
-                        "child run attribution '{app_id}' disagrees with parent '{parent_run_id}'"
-                    )));
-                }
-            }
-            validator.append(record.event.clone())?;
+            Self::validate_batch_append(&validator.runs, &BTreeMap::new(), &record.event)?;
+            Self::index_event(&mut validator.runs, &record.event)?;
             compacted.push(record);
         }
-        Self::replay_action_state(&compacted)?;
         validator.records = compacted;
         Ok(validator)
     }
@@ -316,9 +292,9 @@ impl RunLedger {
     /// survive a crash. Recovery closes each one before interrupting its run so
     /// every recorded attempt still has an honest terminal event.
     pub(crate) fn incomplete_invocation_cancellations(&self) -> KernelResult<Vec<LedgerEvent>> {
-        let outstanding = Self::replay_action_state(&self.records)?;
         let mut events = Vec::new();
-        for (run_id, actions) in outstanding {
+        for (run_id, entry) in self.runs.iter().filter(|(_, entry)| entry.active) {
+            let actions = entry.outstanding.clone();
             events.extend(
                 actions
                     .requested_approvals
@@ -474,160 +450,157 @@ impl RunLedger {
         })
     }
 
-    fn replay_action_state(
-        records: &[LedgerRecord],
-    ) -> KernelResult<BTreeMap<RunId, OutstandingActions>> {
-        let mut by_run: BTreeMap<RunId, OutstandingActions> = BTreeMap::new();
-        for record in records {
-            let run_id = record.event.run_id().clone();
-            let actions = by_run.entry(run_id.clone()).or_default();
-            match &record.event {
-                LedgerEvent::RunStarted { .. } | LedgerEvent::ArtifactProduced { .. } => {}
-                LedgerEvent::ApprovalRequested {
-                    capability,
-                    grant_id,
-                    data_scope,
-                    ..
-                } => actions.requested_approvals.push(ApprovalKey {
+    fn advance_action_state(
+        actions: &mut OutstandingActions,
+        event: &LedgerEvent,
+    ) -> KernelResult<()> {
+        let run_id = event.run_id();
+        match event {
+            LedgerEvent::RunStarted { .. } | LedgerEvent::ArtifactProduced { .. } => {}
+            LedgerEvent::ApprovalRequested {
+                capability,
+                grant_id,
+                data_scope,
+                ..
+            } => actions.requested_approvals.push(ApprovalKey {
+                capability: capability.clone(),
+                grant_id: grant_id.clone(),
+                data_scope: data_scope.clone(),
+            }),
+            LedgerEvent::ApprovalGranted {
+                capability,
+                grant_id,
+                data_scope,
+                ..
+            } => {
+                let key = ApprovalKey {
                     capability: capability.clone(),
                     grant_id: grant_id.clone(),
                     data_scope: data_scope.clone(),
-                }),
-                LedgerEvent::ApprovalGranted {
-                    capability,
-                    grant_id,
-                    data_scope,
-                    ..
-                } => {
-                    let key = ApprovalKey {
-                        capability: capability.clone(),
-                        grant_id: grant_id.clone(),
-                        data_scope: data_scope.clone(),
-                    };
-                    Self::remove_exact(
-                        &mut actions.requested_approvals,
-                        &key,
-                        "approval grant has no matching request",
-                    )?;
-                    actions.granted_approvals.push(key);
-                }
-                LedgerEvent::ApprovalDenied {
-                    capability,
-                    grant_id,
-                    data_scope,
-                    ..
-                } => Self::remove_exact(
+                };
+                Self::remove_exact(
                     &mut actions.requested_approvals,
-                    &ApprovalKey {
-                        capability: capability.clone(),
-                        grant_id: grant_id.clone(),
-                        data_scope: data_scope.clone(),
-                    },
-                    "approval denial has no matching request",
-                )?,
-                LedgerEvent::CapabilityInvoked {
-                    capability,
-                    grant_id,
-                    data_scope,
-                    ..
-                } => {
-                    let approval = ApprovalKey {
-                        capability: capability.clone(),
-                        grant_id: grant_id.clone(),
-                        data_scope: data_scope.clone(),
-                    };
-                    if let Some(index) = actions
-                        .granted_approvals
-                        .iter()
-                        .position(|candidate| candidate == &approval)
-                    {
-                        actions.granted_approvals.remove(index);
-                    }
-                    actions.invocations.push(InvocationKey {
-                        capability: capability.clone(),
-                        grant_id: grant_id.clone(),
-                        data_scope: data_scope.clone(),
-                    });
+                    &key,
+                    "approval grant has no matching request",
+                )?;
+                actions.granted_approvals.push(key);
+            }
+            LedgerEvent::ApprovalDenied {
+                capability,
+                grant_id,
+                data_scope,
+                ..
+            } => Self::remove_exact(
+                &mut actions.requested_approvals,
+                &ApprovalKey {
+                    capability: capability.clone(),
+                    grant_id: grant_id.clone(),
+                    data_scope: data_scope.clone(),
+                },
+                "approval denial has no matching request",
+            )?,
+            LedgerEvent::CapabilityInvoked {
+                capability,
+                grant_id,
+                data_scope,
+                ..
+            } => {
+                let approval = ApprovalKey {
+                    capability: capability.clone(),
+                    grant_id: grant_id.clone(),
+                    data_scope: data_scope.clone(),
+                };
+                if let Some(index) = actions
+                    .granted_approvals
+                    .iter()
+                    .position(|candidate| candidate == &approval)
+                {
+                    actions.granted_approvals.remove(index);
                 }
-                LedgerEvent::CapabilityCompleted {
-                    capability,
-                    grant_id,
-                    data_scope,
-                    ..
-                }
-                | LedgerEvent::CapabilityFailed {
-                    capability,
-                    grant_id,
-                    data_scope,
-                    ..
-                } => Self::remove_exact(
+                actions.invocations.push(InvocationKey {
+                    capability: capability.clone(),
+                    grant_id: grant_id.clone(),
+                    data_scope: data_scope.clone(),
+                });
+            }
+            LedgerEvent::CapabilityCompleted {
+                capability,
+                grant_id,
+                data_scope,
+                ..
+            }
+            | LedgerEvent::CapabilityFailed {
+                capability,
+                grant_id,
+                data_scope,
+                ..
+            } => Self::remove_exact(
+                &mut actions.invocations,
+                &InvocationKey {
+                    capability: capability.clone(),
+                    grant_id: grant_id.clone(),
+                    data_scope: data_scope.clone(),
+                },
+                "invocation outcome has no matching invocation",
+            )?,
+            LedgerEvent::InvocationCancelled {
+                capability,
+                data_scope,
+                ..
+            } => {
+                if !Self::remove_by_capability_scope(
                     &mut actions.invocations,
-                    &InvocationKey {
-                        capability: capability.clone(),
-                        grant_id: grant_id.clone(),
-                        data_scope: data_scope.clone(),
-                    },
-                    "invocation outcome has no matching invocation",
-                )?,
-                LedgerEvent::InvocationCancelled {
                     capability,
                     data_scope,
-                    ..
-                } => {
-                    if !Self::remove_by_capability_scope(
-                        &mut actions.invocations,
-                        capability,
-                        data_scope,
-                    ) && !Self::remove_approval_by_capability_scope(
-                        &mut actions.granted_approvals,
-                        capability,
-                        data_scope,
-                    ) && !Self::remove_approval_by_capability_scope(
+                ) && !Self::remove_approval_by_capability_scope(
+                    &mut actions.granted_approvals,
+                    capability,
+                    data_scope,
+                ) && !Self::remove_approval_by_capability_scope(
+                    &mut actions.requested_approvals,
+                    capability,
+                    data_scope,
+                ) {
+                    return Err(KernelError::Durability(format!(
+                        "invocation cancellation in run '{run_id}' has no pending action"
+                    )));
+                }
+            }
+            LedgerEvent::InvocationRefused {
+                capability,
+                data_scope,
+                ..
+            } => {
+                // A refusal can be the complete no-grant path, or it can
+                // close work whose grant disappeared after preparation.
+                if !Self::remove_by_capability_scope(
+                    &mut actions.invocations,
+                    capability,
+                    data_scope,
+                ) && !Self::remove_approval_by_capability_scope(
+                    &mut actions.granted_approvals,
+                    capability,
+                    data_scope,
+                ) {
+                    Self::remove_approval_by_capability_scope(
                         &mut actions.requested_approvals,
                         capability,
                         data_scope,
-                    ) {
-                        return Err(KernelError::Durability(format!(
-                            "invocation cancellation in run '{run_id}' has no pending action"
-                        )));
-                    }
+                    );
                 }
-                LedgerEvent::InvocationRefused {
-                    capability,
-                    data_scope,
-                    ..
-                } => {
-                    // A refusal can be the complete no-grant path, or it can
-                    // close work whose grant disappeared after preparation.
-                    if !Self::remove_by_capability_scope(
-                        &mut actions.invocations,
-                        capability,
-                        data_scope,
-                    ) && !Self::remove_approval_by_capability_scope(
-                        &mut actions.granted_approvals,
-                        capability,
-                        data_scope,
-                    ) {
-                        Self::remove_approval_by_capability_scope(
-                            &mut actions.requested_approvals,
-                            capability,
-                            data_scope,
-                        );
-                    }
-                }
-                LedgerEvent::RunEnded { .. } => {
-                    if !actions.requested_approvals.is_empty()
-                        || !actions.granted_approvals.is_empty()
-                        || !actions.invocations.is_empty()
-                    {
-                        return Err(KernelError::Durability(format!(
-                            "run '{run_id}' ended with pending capability work"
-                        )));
-                    }
+            }
+            LedgerEvent::RunEnded { .. } => {
+                if !actions.requested_approvals.is_empty()
+                    || !actions.granted_approvals.is_empty()
+                    || !actions.invocations.is_empty()
+                {
+                    return Err(KernelError::Durability(format!(
+                        "run '{run_id}' ended with pending capability work"
+                    )));
                 }
             }
         }
-        Ok(by_run)
+        Ok(())
     }
 
     fn remove_exact<T: PartialEq>(
@@ -697,6 +670,34 @@ impl RunLedger {
         staged_runs: &BTreeMap<RunId, RunIndexEntry>,
         event: &LedgerEvent,
     ) -> KernelResult<()> {
+        if let LedgerEvent::RunStarted {
+            initiator:
+                Initiator::Run {
+                    app_id,
+                    parent_run_id,
+                },
+            ..
+        } = event
+        {
+            let parent = staged_runs
+                .get(parent_run_id)
+                .or_else(|| runs.get(parent_run_id))
+                .ok_or_else(|| {
+                    KernelError::Durability(format!(
+                        "child run references unknown parent '{parent_run_id}'"
+                    ))
+                })?;
+            if !parent.active {
+                return Err(KernelError::Durability(format!(
+                    "child run references ended parent '{parent_run_id}'"
+                )));
+            }
+            if &parent.initiating_app != app_id {
+                return Err(KernelError::Durability(format!(
+                    "child run attribution '{app_id}' disagrees with parent '{parent_run_id}'"
+                )));
+            }
+        }
         if staged_runs.contains_key(event.run_id()) {
             Self::validate_append(staged_runs, event)
         } else {
@@ -704,7 +705,10 @@ impl RunLedger {
         }
     }
 
-    fn index_event(runs: &mut BTreeMap<RunId, RunIndexEntry>, event: &LedgerEvent) {
+    fn index_event(
+        runs: &mut BTreeMap<RunId, RunIndexEntry>,
+        event: &LedgerEvent,
+    ) -> KernelResult<()> {
         match event {
             LedgerEvent::RunStarted {
                 run_id, initiator, ..
@@ -714,16 +718,21 @@ impl RunLedger {
                     RunIndexEntry {
                         initiating_app: initiator.app_id().clone(),
                         active: true,
+                        outstanding: OutstandingActions::default(),
                     },
                 );
             }
-            LedgerEvent::RunEnded { run_id, .. } => {
-                runs.get_mut(run_id)
-                    .expect("validated run must be indexed")
-                    .active = false;
+            _ => {
+                let entry = runs
+                    .get_mut(event.run_id())
+                    .expect("validated run must be indexed");
+                Self::advance_action_state(&mut entry.outstanding, event)?;
+                if matches!(event, LedgerEvent::RunEnded { .. }) {
+                    entry.active = false;
+                }
             }
-            _ => {}
         }
+        Ok(())
     }
 }
 

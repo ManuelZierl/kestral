@@ -97,7 +97,7 @@ fn direct_provider_surface_action_suppresses_notify_notice_for_every_effect() {
 }
 
 #[test]
-fn low_risk_direct_provider_surface_action_counts_click_as_approval() {
+fn approved_own_surface_actions_record_one_start_and_restore() {
     for effect in [CapabilityEffect::ReadOnly, CapabilityEffect::LocalWrite] {
         let (mut kernel, chrome, _) = test_kernel();
         install_notes_with_effect(
@@ -106,7 +106,7 @@ fn low_risk_direct_provider_surface_action_counts_click_as_approval() {
             effect,
             create_note_handler(),
         );
-        chrome.set_capability_decision(ApprovalDecision::Denied);
+        chrome.set_capability_decision(ApprovalDecision::Approved);
         let binding = kernel
             .open_surface(&notes_app(), &composer_surface())
             .unwrap();
@@ -115,16 +115,21 @@ fn low_risk_direct_provider_surface_action_counts_click_as_approval() {
             .submit_action(&binding, create_note_intent("direct user action"))
             .unwrap();
 
-        assert!(
-            matches!(outcome.result, InvocationResult::Completed { .. }),
-            "{effect:?} own-surface action should treat the click as approval"
+        assert!(matches!(outcome.result, InvocationResult::Completed { .. }));
+        assert_eq!(chrome.approval_prompts.lock().unwrap().len(), 1);
+        assert!(kernel.run_view(&outcome.run_id).unwrap().approvals[0].approved);
+        assert_eq!(
+            kernel
+                .records_for_run(&outcome.run_id)
+                .filter(|record| matches!(record.event, LedgerEvent::CapabilityInvoked { .. }))
+                .count(),
+            1
         );
-        assert!(chrome.approval_prompts.lock().unwrap().is_empty());
-        assert!(kernel
-            .run_view(&outcome.run_id)
-            .unwrap()
-            .approvals
-            .is_empty());
+        app_host_kernel::services::ledger::RunLedger::restore(
+            Arc::new(app_host_kernel::clock::SystemClock),
+            kernel.records().to_vec(),
+        )
+        .unwrap();
     }
 }
 
@@ -171,8 +176,10 @@ fn unvalidated_surface_initiator_cannot_bypass_trusted_approval() {
 }
 
 #[test]
-fn high_risk_direct_provider_surface_action_requires_trusted_approval() {
+fn direct_provider_surface_action_requires_trusted_approval_for_every_effect() {
     for effect in [
+        CapabilityEffect::ReadOnly,
+        CapabilityEffect::LocalWrite,
         CapabilityEffect::Unspecified,
         CapabilityEffect::ExternalWrite,
         CapabilityEffect::Destructive,

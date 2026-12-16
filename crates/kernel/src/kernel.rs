@@ -41,7 +41,7 @@ use crate::invocation::{
 };
 use crate::manifest::{GrantRequest, SealedManifest};
 use crate::primitives::artifact::{Artifact, ArtifactDraft, Provenance};
-use crate::primitives::capability::{CapabilityDeclaration, CapabilityEffect, CapabilityRef};
+use crate::primitives::capability::{CapabilityDeclaration, CapabilityRef};
 use crate::primitives::grant::{
     DataScope, DenialReason, Grant, GrantCondition, GrantDuration, GrantOrigin, GrantScope,
     GrantStatusView,
@@ -360,6 +360,7 @@ pub struct ExecutedInvocation {
 }
 
 struct PendingInvocation {
+    surface: Option<SurfaceBinding>,
     run_id: RunId,
     acting_app: AppId,
     capability: CapabilityRef,
@@ -1210,11 +1211,11 @@ impl Kernel {
         request: InvocationRequest,
         timeout: StdDuration,
     ) -> KernelResult<PrepareInvocation> {
-        self.prepare_invocation_with_context(run_id, capability, request, timeout, false)
+        self.prepare_invocation_with_context(run_id, capability, request, timeout, None)
     }
 
     /// Prepare an invocation with host-validated interaction context. The
-    /// surface-action exemption is deliberately private: a public caller can
+    /// same-provider notice exemption is deliberately private: a caller can
     /// record a `SurfaceAction` initiator for attribution, but only
     /// `prepare_surface_action` can prove that the binding is live and the
     /// capability is a declared intent of that surface.
@@ -1224,10 +1225,13 @@ impl Kernel {
         capability: &CapabilityRef,
         request: InvocationRequest,
         timeout: StdDuration,
-        direct_provider_surface_action: bool,
+        surface: Option<&SurfaceBinding>,
     ) -> KernelResult<PrepareInvocation> {
         self.reap_cancelled_pending()?;
         request.data_scope.validate_invocation()?;
+        let deadline = Instant::now()
+            .checked_add(timeout)
+            .ok_or(KernelError::InvalidInvocationTimeout)?;
         let run = self.ledger.run_view(run_id)?;
         if !run.is_active() {
             return Err(KernelError::RunAlreadyEnded(run_id.clone()));
@@ -1239,18 +1243,8 @@ impl Kernel {
         let declaration = self.registry.capability(capability)?;
         let capability_description = declaration.description.clone();
         let capability_effect = declaration.effect;
-        // A click in the provider's own surface is sufficient per-use consent
-        // only when the declared effect is bounded to reads or local writes.
-        // Unknown, external, and destructive effects still need the trusted
-        // chrome owned by the host when the grant requires approval.
-        // This is an interaction policy, not malicious-app containment: the
-        // provider declares the effect and a SurfaceAction does not attest a
-        // physical user gesture.
-        let direct_surface_action_counts_as_approval = direct_provider_surface_action
-            && matches!(
-                declaration.effect,
-                CapabilityEffect::ReadOnly | CapabilityEffect::LocalWrite
-            );
+        let direct_provider_surface_action =
+            surface.is_some_and(|binding| binding.app_id == capability.provider);
         validate_against_schema(
             &serde_json::Value::Object(request.input.clone()),
             &declaration.input_schema,
@@ -1307,9 +1301,7 @@ impl Kernel {
                 .map_err(|error| KernelError::Durability(error.to_string()))?;
         }
 
-        let approval = if grant.condition == GrantCondition::RequiresApproval
-            && !direct_surface_action_counts_as_approval
-        {
+        let approval = if grant.condition == GrantCondition::RequiresApproval {
             let app = self.registry.app(&acting_app)?;
             let (input_summary, input_summary_truncated) = approval_input_summary(&request.input);
             let prompt = CapabilityApprovalPrompt {
@@ -1342,14 +1334,12 @@ impl Kernel {
             })?;
             None
         };
-        let deadline = Instant::now()
-            .checked_add(timeout)
-            .ok_or(KernelError::InvalidInvocationTimeout)?;
         let cancelled = Arc::new(AtomicBool::new(false));
         let id = NEXT_INVOCATION_ID.fetch_add(1, Ordering::Relaxed);
         self.pending_invocations.insert(
             id,
             PendingInvocation {
+                surface: surface.cloned(),
                 run_id: run_id.clone(),
                 acting_app,
                 capability: capability.clone(),
@@ -1451,9 +1441,8 @@ impl Kernel {
             self.pending_invocations.remove(&approval.id);
             return Ok(AuthorizeInvocation::Refused(result?));
         }
-        let requires_approval = self.pending_invocations[&approval.id].grant.condition
-            == GrantCondition::RequiresApproval;
-        if requires_approval {
+        // Only a requested approval deferred recording the invocation.
+        if approval.decision.is_some() {
             let (run_id, capability, grant_id, input, data_scope) = {
                 let pending = &self.pending_invocations[&approval.id];
                 (
@@ -1661,6 +1650,11 @@ impl Kernel {
     }
 
     fn revalidate_pending(&self, pending: &PendingInvocation) -> KernelResult<()> {
+        if let Some(binding) = &pending.surface {
+            self.surfaces
+                .require_open(binding)
+                .map_err(|_| KernelError::PreparedInvocationStale)?;
+        }
         if !self.ledger.run_view(&pending.run_id)?.is_active() {
             return Err(KernelError::RunAlreadyEnded(pending.run_id.clone()));
         }
@@ -1905,7 +1899,6 @@ impl Kernel {
                 capability: intent.capability.clone(),
             });
         }
-        let direct_provider_surface_action = binding.app_id.eq(&intent.capability.provider);
         let run_id = self.start_run(
             Initiator::SurfaceAction {
                 app_id: binding.app_id.clone(),
@@ -1921,7 +1914,7 @@ impl Kernel {
                 data_scope: intent.data_scope,
             },
             DEFAULT_INVOCATION_TIMEOUT,
-            direct_provider_surface_action,
+            Some(binding),
         ) {
             Ok(prepared) => prepared,
             Err(error) => {
@@ -2453,6 +2446,7 @@ impl Kernel {
     /// Commit related records as one ledger transition, then publish their
     /// already-prepared views. Used for artifacts plus completion.
     fn record_batch(&mut self, events: Vec<LedgerEvent>) -> KernelResult<()> {
+        self.require_writable_state()?;
         let views = events
             .iter()
             .map(|event| self.event_view(event))
@@ -2485,6 +2479,16 @@ impl Kernel {
         Ok(())
     }
 
+    fn require_writable_state(&self) -> KernelResult<()> {
+        if self.recovery_required.load(Ordering::Acquire) {
+            return Err(KernelError::Durability(
+                "kernel recovery required after an unresolved durable transition; restart the host"
+                    .into(),
+            ));
+        }
+        Ok(())
+    }
+
     fn commit_parts(
         &self,
         registry: &Registry,
@@ -2492,12 +2496,7 @@ impl Kernel {
         broker: &PermissionBroker,
         artifacts: &ArtifactStore,
     ) -> KernelResult<()> {
-        if self.recovery_required.load(Ordering::Acquire) {
-            return Err(KernelError::Durability(
-                "kernel recovery required after an unresolved durable transition; restart the host"
-                    .into(),
-            ));
-        }
+        self.require_writable_state()?;
         let Some(store) = &self.state_store else {
             return Ok(());
         };
