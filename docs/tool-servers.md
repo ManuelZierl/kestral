@@ -51,6 +51,11 @@ rather than reported as an empty success.
 7. Review the tools discovered during the MCP handshake and answer the
    trusted-chrome permission requests.
 
+While a server is connecting or disconnecting, wait before editing its
+configuration, deleting it or changing its credentials. Disconnect a live
+server first. If a connection request is interrupted, refresh its status
+before retrying: installation may already have completed.
+
 After connection, the server appears as an app. Its tools receive generic form
 surfaces and result artifacts derived from their JSON Schemas. Simple scalar
 properties receive individual controls. Arrays, nested objects, unions, and
