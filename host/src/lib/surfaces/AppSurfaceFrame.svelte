@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
+  import { frameAttempts } from "./frameAttempts";
 
   import {
     appSurfaceEvents,
@@ -109,15 +110,12 @@
   let listener: ((event: MessageEvent) => void) | null = null;
   let handshakeTimer: ReturnType<typeof setTimeout> | null = null;
   let inboxTimer: ReturnType<typeof setTimeout> | null = null;
-  let startRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  const attempts = frameAttempts();
   let initPayload: SurfaceInitMessage | null = null;
   let destroyed = false;
   // A protocol-version mismatch cannot heal by retrying; every other failure
   // (kernel busy, slow frame boot, transient open failure) may.
   let permanentError = $state(false);
-  // Invalidates an older in-flight start() when retry() begins a new attempt,
-  // so a stale continuation can never claim the component after teardown.
-  let attempt = 0;
   const KERNEL_BUSY_RETRY_MS = 1000;
   const KERNEL_BUSY_WRITE_ATTEMPTS = 3;
 
@@ -133,14 +131,6 @@
         await new Promise((resolve) => setTimeout(resolve, KERNEL_BUSY_RETRY_MS));
       }
     }
-  }
-
-  function scheduleStartRetry(myAttempt: number): void {
-    if (destroyed || myAttempt !== attempt || startRetryTimer !== null) return;
-    startRetryTimer = setTimeout(() => {
-      startRetryTimer = null;
-      if (!destroyed && myAttempt === attempt) void start();
-    }, KERNEL_BUSY_RETRY_MS);
   }
 
   function postToFrame(message: HostToAppMessage): void {
@@ -223,8 +213,8 @@
   }
 
   async function start(): Promise<void> {
-    const myAttempt = ++attempt;
-    const stale = () => destroyed || myAttempt !== attempt;
+    if (destroyed) return;
+    const { stale, retry: retryStart } = attempts.begin();
     // Refuse a bundle written for a bridge version this host doesn't speak.
     if (bundle.protocol_version !== SURFACE_BRIDGE_VERSION) {
       permanentError = true;
@@ -244,7 +234,7 @@
       // Synchronous kernel commands deliberately fail fast instead of waiting.
       // Contention is transient, so keep loading and retry without user action.
       if (String(failure).includes("kernel busy")) {
-        scheduleStartRetry(myAttempt);
+        retryStart(KERNEL_BUSY_RETRY_MS, start);
         return;
       }
       // App uninstalled / surface gone: fail visibly, no crash.
@@ -273,7 +263,7 @@
       }
       releaseBinding();
       if (String(failure).includes("kernel busy")) {
-        scheduleStartRetry(myAttempt);
+        retryStart(KERNEL_BUSY_RETRY_MS, start);
         return;
       }
       status = "error";
@@ -425,16 +415,9 @@
     }
   }
 
-  function clearStartRetryTimer(): void {
-    if (startRetryTimer !== null) {
-      clearTimeout(startRetryTimer);
-      startRetryTimer = null;
-    }
-  }
-
   // Idempotent: safe to run from both the hang guard and unmount.
   function teardown(): void {
-    attempt += 1;
+    attempts.invalidate();
     bridge?.dispose();
     if (inboxTimer !== null) clearTimeout(inboxTimer);
     inboxTimer = null;
@@ -444,7 +427,6 @@
     }
     finishAttestation(false);
     clearHandshakeTimer();
-    clearStartRetryTimer();
     bridge = null;
     releaseBinding();
   }

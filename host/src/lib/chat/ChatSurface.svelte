@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { onMount, tick } from "svelte";
+  import { onDestroy, onMount, tick } from "svelte";
+  import { latestRead } from "./latestRead";
   import {
     getChatPromptPreview,
     availableCapabilitiesFor,
@@ -114,12 +115,17 @@
   let availableModelProfiles = $state<import("$lib/api").ChatModelProfileView[]>([]);
   let availableAgentEngines = $state<import("$lib/api").ChatAgentEngineView[]>([]);
   let chatChoicesError = $state<string | null>(null);
-  let chatChoicesRequestVersion = 0;
-  let chatChoicesLoadInFlight: Promise<void> | null = null;
-  let chatChoicesReloadRequested = false;
-  let toolsRequestVersion = 0;
-  let toolsLoadInFlight: Promise<void> | null = null;
-  let toolsReloadRequested = false;
+  const choices = latestRead(readChoices);
+  const tools = latestRead(readTools);
+  const loadChatChoices = choices.load;
+  const loadAvailableTools = tools.load;
+  let configurationVersion = 0;
+  function invalidateConfiguration() {
+    configurationVersion++;
+    choices.invalidate();
+    tools.invalidate();
+  }
+  onDestroy(invalidateConfiguration);
   let selectedAssistantProfile = $derived($activeChatThread?.assistant_profile_ref ?? "standard");
   const usableProfiles = $derived(availableProfiles.filter((profile) => profile.availability === "available"));
   const usableModelProfiles = $derived(availableModelProfiles.filter((profile) => profile.available));
@@ -300,8 +306,7 @@
       availableAgentEngines = [];
       toolsError = null;
       chatChoicesError = null;
-      chatChoicesRequestVersion += 1;
-      toolsRequestVersion += 1;
+      invalidateConfiguration();
     }
   });
 
@@ -312,44 +317,21 @@
   });
 
   async function loadChatConfiguration() {
+    const version = ++configurationVersion;
     await loadChatChoices();
-    await loadAvailableTools();
+    if (version === configurationVersion) await loadAvailableTools();
   }
 
-  function loadAvailableTools(): Promise<void> {
-    toolsRequestVersion += 1;
-    if (toolsLoadInFlight) {
-      toolsReloadRequested = true;
-      return toolsLoadInFlight;
-    }
-    const load = loadAvailableToolsUntilCurrent().finally(() => {
-      if (toolsLoadInFlight === load) toolsLoadInFlight = null;
-    });
-    toolsLoadInFlight = load;
-    return load;
-  }
-
-  async function loadAvailableToolsUntilCurrent() {
-    for (;;) {
-      toolsReloadRequested = false;
-      const requestVersion = toolsRequestVersion;
-      try {
-        const tools = await retryKernelBusy(() => availableCapabilitiesFor("chat"));
-        if (requestVersion !== toolsRequestVersion) {
-          if (!toolsReloadRequested) return;
-          continue;
-        }
-        availableTools = tools;
-        toolsError = null;
-      } catch (error) {
-        if (requestVersion !== toolsRequestVersion) {
-          if (!toolsReloadRequested) return;
-          continue;
-        }
-        console.error(error);
-        toolsError = "Couldn't load the tool list. Try again.";
-      }
-      if (!toolsReloadRequested) return;
+  async function readTools(current: () => boolean) {
+    try {
+      const result = await retryKernelBusy(() => availableCapabilitiesFor("chat"), current);
+      if (!current()) return;
+      availableTools = result;
+      toolsError = null;
+    } catch (error) {
+      if (!current()) return;
+      console.error(error);
+      toolsError = "Couldn't load the tool list. Try again.";
     }
   }
 
@@ -371,48 +353,22 @@
     }
   }
 
-  function loadChatChoices(): Promise<void> {
-    chatChoicesRequestVersion += 1;
-    if (chatChoicesLoadInFlight) {
-      chatChoicesReloadRequested = true;
-      return chatChoicesLoadInFlight;
-    }
-    const load = loadChatChoicesUntilCurrent().finally(() => {
-      if (chatChoicesLoadInFlight === load) chatChoicesLoadInFlight = null;
-    });
-    chatChoicesLoadInFlight = load;
-    return load;
-  }
-
-  async function loadChatChoicesUntilCurrent() {
+  async function readChoices(current: () => boolean) {
     const api = await import("$lib/api");
-    for (;;) {
-      chatChoicesReloadRequested = false;
-      const requestVersion = chatChoicesRequestVersion;
-      const profiles = await settled(() => retryKernelBusy(api.listChatProfiles));
-      if (requestVersion !== chatChoicesRequestVersion) {
-        if (!chatChoicesReloadRequested) return;
-        continue;
-      }
-      const modelProfiles = await settled(() => retryKernelBusy(api.listChatModelProfiles));
-      if (requestVersion !== chatChoicesRequestVersion) {
-        if (!chatChoicesReloadRequested) return;
-        continue;
-      }
-      const engines = await settled(() => retryKernelBusy(api.listChatAgentEngines));
-      if (requestVersion !== chatChoicesRequestVersion) {
-        if (!chatChoicesReloadRequested) return;
-        continue;
-      }
-      if (profiles.status === "fulfilled") availableProfiles = profiles.value;
-      if (modelProfiles.status === "fulfilled") availableModelProfiles = modelProfiles.value;
-      if (engines.status === "fulfilled") availableAgentEngines = engines.value;
-      const failures = [profiles, modelProfiles, engines]
-        .filter((result): result is PromiseRejectedResult => result.status === "rejected");
-      for (const failure of failures) console.error(failure.reason);
-      chatChoicesError = failures.length > 0 ? "Couldn't load all Chat choices. Try again." : null;
-      if (!chatChoicesReloadRequested) return;
-    }
+    if (!current()) return;
+    const profiles = await settled(() => retryKernelBusy(api.listChatProfiles, current));
+    if (!current()) return;
+    const modelProfiles = await settled(() => retryKernelBusy(api.listChatModelProfiles, current));
+    if (!current()) return;
+    const engines = await settled(() => retryKernelBusy(api.listChatAgentEngines, current));
+    if (!current()) return;
+    if (profiles.status === "fulfilled") availableProfiles = profiles.value;
+    if (modelProfiles.status === "fulfilled") availableModelProfiles = modelProfiles.value;
+    if (engines.status === "fulfilled") availableAgentEngines = engines.value;
+    const failures = [profiles, modelProfiles, engines]
+      .filter((result): result is PromiseRejectedResult => result.status === "rejected");
+    for (const failure of failures) console.error(failure.reason);
+    chatChoicesError = failures.length > 0 ? "Couldn't load all Chat choices. Try again." : null;
   }
 
   async function settled<T>(operation: () => Promise<T>): Promise<PromiseSettledResult<T>> {
@@ -423,13 +379,14 @@
     }
   }
 
-  async function retryKernelBusy<T>(operation: () => Promise<T>): Promise<T> {
+  async function retryKernelBusy<T>(operation: () => Promise<T>, current: () => boolean): Promise<T> {
     for (let attempt = 1; ; attempt += 1) {
       try {
         return await operation();
       } catch (error) {
         if (attempt >= 3 || !String(error).includes("kernel busy")) throw error;
         await new Promise((resolve) => setTimeout(resolve, 250));
+        if (!current()) throw error;
       }
     }
   }
