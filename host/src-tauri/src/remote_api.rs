@@ -1307,8 +1307,12 @@ async fn handle_request(
             .lock()
             .map(|mut auth| {
                 let authenticated = auth.authenticate_cookie(cookie);
-                json!({ "paired": auth.is_paired(), "authenticated": authenticated,
-                    "draft_scope": auth.draft_scope(cookie) })
+                let mut status =
+                    json!({ "paired": auth.is_paired(), "authenticated": authenticated });
+                if authenticated {
+                    status["draft_scope"] = json!(auth.draft_scope(cookie));
+                }
+                status
             })
             .map_err(|_| AuthFailure {
                 status: 500,
