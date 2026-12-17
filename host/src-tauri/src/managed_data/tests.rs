@@ -24,10 +24,10 @@ use sha2::Digest;
 
 use crate::atomic_json::AtomicFileWriter;
 use crate::package::{
-    AppData, ManagedDataCollection, ManagedDataCollectionLimits, ManagedDataExport,
-    ManagedDataExportOperation, ManagedDataIndex, ManagedDataOperation, ManagedDataProposal,
-    ManagedDataProposalTarget, ManagedDataStoreLimits, ManagedDocumentCollection,
-    ManagedDocumentCollectionLimits, ManagedDocumentOperation,
+    AppData, HostManagedDataRef, ManagedDataCollection, ManagedDataCollectionLimits,
+    ManagedDataExport, ManagedDataExportOperation, ManagedDataIndex, ManagedDataOperation,
+    ManagedDataProposal, ManagedDataProposalTarget, ManagedDataStoreLimits,
+    ManagedDocumentCollection, ManagedDocumentCollectionLimits, ManagedDocumentOperation,
 };
 
 use super::{
@@ -1131,6 +1131,156 @@ fn proposal_handler_rejects_stale_missing_malformed_and_changed_contract_targets
 }
 
 #[test]
+fn v1_and_v2_record_reads_share_query_pagination_and_validation_contracts() {
+    let root = temp_root();
+    let app = AppId::new("com.example.data");
+    let data = contract(10);
+    let v1 = data.host_managed().unwrap();
+    // Same collections, indexes and limits; only the wire version differs.
+    // Without v2 state, v2 reads see the same durable records as v1.
+    let v2 = HostManagedDataRef {
+        contract_version: 2,
+        ..v1
+    };
+    let store = ManagedDataStore::new(root.clone());
+    for (group, title) in [
+        ("one", "A"),
+        ("two", "B"),
+        ("one", "C"),
+        ("one", "D"),
+        ("two", "E"),
+    ] {
+        create(&store, &app, &data, group, title);
+    }
+
+    let read_v1 = |request: ManagedDataRequest| store.request(&app, v1, request);
+    let read_v2 = |request: ManagedDataV2Request| store.request_v2(&app, v2, request);
+    let views = |records: &[ManagedDataRecord]| {
+        serde_json::to_value(
+            records
+                .iter()
+                .map(super::ManagedDataV2RecordView::from)
+                .collect::<Vec<_>>(),
+        )
+        .unwrap()
+    };
+    let list_both = |collection: &str, query: Option<Value>| {
+        let query = query.map(serde_json::from_value::<super::ManagedDataQuery>);
+        let query = query.transpose().unwrap();
+        let first = read_v1(ManagedDataRequest::List {
+            collection: collection.into(),
+            query: query.clone(),
+        });
+        let second = read_v2(ManagedDataV2Request::List {
+            collection: collection.into(),
+            query,
+            expected_generation: None,
+        });
+        (first, second)
+    };
+
+    for query in [
+        None,
+        Some(json!({"limit": 2})),
+        Some(json!({"index": "group", "equals": "one", "limit": 2})),
+        Some(json!({"index": "group", "equals": "two"})),
+        Some(json!({"index": "group", "equals": "none"})),
+        Some(json!({"limit": 50})),
+    ] {
+        let mut after: Option<String> = None;
+        let mut pages = 0;
+        loop {
+            let mut paged = query.clone().unwrap_or_else(|| json!({}));
+            paged["after"] = json!(after);
+            let (first, second) = list_both("items", Some(paged));
+            let first: ManagedDataListResult = serde_json::from_value(first.unwrap()).unwrap();
+            let second = second.unwrap();
+            assert_eq!(second["records"], views(&first.records), "query {query:?}");
+            assert_eq!(
+                second["nextAfter"],
+                json!(first.next_after),
+                "query {query:?}"
+            );
+            pages += 1;
+            match first.next_after {
+                Some(next) => after = Some(next),
+                None => break,
+            }
+        }
+        assert!(pages <= 5, "query {query:?} did not terminate");
+    }
+
+    let all: ManagedDataListResult =
+        serde_json::from_value(list_both("items", None).0.unwrap()).unwrap();
+    assert_eq!(all.records.len(), 5);
+    for record in &all.records {
+        let first = read_v1(ManagedDataRequest::Get {
+            collection: "items".into(),
+            id: record.id.clone(),
+        })
+        .unwrap();
+        let second = read_v2(ManagedDataV2Request::Get {
+            collection: "items".into(),
+            id: record.id.clone(),
+            expected_generation: None,
+        })
+        .unwrap();
+        assert_eq!(
+            second["record"],
+            views(&[serde_json::from_value(first).unwrap()])[0]
+        );
+    }
+    let missing = uuid::Uuid::new_v4().to_string();
+    assert_eq!(
+        read_v1(ManagedDataRequest::Get {
+            collection: "items".into(),
+            id: missing.clone(),
+        })
+        .unwrap(),
+        Value::Null
+    );
+    assert_eq!(
+        read_v2(ManagedDataV2Request::Get {
+            collection: "items".into(),
+            id: missing,
+            expected_generation: None,
+        })
+        .unwrap()["record"],
+        Value::Null
+    );
+
+    for (collection, query) in [
+        ("unknown", None),
+        ("items", Some(json!({"index": "missing", "equals": "one"}))),
+        ("items", Some(json!({"index": "group"}))),
+        ("items", Some(json!({"equals": "one"}))),
+        ("items", Some(json!({"index": "group", "equals": 7}))),
+        ("items", Some(json!({"limit": 0}))),
+        ("items", Some(json!({"after": "not a valid id!"}))),
+    ] {
+        let (first, second) = list_both(collection, query.clone());
+        let first = first.unwrap_err();
+        assert_eq!(second.unwrap_err(), first, "query {query:?}");
+    }
+    for (collection, id) in [("unknown", "a"), ("items", "not a valid id!")] {
+        let first = read_v1(ManagedDataRequest::Get {
+            collection: collection.into(),
+            id: id.into(),
+        })
+        .unwrap_err();
+        let second = read_v2(ManagedDataV2Request::Get {
+            collection: collection.into(),
+            id: id.into(),
+            expected_generation: None,
+        })
+        .unwrap_err();
+        assert_eq!(second, first);
+    }
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn v2_generation_idempotency_and_atomic_document_batches() {
     let root = temp_root();
     let app = AppId::new("com.example.data");
@@ -1320,7 +1470,9 @@ fn v2_commit_removes_only_new_blobs_after_a_later_stale_document_failure() {
     let new_id = "00000000-0000-4000-8000-000000000001".to_string();
     let existing_content = b"old";
     let existing_hash = format!("sha256-{:x}", sha2::Sha256::digest(existing_content));
-    assert!(super::write_blob(&store, &app, &existing_hash, existing_content).unwrap());
+    assert!(store
+        .write_blob(&app, &existing_hash, existing_content)
+        .unwrap());
     let existing = ManagedDocumentRecord {
         id: existing_id.clone(),
         revision: 2,
@@ -1419,7 +1571,7 @@ fn v2_failed_commit_does_not_remove_a_reused_identical_blob() {
     let new_id = "00000000-0000-4000-8000-000000000001".to_string();
     let content = b"same";
     let hash = format!("sha256-{:x}", sha2::Sha256::digest(content));
-    assert!(super::write_blob(&store, &app, &hash, content).unwrap());
+    assert!(store.write_blob(&app, &hash, content).unwrap());
     let digest = super::contract_digest(contract).unwrap();
     let existing = ManagedDocumentRecord {
         id: existing_id.clone(),
@@ -1483,7 +1635,7 @@ fn blob_write_failure_removes_a_partial_file() {
     let store = ManagedDataStore::with_writer(root.clone(), Arc::new(PartialBlobWriter));
     let content = b"partial content";
     let hash = format!("sha256-{:x}", sha2::Sha256::digest(content));
-    assert!(super::write_blob(&store, &app, &hash, content).is_err());
+    assert!(store.write_blob(&app, &hash, content).is_err());
     assert!(!store.blob_path(&app, &hash).exists());
     fs::remove_dir_all(root).unwrap();
 }
@@ -1860,7 +2012,7 @@ fn benchmark_chunk_verification() {
     let store = ManagedDataStore::new(root.clone());
     let content = vec![42; 7 * 1024 * 1024];
     let hash = format!("sha256-{:x}", sha2::Sha256::digest(&content));
-    super::write_blob(&store, &app, &hash, &content).unwrap();
+    store.write_blob(&app, &hash, &content).unwrap();
     let document = super::ManagedDocumentRecord {
         id: "benchmark".into(),
         revision: 1,
@@ -1898,7 +2050,7 @@ fn verified_chunks_check_ranges_and_same_length_tampering() {
     let mut bytes = vec![1; 131_073];
     bytes[65_536] = 2;
     let hash = format!("sha256-{:x}", sha2::Sha256::digest(&bytes));
-    super::write_blob(&store, &app, &hash, &bytes).unwrap();
+    store.write_blob(&app, &hash, &bytes).unwrap();
     let document = super::ManagedDocumentRecord {
         id: "test".into(),
         revision: 1,
