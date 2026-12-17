@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 
 use crate::errors::{KernelError, KernelResult};
 use crate::ids::ArtifactId;
-use crate::primitives::artifact::Artifact;
+use crate::primitives::artifact::{Artifact, ArtifactPurge};
 use crate::primitives::grant::DataScope;
 use serde::{Deserialize, Serialize};
 
@@ -56,12 +56,14 @@ pub struct ArtifactSnapshot {
 
 #[derive(Clone)]
 pub struct ArtifactStore {
+    pub(crate) retention_days: BTreeMap<String, u32>,
     artifacts: BTreeMap<ArtifactId, Artifact>,
 }
 
 impl ArtifactStore {
     pub fn new() -> Self {
         Self {
+            retention_days: BTreeMap::new(),
             artifacts: BTreeMap::new(),
         }
     }
@@ -85,6 +87,52 @@ impl ArtifactStore {
         self.artifacts.values()
     }
 
+    pub(crate) fn set_retention(&mut self, kind: String, days: Option<u32>) -> KernelResult<()> {
+        if !self.all().any(|a| a.artifact_type.as_str() == kind)
+            || matches!(days, Some(0 | 36501..))
+        {
+            return Err(KernelError::Durability(
+                "Expected an existing artifact type and 1–36500 retention days".into(),
+            ));
+        }
+        if let Some(days) = days {
+            self.retention_days.insert(kind, days);
+        } else {
+            self.retention_days.remove(&kind);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn expired(&self, now: chrono::DateTime<chrono::Utc>) -> Vec<ArtifactId> {
+        self.all()
+            .filter_map(|artifact| {
+                let days = self.retention_days.get(artifact.artifact_type.as_str())?;
+                (artifact.purge.is_none()
+                    && (now - artifact.provenance.recorded_at).num_days() >= i64::from(*days))
+                .then(|| artifact.artifact_id.clone())
+            })
+            .collect()
+    }
+
+    pub(crate) fn purge(
+        &mut self,
+        id: &ArtifactId,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> KernelResult<()> {
+        let artifact = self
+            .artifacts
+            .get_mut(id)
+            .ok_or_else(|| KernelError::UnknownArtifact(id.clone()))?;
+        if artifact.purge.is_some() {
+            return Err(KernelError::ArtifactPurged(id.clone()));
+        }
+        let content_sha256 = super::ledger::payload_sha256(&artifact.content)?;
+        artifact.content = serde_json::Value::Null;
+        artifact.title = "Purged artifact".into();
+        artifact.purge = Some(ArtifactPurge::V1 { at, content_sha256 });
+        Ok(())
+    }
+
     pub fn snapshot_resolver_for(&self, data_scope: &DataScope) -> ArtifactSnapshotResolver {
         let artifacts = match data_scope {
             DataScope::None | DataScope::AllResources => BTreeMap::new(),
@@ -104,6 +152,18 @@ impl ArtifactStore {
     pub fn restore(artifacts: Vec<Artifact>) -> KernelResult<Self> {
         let mut store = Self::new();
         for artifact in artifacts {
+            if let Some(ArtifactPurge::V1 { content_sha256, .. }) = &artifact.purge {
+                if !artifact.content.is_null()
+                    || artifact.title != "Purged artifact"
+                    || content_sha256.len() != 64
+                    || !content_sha256.bytes().all(|b| b.is_ascii_hexdigit())
+                {
+                    return Err(KernelError::Durability(format!(
+                        "invalid purge marker for '{}'",
+                        artifact.artifact_id
+                    )));
+                }
+            }
             if store.artifacts.contains_key(&artifact.artifact_id) {
                 return Err(KernelError::Durability(format!(
                     "duplicate artifact id '{}'",
@@ -168,6 +228,9 @@ impl ArtifactSnapshotResolver {
             .artifacts
             .get(artifact_id)
             .ok_or_else(|| KernelError::UnknownArtifact(artifact_id.clone()))?;
+        if artifact.purge.is_some() {
+            return Err(KernelError::ArtifactPurged(artifact_id.clone()));
+        }
         let content_bytes = serde_json::to_vec(&artifact.content)
             .map_err(|error| KernelError::Durability(error.to_string()))?;
         if content_bytes.len() > MAX_ARTIFACT_CONTENT_BYTES {

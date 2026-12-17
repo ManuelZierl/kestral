@@ -265,6 +265,36 @@ describe("remote owner session", () => {
     expect(FakeEventSource.instances[0].closed).toBe(true);
   });
 
+  it("rejects a malformed batch before delivery and recovers from the original cursor", async () => {
+    const snapshot = { instance_id: "one", oldest_sequence: 0 };
+    const event = { sequence: 0, event: "example", payload: "recovered" };
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ ceremony_id: "login", options: {} }))
+      .mockResolvedValueOnce(Response.json({ authenticated: true }))
+      .mockResolvedValueOnce(Response.json({ instance_id: "one", requests: [] }))
+      .mockResolvedValueOnce(Response.json({ ...snapshot, next_sequence: 0, events: [] }))
+      .mockResolvedValueOnce(Response.json({ instance_id: "one", requests: [] }))
+      .mockResolvedValueOnce(Response.json({ ...snapshot, next_sequence: 1, events: [event] }));
+    vi.stubGlobal("fetch", fetch);
+    await signInRemoteConnection("https://kestral.example");
+    const listener = vi.fn();
+    const unlisten = await listenHostEvent("example", listener);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(4));
+      FakeEventSource.instances[0].emitBatch({
+        ...snapshot, next_sequence: 2,
+        events: [{ ...event, payload: "partial" }, { ...event, sequence: -1 }],
+      });
+      await vi.waitFor(() => expect(listener).toHaveBeenCalledWith("recovered"));
+      expect(listener).toHaveBeenCalledTimes(1);
+      expect(fetch.mock.calls.at(-1)?.[0]).toMatch(/events\?after=0$/);
+    } finally {
+      unlisten();
+      log.mockRestore();
+    }
+  });
+
   it("uses replayed approval events only to refresh the authoritative pending set", async () => {
     let approvalPolls = 0;
     let deliveredWakeUp = false;

@@ -1787,7 +1787,7 @@ fn docs_document_durable_state_and_platform_limits() {
     )
     .unwrap();
 
-    assert!(honest_gaps.contains("Durable kernel state rewrites the complete projection"));
+    assert!(honest_gaps.contains("Recovery still loads the full ledger"));
     assert!(honest_gaps.contains("Headless Linux without an unlocked Secret Service"));
 }
 

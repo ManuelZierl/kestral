@@ -179,6 +179,13 @@ grant-aware capability catalog. The same intersection is passed through the
 `agent.run` contract, so a delegated engine cannot recover tools omitted by the
 profile. No profile can issue or widen a grant.
 
+Chat reserves a thread for the lifetime of a send or deletion. A send cannot
+start between revoking a thread's grants and removing its conversation.
+Cancellation signals the running send; deletion must wait for it to finish.
+Admission takes the operation registry before the conversation store, releasing
+both locks before awaiting work. Provider changes take the kernel, operation
+registry and configuration locks in that order and require no active sends.
+
 Chat exposes three conversation-level extension points. `thread-actions` v1
 carries the current thread ID, exact thread resource ID, and observed revision
 for small inline actions such as exporting the visible conversation. The
@@ -309,7 +316,8 @@ The guard is not a single-use attestation consumed by the kernel and does not
 prove an honestly declared effect. It cannot replace kernel-required approval.
 
 Single appends, batches and recovery use the same per-Run transition checks.
-Preparation checks deadline overflow before recording work. Each invocation
+Preparation checks that both the monotonic and wall-clock deadlines are
+representable before recording work. Each invocation
 starts once, after approval if required, and must finish before the Run ends.
 The in-memory index is rebuilt from the existing ledger format on restart.
 
@@ -518,7 +526,7 @@ implementation, not a privileged runtime class.
 The host persists one authoritative, versioned, checksummed kernel projection.
 It contains installed manifests and seals, immutable grants and revocations,
 the complete sequenced Run ledger, and artifacts with provenance. Each logical
-mutation builds candidate service views, writes the full projection, and only
+mutation builds candidate service views, commits its changes, and only
 then swaps the in-memory views. Invocation completion commits artifacts and all
 corresponding ledger events together. A definitely failed write leaves both
 memory and the previous file unchanged. If an adapter cannot determine whether
@@ -540,9 +548,10 @@ only when recovered manifest bytes and seals match. Pending invocations, leases,
 surfaces, and event inboxes are session state and are not restored, so a crash
 cannot preserve lease authority.
 
-This full transactional snapshot is intentionally simpler than independent
-service files or an append-only persistence log, at the cost of rewriting all
-durable state per transition. Other host-owned stores use strict versioned JSON
+The host uses SQLite transactions for kernel state. Ordinary Run transitions
+append sequenced ledger rows and insert newly produced artifacts. Changes
+to grants, installation, retention or parked requests replace the non-ledger
+projection and append any ledger suffix in one transaction. Other host-owned stores use strict versioned JSON
 and atomic write-then-rename. App update transitions use a journal so an
 interrupted update can resume or roll back at startup. Publisher-owned app bytes
 live in host-indexed revision directories. For a declared format edge, the app

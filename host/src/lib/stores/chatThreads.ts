@@ -22,6 +22,7 @@ import type { ChatContribution, ChatProfileReceipt } from "$lib/api";
 import { synchronizeArtifactReferences } from "$lib/stores/artifacts";
 import { writable, get } from "svelte/store";
 import { workspaceKey, workspaceSession } from "./workspace";
+import { recoverText, rememberText } from "./tabDrafts";
 
 const ACTIVE_THREAD_STORAGE_KEY = "kernel.active-chat-thread";
 const PENDING_SEND_STORAGE_KEY = "kernel.pending-chat-sends";
@@ -97,6 +98,7 @@ function updateChatDraft(threadId: string, update: (draft: ChatDraft) => ChatDra
 }
 
 export function setChatDraft(threadId: string, draft: ChatDraft) {
+  rememberText(threadId, draft.text);
   chatDrafts.update((current) => {
     const next = new Map(current);
     next.set(threadId, draft);
@@ -105,10 +107,12 @@ export function setChatDraft(threadId: string, draft: ChatDraft) {
 }
 
 export function setChatDraftText(threadId: string, text: string) {
+  rememberText(threadId, text);
   updateChatDraft(threadId, (draft) => ({ ...draft, text }));
 }
 
 export function clearChatDraft(threadId: string) {
+  rememberText(threadId, "");
   chatDrafts.update((current) => {
     const next = new Map(current);
     next.delete(threadId);
@@ -208,7 +212,7 @@ export async function selectChatThread(threadId: string) {
   persistActiveThreadId(threadId);
   chatThreads.update((current) => upsertThreadSummary(current, thread));
   setChatDraft(threadId, {
-    text: get(chatDrafts).get(threadId)?.text ?? "",
+    text: get(chatDrafts).get(threadId)?.text ?? recoverText(threadId) ?? "",
     contributions: thread.contributions ?? get(chatDrafts).get(threadId)?.contributions ?? [],
   });
 }

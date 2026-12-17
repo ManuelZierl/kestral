@@ -46,6 +46,30 @@ export function searchSources(message: ChatMessageView, artifacts: Artifact[]): 
   return [...sources.values()].filter((item): item is Source => item !== null);
 }
 
+export function documentSources(message: ChatMessageView, artifacts: Artifact[]) {
+  if (message.role !== "assistant" || !message.artifact_ids.length) return [];
+  const attached = new Set(message.artifact_ids);
+  return artifacts.flatMap(({ artifact_id, artifact_type, provenance, content }) => {
+    if (!attached.has(artifact_id) || artifact_type !== "document-evidence" ||
+        provenance.capability.capability !== "memory.query" ||
+        provenance.capability.provider !== provenance.produced_by ||
+        !content || typeof content !== "object" || Array.isArray(content) ||
+        !Array.isArray(content.sources) || content.sources.length > 6) return [];
+    return content.sources.flatMap(item => {
+      if (!item || typeof item !== "object" || Array.isArray(item)) return [];
+      const { resource_id, path, sha256, location, method, offset, excerpt } = item;
+      if (typeof resource_id !== "string" || !resource_id || resource_id.length > 512 ||
+          typeof path !== "string" || path.length > 1000 ||
+          typeof sha256 !== "string" || !/^[a-f0-9]{64}$/.test(sha256) ||
+          typeof location !== "string" || !location || location.length > 256 ||
+          typeof method !== "string" || !method || method.length > 64 ||
+          typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0 ||
+          typeof excerpt !== "string" || !excerpt || [...excerpt].length > 1200) return [];
+      return [{ resource_id, path, sha256, location, method, offset, excerpt, provider: provenance.produced_by }];
+    });
+  });
+}
+
 /** Input is rendered, escaped Markdown, never raw model text. */
 export function linkSources(html: string, sources: Source[]): string {
   if (!sources.length || !html.includes("[src:") || typeof document === "undefined") return html;

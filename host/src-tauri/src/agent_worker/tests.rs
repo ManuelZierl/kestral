@@ -110,6 +110,32 @@ fn install(
 }
 
 #[test]
+fn antigravity_example_matches_the_native_agent_contract() {
+    let dest = std::env::temp_dir().join(format!("acp-package-{}", uuid::Uuid::new_v4()));
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/antigravity/build.mjs");
+    // The builder pins a local executable path. Inspection never launches it.
+    let status = std::process::Command::new("node")
+        .arg(script)
+        .arg(std::env::current_exe().unwrap())
+        .arg(&dest)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let inspection = crate::package::inspect(&dest).unwrap();
+    let document = crate::package::read_document(&dest).unwrap();
+    std::fs::remove_dir_all(dest).unwrap();
+    assert!(inspection.installable, "{:?}", inspection.blocking_error);
+    assert!(chat_agent_engine_contract_matches(
+        &document.manifest.capabilities[0]
+    ));
+    assert_eq!(
+        document.consumer_grant_requests[0].request.condition,
+        app_host_kernel::primitives::grant::GrantCondition::RequiresApproval
+    );
+}
+
+#[test]
 fn manifest_is_headless_and_requests_no_grants() {
     let manifest = test_agent_manifest();
     assert_eq!(manifest.app_id, test_agent_app_id());

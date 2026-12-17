@@ -169,6 +169,9 @@ pub enum KernelError {
     #[error("no artifact '{0}'")]
     UnknownArtifact(ArtifactId),
 
+    #[error("artifact '{0}' content was purged")]
+    ArtifactPurged(ArtifactId),
+
     #[error("no active lease '{0}'")]
     UnknownLease(LeaseId),
 

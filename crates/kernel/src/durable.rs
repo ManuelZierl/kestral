@@ -25,6 +25,8 @@ pub struct DurableKernelState {
     pub revoked_grant_ids: Vec<GrantId>,
     pub ledger_records: Vec<LedgerRecord>,
     pub artifacts: Vec<Artifact>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub artifact_retention_days: std::collections::BTreeMap<String, u32>,
     /// Host-owned approval UI is not restored; only the validated request is.
     #[serde(default)]
     pub pending_approvals: Vec<DurablePendingApproval>,
@@ -54,6 +56,7 @@ impl DurableKernelState {
             revoked_grant_ids: Vec::new(),
             ledger_records: Vec::new(),
             artifacts: Vec::new(),
+            artifact_retention_days: Default::default(),
             pending_approvals: Vec::new(),
         }
     }
@@ -68,6 +71,28 @@ impl Default for DurableKernelState {
 pub trait KernelStateStore: Send + Sync {
     fn load(&self) -> Result<Option<DurableKernelState>, String>;
     fn commit(&self, state: &DurableKernelState) -> CommitOutcome;
+
+    /// Optional fast path for a pure Run transition. No grants, manifests,
+    /// parked approvals or existing artifacts change. None means the adapter
+    /// did not attempt a write and needs the full projection instead.
+    fn append(
+        &self,
+        _prior_len: usize,
+        _batch: &[LedgerRecord],
+        _produced: &[Artifact],
+    ) -> Option<CommitOutcome> {
+        None
+    }
+
+    /// `state.ledger_records` holds only the suffix after `prefix`.
+    fn commit_transition(
+        &self,
+        prefix: &[LedgerRecord],
+        mut state: DurableKernelState,
+    ) -> CommitOutcome {
+        state.ledger_records.splice(..0, prefix.iter().cloned());
+        self.commit(&state)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

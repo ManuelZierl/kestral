@@ -457,7 +457,22 @@ fn collect_export_entries(root: &Path) -> Result<BTreeMap<String, Vec<u8>>, Stri
                 "file-resources-v1.json" => continue,
                 _ => format!("secure/{name}"),
             };
-            entries.insert(archive_name, read_regular_file(&path)?);
+            let bytes = if *name == "kernel-state-v1.json" {
+                if !fs::symlink_metadata(&path)
+                    .map_err(|e| e.to_string())?
+                    .is_file()
+                {
+                    return Err("portable export refuses non-regular kernel state".into());
+                }
+                // A read transaction gives a consistent projection even while
+                // Runs append. Never archive raw SQLite pages or sidecars.
+                let state = crate::kernel_state::FileKernelStateStore::read_persisted(&path)?
+                    .ok_or("kernel state disappeared during export")?;
+                serde_json::to_vec(&kernel_document(&state)?).map_err(|e| e.to_string())?
+            } else {
+                read_regular_file(&path)?
+            };
+            entries.insert(archive_name, bytes);
         }
     }
     let data_root = root.join("apps/.data");
@@ -688,13 +703,19 @@ fn narrow_imported_kernel(root: &Path, apps: &[PortableApp]) -> Result<(), Strin
     write_kernel_state(&path, &state)
 }
 
-fn write_kernel_state(path: &Path, state: &DurableKernelState) -> Result<(), String> {
-    let state_bytes = serde_json::to_vec(state).map_err(|error| error.to_string())?;
-    let document = json!({
+fn kernel_document(state: &DurableKernelState) -> Result<Value, String> {
+    let value = serde_json::to_value(state).map_err(|error| error.to_string())?;
+    // Hash the same map ordering that the archive will serialize.
+    let state_bytes = serde_json::to_vec(&value).map_err(|error| error.to_string())?;
+    Ok(json!({
         "format_version": 1,
         "state_sha256": hex_digest(&state_bytes),
-        "state": state,
-    });
+        "state": value,
+    }))
+}
+
+fn write_kernel_state(path: &Path, state: &DurableKernelState) -> Result<(), String> {
+    let document = kernel_document(state)?;
     persist_json_document(
         path,
         &document,

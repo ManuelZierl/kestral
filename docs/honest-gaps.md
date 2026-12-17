@@ -81,8 +81,11 @@ hidden fallback behavior.
   initiate child Runs, consume minimized events, or propose multiple typed
   artifacts through the child protocol.
 - The Hindsight Memory example (`examples/hindsight-memory`) isolates memory
-  namespaces with separate Hindsight banks inside the app. Kernel-level
-  identities and identity-scoped grants do not exist yet. It cannot use
+  namespaces with separate Hindsight banks inside the app. Named identities
+  are kernel principals (`identity.<uuid>`) with independent grants and
+  `DelegatedRun` attribution, but Hindsight does not bind its namespaces to
+  them: one grant to the app or its Chat tools still covers every namespace
+  available to Chat. It cannot use
   Hindsight API keys, because packaged backends receive no broker secrets.
   Automatic recall applies to the next Chat turn, and retention runs only on
   request.
@@ -132,14 +135,13 @@ hidden fallback behavior.
 - A handler receives an invocation-scoped snapshot of its declared secrets.
   Clearing a secret prevents later invocations from resolving it but cannot
   claw the value back from work already in flight.
-- Durable kernel state rewrites the complete projection, making commits
-  O(total state).
+- Ledger appends are incremental. Recovery still loads the full ledger.
+  Administration and transitions involving parked approvals rewrite the
+  non-ledger projection, including the artifact collection.
 - Invocation input/result bodies are digest-only in the ledger, but artifacts
-  and app-owned stores still retain product content. There is no selective
-  artifact payload purge policy or encrypted per-payload audit store.
-- JSON Schemas are compiled per validation. Large long-lived profiles need
-  future validator caching; durable commits still rewrite the complete state
-  projection as described above.
+  and app-owned stores still retain product content. Artifact purge covers
+  the active snapshot, not copies or backups. Type retention runs on rule
+  changes and host startup. There is no encrypted per-payload audit store.
 - Failed app updates restore their retained source data revision automatically,
   and portable workspace import/export can restore a complete profile snapshot.
   There is still no browser for selecting and restoring one app-data revision. A code downgrade after

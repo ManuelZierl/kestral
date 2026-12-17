@@ -130,6 +130,13 @@
     <button type="button" class="secondary icon-button" aria-label={`Edit ${connectorProfileName(card.draft.id) || "profile"}`} title="Edit profile" onclick={onBeginEdit} disabled={card.editing || card.busy}><ActionIcon name="edit" /></button>
   </div>
 
+  {#if card.draft.kind === "google"}
+    <p class="hint">
+      This profile uses a Gemini API key. API usage may incur separate charges.
+      Kestral cannot use Google AI Pro or Ultra directly here. The optional Antigravity
+      agent uses its own CLI login, model and quota.
+    </p>
+  {/if}
   {#if card.editing}
   <div class="row">
     <label>
@@ -177,7 +184,7 @@
         <option value="openai-codex">ChatGPT (Codex subscription)</option>
         <option value="github-copilot">GitHub Copilot</option>
         <option value="openrouter">OpenRouter</option>
-        <option value="google">Google AI</option>
+        <option value="google">Google AI (Gemini API key)</option>
         <option value="mistral">Mistral AI</option>
         <option value="amazon-bedrock">Amazon Bedrock</option>
       </select>

@@ -263,6 +263,102 @@ fn tampered_persisted_pending_input_is_rejected_at_restart() {
 }
 
 #[test]
+fn retention_survives_restart_and_runs_only_on_explicit_maintenance() {
+    let chrome = FakeChrome::new();
+    let clock = FixedClock::new(start_time());
+    let store = MemoryKernelStateStore::shared();
+    let mut kernel = persistent_kernel(chrome.clone(), clock.clone(), store.clone());
+    install_notes(&mut kernel, GrantCondition::Silent);
+    let run = kernel
+        .start_run(
+            Initiator::App {
+                app_id: notes_app(),
+                reason: "retention".into(),
+            },
+            "produce artifact",
+        )
+        .unwrap();
+    let artifact = match kernel
+        .invoke(&run, &create_note_ref(), obj(json!({"text":"temporary"})))
+        .unwrap()
+    {
+        InvocationResult::Completed { artifacts, .. } => artifacts[0].clone(),
+        other => panic!("{other:?}"),
+    };
+    let kind = artifact.artifact_type.to_string();
+    assert!(kernel
+        .apply_artifact_retention(Some((kind.clone(), Some(0))))
+        .is_err());
+    kernel
+        .apply_artifact_retention(Some((kind.clone(), Some(2))))
+        .unwrap();
+    clock.advance_to(start_time() + chrono::Duration::days(2));
+    let mut recovered = persistent_kernel(chrome, clock, store);
+    assert_eq!(
+        recovered.artifact(&artifact.artifact_id).unwrap(),
+        &artifact
+    );
+    recovered.apply_artifact_retention(None).unwrap();
+    assert!(recovered
+        .artifact(&artifact.artifact_id)
+        .unwrap()
+        .purge
+        .is_some());
+    recovered
+        .apply_artifact_retention(Some((kind, None)))
+        .unwrap();
+    assert!(recovered.artifact_retention_days().is_empty());
+}
+
+#[test]
+fn owner_purge_commits_only_the_tombstone_and_keeps_audit_history() {
+    let chrome = FakeChrome::new();
+    let clock = FixedClock::new(start_time());
+    let store = InjectedStore::new(MemoryKernelStateStore::shared());
+    let mut kernel = persistent_kernel(chrome.clone(), clock.clone(), store.clone());
+    install_notes(&mut kernel, GrantCondition::Silent);
+    let run = kernel
+        .start_run(
+            Initiator::App {
+                app_id: notes_app(),
+                reason: "retention".into(),
+            },
+            "produce artifact",
+        )
+        .unwrap();
+    let original = match kernel
+        .invoke(
+            &run,
+            &create_note_ref(),
+            obj(json!({"text":"private-payload"})),
+        )
+        .unwrap()
+    {
+        InvocationResult::Completed { artifacts, .. } => artifacts[0].clone(),
+        other => panic!("{other:?}"),
+    };
+    let id = &original.artifact_id;
+    store.fail_before_commit();
+    assert!(kernel.purge_artifact(id).is_err());
+    assert_eq!(kernel.artifact(id).unwrap(), &original);
+    let before = store.load().unwrap().unwrap().ledger_records;
+    let erased = kernel.purge_artifact(id).unwrap();
+    assert!(erased.purge.is_some() && erased.content.is_null());
+    assert_eq!(erased.provenance, original.provenance);
+    let state = store.load().unwrap().unwrap();
+    assert_eq!(before, state.ledger_records);
+    assert!(!serde_json::to_string(&state)
+        .unwrap()
+        .contains("private-payload"));
+    let mut recovered = persistent_kernel(chrome, clock, store);
+    assert_eq!(recovered.artifact(id).unwrap(), &erased);
+    assert!(matches!(
+        recovered.purge_artifact(id),
+        Err(KernelError::ArtifactPurged(_))
+    ));
+}
+
+#[test]
 fn restart_restores_grants_ledger_artifacts_and_interrupts_active_runs_once() {
     let chrome = FakeChrome::new();
     let clock = FixedClock::new(start_time());

@@ -664,6 +664,9 @@ impl Kernel {
             kernel.broker =
                 PermissionBroker::restore(clock, chrome, state.grants, state.revoked_grant_ids)?;
             kernel.artifacts = ArtifactStore::restore(state.artifacts)?;
+            for (kind, days) in state.artifact_retention_days {
+                kernel.artifacts.set_retention(kind, Some(days))?;
+            }
             for parked in state.pending_approvals {
                 if kernel.pending_invocations.contains_key(&parked.id) {
                     return Err(KernelError::Durability(format!(
@@ -1473,8 +1476,19 @@ impl Kernel {
     ) -> KernelResult<PrepareInvocation> {
         self.reap_cancelled_pending()?;
         request.data_scope.validate_invocation()?;
+        // Both deadline forms must be representable before any start record:
+        // a durable ApprovalRequested/CapabilityInvoked without a pending
+        // invocation would leave the Run unable to end.
         let deadline = Instant::now()
             .checked_add(timeout)
+            .ok_or(KernelError::InvalidInvocationTimeout)?;
+        let deadline_at = self
+            .clock
+            .now()
+            .checked_add_signed(
+                chrono::Duration::from_std(timeout)
+                    .map_err(|_| KernelError::InvalidInvocationTimeout)?,
+            )
             .ok_or(KernelError::InvalidInvocationTimeout)?;
         let run = self.ledger.run_view(run_id)?;
         if !run.is_active() {
@@ -1595,14 +1609,6 @@ impl Kernel {
             })?;
             None
         };
-        let deadline_at = self
-            .clock
-            .now()
-            .checked_add_signed(
-                chrono::Duration::from_std(timeout)
-                    .map_err(|_| KernelError::InvalidInvocationTimeout)?,
-            )
-            .ok_or(KernelError::InvalidInvocationTimeout)?;
         let cancelled = Arc::new(AtomicBool::new(false));
         let id = NEXT_INVOCATION_ID.fetch_add(1, Ordering::Relaxed);
         self.pending_invocations.insert(
@@ -2297,6 +2303,7 @@ impl Kernel {
             artifact_type: draft.artifact_type,
             title: draft.title,
             content: draft.content,
+            purge: None,
             provenance: Provenance {
                 run_id: run_id.clone(),
                 capability: capability.clone(),
@@ -2311,6 +2318,53 @@ impl Kernel {
 
     pub fn artifact(&self, artifact_id: &ArtifactId) -> KernelResult<&Artifact> {
         self.artifacts.get(artifact_id)
+    }
+
+    /// Owner administration only. Keep the durable production record and
+    /// identity, and expose the tombstone only after the commit succeeds.
+    pub fn purge_artifact(&mut self, id: &ArtifactId) -> KernelResult<Artifact> {
+        let mut candidate = self.artifacts.clone();
+        candidate.purge(id, self.clock.now())?;
+        self.commit_parts(&self.registry, &self.ledger, &self.broker, &candidate)?;
+        self.artifacts = candidate;
+        self.artifact(id).cloned()
+    }
+
+    pub fn artifact_retention_days(&self) -> &BTreeMap<String, u32> {
+        &self.artifacts.retention_days
+    }
+
+    /// Apply at host startup or when the owner edits a rule. Never run
+    /// destructive maintenance merely because a migration validates a store.
+    pub fn apply_artifact_retention(
+        &mut self,
+        change: Option<(String, Option<u32>)>,
+    ) -> KernelResult<()> {
+        if change.is_none() && self.artifacts.retention_days.is_empty() {
+            return Ok(());
+        }
+        let mut candidate = self.artifacts.clone();
+        if let Some((kind, days)) = &change {
+            candidate.set_retention(kind.clone(), *days)?;
+        }
+        let now = self.clock.now();
+        let mut expired = candidate.expired(now);
+        if let Some((kind, _)) = change {
+            expired.retain(|id| {
+                candidate
+                    .get(id)
+                    .is_ok_and(|a| a.artifact_type.as_str() == kind)
+            });
+        }
+        if expired.is_empty() && candidate.retention_days == self.artifacts.retention_days {
+            return Ok(());
+        }
+        for id in expired {
+            candidate.purge(&id, now)?;
+        }
+        self.commit_parts(&self.registry, &self.ledger, &self.broker, &candidate)?;
+        self.artifacts = candidate;
+        Ok(())
     }
 
     // -- surfaces ------------------------------------------------------------
@@ -2899,13 +2953,15 @@ impl Kernel {
             .map(|event| self.event_view(event))
             .collect::<KernelResult<Vec<_>>>()?;
         let batch = self.ledger.stage(events)?;
-        self.commit_records(
-            &self.registry,
-            &self.ledger,
-            batch.records(),
-            &self.broker,
-            &self.artifacts,
-        )?;
+        if !self.try_append(batch.records(), &[])? {
+            self.commit_records(
+                &self.registry,
+                &self.ledger,
+                batch.records(),
+                &self.broker,
+                &self.artifacts,
+            )?;
+        }
         self.ledger.apply(batch);
         self.router.publish_batch(views, &self.registry);
         Ok(())
@@ -2921,19 +2977,40 @@ impl Kernel {
             .map(|event| self.event_view(event))
             .collect::<KernelResult<Vec<_>>>()?;
         let batch = self.ledger.stage(events)?;
-        let mut artifacts = self.artifacts.clone();
-        artifacts.put_all(produced);
-        self.commit_records(
-            &self.registry,
-            &self.ledger,
-            batch.records(),
-            &self.broker,
-            &artifacts,
-        )?;
+        if !self.try_append(batch.records(), &produced)? {
+            let mut artifacts = self.artifacts.clone();
+            artifacts.put_all(produced.iter().cloned());
+            self.commit_records(
+                &self.registry,
+                &self.ledger,
+                batch.records(),
+                &self.broker,
+                &artifacts,
+            )?;
+        }
         self.ledger.apply(batch);
-        self.artifacts = artifacts;
+        self.artifacts.put_all(produced);
         self.router.publish_batch(views, &self.registry);
         Ok(())
+    }
+
+    fn try_append(&self, batch: &[LedgerRecord], produced: &[Artifact]) -> KernelResult<bool> {
+        self.require_writable_state()?;
+        let Some(store) = &self.state_store else {
+            return Ok(true);
+        };
+        if self
+            .pending_invocations
+            .values()
+            .any(|pending| pending.parked)
+        {
+            return Ok(false);
+        }
+        let Some(outcome) = store.append(self.ledger.records().len(), batch, produced) else {
+            return Ok(false);
+        };
+        self.check_commit(outcome)?;
+        Ok(true)
     }
 
     fn require_writable_state(&self) -> KernelResult<()> {
@@ -2968,49 +3045,63 @@ impl Kernel {
         let Some(store) = &self.state_store else {
             return Ok(());
         };
-        match store.commit(&DurableKernelState {
-            installed_apps: registry.installed_apps().cloned().collect(),
-            grants: broker.durable_grants(),
-            revoked_grant_ids: broker.durable_revocations(),
-            ledger_records: ledger.records().iter().chain(staged).cloned().collect(),
-            artifacts: artifacts.all().cloned().collect(),
-            pending_approvals: self
-                .pending_invocations
-                .iter()
-                .filter(|(_, pending)| {
-                    pending.parked
-                        && ledger
-                            .run_view(&pending.run_id)
-                            .is_ok_and(|run| run.is_active())
-                        && !staged
-                            .iter()
-                            .any(|record| resolves_parked(&record.event, pending))
-                        && registry.app(&pending.acting_app).is_ok()
-                        && registry
-                            .app(&pending.capability.provider)
-                            .is_ok_and(|app| app.content_hash == pending.provider_content_hash)
-                })
-                .filter_map(|(id, pending)| {
-                    Some(DurablePendingApproval {
-                        id: *id,
-                        run_id: pending.run_id.clone(),
-                        acting_app: pending.acting_app.clone(),
-                        capability: pending.capability.clone(),
-                        grant: pending.grant.clone(),
-                        requested_data_scope: pending.requested_data_scope.clone(),
-                        provider_content_hash: pending.provider_content_hash.clone(),
-                        output_schema: registry
-                            .capability(&pending.capability)
-                            .ok()?
-                            .output_schema
-                            .clone(),
-                        input: pending.input.clone(),
-                        deadline: pending.deadline_at,
-                        prompt: pending.approval_prompt.clone()?,
+        let prefix = self.ledger.records();
+        let outcome = store.commit_transition(
+            prefix,
+            DurableKernelState {
+                installed_apps: registry.installed_apps().cloned().collect(),
+                grants: broker.durable_grants(),
+                revoked_grant_ids: broker.durable_revocations(),
+                ledger_records: ledger.records()[prefix.len()..]
+                    .iter()
+                    .chain(staged)
+                    .cloned()
+                    .collect(),
+                artifacts: artifacts.all().cloned().collect(),
+                artifact_retention_days: artifacts.retention_days.clone(),
+                pending_approvals: self
+                    .pending_invocations
+                    .iter()
+                    .filter(|(_, pending)| {
+                        pending.parked
+                            && ledger
+                                .run_view(&pending.run_id)
+                                .is_ok_and(|run| run.is_active())
+                            && !staged
+                                .iter()
+                                .any(|record| resolves_parked(&record.event, pending))
+                            && registry.app(&pending.acting_app).is_ok()
+                            && registry
+                                .app(&pending.capability.provider)
+                                .is_ok_and(|app| app.content_hash == pending.provider_content_hash)
                     })
-                })
-                .collect(),
-        }) {
+                    .filter_map(|(id, pending)| {
+                        Some(DurablePendingApproval {
+                            id: *id,
+                            run_id: pending.run_id.clone(),
+                            acting_app: pending.acting_app.clone(),
+                            capability: pending.capability.clone(),
+                            grant: pending.grant.clone(),
+                            requested_data_scope: pending.requested_data_scope.clone(),
+                            provider_content_hash: pending.provider_content_hash.clone(),
+                            output_schema: registry
+                                .capability(&pending.capability)
+                                .ok()?
+                                .output_schema
+                                .clone(),
+                            input: pending.input.clone(),
+                            deadline: pending.deadline_at,
+                            prompt: pending.approval_prompt.clone()?,
+                        })
+                    })
+                    .collect(),
+            },
+        );
+        self.check_commit(outcome)
+    }
+
+    fn check_commit(&self, outcome: CommitOutcome) -> KernelResult<()> {
+        match outcome {
             CommitOutcome::Committed => Ok(()),
             CommitOutcome::NotCommitted(error) => Err(KernelError::Durability(error)),
             CommitOutcome::Indeterminate(error) => {

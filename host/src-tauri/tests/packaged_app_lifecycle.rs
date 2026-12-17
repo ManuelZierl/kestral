@@ -114,6 +114,63 @@ fn submit(
 
 // -- tests --------------------------------------------------------------------
 
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires examples/documents/build.py, Bubblewrap and the local parser environment"]
+fn documents_preview_and_index_through_packaged_surface() {
+    let scratch = Scratch::new();
+    let mut kernel = Kernel::new(Arc::new(ApproveAll));
+    let mut ui = SurfaceUiRegistry::new();
+    let mut manager = AppManager::new(
+        scratch.root.join("store.json"),
+        scratch.root.join("trust.json"),
+        scratch.root.join("apps"),
+        scratch.root.join("journal.json"),
+        true,
+    )
+    .unwrap();
+    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/documents/dist");
+    let inspection = manager.inspect(&package).unwrap();
+    assert!(inspection.installable, "{:?}", inspection.blocking_error);
+    manager
+        .install(
+            &mut kernel,
+            &mut ui,
+            &inspection.staged_id,
+            &inspection.package_digest,
+            "2026-07-10T00:00:00Z",
+        )
+        .unwrap();
+    let id = "com.ma-zierl.documents";
+    let mut call = |tool, input| match submit(&mut kernel, id, "library", id, tool, obj(input)) {
+        InvocationResult::Completed { result, artifacts } => {
+            assert_eq!(artifacts[0].content, result);
+            result
+        }
+        other => panic!("{other:?}"),
+    };
+    let preview = call(
+        "preview",
+        json!({
+            "resource_id":"fixture", "path":"notes.txt", "format":"txt", "pages":1,
+            "content_base64":"aGVsbG8=", "total_bytes":5,
+            "sha256":"2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        }),
+    );
+    assert_eq!(preview["preview"][0][3], "hello");
+    assert_eq!(
+        call("index", json!({"token":preview["token"]}))["indexed"],
+        1
+    );
+    assert_eq!(
+        call(
+            "remove",
+            json!({"resource_id":"fixture","path":"notes.txt"})
+        )["removed"],
+        1
+    );
+}
+
 #[test]
 fn packaged_mcp_app_inspects_without_running_code() {
     let scratch = Scratch::new();
@@ -295,5 +352,152 @@ fn packaged_mcp_app_full_lifecycle() {
         assert_eq!(manager.records().count(), 0);
     }
 }
+#[test]
+fn scoped_memory_rejects_cross_identity_reads_and_spoofed_scopes() {
+    use app_host_kernel::{
+        ids::ResourceId,
+        invocation::InvocationRequest,
+        kernel::{AuthorizeInvocation, PrepareInvocation},
+        manifest::{seal, GrantRequest},
+        primitives::{
+            grant::{DataScope, GrantCondition, GrantDuration, GrantScope},
+            run::Initiator,
+        },
+    };
+    let scratch = Scratch::new();
+    let mut kernel = Kernel::new(Arc::new(ApproveAll));
+    let mut ui = SurfaceUiRegistry::new();
+    let mut manager = AppManager::new(
+        scratch.root.join("store.json"),
+        scratch.root.join("trust.json"),
+        scratch.root.join("apps"),
+        scratch.root.join("journal.json"),
+        true,
+    )
+    .unwrap();
+    let fixture = scratch.root.join("fixture");
+    write_mcp_lifecycle_package(&fixture, None);
+    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/scoped-memory/dist");
+    for path in [fixture, package] {
+        let inspection = manager.inspect(&path).unwrap();
+        assert!(inspection.installable, "{:?}", inspection.blocking_error);
+        manager
+            .install(
+                &mut kernel,
+                &mut ui,
+                &inspection.staged_id,
+                &inspection.package_digest,
+                "2026-07-10T00:00:00Z",
+            )
+            .unwrap();
+    }
+    let source = match submit(
+        &mut kernel,
+        LIFECYCLE_FIXTURE_ID,
+        "inventory",
+        LIFECYCLE_FIXTURE_ID,
+        "add_item",
+        obj(json!({"title":"budget"})),
+    ) {
+        InvocationResult::Completed { artifacts, .. } => artifacts[0].clone(),
+        other => panic!("{other:?}"),
+    };
+    let provider = AppId::new("com.ma-zierl.scoped-memory");
+    let scope = |caller: &str, put: bool| {
+        let mut ids = vec![ResourceId::new(format!("memory-ns:{caller}"))];
+        if put {
+            ids.push(ResourceId::new(source.artifact_id.as_str()));
+        }
+        DataScope::resources(ids).unwrap()
+    };
+    for caller in ["identity.a", "identity.b"] {
+        let mut manifest = host_lib::chat_app::chat_manifest_for_kernel(&kernel).manifest;
+        manifest.app_id = AppId::new(caller);
+        manifest.capabilities.clear();
+        manifest.surfaces.clear();
+        manifest.grant_requests.clear();
+        kernel.install(seal(manifest), Default::default()).unwrap();
+        for tool in ["memory.put", "memory.query"] {
+            kernel
+                .issue_grant(
+                    &AppId::new(caller),
+                    &GrantRequest {
+                        scope: GrantScope::ExactCapability {
+                            provider: provider.clone(),
+                            capability: CapabilityName::new(tool),
+                        },
+                        data_scope: scope(caller, tool == "memory.put"),
+                        condition: GrantCondition::RequiresApproval,
+                        duration: GrantDuration::NonExpiring,
+                        reason: "Test scoped memory".into(),
+                    },
+                )
+                .unwrap();
+        }
+    }
+    let mut call = |caller: &str, namespace: &str, requested: &str, put: bool| {
+        let run = kernel
+            .start_run(
+                Initiator::App {
+                    app_id: AppId::new(caller),
+                    reason: "memory".into(),
+                },
+                "memory",
+            )
+            .unwrap();
+        let input = if put {
+            json!({"namespace":namespace,"artifact_id":source.artifact_id})
+        } else {
+            json!({"namespace":namespace,"query":"budget"})
+        };
+        let capability = CapabilityRef {
+            provider: provider.clone(),
+            capability: CapabilityName::new(if put { "memory.put" } else { "memory.query" }),
+        };
+        let prepared = kernel
+            .prepare_invocation(
+                &run,
+                &capability,
+                InvocationRequest {
+                    input: obj(input),
+                    data_scope: scope(requested, put),
+                },
+            )
+            .unwrap();
+        let PrepareInvocation::Prepared(token) = prepared else {
+            return None;
+        };
+        let AuthorizeInvocation::Authorized(token) =
+            kernel.authorize_invocation(token.await_approval()).unwrap()
+        else {
+            panic!("unexpected denial")
+        };
+        Some(kernel.finalize_invocation(token.execute()).unwrap())
+    };
+    let put = call("identity.a", "identity.a", "identity.a", true);
+    assert!(
+        matches!(put, Some(InvocationResult::Completed { .. })),
+        "{put:?}"
+    );
+    assert!(call("identity.b", "identity.a", "identity.a", false).is_none());
+    assert!(matches!(
+        call("identity.b", "identity.a", "identity.b", false),
+        Some(InvocationResult::Failed { .. })
+    ));
+    let Some(InvocationResult::Completed { result, .. }) =
+        call("identity.a", "identity.a", "identity.a", false)
+    else {
+        panic!("missing recall")
+    };
+    assert_eq!(
+        result["facts"][0]["source_run"],
+        source.provenance.run_id.as_str()
+    );
+    assert_eq!(
+        result["facts"][0]["artifact_id"],
+        source.artifact_id.as_str()
+    );
+}
+
 mod support;
 use support::*;

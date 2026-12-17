@@ -100,6 +100,124 @@ fn dispatch_covers_every_tauri_command() {
 }
 
 #[test]
+fn desktop_and_remote_argument_keys_match() {
+    use heck::ToLowerCamelCase;
+    use syn::{visit::Visit, Expr, FnArg, Item, Lit, Pat, Stmt};
+
+    // Parse the actual bindings. A rename on just one side must fail even
+    // when both arguments deserialize to the same Rust type.
+    #[derive(Default)]
+    struct Keys(Vec<String>);
+    impl<'ast> Visit<'ast> for Keys {
+        fn visit_expr_macro(&mut self, expr: &'ast syn::ExprMacro) {
+            if expr.mac.path.is_ident("done") {
+                self.visit_expr(&expr.mac.parse_body::<Expr>().unwrap());
+            }
+        }
+        fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+            if let Expr::Path(path) = call.func.as_ref() {
+                if path.path.is_ident("optional_argument")
+                    || path
+                        .path
+                        .segments
+                        .last()
+                        .is_some_and(|s| s.ident == "argument")
+                {
+                    let Expr::Lit(key) = &call.args[1] else {
+                        panic!("dynamic command argument")
+                    };
+                    let Lit::Str(name) = &key.lit else {
+                        panic!("non-string command argument")
+                    };
+                    self.0.push(name.value());
+                }
+            }
+            syn::visit::visit_expr_call(self, call);
+        }
+        fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+            if call.method == "get"
+                && matches!(call.receiver.as_ref(), Expr::Path(p) if p.path.is_ident("arguments"))
+            {
+                let Expr::Lit(key) = &call.args[0] else {
+                    panic!("dynamic command argument")
+                };
+                let Lit::Str(name) = &key.lit else {
+                    panic!("non-string command argument")
+                };
+                self.0.push(name.value());
+            }
+            syn::visit::visit_expr_method_call(self, call);
+        }
+    }
+    let desktop = syn::parse_file(include_str!("../lib.rs")).unwrap();
+    let remote = syn::parse_file(include_str!("../remote_api.rs")).unwrap();
+    let dispatch = remote
+        .items
+        .iter()
+        .find_map(|item| match item {
+            Item::Fn(f) if f.sig.ident == "dispatch" => Some(f),
+            _ => None,
+        })
+        .unwrap();
+    let Some(Stmt::Expr(Expr::Match(commands), _)) = dispatch.block.stmts.last() else {
+        panic!("missing dispatch table")
+    };
+    for command in tauri_command_handlers() {
+        let signature = desktop
+            .items
+            .iter()
+            .find_map(|item| match item {
+                Item::Fn(f) if f.sig.ident == command => Some(&f.sig),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing desktop signature: {command}"));
+        let mut expected = Vec::new();
+        for arg in &signature.inputs {
+            let FnArg::Typed(arg) = arg else {
+                panic!("unexpected receiver")
+            };
+            let Pat::Ident(name) = arg.pat.as_ref() else {
+                panic!("unexpected argument")
+            };
+            if let syn::Type::Path(ty) = arg.ty.as_ref() {
+                // Tauri injects state and handles; streams use SSE over HTTP.
+                if ty.path.segments.last().is_some_and(|s| {
+                    matches!(
+                        s.ident.to_string().as_str(),
+                        "HostState" | "AppHandle" | "Channel"
+                    )
+                }) {
+                    continue;
+                }
+            }
+            match name.ident.to_string().as_str() {
+                // HTTP always selects authenticated surface routes itself.
+                "remote" if command == "get_surface_ui" => (),
+                key => expected.push(key.to_lower_camel_case()),
+            }
+        }
+        // HTTP correlates progress over the event stream instead of IPC Channels.
+        if command == "submit_action_with_progress" {
+            expected.push("requestId".into());
+        }
+        let arm = commands
+            .arms
+            .iter()
+            .find(|arm| {
+                matches!(&arm.pat,
+                    Pat::Lit(key) if matches!(&key.lit, Lit::Str(s) if s.value() == command)
+                )
+            })
+            .unwrap_or_else(|| panic!("missing remote arm: {command}"));
+        let mut actual = Keys::default();
+        actual.visit_expr(&arm.body);
+        actual.0.sort();
+        expected.sort();
+        assert_eq!(actual.0, expected, "argument drift for {command}");
+    }
+}
+
+#[test]
 fn remote_create_chat_thread_does_not_nest_async_runtimes() {
     let path = std::env::temp_dir().join(format!("remote-create-chat-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&path).unwrap();
@@ -396,6 +514,7 @@ fn event_stream_sends_initial_replay_then_wakes_for_new_events() {
 
 #[test]
 fn state_change_notifications_exclude_read_commands() {
+    assert_eq!(state_change_scopes("list_identities"), None);
     assert_eq!(state_change_scopes("list_apps"), None);
     assert_eq!(state_change_scopes("list_artifacts"), None);
     assert_eq!(

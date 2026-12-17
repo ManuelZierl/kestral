@@ -10,6 +10,7 @@ fn proposal_artifact(content: serde_json::Value) -> Artifact {
     Artifact {
         artifact_id: ArtifactId::new("artifact-1"),
         artifact_type: ArtifactTypeName::new(PERMISSION_PROPOSAL_ARTIFACT),
+        purge: None,
         title: "Permission request".into(),
         content,
         provenance: Provenance {

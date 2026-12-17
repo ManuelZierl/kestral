@@ -85,7 +85,9 @@ For subsequent signed releases, follow the
 | Linux backend `.tar.gz` | Runs from a user-owned directory; no installation required. |
 | Static browser-client `.zip` | Serve as static files behind HTTPS or an encrypted private tunnel. |
 
-Every public file is covered by `SHA256SUMS.txt`. `BUILD-PROVENANCE.txt` records
+`SHA256SUMS.txt` covers the assembled release files. The checksum list itself
+and its detached `RELEASE.sigstore.json` signature are excluded.
+`BUILD-PROVENANCE.txt` records
 the exact commit and public GitHub Actions run that assembled the release. It is
 a traceability record, not a code signature.
 

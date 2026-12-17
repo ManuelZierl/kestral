@@ -32,6 +32,7 @@
   import KestralMark from "$lib/shell/KestralMark.svelte";
   import { hostInitialized, refreshHost } from "$lib/stores/hostState";
   import { workspaceSession } from "$lib/stores/workspace";
+  import { configureTabDrafts, keepTabDrafts, tabDraftError, tabDraftsAvailable } from "$lib/stores/tabDrafts";
   import { pendingChromeRequests } from "$lib/stores/chromeState";
   import { apps } from "$lib/stores/apps";
   import { appConfigEntry, hostConfig } from "$lib/stores/config";
@@ -1348,6 +1349,16 @@
       {#if activeDraft.contributions.some((contribution) => contribution.completeness === "unavailable" || (contribution.kind === "resource-ref" && contribution.lifecycle !== "accepted"))}
         <p class="send-error" role="alert">Resolve unavailable resource references before sending.</p>
       {/if}
+      {#if $tabDraftsAvailable}
+        <label class="draft-recovery">
+          <input type="checkbox" checked={$keepTabDrafts}
+            onchange={(event) => configureTabDrafts(event.currentTarget.checked, $chatDrafts)} />
+          Keep unsent text in this tab across reloads
+        </label>
+        {#if $tabDraftError}
+          <p role="alert" class="send-error">Tab storage unavailable. Copy important drafts before reloading.</p>
+        {/if}
+      {/if}
       <p class="composer-hint">Chat may make mistakes. Verify important information.</p>
     </form>
   </div>
@@ -2082,6 +2093,14 @@
   .composer-box:focus-within {
     border-color: var(--color-accent);
     box-shadow: 0 2px 10px var(--color-shadow-soft);
+  }
+  .draft-recovery {
+    display: flex;
+    align-items: center;
+    min-height: 1.75rem;
+    gap: 0.4rem;
+    font-size: 0.875rem;
+    color: var(--color-text-muted);
   }
   textarea {
     flex: 1;

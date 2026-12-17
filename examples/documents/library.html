@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Documents</title>
+<style>
+body { font: 1rem/1.5 system-ui; margin: 1rem auto; padding: 0 1rem; max-width: 46rem; color-scheme: light dark }
+label { display: block; margin-block: .75rem }
+input, select, button { font: inherit; max-width: 100%; padding: .35rem; box-sizing: border-box }
+input { display: block; width: 100% }
+button { margin-bottom: .5rem }
+pre { white-space: pre-wrap; overflow-wrap: anywhere }
+</style>
+<h1>Documents</h1>
+<p>Preview a registered file locally. Indexing replaces the copy for this resource and path. Previews and search results also persist as artifacts.</p>
+<form>
+<fieldset><legend>File Broker source</legend>
+<label>Resource ID<input required id="resource" maxlength="256"></label>
+<label>Relative path (leave empty for a registered file)<input id="path" maxlength="500"></label>
+<label>Format <select id="format"><option>pdf</option><option>txt</option><option>md</option><option>csv</option><option>xlsx</option><option>docx</option><option>png</option><option>jpg</option><option>jpeg</option></select></label>
+<label>Maximum PDF pages<input id="pages" type="number" min="1" max="50" value="15" required></label>
+<button>Preview</button> <button type="button" id="remove">Remove indexed copy</button>
+</fieldset>
+<button type="button" id="index" disabled>Index preview</button>
+<button type="button" id="cancel" disabled>Cancel preview</button>
+</form>
+<p role="status"></p><pre></pre>
+<script>
+const $ = selector => document.querySelector(selector);
+const statusText = text => $("p[role]").textContent = text;
+const source = () => ({resource_id: $("#resource").value.trim(), path: $("#path").value});
+let generation = 0, token;
+function reset() {
+  generation++;
+  token = null;
+  $("pre").textContent = "";
+  $("#index").disabled = $("#cancel").disabled = true;
+}
+function result(response) {
+  const outcome = response.result;
+  if (outcome?.kind !== "completed") throw Error(outcome?.message || "Action refused or failed. Check permissions and Run details.");
+  return outcome.result;
+}
+async function own(capability, input) {
+  return result(await window.appHost.invoke({ provider: window.appHost.appId, capability }, input, `Documents: ${capability}`));
+}
+$("form").oninput = () => { reset(); statusText(""); };
+$("#cancel").onclick = () => { reset(); statusText("Preview discarded. Any running extraction will finish locally."); };
+$("form").onsubmit = async event => {
+  event.preventDefault();
+  reset();
+  const current = generation, ref = source();
+  $("#cancel").disabled = false;
+  statusText("Reading file…");
+  try {
+    const file = result(await window.appHost.invokeScoped(
+      {provider:"com.ma-zierl.host.file-broker", capability:"file.read"},
+      {resource_id:ref.resource_id, relative_path:ref.path || null, limit_bytes:524288},
+      {kind:"resources",resource_ids:[ref.resource_id]}, "Read document for local preview"));
+    if (generation !== current) return;
+    if (file.truncated) throw Error("File exceeds 512 KiB. Split it before indexing.");
+    statusText("Extracting text locally…");
+    const preview = await own("preview", { ...ref, sha256:file.sha256, total_bytes:file.total_bytes,
+      content_base64:file.content_base64, format:$("#format").value, pages:$("#pages").valueAsNumber });
+    if (generation !== current) return;
+    token = preview.token;
+    $("#index").disabled = false;
+    statusText(`${preview.count} chunks for ${preview.owner}. Review the sample before indexing.`);
+    $("pre").textContent = preview.preview.map(([where,method,start,text])=>`${where} · ${method} · ${start}\n${text}`).join("\n\n");
+  } catch (error) { if (generation === current) statusText(error.message); }
+};
+async function change(action, input) {
+  reset();
+  $("fieldset").disabled = true;
+  try {
+    const receipt = await own(action, input);
+    statusText(`Indexed ${receipt.indexed} chunks; removed ${receipt.removed}.`);
+  } catch (error) { statusText(error.message); }
+  finally { $("fieldset").disabled = false; }
+}
+$("#index").onclick = () => change("index", {token});
+$("#remove").onclick = () => { if ($("form").reportValidity()) change("remove", source()); };
+</script></html>

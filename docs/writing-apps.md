@@ -1095,6 +1095,14 @@ leaves Kestral as model-written input with data scope `none`, so local-only
 artifact egress checks do not apply to it; request `requires-approval` so the
 owner reviews each query.
 
+Chat also displays **Document excerpts** for attached `document-evidence`
+artifacts from the producer's `memory.query`. The `sources` array contains
+at most six records. Each supplies `resource_id`, `path` (empty for a
+registered file), `location`, `method`, lowercase hexadecimal file `sha256`,
+nonnegative integer chunk `offset` and `excerpt` (up to 1,200 Unicode code
+points). Chat displays these provider-reported values as text, never as
+file links. Attachment does not certify the provider's extraction or claims.
+
 ### Chat contributions
 
 Chat persists draft contributions as canonical host-owned records. Each record
@@ -1237,6 +1245,38 @@ including under `silent` or `notify` grants. This conservative alpha guard is
 independent of frontend grant snapshots and is not a kernel-consumed gesture
 token. It does not prove actual effects or permit relabeling external or
 destructive work as `local-write`.
+
+## Scoped Memory v1
+
+The [Scoped Memory example](https://github.com/ManuelZierl/kestral/tree/develop/examples/scoped-memory)
+implements four package MCP tools. Opt in on each capability with
+`"x-kestral-memory-v1": true` at the root of its input schema. Use a closed
+object with required string `namespace` (1–128 ASCII letters, digits,
+periods, underscores or hyphens) and the additional field below.
+
+| Capability | Additional input | Example output |
+|---|---|---|
+| `memory.put` | `artifact_id` | `artifact_id`, `source_run`, `indexed_run` |
+| `memory.query` | `query` | `namespace`, `facts` with excerpts up to 4000 UTF-16 units |
+| `memory.summarize` | `query` | Same, with extractive previews up to 280 units |
+| `memory.delete` | `artifact_id` | `deleted` count in this namespace |
+
+Tool dispatch requests `memory-ns:<namespace>` as an exact resource.
+Put additionally requires the original artifact ID **in the same grant**.
+The host package handler checks the requested set against both fields
+before calling the backend. It overwrites `_kestral` with `caller` (the
+invoking app or identity ID) and `run_id`. For put only, `_kestral.source`
+is the authorized artifact snapshot with content, provenance, class and
+derivation links. Purged, unknown and oversized sources fail. The backend
+must accept these additional host fields, never declare them as user inputs.
+
+The example's SQLite FTS5 index stores a copy per namespace and artifact.
+Repeated put replaces it. Searches match all 1–16 keyword tokens, returning
+up to eight ranked facts with `artifact_id`, `source_run`, `writer`,
+`indexed_run`, `excerpt` and `truncated`. Private namespaces must equal the
+caller. Names starting with `shared.` admit only the writer's standard
+`identity-summary` artifacts for put. Grant readers query or summarize only.
+See [using memory]({{ internal_link_prefix }}{% link user-guide.md %}#scoped-memory).
 
 ## Backend kinds
 

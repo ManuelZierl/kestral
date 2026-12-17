@@ -697,13 +697,18 @@ fn validate_kernel_authority(
     if source.pending_approvals != candidate.pending_approvals {
         return Err("migration changed pending approval authority".into());
     }
+    if source.artifact_retention_days != candidate.artifact_retention_days {
+        return Err("migration changed artifact retention policy".into());
+    }
     for artifact in &candidate.artifacts {
         if source
             .artifacts
             .iter()
             .find(|old| old.artifact_id == artifact.artifact_id)
             .is_none_or(|old| {
-                old.data_class != artifact.data_class || old.derived_from != artifact.derived_from
+                old.data_class != artifact.data_class
+                    || old.derived_from != artifact.derived_from
+                    || old.purge != artifact.purge
             })
         {
             return Err("migration changed artifact release policy".into());

@@ -395,7 +395,10 @@ State-changing commands emit scoped refresh notifications even on failure,
 because an operation can commit before its status refresh fails. A refresh
 does not imply success. Clients retry kernel contention only for a structured
 `kernel_busy` error with `retryable: true` returned before work begins. Plain
-text from older hosts does not trigger a retry. This requires no data migration.
+text from older hosts does not trigger a retry. Reading the identity list
+does not trigger a workspace refresh. The browser rejects malformed event
+and approval envelopes before delivery and retries snapshot recovery. This
+requires no data migration.
 A visible browser
 also performs an infrequent authoritative reconciliation as a safety net. The
 Ubuntu backend remains the durable authority even when the browser disconnects.
@@ -409,10 +412,16 @@ needs a network connection and does not install an offline service worker.
 
 Returning to a visible page or regaining connectivity refreshes workspace
 state without resending messages. Mobile browsers can suspend streaming in
-the background. Check the thread before retrying an interrupted send. Unsent
-text survives a refresh of the thread in the same live session, but closing,
-reloading or evicting the page can discard it. Copy important drafts before
-leaving. Physical iOS and Android home-screen workflows are not yet qualified.
+the background. Check the thread before retrying an interrupted send.
+By default, unsent text stays in memory. In browser Chat, **Keep unsent text
+in this tab across reloads** saves current and future unsent text in the
+tab's `sessionStorage` as plaintext. Only enable it on a trusted device.
+Recovery requires the same login, host, profile and thread. It never sends
+recovered text automatically. Submitting clears that draft; disabling the
+option or signing out clears this tab's saved drafts. Browser tab duplication
+and session restoration can copy or retain storage. Closing a tab, losing the
+session, storage eviction or restarting the host can lose drafts.
+Physical iOS and Android home-screen workflows are not yet qualified.
 
 The SSE stream uses the same HttpOnly owner-session cookie as command requests.
 The backend revalidates that session every 15 seconds and closes the stream when

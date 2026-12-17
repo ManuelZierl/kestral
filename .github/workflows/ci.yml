@@ -59,7 +59,7 @@ jobs:
       - name: Install Bubblewrap
         run: |
           sudo apt-get update
-          sudo apt-get install -y bubblewrap
+          sudo apt-get install -y bubblewrap python3-venv fonts-dejavu-core
       # ubuntu-24.04 sets kernel.apparmor_restrict_unprivileged_userns=1, so an
       # unconfined bwrap gets no capabilities in its new user namespace. Grant
       # userns to /usr/bin/bwrap the way an Ubuntu 24.04+ host must.
@@ -77,6 +77,15 @@ jobs:
           sysctl kernel.apparmor_restrict_unprivileged_userns
       - name: Verify sandbox enforcement
         run: cargo test --locked -p mcp-adapter --test linux_sandbox -- --nocapture
+      - name: Qualify offline document extraction and scoped retrieval
+        working-directory: examples/documents
+        run: |
+          envdir="$RUNNER_TEMP/document-parser"
+          /usr/bin/python3 -m venv "$envdir"
+          "$envdir/bin/python" -m pip install --only-binary=:all: -r requirements.txt python-docx==1.2.0 reportlab==5.1.3
+          curl --fail --location --retry 3 https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416418657359cb625c412a48b6e1d6d41c29bd/eng.traineddata -o "$envdir/eng.traineddata"
+          "$envdir/bin/python" build.py chat "$envdir/eng.traineddata"
+          "$envdir/bin/python" test.py
 
   test-linux:
     name: Core tests + packages (Linux)
@@ -98,7 +107,7 @@ jobs:
       - name: Verify product versions
         run: node scripts/check-release-version.mjs
       - name: Test product budget checker
-        run: node --test scripts/check-product-budgets.test.mjs
+        run: node --test scripts/check-product-budgets.test.mjs scripts/check-alpha-release-evidence.test.mjs
       - name: Test promoted app contract verifier
         run: node --test scripts/check-promoted-app-contracts.test.mjs
       - name: Verify promoted app contracts
@@ -116,8 +125,8 @@ jobs:
       - name: Qualify Hindsight Memory package and behavior
         working-directory: examples/hindsight-memory
         run: npm test
-      - name: Qualify Web Search and Dictation
-        run: node --test examples/web-search/test.mjs examples/dictation/test.mjs
+      - name: Qualify search, dictation, scoped memory and ACP
+        run: node --test examples/web-search/test.mjs examples/dictation/test.mjs examples/scoped-memory/test.mjs examples/antigravity/test.mjs examples/documents/library.test.mjs
       - name: Install Tauri system dependencies
         run: |
           sudo apt-get update
@@ -215,7 +224,7 @@ jobs:
       - name: Verify product versions
         run: node scripts/check-release-version.mjs
       - name: Test product budget checker
-        run: node --test scripts/check-product-budgets.test.mjs
+        run: node --test scripts/check-product-budgets.test.mjs scripts/check-alpha-release-evidence.test.mjs
       - name: Test promoted app contract verifier
         run: node --test scripts/check-promoted-app-contracts.test.mjs
       - name: Verify promoted app contracts
@@ -233,8 +242,8 @@ jobs:
       - name: Qualify Hindsight Memory package and behavior
         working-directory: examples/hindsight-memory
         run: npm test
-      - name: Qualify Web Search and Dictation
-        run: node --test examples/web-search/test.mjs examples/dictation/test.mjs
+      - name: Qualify search, dictation, scoped memory and ACP
+        run: node --test examples/web-search/test.mjs examples/dictation/test.mjs examples/scoped-memory/test.mjs examples/antigravity/test.mjs examples/documents/library.test.mjs
       - name: Install frontend toolchain
         working-directory: host
         run: npm ci

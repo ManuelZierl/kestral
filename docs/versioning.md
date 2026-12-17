@@ -134,7 +134,7 @@ new candidate and new external evidence.
 |---|---|
 | Host config storage envelope | v3 (config document v2) |
 | Secret reference index | v2 |
-| Durable kernel state | v1 |
+| Durable kernel state | SQLite v2; v1 JSON import and portable interchange |
 | Installed-app registry | v4 |
 | App update journal | v2 |
 | App-data active revision and backup index | v1 |
@@ -153,6 +153,7 @@ new candidate and new external evidence.
 | Browser custom color profiles | v2 |
 | Browser sidebar layout | v2 |
 | Browser pending-send recovery | v2 |
+| Browser opt-in unsent text | v1, tab session only |
 | Named identities (`identities.json`) | v1 |
 | Routine definitions, budgets and history (`routines-v1.json`) | v1 |
 | Private surface state | v2 |
@@ -189,6 +190,7 @@ One owner parses and evolves each durable representation:
 | Custom themes and preference | Frontend Appearance store | Device-local browser storage |
 | Sidebar order, visibility, and collapsed state | Frontend Sidebar store | Device-local browser storage |
 | Pending-send retry IDs and active-thread selection | Frontend Chat store | Device-local browser storage |
+| Opt-in unsent text | Frontend tab drafts | Browser session storage |
 
 Vault secret values are not copied into a profile candidate or backup. The
 coordinator validates the strict owner/name reference index and preserves its
@@ -329,6 +331,12 @@ and completed requests it observes. The unscoped v1 keys remain untouched:
 their owner cannot be verified. Check the original conversation before
 retrying a pre-upgrade send whose result was uncertain.
 
+Opt-in tab drafts use the separate `kestral.tab-drafts.v1` session storage
+key with a public random login identifier and `[scoped thread key, text]`
+pairs. The scope includes the host and active profile. A new login discards
+previous entries. This ID cannot authenticate a request. No draft text is
+included in pending-send recovery or portable workspace archives.
+
 Each MCP gateway audit line is a strict v1 envelope with `format_version`, an
 RFC 3339 `at` timestamp, and an `event` object whose required `event` name and
 event-specific fields describe the security-relevant action. Unknown envelope
@@ -344,16 +352,30 @@ exact current protocol version is accepted.
 
 ## Crash behavior
 
-Host-owned JSON stores use atomic write, flush, and rename. Durable kernel state
-is one `format_version: 1` document containing `state_sha256` and the complete
-state projection. Unknown fields, unsupported versions, checksum errors,
+Host-owned JSON stores use atomic write, flush, and rename. Kernel state
+retains the historical `kernel-state-v1.json` path and lifetime lock to
+prevent older hosts from treating a migrated profile as empty. After
+migration this file is **SQLite**, not editable JSON. SQLite `user_version`
+2 stores a metadata projection, sequenced ledger rows and ID-keyed artifact
+rows. Each body has a SHA-256 checksum. Counts, row keys and ledger order
+are checked on load. Unknown fields, unsupported versions, checksum errors,
 duplicate identities, non-contiguous ledger sequences, invalid Runs, and
 artifact/provenance disagreement abort startup. Kestral never replaces corrupt
 state with an empty profile.
 
+Startup verifies the alpha.1 `format_version: 1` JSON envelope's
+`state_sha256` and replays its contents before conversion. It writes a
+sibling database, reopens it and compares the complete projection before
+atomic replacement. Interruption recovery can commit with that conversion.
+Failure before replacement preserves the original. Older hosts cannot
+read the migrated database. Portable export reads a consistent transaction
+and serializes v1 JSON; importing uses the same forward conversion.
+
 Run status and record positions are indexed in memory and rebuilt from the
-validated ledger on startup. These indexes do not change the stored format.
-Durable writes still scale with the complete snapshot size.
+validated ledger on startup. Ordinary Run commits append rows, without
+copying prior events. SQLite uses a rollback journal and full synchronization;
+allow SQLite to recover a journal left by a crash. Never copy a running
+profile's database as a backup.
 
 On Unix, the shared host JSON persistence boundary creates files with mode
 `0600` and repairs existing files to that mode before reading them. This keeps
@@ -367,10 +389,10 @@ the running process's immutable runtime profile identity. Profile creation and
 deletion use a v1 transition record so startup can remove an uncommitted
 created root or finish cleanup after a committed registry deletion.
 
-Each kernel mutation writes and syncs complete candidate service views before
+Each kernel mutation commits the affected service views before
 replacing memory. Invocation completion commits produced artifacts and their
-ledger events together. Failure before file replacement leaves the old file and
-memory unchanged. A post-replacement failure is indeterminate: the live kernel
+ledger events together. A successful rollback leaves the old state and
+memory unchanged. A commit or rollback with uncertain outcome is indeterminate: the live kernel
 refuses further durable transitions and requires restart rather than retrying
 from stale memory. Restart loads whichever checksummed transition is durable.
 
@@ -378,6 +400,17 @@ Ledger invocation and completion events store payload SHA-256 digests, not full
 input/result bodies. Every invocation, result, refusal, cancellation, and
 approval event includes its requested data-scope field. Missing digest or scope
 fields are invalid.
+
+The v1 kernel projection accepts an optional `artifact_retention_days` map
+from existing artifact type to 1–36500 whole days. Missing means no rules.
+Artifacts without a `purge` marker retain their original content, including
+JSON null. A marker with `version: "1"` records UTC `at` and the SHA-256
+of serialized JSON content in `content_sha256`. The title must then be
+`Purged artifact` and content must be null. The host rejects inconsistent
+markers. These additive defaults require no rewrite on read. Older readers
+that reject unknown fields cannot open snapshots containing rules or markers.
+Owner edits and affected tombstones commit together; startup applies existing
+rules after recovery. Migration validation alone does not run cleanup.
 
 Artifact egress classification is alpha-compatible: old artifact records omit
 `data_class` and `derived_from`, and deserialize as `local-only` with no source
@@ -493,6 +526,11 @@ headless Linux host does not fall back to plaintext when Secret Service is
 unavailable or locked; it reports an error.
 
 ## App code and data
+
+The optional Scoped Memory example owns `memory.sqlite` in its versioned
+app-data revision (format 1, SQLite `user_version` 1). The FTS5 index
+stores namespace, artifact and Run IDs, writer and extracted content.
+No format transitions are declared.
 
 Managed app updates retain verified code revisions and can revert to a prior
 content-addressed payload without downloading it again. App configuration,

@@ -789,6 +789,18 @@ async fn dispatch(
         "list_grants" => done!(crate::list_grants(state!())),
         "ledger_records" => done!(crate::ledger_records(state!())),
         "list_artifacts" => done!(crate::list_artifacts(state!())),
+        "artifact_retention" => done!(crate::artifact_retention(state!()).await),
+        "set_artifact_retention" => done!(
+            crate::set_artifact_retention(
+                state!(),
+                argument(&arguments, "kind")?,
+                argument(&arguments, "days")?
+            )
+            .await
+        ),
+        "purge_artifact" => {
+            done!(crate::purge_artifact(state!(), argument(&arguments, "artifactId")?).await)
+        }
         "list_app_artifacts" => done!(crate::list_app_artifacts(
             state!(),
             argument(&arguments, "appId")?
@@ -969,7 +981,6 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "set_chat_thread_profile"
         | "set_chat_agent_engine"
         | "remove_chat_contribution" => Some(&["chat"]),
-        "list_identities" => Some(&["chat", "config"]),
         "create_identity" | "delete_identity" | "bind_thread_identity" => {
             Some(&["chat", "config", "grants", "records"])
         }
@@ -994,6 +1005,7 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "grant_file_resource_access"
         | "set_file_resource_watch" => Some(&["config", "grants"]),
         "grant_artifact_access" => Some(&["grants", "records"]),
+        "purge_artifact" | "set_artifact_retention" => Some(&["artifacts"]),
         "submit_action" | "submit_action_with_progress" | "cancel_surface_action" => {
             Some(&["artifacts", "records"])
         }
@@ -1042,6 +1054,7 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "list_app_artifacts"
         | "list_apps"
         | "list_artifacts"
+        | "artifact_retention"
         | "list_chat_agent_engines"
         | "list_chat_model_profiles"
         | "list_chat_profiles"
@@ -1049,6 +1062,7 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "list_connector_configs"
         | "list_file_resources"
         | "list_grants"
+        | "list_identities"
         | "list_installed_apps"
         | "list_kestral_profiles"
         | "list_managed_app_revisions"
@@ -1293,7 +1307,12 @@ async fn handle_request(
             .lock()
             .map(|mut auth| {
                 let authenticated = auth.authenticate_cookie(cookie);
-                json!({ "paired": auth.is_paired(), "authenticated": authenticated })
+                let mut status =
+                    json!({ "paired": auth.is_paired(), "authenticated": authenticated });
+                if authenticated {
+                    status["draft_scope"] = json!(auth.draft_scope(cookie));
+                }
+                status
             })
             .map_err(|_| AuthFailure {
                 status: 500,
@@ -1348,10 +1367,11 @@ async fn handle_request(
                     })
                     .and_then(|mut auth| {
                         let token = auth.finish_registration(input)?;
-                        Ok(auth.session_cookie(&token))
+                        let cookie = auth.session_cookie(&token);
+                        Ok((auth.draft_scope(Some(&cookie)), cookie))
                     });
                 match result {
-                    Ok(cookie) => {
+                    Ok((draft_scope, cookie)) => {
                         state.auth_revision.send_modify(|revision| *revision += 1);
                         let mut headers = HeaderMap::new();
                         headers.insert(
@@ -1361,7 +1381,7 @@ async fn handle_request(
                         );
                         json_response_with_headers(
                             200,
-                            json!({ "authenticated": true }),
+                            json!({ "authenticated": true, "draft_scope": draft_scope }),
                             origin.as_deref(),
                             headers,
                         )
@@ -1397,10 +1417,11 @@ async fn handle_request(
                     })
                     .and_then(|mut auth| {
                         let token = auth.finish_authentication(input)?;
-                        Ok(auth.session_cookie(&token))
+                        let cookie = auth.session_cookie(&token);
+                        Ok((auth.draft_scope(Some(&cookie)), cookie))
                     });
                 match result {
-                    Ok(cookie) => {
+                    Ok((draft_scope, cookie)) => {
                         state.auth_revision.send_modify(|revision| *revision += 1);
                         let mut headers = HeaderMap::new();
                         headers.insert(
@@ -1410,7 +1431,7 @@ async fn handle_request(
                         );
                         json_response_with_headers(
                             200,
-                            json!({ "authenticated": true }),
+                            json!({ "authenticated": true, "draft_scope": draft_scope }),
                             origin.as_deref(),
                             headers,
                         )

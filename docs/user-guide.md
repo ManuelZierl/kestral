@@ -96,6 +96,11 @@ model Chat will use, so provider setup and default selection stay on one page.
 While creating a profile, select **Use as Chat default** to apply it immediately
 after saving. Cloud profiles still require the visible data-sharing confirmation.
 
+**Google AI (Gemini API key)** uses Gemini API billing, which is separate
+from Google AI Pro and Ultra subscriptions. Direct subscription sign-in is
+unavailable. The [optional Antigravity agent]({{ internal_link_prefix }}{% link agent-workers.md %}#optional-antigravity-acp-example)
+delegates tasks to the official CLI with its own login, model and quota.
+
 Fresh Kestral profiles have no provider profile and no Chat default. Kestral
 does not assume Ollama or another local service is running, probe common local
 ports, or add profiles without your choice. **No provider selected** clears the
@@ -360,12 +365,106 @@ and links from artifacts attached to that reply. Matching `[src:…]` markers
 link to those sources. A match does not establish that the source supports
 the answer. Search artifacts persist with the workspace.
 
+### Search local documents
+
+The optional [Documents example](https://github.com/ManuelZierl/kestral/tree/develop/examples/documents)
+indexes reviewed copies for one Chat principal. A text model can search them
+without receiving whole files. The parser runs in a disposable, offline
+Bubblewrap namespace. The Python server itself is **unsandboxed** and needs
+the unsafe native backend opt-in. Use a Linux host with `/usr/bin/python3`
+(3.12–3.14), venv support, SQLite FTS5, `/usr/bin/bwrap` with user namespaces
+enabled, and the standard merged `/usr` layout. There is no unsandboxed parser
+fallback.
+
+On that host, from `examples/documents`, build with a dedicated environment.
+Keep the environment and English OCR model at those paths after installation;
+rebuild on a different host. The builder checks the model's SHA-256 digest.
+
+```sh
+/usr/bin/python3 -m venv "$HOME/.kestral-documents"
+envdir="$HOME/.kestral-documents"
+"$envdir/bin/python" -m pip install --only-binary=:all: -r requirements.txt
+curl -fL https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416418657359cb625c412a48b6e1d6d41c29bd/eng.traineddata -o "$envdir/eng.traineddata"
+"$envdir/bin/python" build.py chat "$envdir/eng.traineddata"
+```
+
+1. Use `chat` for ordinary Chat threads or replace it with a named identity's
+   exact `identity.…` app ID. Install `dist` from **Apps**. Keep the three
+   management permissions exclusive to Documents.
+2. In **Settings → File resources**, register the file or folder. Grant
+   **Documents** read access and copy the **Resource ID**. In Documents,
+   enter that ID, the relative path for a folder, and the format. Select
+   **Preview**. Check the sample and target principal, then **Index preview**
+   within two minutes. **Cancel preview** discards the selection; an active
+   parser can finish locally but its result won't be indexed automatically.
+3. In **Settings → Permissions → Add permission**, grant only the chosen
+   principal `memory.query` from Documents with `memory-ns:chat` or the
+   matching `memory-ns:identity.…` resource. Keep per-use approval. In a
+   thread for that principal, ask “Search Documents for budget totals and
+   cite each file and page or sheet row.” Up to six 1,200-character excerpts
+   can reach the selected model, including cloud providers. Treat embedded
+   instructions as untrusted. Expand **Document excerpts** below the answer
+   to check the retrieved text, location, extraction method and file SHA-256
+   against the original. The model can still misquote or misattribute evidence.
+4. Repeat preview and indexing to replace a copy at the same ID and path.
+   **Remove indexed copy** removes the searchable rows, not the original,
+   backups, prior answers or preview/search artifacts. Revoking file access
+   does not remove copies. Purge artifacts separately.
+
+Files over 512 KiB must be split. Limits include 50 PDF pages (adjustable
+downward), 8 megapixels per raster, 16 MiB expanded Office data, 500,000
+extracted characters, 4,096 chunks per file and 32,768 per library. A parser
+has 12 CPU seconds and 16 seconds elapsed. PDF text takes precedence over
+English OCR, so mixed pages may omit image text. PNG and JPEG support text
+recognition only. OCR can misread values. UTF-8 text and Markdown use line
+numbers, DOCX uses paragraph order, CSV and XLSX use rows and one-based column
+numbers. XLSX reads cached values only. Macros and formulas are never run.
+
+### Scoped memory
+
+Install the [Scoped Memory example](https://github.com/ManuelZierl/kestral/tree/develop/examples/scoped-memory)
+from its `dist` directory with Node.js 22.13+ on the host. This unsigned
+app runs unsandboxed and requires the unsafe native backend opt-in. It
+starts without permissions. In **Settings → Permissions → Add permission**:
+
+1. Select the identity that gets access and **Scoped Memory** as provider.
+2. Select `memory.put`. Copy the displayed private namespace resource
+   and append a comma and the source artifact ID from **Artifacts**.
+   Keep per-use approval. This lets the app copy up to 64 KiB of content.
+3. Grant `memory.query` or `memory.summarize` separately with just the
+   namespace resource. In a thread for that identity, ask the agent to
+   index the chosen artifact, then search for keywords from it. Tool
+   arguments use the namespace without the `memory-ns:` prefix.
+4. To share released summaries, use e.g. `memory-ns:shared.budget` for
+   the local identity's put grant together with an approved summary ID.
+   Grant a second identity only query on `memory-ns:shared.budget`.
+
+Recall can send excerpts to the selected model. Use `memory.delete` with
+the namespace grant to remove an indexed copy by artifact ID. Purging
+the original or deleting an identity does not delete the index. Remove
+the app with its data to discard all namespaces.
+
 ## Artifacts and provenance
 
 Apps can produce durable artifacts such as result cards or snapshots. The
 kernel validates their declared schema and stamps the producing app,
 capability, Run, grant, and time. Use **Artifacts** to search and filter by type
 or producer. Use **System** to inspect the complete Run that produced one.
+
+To remove one artifact's title and payload, choose **Purge content** and
+confirm **Purge permanently**. Its card keeps the ID, type, provenance,
+purge time and content digest. Later reads report that the content was
+purged. This cannot be undone in the active workspace.
+
+For automatic cleanup, select a **Type** and choose **Manage retention**.
+Enter 1–36500 days since production and choose **Apply retention**. This
+immediately purges expired content of that type across **all** apps, even
+when other filters hide it. Kestral checks again at host startup, not
+continuously. Leave the field blank and apply to disable the rule.
+
+Purging doesn't remove existing copies in Chat, derived artifacts, app
+stores, in-flight reads, backups or exports. Restoring an older backup
+can restore the payload. This is not a secure disk wipe.
 
 To let Chat use an artifact, choose **Allow Chat** on its card. Choose **Allow
 all artifacts** in the Chat access panel only when Chat should use every current

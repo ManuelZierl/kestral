@@ -56,6 +56,8 @@ pub struct Artifact {
     pub artifact_type: ArtifactTypeName,
     pub title: String,
     pub content: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purge: Option<ArtifactPurge>,
     pub provenance: Provenance,
     #[serde(default, skip_serializing_if = "is_local_only")]
     pub data_class: ArtifactDataClass,
@@ -66,6 +68,18 @@ pub struct Artifact {
 
 fn is_local_only(class: &ArtifactDataClass) -> bool {
     *class == ArtifactDataClass::LocalOnly
+}
+
+/// Only the owner administration path can create this marker. A JSON null
+/// from an app is ordinary content and never implies erasure.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, tag = "version")]
+pub enum ArtifactPurge {
+    #[serde(rename = "1")]
+    V1 {
+        at: DateTime<Utc>,
+        content_sha256: String,
+    },
 }
 
 #[cfg(test)]

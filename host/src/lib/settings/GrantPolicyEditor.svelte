@@ -332,7 +332,6 @@
   let customAllProvider = $state(false);
   let customAllArtifacts = $state(false);
   let customResourceIds = $state("");
-  const scopedProvider = $derived([ARTIFACTS_APP_ID, "llm-provider", "com.ma-zierl.host.file-broker"].includes(customProvider));
   let customError = $state("");
 
   $effect(() => {
@@ -342,6 +341,10 @@
   const customCapabilities = $derived(
     $apps.find((app) => app.manifest.app_id === customProvider)?.manifest.capabilities ?? [],
   );
+  const scopedMemory = $derived(customCapabilities.some(item =>
+    item.name === customCapability && item.input_schema["x-kestral-memory-v1"] === true));
+  const scopedProvider = $derived(scopedMemory ||
+    [ARTIFACTS_APP_ID, "llm-provider", "com.ma-zierl.host.file-broker"].includes(customProvider));
   $effect(() => {
     if (!customCapabilities.some((item) => item.name === customCapability)) {
       customCapability = customCapabilities[0]?.name ?? "";
@@ -683,6 +686,10 @@
           </div>
         {/if}
         {#if scopedProvider && !customAllArtifacts}
+          {#if scopedMemory}
+            <p class="muted">Private namespace: <code>memory-ns:{customHolder}</code>.
+              For memory.put, include each approved artifact ID. This allows the provider to copy its contents.</p>
+          {/if}
           <label>Exact resource IDs (comma-separated)
             <input bind:value={customResourceIds} disabled={customBusy}
               placeholder={customProvider === "llm-provider" ? "llm-zone:local or llm-profile:llm-provider/local" : "Resource ID"} />

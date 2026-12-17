@@ -22,6 +22,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+rusqlite = { version = "0.44", features = ["bundled"] }
 app-host-kernel = { path = "../../crates/kernel" }
 mcp-adapter = { path = "../../crates/mcp-adapter" }
 tauri = { version = "2", features = [] }
@@ -65,5 +66,7 @@ keyring = { version = "3.6.3", default-features = false, features = ["windows-na
 openssl = { version = "0.10", features = ["vendored"] }
 
 [dev-dependencies]
+heck = "0.5"
+syn = { version = "2", features = ["full", "visit"] }
 chrono = { workspace = true }
 host = { path = ".", features = ["test-fixtures"] }

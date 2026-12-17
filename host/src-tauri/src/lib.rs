@@ -23,6 +23,7 @@ mod artifacts_app;
 mod atomic_json;
 pub mod chat_app;
 pub mod chat_model_profiles;
+mod chat_operations;
 mod chat_runtime;
 pub mod chat_store;
 mod chrome;
@@ -44,6 +45,7 @@ mod managed_data;
 pub mod mcp;
 pub mod mcp_export;
 pub mod mcp_gateway;
+mod memory_contract;
 mod node_worker;
 mod startup;
 use startup::Startup;
@@ -66,7 +68,6 @@ mod tool_mapping;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use chat_store::{ChatStore, ChatThread, ChatThreadSummary};
@@ -147,7 +148,7 @@ pub(crate) struct Host {
     config: Arc<Mutex<HostConfigService>>,
     chat_store: Arc<Mutex<ChatStore>>,
     pub(crate) identities: Arc<Mutex<identities::Store>>,
-    active_chat_sends: Arc<Mutex<std::collections::HashMap<String, ActiveChatSend>>>,
+    chat_operations: Arc<chat_operations::ChatOperations>,
     dictation: Mutex<dictation::Active>,
     pending: Arc<PendingApprovals>,
     oauth: Arc<PendingOAuthSessions>,
@@ -182,26 +183,6 @@ pub(crate) struct Host {
     app_manager: Arc<Mutex<AppManager>>,
     managed_app_transition: tauri::async_runtime::Mutex<()>,
     paths: HostPaths,
-}
-
-struct ActiveChatSend {
-    cancelled: Arc<AtomicBool>,
-    run_ids: Vec<RunId>,
-    request_id: String,
-    message: String,
-}
-
-struct ActiveChatSendGuard {
-    sends: Arc<Mutex<std::collections::HashMap<String, ActiveChatSend>>>,
-    thread_id: String,
-}
-
-impl Drop for ActiveChatSendGuard {
-    fn drop(&mut self) {
-        if let Ok(mut sends) = self.sends.lock() {
-            sends.remove(&self.thread_id);
-        }
-    }
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -393,15 +374,14 @@ async fn with_provider_change<T: Send + 'static>(
     provider: bool,
     operation: impl FnOnce(&mut Kernel) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
-    let active = host.active_chat_sends.clone();
+    let active = host.chat_operations.clone();
     with_kernel_blocking(host, move |kernel| {
-        if !provider { return operation(kernel); }
-        let sends = active.lock().map_err(|_| "chat execution lock poisoned".to_string())?;
-        if !sends.is_empty() {
-            return Err("cancel or finish running Chat messages before changing provider settings or credentials".into());
+        if !provider {
+            return operation(kernel);
         }
-        operation(kernel)
-    }).await
+        active.without_sends(|| operation(kernel))
+    })
+    .await
 }
 
 async fn install_kernel_app_phased(
@@ -1160,6 +1140,9 @@ async fn attach_chat_artifact(
             .find(|artifact| artifact.artifact_id == artifact_id)
             .cloned()
             .ok_or_else(|| format!("unknown artifact: {artifact_id}"))?;
+        if artifact.purge.is_some() {
+            return Err("The artifact content has been purged".into());
+        }
         let source_app = kernel
             .installed_app(&artifact.provenance.produced_by)
             .map(|app| (app.manifest.version.clone(), app.content_hash.clone()))
@@ -2604,6 +2587,38 @@ fn ledger_records(host: HostState<'_>) -> Result<Vec<LedgerRecord>, CommandError
 }
 
 #[tauri::command]
+async fn artifact_retention(host: HostState<'_>) -> Result<BTreeMap<String, u32>, String> {
+    with_kernel_blocking(host.inner().clone(), |kernel| {
+        Ok(kernel.artifact_retention_days().clone())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn set_artifact_retention(
+    host: HostState<'_>,
+    kind: String,
+    days: Option<u32>,
+) -> Result<(), String> {
+    with_kernel_blocking(host.inner().clone(), move |kernel| {
+        kernel
+            .apply_artifact_retention(Some((kind, days)))
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn purge_artifact(host: HostState<'_>, artifact_id: ArtifactId) -> Result<Artifact, String> {
+    with_kernel_blocking(host.inner().clone(), move |kernel| {
+        kernel
+            .purge_artifact(&artifact_id)
+            .map_err(|error| error.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
 fn list_artifacts(host: HostState<'_>) -> Result<Vec<Artifact>, CommandError> {
     with_kernel_now(host.inner(), |kernel| {
         Ok(kernel.artifacts().cloned().collect())
@@ -3529,14 +3544,7 @@ fn rename_chat_thread(
 
 #[tauri::command]
 async fn delete_chat_thread(host: HostState<'_>, thread_id: String) -> Result<(), String> {
-    if host
-        .active_chat_sends
-        .lock()
-        .map_err(|_| "chat execution lock poisoned".to_string())?
-        .contains_key(&thread_id)
-    {
-        return Err("cancel the running message before deleting this chat".into());
-    }
+    let _reservation = host.chat_operations.reserve_delete(&thread_id)?;
     let (resource_id, revision) = {
         let store = host
             .chat_store
@@ -3604,17 +3612,7 @@ async fn cancel_chat_audio(host: HostState<'_>, request_id: String) -> Result<()
 
 #[tauri::command]
 async fn cancel_chat_message(host: HostState<'_>, thread_id: String) -> Result<(), String> {
-    let run_ids = {
-        let mut sends = host
-            .active_chat_sends
-            .lock()
-            .map_err(|_| "chat execution lock poisoned".to_string())?;
-        let send = sends
-            .get_mut(&thread_id)
-            .ok_or_else(|| "no message is running for this chat".to_string())?;
-        send.cancelled.store(true, Ordering::Release);
-        send.run_ids.clone()
-    };
+    let run_ids = host.chat_operations.cancel(&thread_id)?;
     with_kernel_blocking(host.inner().clone(), move |kernel| {
         for run_id in run_ids {
             kernel.cancel_pending_invocations_for_run(&run_id);
@@ -3983,26 +3981,18 @@ async fn start_llm_oauth(host: HostState<'_>, connector_id: String) -> Result<St
                         .kernel
                         .lock()
                         .map_err(|_| "kernel lock poisoned".to_string())?;
-                    let sends = host
-                        .active_chat_sends
-                        .lock()
-                        .map_err(|_| "chat execution lock poisoned".to_string())?;
-                    if !sends.is_empty() {
-                        return Err(
-                            "finish running Chat messages before changing provider credentials"
-                                .into(),
-                        );
-                    }
-                    let mut config = host
-                        .config
-                        .lock()
-                        .map_err(|_| "config lock poisoned".to_string())?;
-                    config.require_current_credential(&profile, previous.as_deref())?;
-                    config.write_llm_profile_oauth_credential(
-                        &mut kernel,
-                        &connector_id,
-                        serialized,
-                    )
+                    host.chat_operations.without_sends(|| {
+                        let mut config = host
+                            .config
+                            .lock()
+                            .map_err(|_| "config lock poisoned".to_string())?;
+                        config.require_current_credential(&profile, previous.as_deref())?;
+                        config.write_llm_profile_oauth_credential(
+                            &mut kernel,
+                            &connector_id,
+                            serialized,
+                        )
+                    })
                 })();
                 match persist {
                     Ok(()) => {
@@ -4153,8 +4143,12 @@ fn build_host_with_lock(
     )?;
     let state_store =
         kernel_state::FileKernelStateStore::open_with_lock(paths.kernel_state_path(), profile_lock);
-    let mut kernel =
-        Kernel::with_state_store(chrome.clone(), state_store).map_err(|error| error.to_string())?;
+    let mut kernel = Kernel::with_state_store(chrome.clone(), state_store.clone())
+        .map_err(|error| error.to_string())?;
+    state_store.finish_migration()?;
+    kernel
+        .apply_artifact_retention(None)
+        .map_err(|e| e.to_string())?;
     egress::refresh(&mut kernel, &config);
     // A crash between kernel install and identity-store commit must not
     // strand durable authority. Only the reserved UUID namespace is ours.
@@ -4206,7 +4200,7 @@ fn build_host_with_lock(
         config,
         chat_store: Arc::new(Mutex::new(chat_store)),
         identities: Arc::new(Mutex::new(identities)),
-        active_chat_sends: Arc::new(Mutex::new(std::collections::HashMap::new())),
+        chat_operations: Default::default(),
         dictation: Mutex::new(None),
         pending,
         oauth: Arc::new(PendingOAuthSessions::default()),
@@ -4590,6 +4584,9 @@ pub fn run() {
             list_mcp_export_profiles,
             ledger_records,
             list_artifacts,
+            purge_artifact,
+            artifact_retention,
+            set_artifact_retention,
             list_app_artifacts,
             app_surface_events,
             event_inbox_status,

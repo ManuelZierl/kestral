@@ -15,11 +15,10 @@ use crate::chat_app;
 use crate::chat_store::{
     AuthorizedChatInjectedContext, ChatAgentEngineState, ChatCompositionReceipt, ChatContribution,
     ChatInjectedContext, ChatMessage, ChatMessageRole, ChatMessageStatus, ChatPromptReceiptLayer,
-    ChatRequestState, ContributionIdentity,
+    ContributionIdentity,
 };
 use crate::{
-    with_kernel_blocking, ActiveChatSend, ActiveChatSendGuard, ChatStreamEvent, Host,
-    SendChatMessageResult,
+    chat_operations::Admission, with_kernel_blocking, ChatStreamEvent, Host, SendChatMessageResult,
 };
 
 pub(crate) async fn send_chat_message_with_progress(
@@ -41,63 +40,15 @@ pub(crate) async fn send_chat_message_with_progress(
     }
 
     let cancelled = Arc::new(AtomicBool::new(false));
-    {
-        let mut sends = host
-            .active_chat_sends
-            .lock()
-            .map_err(|_| "chat execution lock poisoned".to_string())?;
-        let store = host
-            .chat_store
-            .lock()
-            .map_err(|_| "chat store lock poisoned".to_string())?;
-        match store.request_state(&thread_id, &request_id, &trimmed)? {
-            Some(ChatRequestState::Completed) => {
-                return Ok(SendChatMessageResult {
-                    thread: store.get_thread(&thread_id)?,
-                });
-            }
-            Some(ChatRequestState::Pending) => {
-                if let Some(active) = sends.get(&thread_id) {
-                    if active.request_id == request_id && active.message == trimmed {
-                        return Err("this chat request is still running".into());
-                    }
-                }
-                return Err(
-                    "this chat request was interrupted; it was not replayed because external effects may already have occurred"
-                        .into(),
-                );
-            }
-            None => {
-                let thread = store.get_thread(&thread_id)?;
-                if thread.messages().iter().any(|message| {
-                    message.client_request_id.is_some()
-                        && message.status == Some(ChatMessageStatus::Pending)
-                }) {
-                    return Err(if sends.contains_key(&thread_id) {
-                        "a message is already running for this chat".into()
-                    } else {
-                        "this chat has an interrupted request; start a new chat to avoid repeating possible external effects"
-                            .into()
-                    });
-                }
-            }
-        }
-        if sends.contains_key(&thread_id) {
-            return Err("a message is already running for this chat".into());
-        }
-        sends.insert(
-            thread_id.clone(),
-            ActiveChatSend {
-                cancelled: cancelled.clone(),
-                run_ids: vec![],
-                request_id: request_id.clone(),
-                message: trimmed.clone(),
-            },
-        );
-    }
-    let _send_guard = ActiveChatSendGuard {
-        sends: host.active_chat_sends.clone(),
-        thread_id: thread_id.clone(),
+    let _send_guard = match host.chat_operations.admit(
+        &host.chat_store,
+        &thread_id,
+        &request_id,
+        &trimmed,
+        cancelled.clone(),
+    )? {
+        Admission::Started(guard) => guard,
+        Admission::Completed(thread) => return Ok(SendChatMessageResult { thread: *thread }),
     };
 
     let (pinned_model_profile, selected_agent_engine_receipt, identity_id) = {
@@ -678,11 +629,8 @@ async fn execute_chat_session(
         .map_err(|_| "chat session lock poisoned".to_string())?
         .status_message();
 
-    if let Ok(mut sends) = host.active_chat_sends.lock() {
-        if let Some(send) = sends.get_mut(&thread_id) {
-            send.run_ids.push(parent_run_id.clone());
-        }
-    }
+    host.chat_operations
+        .track(&thread_id, parent_run_id.clone());
 
     let mut reply = None;
     let mut failure = None;
@@ -719,11 +667,7 @@ async fn execute_chat_session(
             chat_app::ChatStep::Execute(mut invocation) => {
                 let uses_system_prompt = invocation.uses_system_prompt();
                 let child_run_id = invocation.child_run_id.clone();
-                if let Ok(mut sends) = host.active_chat_sends.lock() {
-                    if let Some(send) = sends.get_mut(&thread_id) {
-                        send.run_ids.push(child_run_id.clone());
-                    }
-                }
+                host.chat_operations.track(&thread_id, child_run_id.clone());
 
                 if cancelled.load(Ordering::Acquire) {
                     let cleanup = with_kernel_blocking(host.clone(), move |kernel| {

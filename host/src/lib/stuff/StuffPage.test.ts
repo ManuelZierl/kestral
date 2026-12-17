@@ -7,6 +7,9 @@ vi.mock("$lib/api", async (importOriginal) => {
     ...actual,
     grantArtifactAccess: vi.fn(async () => undefined),
     listArtifacts: vi.fn(async () => []),
+    purgeArtifact: vi.fn(),
+    artifactRetention: vi.fn(async () => ({ report: 30 })),
+    setArtifactRetention: vi.fn(async () => undefined),
     listGrants: vi.fn(async () => []),
   };
 });
@@ -65,6 +68,32 @@ describe("StuffPage artifact access", () => {
     grantsLoaded.set(true);
     shellError.set("");
     artifactTarget.set(null);
+  });
+
+  it("requires confirmation and replaces raw content with a tombstone", async () => {
+    vi.mocked(api.purgeArtifact).mockResolvedValueOnce({
+      ...artifact, title: "Purged artifact", content: null,
+      purge: { version: "1", at: "2026-01-01T00:00:00Z", content_sha256: "a".repeat(64) },
+    });
+    render(StuffPage);
+    await fireEvent.click(screen.getByText("Purge content"));
+    expect(api.purgeArtifact).not.toHaveBeenCalled();
+    await fireEvent.click(screen.getByText("Purge permanently"));
+    expect(api.purgeArtifact).toHaveBeenCalledWith(artifact.artifact_id);
+    expect(await screen.findByText("Purged artifact")).toBeTruthy();
+    expect(screen.queryByText("View raw data")).toBeNull();
+    expect(screen.queryByText("Allow Chat")).toBeNull();
+  });
+
+  it("applies retention only to the selected type", async () => {
+    render(StuffPage);
+    await fireEvent.change(screen.getByLabelText("Type"), { target: { value: "report" } });
+    await fireEvent.click(screen.getByText("Manage retention"));
+    const input = await screen.findByRole("spinbutton") as HTMLInputElement;
+    expect(input.value).toBe("30");
+    await fireEvent.input(input, { target: { value: "7" } });
+    await fireEvent.click(screen.getByText("Apply retention"));
+    expect(api.setArtifactRetention).toHaveBeenCalledWith("report", 7);
   });
 
   it("lets the user allow one artifact without entering a resource id", async () => {

@@ -15,12 +15,20 @@ fn cleanup(paths: &HostPaths) {
 #[test]
 fn export_import_round_trip_preserves_profile_files_and_app_data() {
     let paths = test_paths("round-trip");
+    use crate::kernel_state::FileKernelStateStore;
+    use app_host_kernel::durable::{CommitOutcome, KernelStateStore};
+    let store = FileKernelStateStore::open(paths.kernel_state_path()).unwrap();
+    assert_eq!(
+        store.commit(&DurableKernelState::empty()),
+        CommitOutcome::Committed
+    );
     fs::write(paths.chat_store_path(), br#"{"version":4,"threads":[]}"#).unwrap();
     let app_data = paths.root().join("apps/.data/com.example/data.json");
     fs::create_dir_all(app_data.parent().unwrap()).unwrap();
     fs::write(&app_data, br#"{"kept":true}"#).unwrap();
     let archive = paths.default_root().join("round-trip.kestral-portable.zip");
     export(&paths, &archive).unwrap();
+    drop(store);
 
     let mut registry = ProfileRegistryService::open(paths.default_root().to_path_buf()).unwrap();
     let result = import(
@@ -36,6 +44,10 @@ fn export_import_round_trip_preserves_profile_files_and_app_data() {
 
     assert_eq!(result.target, "fresh-profile");
     let imported = registry.selected_profile_identity().unwrap();
+    assert_eq!(
+        FileKernelStateStore::read_persisted(&imported.root.join("kernel-state-v1.json")).unwrap(),
+        Some(DurableKernelState::empty())
+    );
     assert_eq!(
         fs::read(imported.root.join("chat-threads.json")).unwrap(),
         br#"{"version":4,"threads":[]}"#

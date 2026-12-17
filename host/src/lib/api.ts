@@ -572,6 +572,7 @@ export interface Provenance {
 }
 
 export interface Artifact {
+  purge?: { version: "1"; at: string; content_sha256: string };
   artifact_id: string;
   artifact_type: string;
   title: string;
@@ -1791,6 +1792,10 @@ export const validateExtensionContext = (
 export const listGrants = () => invoke<GrantView[]>("list_grants");
 export const ledgerRecords = () => invoke<LedgerRecord[]>("ledger_records");
 export const listArtifacts = () => invoke<Artifact[]>("list_artifacts");
+export const purgeArtifact = (artifactId: string) => invoke<Artifact>("purge_artifact", { artifactId });
+export const artifactRetention = () => invoke<Record<string, number>>("artifact_retention");
+export const setArtifactRetention = (kind: string, days: number | null) =>
+  invoke<void>("set_artifact_retention", { kind, days });
 export const grantArtifactAccess = (holder: string, target: ArtifactAccessTarget) =>
   invoke<void>("grant_artifact_access", { holder, target });
 // Sandboxed-surface data reads: scoped host-side to the app's own artifacts
