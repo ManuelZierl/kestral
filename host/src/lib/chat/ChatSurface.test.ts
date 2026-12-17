@@ -244,15 +244,53 @@ beforeEach(() => {
 });
 
 describe("ChatSurface tool discovery", () => {
-  it("dictates at the cursor only after confirmation and preserves the editable draft", async () => {
+  function enableDictation() {
     seedActiveThread();
     availableCapabilitiesFor.mockResolvedValue([{
       provider_app_id: "speech", provider_display_name: "Speech", capability: "speech.transcribe",
       description: "Local transcription", input_schema: {},
       authorizations: [{ condition: "requires-approval", data_scope: {kind: "none"} }],
     }]);
-    const capture = vi.spyOn(microphone, "record").mockImplementationOnce(async (_, started) =>
+    return vi.spyOn(microphone, "record").mockImplementationOnce(async (_, started) =>
       new Promise(resolve => started(() => resolve({ audio_base64: "YWJj", mime_type: "audio/webm" }))));
+  }
+
+  it("keeps the draft on network failure and discards a late transcript after cancelling a retry", async () => {
+    const capture = enableDictation();
+    let finish!: (text: string) => void;
+    const pending = new Promise<string>(resolve => { finish = resolve; });
+    const transcribe = vi.spyOn(api, "transcribeChatAudio")
+      .mockRejectedValueOnce(new Error("Connection interrupted"))
+      .mockReturnValueOnce(pending);
+    const cancel = vi.spyOn(api, "cancelChatAudio").mockResolvedValueOnce(undefined);
+    try {
+      render(ChatSurface);
+      const composer = screen.getByLabelText("chat message") as HTMLTextAreaElement;
+      await fireEvent.input(composer, { target: { value: "private draft" } });
+      await fireEvent.click(await screen.findByText("Dictate"));
+      await fireEvent.click(await screen.findByText("Stop"));
+      await fireEvent.click(await screen.findByText("Transcribe"));
+      await screen.findByText(/Connection interrupted/);
+      expect(composer.value).toBe("private draft");
+      expect(transcribe).toHaveBeenCalledTimes(1);
+      await fireEvent.click(screen.getByText("Transcribe"));
+      expect(transcribe.mock.calls[1][1]).not.toBe(transcribe.mock.calls[0][1]);
+      await fireEvent.click(screen.getByText("Cancel"));
+      expect(cancel).toHaveBeenCalledWith(transcribe.mock.calls[1][1]);
+      finish("late result");
+      await pending;
+      await screen.findByText("Dictate");
+      expect(composer.value).toBe("private draft");
+      expect(sendMessageToActiveThread).not.toHaveBeenCalled();
+    } finally {
+      capture.mockRestore();
+      transcribe.mockRestore();
+      cancel.mockRestore();
+    }
+  });
+
+  it("dictates at the cursor only after confirmation and preserves the editable draft", async () => {
+    const capture = enableDictation();
     const transcribe = vi.spyOn(api, "transcribeChatAudio").mockResolvedValueOnce(" middle");
     render(ChatSurface);
     const composer = screen.getByLabelText("chat message") as HTMLTextAreaElement;

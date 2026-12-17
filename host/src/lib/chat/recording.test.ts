@@ -16,6 +16,14 @@ class Recorder {
 
 afterEach(() => vi.unstubAllGlobals());
 
+it("rejects unsupported recording formats before requesting microphone access", async () => {
+  const getUserMedia = vi.fn();
+  vi.stubGlobal("navigator", { mediaDevices: { getUserMedia } });
+  vi.stubGlobal("MediaRecorder", { isTypeSupported: () => false });
+  await expect(record(new AbortController().signal, vi.fn())).rejects.toThrow("supported audio format");
+  expect(getUserMedia).not.toHaveBeenCalled();
+});
+
 it("releases microphone tracks when cancelled during the permission prompt", async () => {
   const stop = vi.fn();
   const controller = new AbortController();
