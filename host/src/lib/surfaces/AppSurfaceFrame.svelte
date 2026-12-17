@@ -1,7 +1,7 @@
 <script lang="ts">
   import { isKernelBusy } from "$lib/commandError";
   import { onDestroy, onMount } from "svelte";
-  import { frameAttempts } from "./frameAttempts";
+  import { surfaceLifecycle } from "./surfaceLifecycle";
 
   import {
     appSurfaceEvents,
@@ -28,11 +28,7 @@
     type SurfaceDeclaration,
     type SurfaceUiBundle,
   } from "$lib/api";
-  import {
-    createSurfaceBridge,
-    trustedSourceGuard,
-    type SurfaceBridge,
-  } from "$lib/surfaces/hostSurfaceBridge";
+  import { createSurfaceBridge, trustedSourceGuard } from "$lib/surfaces/hostSurfaceBridge";
   import {
     SURFACE_BRIDGE_VERSION,
     eventMessage,
@@ -85,7 +81,6 @@
   let iframeEl = $state<HTMLIFrameElement | null>(null);
   let pendingAttestation = $state<ActionIntent | null>(null);
   let attestationCancelButton = $state<HTMLButtonElement | null>(null);
-  let pendingAttestationResolve: ((approved: boolean) => void) | null = null;
   // Content height the frame reports over the bridge, so the iframe fits its
   // content instead of stranding a small control in a large fixed box. Clamped
   // against an untrusted frame reporting an absurd value.
@@ -106,12 +101,14 @@
     app.manifest.config_declarations[0]?.json_schema ?? null,
   );
 
-  let binding: SurfaceBinding | null = null;
-  let bridge: SurfaceBridge | null = null;
-  let listener: ((event: MessageEvent) => void) | null = null;
-  let handshakeTimer: ReturnType<typeof setTimeout> | null = null;
-  let inboxTimer: ReturnType<typeof setTimeout> | null = null;
-  const attempts = frameAttempts();
+  // Owns the binding, bridge listener, timers and pending confirmation; its
+  // `teardown` releases all of them. Trust decisions stay in this component.
+  const lifecycle = surfaceLifecycle({
+    close: closeSurface,
+    onConfirmation: (intent) => {
+      pendingAttestation = intent;
+    },
+  });
   let initPayload: SurfaceInitMessage | null = null;
   let destroyed = false;
   // A protocol-version mismatch cannot heal by retrying; every other failure
@@ -122,7 +119,7 @@
 
   async function retryKernelBusy<T>(opened: SurfaceBinding, operation: () => Promise<T>): Promise<T> {
     for (let attempt = 1; ; attempt += 1) {
-      if (binding !== opened) throw new Error("Surface binding closed");
+      if (!lifecycle.current(opened)) throw new Error("Surface binding closed");
       try {
         return await operation();
       } catch (failure) {
@@ -143,25 +140,9 @@
     iframeEl?.contentWindow?.postMessage(wireMessage, "*");
   }
 
-  function releaseBinding(): void {
-    if (!binding) return;
-    const currentBinding = binding;
-    binding = null;
-    // Teardown cannot repair a failed surface start, but it must release the
-    // kernel binding without producing an unhandled rejection.
-    void closeSurface(currentBinding).catch(() => {});
-  }
-
-  function finishAttestation(approved: boolean): void {
-    const resolve = pendingAttestationResolve;
-    pendingAttestationResolve = null;
-    pendingAttestation = null;
-    resolve?.(approved);
-  }
-
   async function attestOwnApprovalAction(opened: SurfaceBinding, intent: ActionIntent): Promise<boolean> {
     const grants = await retryKernelBusy(opened, () => listGrants());
-    if (binding !== opened) return false;
+    if (!lifecycle.current(opened)) return false;
     if (!needsHostGestureAttestation(
       appId,
       app.manifest.capabilities,
@@ -171,19 +152,13 @@
     )) {
       return true;
     }
-    if (pendingAttestation !== null || pendingAttestationResolve !== null) {
-      throw new Error("Another app action is already waiting for host confirmation.");
-    }
-    return await new Promise<boolean>((resolve) => {
-      pendingAttestationResolve = resolve;
-      pendingAttestation = intent;
-    });
+    return await lifecycle.confirm(intent);
   }
 
   function handleAttestationKeydown(event: KeyboardEvent): void {
     if (event.key === "Escape") {
       event.preventDefault();
-      finishAttestation(false);
+      lifecycle.answer(false);
     }
   }
 
@@ -202,20 +177,20 @@
   async function watchInbox(opened: SurfaceBinding): Promise<void> {
     try {
       const { queued_events } = await eventInboxStatus(opened);
-      if (binding === opened && queued_events > 0) postToFrame(eventMessage("inbox-ready"));
+      if (lifecycle.current(opened) && queued_events > 0) postToFrame(eventMessage("inbox-ready"));
     } catch (failure) {
-      if (binding === opened && !isKernelBusy(failure)) {
+      if (lifecycle.current(opened) && !isKernelBusy(failure)) {
         appNotice = `Event inbox unavailable: ${String(failure)}`;
       }
     }
-    if (binding === opened) {
-      inboxTimer = setTimeout(() => void watchInbox(opened), 1000);
+    if (lifecycle.current(opened)) {
+      lifecycle.scheduleInbox(1000, () => void watchInbox(opened));
     }
   }
 
   async function start(): Promise<void> {
     if (destroyed) return;
-    const { stale, retry: retryStart } = attempts.begin();
+    const { stale, retry: retryStart } = lifecycle.begin();
     // Refuse a bundle written for a bridge version this host doesn't speak.
     if (bundle.protocol_version !== SURFACE_BRIDGE_VERSION) {
       permanentError = true;
@@ -225,7 +200,7 @@
     }
 
     // This attempt's binding stays in a local until the attempt commits: when
-    // a stale continuation resumes, the shared `binding` may already belong to
+    // a stale continuation resumes, the live binding may already belong to
     // a newer attempt and must not be released from here.
     let openedBinding: SurfaceBinding;
     try {
@@ -244,10 +219,10 @@
       return;
     }
     if (stale()) {
-      void closeSurface(openedBinding).catch(() => {});
+      lifecycle.discard(openedBinding);
       return;
     }
-    binding = openedBinding;
+    lifecycle.adopt(openedBinding);
 
     let config: JsonObject;
     let hostContext: JsonObject;
@@ -258,11 +233,10 @@
       ]);
     } catch (failure) {
       if (stale()) {
-        void closeSurface(openedBinding).catch(() => {});
-        if (binding === openedBinding) binding = null;
+        lifecycle.discard(openedBinding);
         return;
       }
-      releaseBinding();
+      lifecycle.release();
       if (isKernelBusy(failure)) {
         retryStart(KERNEL_BUSY_RETRY_MS, start);
         return;
@@ -272,14 +246,13 @@
       return;
     }
     if (stale()) {
-      void closeSurface(openedBinding).catch(() => {});
-      if (binding === openedBinding) binding = null;
+      lifecycle.discard(openedBinding);
       return;
     }
 
     const appearance = $resolvedAppearance;
     initPayload = initMessage({
-      instanceId: binding.instance_id,
+      instanceId: openedBinding.instance_id,
       appId,
       surface: surface.name,
       capabilities: declaredIntents,
@@ -291,8 +264,8 @@
       hostContext,
     });
 
-    bridge = createSurfaceBridge({
-      binding,
+    const bridge = createSurfaceBridge({
+      binding: openedBinding,
       declaredIntents,
       actions: {
         invoke: async (intent, onProgress) => {
@@ -301,11 +274,11 @@
           // cannot prove that a human actually clicked, so host chrome obtains
           // that physical gesture before forwarding exactly those actions.
           // The kernel still re-checks the grant and remains the authority.
-          if (!(await attestOwnApprovalAction(openedBinding, intent)) || binding !== openedBinding) {
+          if (!(await attestOwnApprovalAction(openedBinding, intent)) || !lifecycle.current(openedBinding)) {
             throw new Error("Action cancelled before execution.");
           }
           const outcome = await submitAction(openedBinding, intent, onProgress);
-          if (binding === openedBinding) onOutcome?.(outcome);
+          if (lifecycle.current(openedBinding)) onOutcome?.(outcome);
           // The frame receives this action's result as the invoke return value
           // and updates from it directly. Do NOT echo an `event` back here: a
           // frame that refreshes on `onEvent` (e.g. the Tasks surface) would
@@ -338,7 +311,7 @@
           void watchInbox(openedBinding);
         }
         status = "ready";
-        clearHandshakeTimer();
+        lifecycle.clearHandshake();
       },
       onAppError: (message) => {
         appNotice = message;
@@ -351,28 +324,27 @@
       },
     });
 
-    listener = (event: MessageEvent) => bridge?.handleMessage(event);
-    window.addEventListener("message", listener);
+    lifecycle.connect(bridge);
 
     // Render the frame (its `load` posts init) and start the hang guard.
     documentUrl = bundle.document_url;
-    handshakeTimer = setTimeout(() => {
+    lifecycle.armHandshake(handshakeTimeoutMs, () => {
       if (status === "loading") {
         status = "error";
         errorMessage = "This app surface didn't respond and was stopped.";
         // A hung frame stays mounted showing the error, so release its
         // resources now rather than stranding the kernel binding and message
         // listener until the whole component unmounts.
-        teardown();
+        lifecycle.teardown();
       }
-    }, handshakeTimeoutMs);
+    });
   }
 
   // Recovery path for transient failures: release whatever the failed attempt
   // left behind, reset to a clean loading state, and open the surface again.
   function retry(): void {
     if (destroyed || permanentError) return;
-    teardown();
+    lifecycle.teardown();
     initPayload = null;
     documentUrl = "";
     contentHeight = null;
@@ -409,32 +381,9 @@
     }
   });
 
-  function clearHandshakeTimer(): void {
-    if (handshakeTimer !== null) {
-      clearTimeout(handshakeTimer);
-      handshakeTimer = null;
-    }
-  }
-
-  // Idempotent: safe to run from both the hang guard and unmount.
-  function teardown(): void {
-    attempts.invalidate();
-    bridge?.dispose();
-    if (inboxTimer !== null) clearTimeout(inboxTimer);
-    inboxTimer = null;
-    if (listener) {
-      window.removeEventListener("message", listener);
-      listener = null;
-    }
-    finishAttestation(false);
-    clearHandshakeTimer();
-    bridge = null;
-    releaseBinding();
-  }
-
   onDestroy(() => {
     destroyed = true;
-    teardown();
+    lifecycle.teardown();
   });
 </script>
 
@@ -470,9 +419,9 @@
           type="button"
           class="attestation-deny"
           bind:this={attestationCancelButton}
-          onclick={() => finishAttestation(false)}
+          onclick={() => lifecycle.answer(false)}
         >Cancel</button>
-        <button type="button" class="attestation-approve" onclick={() => finishAttestation(true)}>
+        <button type="button" class="attestation-approve" onclick={() => lifecycle.answer(true)}>
           Continue
         </button>
       </div>
