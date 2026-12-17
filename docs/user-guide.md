@@ -96,6 +96,11 @@ model Chat will use, so provider setup and default selection stay on one page.
 While creating a profile, select **Use as Chat default** to apply it immediately
 after saving. Cloud profiles still require the visible data-sharing confirmation.
 
+**Google AI (Gemini API key)** uses Gemini API billing, which is separate
+from Google AI Pro and Ultra subscriptions. Direct subscription sign-in is
+unavailable. The [optional Antigravity agent]({{ internal_link_prefix }}{% link agent-workers.md %}#optional-antigravity-acp-example)
+delegates tasks to the official CLI with its own login, model and quota.
+
 Fresh Kestral profiles have no provider profile and no Chat default. Kestral
 does not assume Ollama or another local service is running, probe common local
 ports, or add profiles without your choice. **No provider selected** clears the
