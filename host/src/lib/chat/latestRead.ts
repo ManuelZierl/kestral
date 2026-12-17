@@ -29,3 +29,19 @@ export function latestRead(read: (current: () => boolean) => Promise<void>) {
     },
   };
 }
+
+// Latest-wins token for concurrent requests that must not wait for each
+// other (a thread switch must not queue behind a slow stale preview). Each
+// `begin` supersedes every earlier request; only the newest may publish.
+export function latestRequest() {
+  let version = 0;
+  return {
+    begin() {
+      const started = ++version;
+      return () => started === version;
+    },
+    invalidate() {
+      version++;
+    },
+  };
+}

@@ -10,16 +10,33 @@
   import {
     MAX_TEXT_COMMENT_CHARACTERS,
     parseTextMarks,
-    rangesContainSelection,
     readingOpportunityEvent,
     renderMarkdownWithMarks,
-    textCommentEvent,
     textSelectionEvent,
-    type MessageTextMarks,
-    type TextMarkComment,
-    type TextMarkRange,
     type TextSelectionRange,
   } from "$lib/chat/messageAnnotations";
+  import {
+    commentDeleteRequest,
+    commentEditorFor,
+    commentSaveRequest,
+    commentTargetsForSegment,
+    commentWriteResult,
+    failComment,
+    markCovering,
+    markedSegment,
+    messagePartOffsets,
+    renderedMarkRanges,
+    selectionCommentTargets,
+    selectionMarkActions,
+    selectionRanges,
+    sortedAnnotators,
+    textOffset,
+    withoutAnnotator,
+    type CommentEditor,
+    type CommentTarget,
+    type CommentWrite,
+    type TextAnnotations,
+  } from "$lib/chat/annotationController";
   import type { ReadingOpportunityReport } from "$lib/chat/chatReadingOpportunity";
   import { splitMessageParts } from "$lib/chat/messageParts";
   import KestralMark from "$lib/shell/KestralMark.svelte";
@@ -75,19 +92,7 @@
   const runAvailable = $derived(isRunAvailable($recordsLoaded, $records, message.run_id));
 
   const parts = $derived(message.role === "assistant" ? splitMessageParts(message.text) : []);
-  const partOffsets = $derived.by(() => {
-    let offset = 0;
-    return parts.map((part) => {
-      const start = offset;
-      offset += part.plainText.length;
-      return start;
-    });
-  });
-
-  interface TextAnnotations extends MessageTextMarks {
-    appId: string;
-    appName: string;
-  }
+  const partOffsets = $derived(messagePartOffsets(parts));
 
   let textMarks = $state<Record<string, TextAnnotations>>({});
   let messageBody = $state<HTMLElement | null>(null);
@@ -169,77 +174,9 @@
     }
   }
 
-  const annotators = $derived(
-    Object.entries(textMarks).sort(([left], [right]) => left.localeCompare(right)),
-  );
-  const selectionActions = $derived(
-    selectedRanges.length === 0
-      ? []
-      : annotators.map(([extensionKey, annotation]) => {
-          const targetMarked = !rangesContainSelection(annotation.ranges, selectedRanges);
-          return {
-            extensionKey,
-            appName: annotation.appName,
-            label: targetMarked ? annotation.labels.mark : annotation.labels.unmark,
-            targetMarked,
-            deletesComments: !targetMarked && (annotation.comments ?? []).some((comment) =>
-              comment.ranges.some((commentRange) => selectedRanges.some((range) =>
-                range.part === commentRange.part &&
-                range.start < commentRange.end &&
-                range.end > commentRange.start
-              ))
-            ),
-          };
-        }),
-  );
-  const selectionCommentActions = $derived(
-    selectedRanges.length === 0
-      ? []
-      : annotators.flatMap(([extensionKey, annotation]) => {
-          if (!annotation.comments || !annotation.commentLabels) return [];
-          if (!rangesContainSelection(annotation.ranges, selectedRanges)) return [];
-          const existing = annotation.comments.find((comment) =>
-            sameRanges(comment.ranges, selectedRanges)
-          ) ?? null;
-          return [{
-            extensionKey,
-            appName: annotation.appName,
-            ranges: selectedRanges,
-            comment: existing,
-            label: existing ? annotation.commentLabels.edit : annotation.commentLabels.add,
-          }];
-        }),
-  );
-
-  interface CommentTarget {
-    extensionKey: string;
-    appName: string;
-    ranges: TextSelectionRange[];
-    comment: TextMarkComment | null;
-    label: string;
-  }
-
-  interface CommentEditor extends CommentTarget {
-    value: string;
-    operationId: string | null;
-    error: string | null;
-    confirmDelete: boolean;
-  }
-
-  interface CommentActionRange extends TextMarkRange {
-    interactive: true;
-    sourcePart: number;
-    commentId?: string;
-    commentRange: TextMarkRange;
-  }
-
-  function sameRanges(left: TextMarkRange[], right: TextMarkRange[]): boolean {
-    return left.length === right.length && left.every((range, index) =>
-      range.part === right[index].part &&
-      range.start === right[index].start &&
-      range.end === right[index].end
-    );
-  }
+  const annotators = $derived(sortedAnnotators(textMarks));
+  const selectionActions = $derived(selectionMarkActions(annotators, selectedRanges));
+  const selectionCommentActions = $derived(selectionCommentTargets(annotators, selectedRanges));
 
   function handleExtensionState(
     extensionKey: string,
@@ -256,26 +193,18 @@
       return;
     }
     textMarks = { ...textMarks, [extensionKey]: { ...marks, appId, appName } };
-    if (
-      commentEditor?.extensionKey === extensionKey &&
-      commentEditor.operationId &&
-      marks.commentOperation?.id === commentEditor.operationId &&
-      commentWrite.matches(extensionKey, marks.commentOperation.id)
-    ) {
-      if (marks.commentOperation.status === "completed") {
-        closeCommentEditor();
-      } else if (marks.commentOperation.status === "failed") {
-        commentWrite.clear();
-        failPendingComment(marks.commentOperation.error ?? "Could not save the comment.");
-      }
+    const result = commentWriteResult(commentEditor, extensionKey, marks);
+    if (!result || !commentWrite.matches(extensionKey, marks.commentOperation!.id)) return;
+    if (result.status === "completed") {
+      closeCommentEditor();
+    } else {
+      commentWrite.clear();
+      failPendingComment(result.reason);
     }
   }
 
   function handleInvalidExtensionState(extensionKey: string): void {
-    if (!(extensionKey in textMarks)) return;
-    const next = { ...textMarks };
-    delete next[extensionKey];
-    textMarks = next;
+    textMarks = withoutAnnotator(textMarks, extensionKey);
   }
 
   /// Forward one bounded aggregate to every extension that asked for it. The
@@ -318,23 +247,7 @@
     // that was still in flight, so release the editor instead of leaving it
     // pending on an app that no longer exists.
     commentWrite.removed(extensionKey);
-    if (!(extensionKey in textMarks)) return;
-    const next = { ...textMarks };
-    delete next[extensionKey];
-    textMarks = next;
-  }
-
-  function selectedOffset(
-    element: HTMLElement,
-    container: Node,
-    offset: number,
-    fallback: number,
-  ): number {
-    if (!element.contains(container)) return fallback;
-    const before = document.createRange();
-    before.selectNodeContents(element);
-    before.setEnd(container, offset);
-    return before.toString().length;
+    textMarks = withoutAnnotator(textMarks, extensionKey);
   }
 
   function captureTextSelection(): void {
@@ -343,26 +256,14 @@
     const selected = selection.getRangeAt(0);
     if (!selectionStartedHere && !messageBody.contains(selected.commonAncestorContainer)) return;
 
-    const selectionStart = selectedOffset(
-      messageBody,
-      selected.startContainer,
-      selected.startOffset,
-      0,
-    );
-    const selectionEnd = selectedOffset(
+    const selectionStart = textOffset(messageBody, selected.startContainer, selected.startOffset, 0);
+    const selectionEnd = textOffset(
       messageBody,
       selected.endContainer,
       selected.endOffset,
       parts.reduce((sum, part) => sum + part.plainText.length, 0),
     );
-    const ranges: TextSelectionRange[] = [];
-    for (const part of parts) {
-      const partStart = partOffsets[part.index];
-      const start = Math.max(0, Math.min(part.plainText.length, selectionStart - partStart));
-      const end = Math.max(start, Math.min(part.plainText.length, selectionEnd - partStart));
-      const text = part.plainText.slice(start, end);
-      if (end > start && text.trim() !== "") ranges.push({ part: part.index, start, end, text });
-    }
+    const ranges = selectionRanges(parts, partOffsets, selectionStart, selectionEnd);
     selectedRanges = ranges;
     if (ranges.length > 0) selectedCommentTargets = [];
   }
@@ -416,92 +317,14 @@
     window.getSelection()?.removeAllRanges();
   }
 
-  function selectionRange(range: TextMarkRange): TextSelectionRange {
-    return {
-      ...range,
-      text: parts[range.part]?.plainText.slice(range.start, range.end) ?? "",
-    };
-  }
-
-  function commentActionRanges(annotation: TextAnnotations, part: number): CommentActionRange[] {
-    if (!annotation.comments || !annotation.commentLabels) return [];
-    const comments = annotation.comments.flatMap((comment) =>
-      comment.ranges
-        .filter((range) => range.part === part)
-        .map((range) => ({ comment, range }))
-    );
-    const actions: CommentActionRange[] = comments.map(({ comment, range }) => ({
-      part,
-      start: partOffsets[part] + range.start,
-      end: partOffsets[part] + range.end,
-      interactive: true,
-      sourcePart: part,
-      commentId: comment.id,
-      commentRange: range,
-    }));
-
-    for (const range of annotation.ranges.filter((candidate) => candidate.part === part)) {
-      const boundaries = new Set([range.start, range.end]);
-      for (const { range: commentRange } of comments) {
-        if (commentRange.start < range.end && commentRange.end > range.start) {
-          boundaries.add(Math.max(range.start, commentRange.start));
-          boundaries.add(Math.min(range.end, commentRange.end));
-        }
-      }
-      const ordered = [...boundaries].sort((left, right) => left - right);
-      for (let index = 0; index < ordered.length - 1; index += 1) {
-        const start = ordered[index];
-        const end = ordered[index + 1];
-        if (comments.some(({ range }) => range.start <= start && range.end >= end)) continue;
-        actions.push({
-          part,
-          start: partOffsets[part] + start,
-          end: partOffsets[part] + end,
-          interactive: true,
-          sourcePart: part,
-          commentRange: { part, start, end },
-        });
-      }
-    }
-    return actions;
-  }
-
-  function commentTargetsForSegment(part: number, start: number, end: number): CommentTarget[] {
-    return annotators.flatMap(([extensionKey, annotation]) => {
-      if (!annotation.comments || !annotation.commentLabels) return [];
-      const existing = annotation.comments.find((comment) =>
-        comment.ranges.some((range) =>
-          range.part === part && range.start <= start && range.end >= end
-        )
-      ) ?? null;
-      const marked = annotation.ranges.some((candidate) =>
-        candidate.part === part && candidate.start <= start && candidate.end >= end
-      );
-      if (!marked) return [];
-      return [{
-        extensionKey,
-        appName: annotation.appName,
-        ranges: existing
-          ? existing.ranges.map(selectionRange)
-          : [selectionRange({ part, start, end })],
-        comment: existing,
-        label: existing ? annotation.commentLabels.edit : annotation.commentLabels.add,
-      }];
-    });
-  }
-
   function activateMarkedText(target: EventTarget | null): void {
-    if (!(target instanceof HTMLElement)) return;
-    const mark = target.closest<HTMLElement>("mark[data-chat-text-actions]");
-    const part = Number(mark?.dataset.chatTextPart);
-    const start = Number(mark?.dataset.chatTextLogicalStart ?? mark?.dataset.chatTextStart);
-    const end = Number(mark?.dataset.chatTextLogicalEnd ?? mark?.dataset.chatTextEnd);
-    if (!mark || !Number.isInteger(part) || !Number.isInteger(start) || !Number.isInteger(end)) return;
-    const targets = commentTargetsForSegment(part, start, end);
+    const segment = markedSegment(target);
+    if (!segment) return;
+    const targets = commentTargetsForSegment(annotators, parts, segment.part, segment.start, segment.end);
     if (targets.length === 0) return;
     selectedRanges = [];
     window.getSelection()?.removeAllRanges();
-    commentReturnFocus = mark;
+    commentReturnFocus = segment.mark;
     if (targets.length === 1) {
       openCommentEditor(targets[0]);
     } else {
@@ -526,13 +349,7 @@
     selectedCommentTargets = [];
     selectedRanges = [];
     window.getSelection()?.removeAllRanges();
-    commentEditor = {
-      ...target,
-      value: target.comment?.text ?? "",
-      operationId: null,
-      error: null,
-      confirmDelete: false,
-    };
+    commentEditor = commentEditorFor(target);
     void tick().then(() => commentInputElement?.focus());
   }
 
@@ -549,65 +366,38 @@
         return;
       }
       if (!closedRange || !messageBody) return;
-      const part = messageBody.querySelector<HTMLElement>(`[data-message-part="${closedRange.part}"]`);
-      const replacement = [...(part?.querySelectorAll<HTMLElement>("mark[data-chat-text-actions]") ?? [])]
-        .find((mark) =>
-          Number(mark.dataset.chatTextLogicalStart ?? mark.dataset.chatTextStart) <= closedRange.start &&
-          Number(mark.dataset.chatTextLogicalEnd ?? mark.dataset.chatTextEnd) >= closedRange.start
-        );
-      replacement?.focus();
+      markCovering(messageBody, closedRange)?.focus();
     });
-  }
-
-  function randomId(): string {
-    return crypto.randomUUID();
   }
 
   function failPendingComment(reason: string): void {
     if (!commentEditor?.operationId) return;
-    commentEditor = { ...commentEditor, operationId: null, error: reason };
+    commentEditor = failComment(commentEditor, reason);
     void tick().then(() => commentInputElement?.focus());
   }
 
   /// Hand one comment write to the extension frame and guarantee the editor
   /// leaves its pending state, whether the frame answers, is already gone, or
   /// stays silent.
-  function beginCommentOperation(operationId: string, payload: JsonObject): void {
-    if (!commentEditor) return;
+  function beginCommentOperation(write: CommentWrite | null): void {
+    if (!commentEditor || !write) return;
     const { extensionKey, appName } = commentEditor;
-    commentWrite.begin(extensionKey, operationId, appName,
-      () => extensionSlot?.sendExtensionEvent(extensionKey, payload) ?? false);
+    commentWrite.begin(extensionKey, write.operationId, appName,
+      () => extensionSlot?.sendExtensionEvent(extensionKey, write.event) ?? false);
   }
 
   function saveComment(): void {
-    if (!commentEditor || commentEditor.operationId) return;
-    const text = commentEditor.value.trim();
-    if (text === "") {
-      commentEditor = { ...commentEditor, error: "Enter a comment before saving." };
-      return;
-    }
-    const operationId = randomId();
-    const commentId = commentEditor.comment?.id ?? randomId();
-    commentEditor = { ...commentEditor, value: text, operationId, error: null, confirmDelete: false };
-    beginCommentOperation(
-      operationId,
-      textCommentEvent(operationId, "upsert", commentId, commentEditor.ranges, text),
-    );
+    if (!commentEditor) return;
+    const { editor, write } = commentSaveRequest(commentEditor, () => crypto.randomUUID());
+    commentEditor = editor;
+    beginCommentOperation(write);
   }
 
   function deleteComment(): void {
-    const comment = commentEditor?.comment;
-    if (!commentEditor || !comment || commentEditor.operationId) return;
-    if (!commentEditor.confirmDelete) {
-      commentEditor = { ...commentEditor, confirmDelete: true };
-      return;
-    }
-    const operationId = randomId();
-    commentEditor = { ...commentEditor, operationId, error: null };
-    beginCommentOperation(
-      operationId,
-      textCommentEvent(operationId, "delete", comment.id, commentEditor.ranges),
-    );
+    if (!commentEditor) return;
+    const { editor, write } = commentDeleteRequest(commentEditor, () => crypto.randomUUID());
+    commentEditor = editor;
+    beginCommentOperation(write);
   }
 
   // Escape always closes. Cancelling a pending write only abandons this
@@ -717,14 +507,10 @@
           </p>
         {:else if annotators.length > 0 && parts.length > 0}
           <div class="text markdown" bind:this={messageBody} use:trackTextSelection>
-            {@html linkSources(renderMarkdownWithMarks(message.text, annotators.flatMap(([, annotation]) => [
-              ...annotation.ranges.map((range) => ({
-                ...range,
-                start: partOffsets[range.part] + range.start,
-                end: partOffsets[range.part] + range.end,
-              })),
-              ...parts.flatMap((part) => commentActionRanges(annotation, part.index)),
-            ])), sources)}
+            {@html linkSources(
+              renderMarkdownWithMarks(message.text, renderedMarkRanges(annotators, parts, partOffsets)),
+              sources,
+            )}
           </div>
         {:else}
           <div class="text markdown">{@html linkSources(renderMarkdown(message.text), sources)}</div>
