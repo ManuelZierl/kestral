@@ -166,6 +166,35 @@ commit to be an ancestor and refuses any intervening change outside those two
 release metadata files. The tested core commit is an executable/build source
 freeze; changing any source or build input requires a new candidate.
 
+### Desktop performance qualification
+
+After `0.1.0-alpha.1`, complete release validation also requires one fenced
+block tagged `desktop-performance-v1` in **Performance Baseline And Ceilings**
+of the release evidence Markdown. Its contents are a JSON object with
+`windows` and `linux` records. Each record requires:
+
+- `machine`, `os`, `artifact` and `method` strings describing CPU, RAM,
+  OS build, exact desktop artifact filename, sampling tools, process-tree
+  accounting and readiness detection. Set `sha256` to the artifact's 64
+  lowercase hexadecimal digest. Record hashes from the actual tested files.
+- `endpoint` set to `chat-input-ready`. Time from launch until the Chat
+  composer accepts input, not until a window appears or an API responds.
+  Record at least ten launches each with a fresh profile (`freshMs`) and
+  with a previously opened profile (`retainedMs`), as numeric arrays in
+  milliseconds. Record OS cache conditions separately in `method`.
+- `settleSeconds` of at least 30 after readiness with no active work. Then
+  sample the full desktop process tree once per second for at least ten
+  seconds. Record numeric arrays `idleCpuPercent` (100 is one logical core)
+  and `idleRssMiB` (summed resident memory or Windows working sets).
+
+The complete checker prints nearest-rank p50 and p95. Initial p95 ceilings
+are 10,000 ms fresh, 5,000 ms retained, 5% idle CPU and 768 MiB resident
+memory. These are release limits, not observed results. Review the sample
+provenance and hashes manually: the checker validates the supplied records
+and limits but cannot attest how a desktop was measured.
+
+### Promoted app lifecycle evidence
+
 Create one evidence document per promoted app from the exact clean external
 commit and package digest. Retain the workflow log and record a concrete
 observation for every required result:

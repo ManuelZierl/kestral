@@ -98,7 +98,7 @@ jobs:
       - name: Verify product versions
         run: node scripts/check-release-version.mjs
       - name: Test product budget checker
-        run: node --test scripts/check-product-budgets.test.mjs
+        run: node --test scripts/check-product-budgets.test.mjs scripts/check-alpha-release-evidence.test.mjs
       - name: Test promoted app contract verifier
         run: node --test scripts/check-promoted-app-contracts.test.mjs
       - name: Verify promoted app contracts
@@ -215,7 +215,7 @@ jobs:
       - name: Verify product versions
         run: node scripts/check-release-version.mjs
       - name: Test product budget checker
-        run: node --test scripts/check-product-budgets.test.mjs
+        run: node --test scripts/check-product-budgets.test.mjs scripts/check-alpha-release-evidence.test.mjs
       - name: Test promoted app contract verifier
         run: node --test scripts/check-promoted-app-contracts.test.mjs
       - name: Verify promoted app contracts

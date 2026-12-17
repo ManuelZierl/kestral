@@ -15,6 +15,7 @@ const contractsReport = await readFile(`release/v${hostVersion}-evidence.md`, "u
 
 function completeReport() {
   return contractsReport
+    .replace(/^```desktop-performance-v1\n[\s\S]*?\n```$/gm, "")
     .replaceAll("PENDING", "recorded")
     .replaceAll("- [ ] ", "- [x] ")
     .replace(/^- Tested core commit: `[^`]+`$/m, `- Tested core commit: \`${coreCommit}\``)
@@ -23,6 +24,32 @@ function completeReport() {
     .replace(/^- Decision \(`APPROVE` or `HOLD`\): `[^`]+`$/m, "- Decision (`APPROVE` or `HOLD`): `APPROVE`")
     .replace(/^- Remaining blockers or accepted limitations: .*$/m, "- Remaining blockers or accepted limitations: recorded");
 }
+
+test("future qualification rejects missing, invalid and over-budget desktop measurements", () => {
+  const version = "0.1.0-alpha.2";
+  const report = completeReport().replaceAll(hostVersion, version);
+  const check = text => validateEvidenceReport(text, { ...promotion, tested_core_commit: coreCommit },
+    version, { requireComplete: true, releaseCommit });
+  assert.throws(() => check(report), /desktop-performance-v1/);
+  const observations = {
+    machine: "fixture", os: "test", method: "test fixture", sha256: "a".repeat(64),
+    endpoint: "chat-input-ready", settleSeconds: 30,
+    freshMs: [40, 20, 10, 30, 50, 80, 60, 70, 90, 100],
+    retainedMs: Array(10).fill(10), idleCpuPercent: Array(10).fill(0), idleRssMiB: Array(10).fill(100),
+  };
+  const measure = overrides => check(report.replace("## Final Decision", [
+    "```desktop-performance-v1", JSON.stringify({
+      windows: { ...observations, artifact: `kestral-${version}-windows-x86_64-nsis.exe` },
+      linux: { ...observations, artifact: `kestral-${version}-linux-x86_64.deb`, ...overrides },
+    }), "```", "", "## Final Decision",
+  ].join("\n")));
+  assert.deepEqual(measure({}).desktop.windows.freshMs, { count: 10, p50: 50, p95: 100, ceiling: 10000 });
+  assert.throws(() => measure({ endpoint: "api-status" }), /readiness/);
+  assert.throws(() => measure({ artifact: "kestral-0.1.0-alpha.1-linux-x86_64.deb" }), /desktop artifact/);
+  assert.throws(() => measure({ idleRssMiB: [1] }), /ten valid/);
+  assert.throws(() => measure({ idleCpuPercent: Array(10).fill(null) }), /ten valid/);
+  assert.throws(() => measure({ retainedMs: [...Array(9).fill(10), 5001] }), /exceeds/);
+});
 
 test("the current report has the exact required structure", () => {
   const { testedCoreCommit, decision } = validateEvidenceReport(contractsReport, promotion, hostVersion);
@@ -80,8 +107,10 @@ test("complete mode refuses a hold decision", () => {
 test("complete mode binds the report to the promoted tested core and approval", () => {
   const completePromotion = structuredClone(promotion);
   completePromotion.tested_core_commit = coreCommit;
+  const legacy = "0.1.0-alpha.1";
+  const report = completeReport().replaceAll(hostVersion, legacy);
   assert.deepEqual(
-    validateEvidenceReport(completeReport(), completePromotion, hostVersion, { requireComplete: true, releaseCommit }),
+    validateEvidenceReport(report, completePromotion, legacy, { requireComplete: true, releaseCommit }),
     { testedCoreCommit: coreCommit, decision: "APPROVE" },
   );
   completePromotion.tested_core_commit = "c".repeat(40);
