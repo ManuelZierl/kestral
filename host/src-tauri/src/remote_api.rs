@@ -1613,6 +1613,15 @@ async fn handle_request(
     }
 }
 
+/// Routines must run before any browser connects. Bootstrapping startup apps
+/// is what starts the scheduler, so do it here when routines exist.
+pub(crate) async fn start_background_routines(host: Arc<crate::Host>) -> Result<(), String> {
+    if crate::routines::list(&host)?.is_empty() {
+        return Ok(());
+    }
+    crate::bootstrap_startup_apps(crate::HostState::direct(&host)).await
+}
+
 pub fn run_from_env() -> Result<(), String> {
     let bind = std::env::var("HOST_REMOTE_BIND").unwrap_or_else(|_| DEFAULT_BIND.into());
     let requested: SocketAddr = bind
@@ -1690,16 +1699,12 @@ pub fn run_from_env() -> Result<(), String> {
             .local_addr()
             .map_err(|error| format!("read remote API listen address failed: {error}"))?;
         eprintln!("Kestral backend listening on http://{local_addr}");
-        if !crate::routines::list(&state.host)?.is_empty() {
-            let host = state.host.clone();
-            tokio::spawn(async move {
-                if let Err(error) =
-                    crate::bootstrap_startup_apps(crate::HostState::direct(&host)).await
-                {
-                    eprintln!("Background routine startup failed: {error}");
-                }
-            });
-        }
+        let host = state.host.clone();
+        tokio::spawn(async move {
+            if let Err(error) = start_background_routines(host).await {
+                eprintln!("Background routine startup failed: {error}");
+            }
+        });
         let app = Router::new().fallback(handle_request).with_state(state);
         axum::serve(listener, app)
             .await
