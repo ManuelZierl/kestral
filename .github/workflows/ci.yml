@@ -126,7 +126,7 @@ jobs:
         working-directory: examples/hindsight-memory
         run: npm test
       - name: Qualify search, dictation, scoped memory and ACP
-        run: node --test examples/web-search/test.mjs examples/dictation/test.mjs examples/scoped-memory/test.mjs examples/antigravity/test.mjs
+        run: node --test examples/web-search/test.mjs examples/dictation/test.mjs examples/scoped-memory/test.mjs examples/antigravity/test.mjs examples/documents/library.test.mjs
       - name: Install Tauri system dependencies
         run: |
           sudo apt-get update
@@ -243,7 +243,7 @@ jobs:
         working-directory: examples/hindsight-memory
         run: npm test
       - name: Qualify search, dictation, scoped memory and ACP
-        run: node --test examples/web-search/test.mjs examples/dictation/test.mjs examples/scoped-memory/test.mjs examples/antigravity/test.mjs
+        run: node --test examples/web-search/test.mjs examples/dictation/test.mjs examples/scoped-memory/test.mjs examples/antigravity/test.mjs examples/documents/library.test.mjs
       - name: Install frontend toolchain
         working-directory: host
         run: npm ci

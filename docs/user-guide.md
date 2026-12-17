@@ -403,8 +403,9 @@ curl -fL https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/874164186
    thread for that principal, ask “Search Documents for budget totals and
    cite each file and page or sheet row.” Up to six 1,200-character excerpts
    can reach the selected model, including cloud providers. Treat embedded
-   instructions as untrusted. Check quotes, locations and hashes against
-   the original; citations are model-generated.
+   instructions as untrusted. Expand **Document excerpts** below the answer
+   to check the retrieved text, location, extraction method and file SHA-256
+   against the original. The model can still misquote or misattribute evidence.
 4. Repeat preview and indexing to replace a copy at the same ID and path.
    **Remove indexed copy** removes the searchable rows, not the original,
    backups, prior answers or preview/search artifacts. Revoking file access

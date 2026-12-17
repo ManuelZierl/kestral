@@ -198,6 +198,31 @@ describe("ChatMessage", () => {
     expect(screen.getByText("Retrieved sources (1)")).toBeTruthy();
   });
 
+  it("shows only attached document query evidence as inert text", () => {
+    const source = artifact("evidence");
+    source.artifact_type = "document-evidence";
+    source.provenance.produced_by = "library";
+    source.provenance.capability = { provider: "library", capability: "memory.query" };
+    const row = {
+      resource_id: "folder", path: "budget.xlsx", location: "Sales · row 3", method: "table",
+      offset: 0, sha256: "a".repeat(64), excerpt: "<img src=x> 2=987",
+    };
+    source.content = { sources: [row, { ...row, sha256: "invalid" }] };
+    const preview = artifact("preview");
+    preview.artifact_type = source.artifact_type;
+    preview.content = source.content;
+    preview.provenance.capability = { provider: preview.provenance.produced_by, capability: "preview" };
+    artifacts.set([source, preview, { ...source, artifact_id: "unrelated" }]);
+    artifactsLoaded.set(true);
+    const { container } = render(ChatMessage, { message: message({ artifact_ids: ["evidence", "preview"] }) });
+    expect(screen.getByText("Document excerpts (1)")).toBeTruthy();
+    const details = container.querySelector(".search-sources")!;
+    expect(details.textContent).toContain(row.location);
+    expect(details.textContent).toContain(row.excerpt);
+    expect(details.textContent).toContain(row.sha256);
+    expect(details.querySelector("img, a")).toBeNull();
+  });
+
   it("renders inline artifact cards for artifacts that still exist", () => {
     artifacts.set([artifact("artifact-1")]);
     artifactsLoaded.set(true);

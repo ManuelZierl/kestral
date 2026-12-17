@@ -1095,6 +1095,14 @@ leaves Kestral as model-written input with data scope `none`, so local-only
 artifact egress checks do not apply to it; request `requires-approval` so the
 owner reviews each query.
 
+Chat also displays **Document excerpts** for attached `document-evidence`
+artifacts from the producer's `memory.query`. The `sources` array contains
+at most six records. Each supplies `resource_id`, `path` (empty for a
+registered file), `location`, `method`, lowercase hexadecimal file `sha256`,
+nonnegative integer chunk `offset` and `excerpt` (up to 1,200 Unicode code
+points). Chat displays these provider-reported values as text, never as
+file links. Attachment does not certify the provider's extraction or claims.
+
 ### Chat contributions
 
 Chat persists draft contributions as canonical host-owned records. Each record

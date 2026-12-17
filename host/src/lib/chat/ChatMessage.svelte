@@ -5,7 +5,7 @@
   import ArtifactInlineCard from "$lib/chat/ArtifactInlineCard.svelte";
   import PermissionProposalCard from "$lib/chat/PermissionProposalCard.svelte";
   import { renderMarkdown } from "$lib/chat/markdown";
-  import { linkSources, searchSources } from "$lib/chat/searchSources";
+  import { documentSources, linkSources, searchSources } from "$lib/chat/searchSources";
   import ChatExtensionSlot from "$lib/chat/ChatExtensionSlot.svelte";
   import {
     MAX_TEXT_COMMENT_CHARACTERS,
@@ -65,6 +65,7 @@
   }: Props = $props();
 
   const sources = $derived($artifactsLoaded ? searchSources(message, $artifacts) : []);
+  const documents = $derived($artifactsLoaded ? documentSources(message, $artifacts) : []);
   const artifactCards = $derived(
     chatArtifactCards(message, $artifactsLoaded, $artifacts, showMetadata),
   );
@@ -727,6 +728,19 @@
           </div>
         {:else}
           <div class="text markdown">{@html linkSources(renderMarkdown(message.text), sources)}</div>
+        {/if}
+        {#if documents.length}
+          <details class="search-sources">
+            <summary>Document excerpts ({documents.length})</summary>
+            {#each documents as source}
+              <p>
+                <strong><bdi>{source.path || source.resource_id}</bdi></strong> · <bdi>{source.location}</bdi>
+                <br /><bdi>{source.excerpt}</bdi>
+                <br /><small>{source.provider} · {source.resource_id} · {source.method} · offset {source.offset}
+                  <br />SHA-256: {source.sha256}</small>
+              </p>
+            {/each}
+          </details>
         {/if}
         {#if sources.length}
           <details class="search-sources">
