@@ -714,9 +714,10 @@ settings, trusted chrome, and shell behavior.
   through `prepare_install`, which also re-requests missing manifest grants. Managed package updates remain a
   separate journaled host-level transition (`app_manager.rs`,
   `app_manager/update_journal.rs`).
-- The ledger's ended-run guard is O(total ledger) per append; needs a
-  run-status index before large durable histories (`services/ledger.rs`). Schemas are
-  re-compiled per validation (`schema.rs`).
+- Run status and record positions are indexed in memory and rebuilt from the
+  full ledger at startup (`services/ledger.rs`). Capability input/output and
+  artifact JSON Schema validators are compiled once when a manifest is
+  registered or restored, not per validation (`schema.rs`, `services/registry.rs`).
 - Durable kernel state is a full checksummed snapshot per transition; this is
   O(total state), and Windows sudden-power-loss behavior still needs clean-VM
   verification (`kernel_state.rs`, `docs/versioning.md`).
