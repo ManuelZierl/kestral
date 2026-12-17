@@ -384,7 +384,7 @@ rebuild on a different host. The builder checks the model's SHA-256 digest.
 /usr/bin/python3 -m venv "$HOME/.kestral-documents"
 envdir="$HOME/.kestral-documents"
 "$envdir/bin/python" -m pip install --only-binary=:all: -r requirements.txt
-curl -fL https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/main/eng.traineddata -o "$envdir/eng.traineddata"
+curl -fL https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416418657359cb625c412a48b6e1d6d41c29bd/eng.traineddata -o "$envdir/eng.traineddata"
 "$envdir/bin/python" build.py chat "$envdir/eng.traineddata"
 ```
 
