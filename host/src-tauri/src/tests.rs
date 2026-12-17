@@ -658,6 +658,187 @@ pub(super) fn build_test_host(path: PathBuf) -> Result<Arc<Host>, String> {
     )
 }
 
+pub(super) const INJECTED_FAILURE: &str = "injected persistence failure";
+
+/// The kernel transition a [`FailingStore`] refuses to commit.
+#[derive(Clone, Copy)]
+pub(super) enum FailAt {
+    Authorization,
+    Finalization,
+    RunEnd,
+}
+
+/// Kernel persistence that refuses one kind of transition and remembers the
+/// terminal state of every Run end it was asked to commit.
+pub(super) struct FailingStore {
+    fail_at: FailAt,
+    run_ends: Mutex<Vec<RunTerminalState>>,
+}
+
+impl FailingStore {
+    pub(super) fn new(fail_at: FailAt) -> Arc<Self> {
+        Arc::new(Self {
+            fail_at,
+            run_ends: Mutex::new(Vec::new()),
+        })
+    }
+
+    pub(super) fn run_ends(&self) -> Vec<RunTerminalState> {
+        self.run_ends.lock().unwrap().clone()
+    }
+}
+
+impl app_host_kernel::durable::KernelStateStore for FailingStore {
+    fn load(&self) -> Result<Option<app_host_kernel::durable::DurableKernelState>, String> {
+        Ok(None)
+    }
+
+    fn commit(
+        &self,
+        _state: &app_host_kernel::durable::DurableKernelState,
+    ) -> app_host_kernel::durable::CommitOutcome {
+        app_host_kernel::durable::CommitOutcome::Committed
+    }
+
+    fn commit_transition(
+        &self,
+        _prefix: &[LedgerRecord],
+        state: app_host_kernel::durable::DurableKernelState,
+    ) -> app_host_kernel::durable::CommitOutcome {
+        let mut refused = false;
+        for record in &state.ledger_records {
+            if let LedgerEvent::RunEnded { terminal_state, .. } = &record.event {
+                self.run_ends.lock().unwrap().push(*terminal_state);
+            }
+            refused |= matches!(
+                (self.fail_at, &record.event),
+                (FailAt::Authorization, LedgerEvent::ApprovalGranted { .. })
+                    | (
+                        FailAt::Finalization,
+                        LedgerEvent::CapabilityCompleted { .. }
+                    )
+                    | (FailAt::RunEnd, LedgerEvent::RunEnded { .. })
+            );
+        }
+        if refused {
+            app_host_kernel::durable::CommitOutcome::NotCommitted(INJECTED_FAILURE.into())
+        } else {
+            app_host_kernel::durable::CommitOutcome::Committed
+        }
+    }
+}
+
+pub(super) fn failing_kernel(store: &Arc<FailingStore>) -> Kernel {
+    Kernel::with_state_store(Arc::new(StartupTestChrome), store.clone()).unwrap()
+}
+
+pub(super) fn test_manifest(
+    app_id: &AppId,
+    capabilities: Vec<CapabilityDeclaration>,
+    surfaces: Vec<app_host_kernel::primitives::surface::SurfaceDeclaration>,
+) -> AppManifest {
+    AppManifest {
+        app_id: app_id.clone(),
+        version: "1.0.0".into(),
+        display_name: app_id.to_string(),
+        description: "Recording failure fixture".into(),
+        capabilities,
+        surfaces,
+        agents: vec![],
+        skills: vec![],
+        assistant_profiles: vec![],
+        automations: vec![],
+        connectors: vec![],
+        config_declarations: vec![],
+        artifact_types: vec![],
+        extension_points: vec![],
+        extension_contributions: vec![],
+        grant_requests: vec![],
+        event_subscriptions: vec![],
+    }
+}
+
+/// Installs a provider whose one external-write capability returns `result`
+/// and counts how often its handler ran.
+pub(super) fn install_counted_provider(
+    kernel: &mut Kernel,
+    capability: &str,
+    result: serde_json::Value,
+) -> (CapabilityRef, Arc<std::sync::atomic::AtomicUsize>) {
+    let provider = AppId::new("com.example.recorded");
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = calls.clone();
+    let handler: CapabilityHandler = Box::new(move |_, _| {
+        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(CapabilityOutcome {
+            result: result.clone(),
+            artifacts: vec![],
+        })
+    });
+    let declaration = CapabilityDeclaration {
+        output_data_class: None,
+        projection: false,
+        name: CapabilityName::new(capability),
+        description: "Counted external write".into(),
+        input_schema: serde_json::json!({"type": "object"})
+            .as_object()
+            .cloned()
+            .unwrap(),
+        effect: CapabilityEffect::ExternalWrite,
+        output_schema: None,
+    };
+    let prepared = kernel
+        .prepare_install(
+            seal(test_manifest(&provider, vec![declaration], vec![])),
+            std::collections::BTreeMap::from([(CapabilityName::new(capability), handler)]),
+        )
+        .unwrap();
+    kernel.commit_install(prepared.await_approval()).unwrap();
+    (
+        CapabilityRef {
+            provider,
+            capability: CapabilityName::new(capability),
+        },
+        calls,
+    )
+}
+
+/// Installs `holder` with `surfaces` and, given a condition, grants it
+/// `capability`.
+pub(super) fn install_holder(
+    kernel: &mut Kernel,
+    holder: &AppId,
+    surfaces: Vec<app_host_kernel::primitives::surface::SurfaceDeclaration>,
+    capability: &CapabilityRef,
+    condition: Option<app_host_kernel::primitives::grant::GrantCondition>,
+) {
+    let prepared = kernel
+        .prepare_install(
+            seal(test_manifest(holder, vec![], surfaces)),
+            std::collections::BTreeMap::new(),
+        )
+        .unwrap();
+    kernel.commit_install(prepared.await_approval()).unwrap();
+    let Some(condition) = condition else {
+        return;
+    };
+    kernel
+        .issue_grant(
+            holder,
+            &app_host_kernel::manifest::GrantRequest {
+                scope: app_host_kernel::primitives::grant::GrantScope::ExactCapability {
+                    provider: capability.provider.clone(),
+                    capability: capability.capability.clone(),
+                },
+                data_scope: DataScope::None,
+                condition,
+                reason: "recording failure test".into(),
+                duration: app_host_kernel::primitives::grant::GrantDuration::NonExpiring,
+            },
+        )
+        .unwrap();
+}
+
 #[test]
 fn event_inbox_requires_live_binding_and_preserves_overflow_count() {
     use app_host_kernel::ids::EventTopic;
@@ -1985,4 +2166,66 @@ fn truncated_chat_reply_appends_system_notice_without_altering_reply_text() {
     assert_eq!(messages[1].status, Some(ChatMessageStatus::Completed));
     assert_eq!(messages[1].run_id.as_deref(), Some(run_id.as_str()));
     assert!(messages[1].text.contains("length limit"));
+}
+
+#[test]
+fn surface_action_recording_failure_says_whether_the_action_ran() {
+    use app_host_kernel::ids::SurfaceName;
+    use app_host_kernel::primitives::grant::GrantCondition;
+    use app_host_kernel::primitives::surface::{SurfaceDeclaration, SurfaceKind};
+
+    for (fail_at, dispatched) in [(FailAt::Authorization, false), (FailAt::Finalization, true)] {
+        let path = startup_test_dir("surface-recording-failure");
+        let host = build_test_host(path.clone()).unwrap();
+        let store = FailingStore::new(fail_at);
+        let holder = AppId::new("com.example.surface");
+        let (binding, capability, calls) = {
+            let mut kernel = host.kernel.lock().unwrap();
+            *kernel = failing_kernel(&store);
+            let (capability, calls) =
+                install_counted_provider(&mut kernel, "act", serde_json::json!({}));
+            let surface = SurfaceDeclaration {
+                name: SurfaceName::new("panel"),
+                kind: SurfaceKind::Panel,
+                title: "Panel".into(),
+                description: "Recording failure fixture".into(),
+                intents: vec![capability.clone()],
+            };
+            install_holder(
+                &mut kernel,
+                &holder,
+                vec![surface],
+                &capability,
+                Some(GrantCondition::RequiresApproval),
+            );
+            let binding = kernel
+                .open_surface(&holder, &SurfaceName::new("panel"))
+                .unwrap();
+            (binding, capability, calls)
+        };
+
+        let Err(error) = tauri::async_runtime::block_on(submit_action_inner(
+            host.clone(),
+            binding,
+            ActionIntent {
+                capability,
+                input: Default::default(),
+                data_scope: DataScope::None,
+                goal: "act".into(),
+            },
+            app_host_kernel::ProgressReporter::default(),
+        )) else {
+            panic!("a recording failure must fail the surface action");
+        };
+
+        assert!(error.contains(INJECTED_FAILURE), "{error}");
+        assert_eq!(error.contains("may have executed"), dispatched, "{error}");
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            usize::from(dispatched)
+        );
+        assert!(host.kernel.try_lock().is_ok());
+        drop(host);
+        let _ = std::fs::remove_dir_all(path);
+    }
 }
