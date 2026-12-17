@@ -122,9 +122,10 @@ counts every other result.
   for example `{"retain_extraction_mode": "concise"}`. Server-wide model and
   embedding choices stay on the server.
 
-These namespaces are enforced by the app, not by the kernel. Kestral's grants
-cannot yet distinguish identities within one app; see
-[Limitations](#limitations).
+These namespaces are enforced by the app, not by the kernel. Kestral's
+[named identities]({{ internal_link_prefix }}{% link permissions-and-files.md %}#named-identities)
+are separate `identity.<uuid>` principals with their own grants, but Hindsight
+namespaces are not mapped to them; see [Limitations](#limitations).
 
 ## Automatic memory in Chat
 
@@ -233,9 +234,10 @@ both gone.
 ## Limitations
 
 - Namespace isolation is enforced by the app and by separate Hindsight banks.
-  Kernel-level identities and identity-scoped grants do not exist yet, so a
-  grant to the app or to its Chat tools covers all namespaces that are
-  available to Chat.
+  Named identities have independent kernel grants and `DelegatedRun`
+  attribution, but Hindsight does not bind namespaces to them. A grant to the
+  app or to its Chat tools therefore covers all namespaces that are available
+  to Chat, whichever identity holds it.
 - Hindsight API-key authentication is not supported.
 - Recalled context reflects the conversation up to its last completed message.
 - The Memory strip remembers each conversation's switch and sync progress in

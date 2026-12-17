@@ -81,8 +81,11 @@ hidden fallback behavior.
   initiate child Runs, consume minimized events, or propose multiple typed
   artifacts through the child protocol.
 - The Hindsight Memory example (`examples/hindsight-memory`) isolates memory
-  namespaces with separate Hindsight banks inside the app. Kernel-level
-  identities and identity-scoped grants do not exist yet. It cannot use
+  namespaces with separate Hindsight banks inside the app. Named identities
+  are kernel principals (`identity.<uuid>`) with independent grants and
+  `DelegatedRun` attribution, but Hindsight does not bind its namespaces to
+  them: one grant to the app or its Chat tools still covers every namespace
+  available to Chat. It cannot use
   Hindsight API keys, because packaged backends receive no broker secrets.
   Automatic recall applies to the next Chat turn, and retention runs only on
   request.
