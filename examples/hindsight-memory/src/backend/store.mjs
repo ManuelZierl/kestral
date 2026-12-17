@@ -5,6 +5,8 @@
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, openSync, fsyncSync, closeSync, existsSync } from "node:fs";
 import { join } from "node:path";
 
+import { PRINCIPAL_PATTERN } from "./tools.mjs";
+
 export const STATE_FORMAT_VERSION = 1;
 export const STATE_FILE = "memory-state.json";
 const MAX_JOBS = 50;
@@ -25,7 +27,7 @@ export function defaultState() {
       recall_max_results: 8,
       default_namespace: "personal",
       namespaces: {
-        personal: { title: "Personal", bank_id: "kestral-personal", chat_access: true, retention_days: null, bank_config: {} },
+        personal: { title: "Personal", bank_id: "kestral-personal", principal: "chat", chat_access: true, retention_days: null, bank_config: {} },
       },
     },
     threads: {},
@@ -63,6 +65,8 @@ export function validateState(state) {
     check(typeof config.title === "string" && config.title.length > 0, `${at}.title`);
     check(typeof config.bank_id === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(config.bank_id) && !banks.has(config.bank_id), `${at}.bank_id`);
     banks.add(config.bank_id);
+    // Files written before namespaces had principals belong to Chat.
+    check(config.principal === undefined || (typeof config.principal === "string" && new RegExp(PRINCIPAL_PATTERN).test(config.principal)), `${at}.principal`);
     check(typeof config.chat_access === "boolean", `${at}.chat_access`);
     check(config.retention_days === null || (Number.isInteger(config.retention_days) && config.retention_days >= 1), `${at}.retention_days`);
     check(isObject(config.bank_config), `${at}.bank_config`);

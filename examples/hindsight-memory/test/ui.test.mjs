@@ -73,7 +73,7 @@ async function launch(file, host) {
   return { elements, radios, init: () => init?.({ extensionContext: host.extensionContext ?? {} }), $: (selector) => elements.get(selector) };
 }
 
-function chatHost({ config, messages, syncResult, state = new Map(), calls = [], pageSize = 2, putState }) {
+function chatHost({ config, messages, syncResult, state = new Map(), calls = [], pageSize = 2, putState, status }) {
   const completed = (outcome) => ({ run_id: "run", result: { kind: "completed", result: outcome, artifacts: [] } });
   return {
     calls,
@@ -94,6 +94,7 @@ function chatHost({ config, messages, syncResult, state = new Map(), calls = [],
       if (capability.capability === "sync_thread") return completed(syncResult(input));
       if (capability.capability === "set_thread_policy") return completed({ thread_id: input.thread_id, excluded: input.excluded, namespace: "personal", context_revision: 9 });
       if (capability.capability === "chat.inject_user_context") return completed({ accepted_operations: 1 });
+      if (capability.capability === "status" && status) return completed(status);
       throw new Error(`unexpected ${capability.capability}`);
     },
     invokeScoped: async (capability, rawInput, rawScope) => {
@@ -147,6 +148,20 @@ test("the card syncs completed messages, injects recall, and does not loop on it
   await remount.init();
   await flush();
   assert.deepEqual(remountCalls.map((call) => call.capability), ["chat.read_thread", "chat.read_thread"], "only the transcript is re-read");
+});
+
+test("the namespace picker offers only Chat's own namespaces that are available to Chat", async () => {
+  const namespaces = [
+    { namespace: "personal", title: "Personal", chat_access: true, principal: "chat" },
+    { namespace: "finance", title: "Finance", chat_access: true, principal: "identity.6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b" },
+    { namespace: "archive", title: "Archive", chat_access: false, principal: "chat" },
+  ];
+  const host = chatHost({ config: { auto_capture: false, auto_recall: false }, messages: [], syncResult: () => assert.fail("no sync"), status: { namespaces } });
+  const ui = await launch("../dist/ui/conversation.html", host);
+  await ui.init();
+  await flush();
+  await ui.$("#namespace").fire("click");
+  assert.deepEqual(ui.$("#namespace-select").children.map((option) => option.value), ["personal"], "automatic memory never offers an identity's namespace");
 });
 
 test("turning memory off removes injected context and stops reading the conversation", async () => {
@@ -238,7 +253,7 @@ test("the dashboard previews an export and imports it in bounded batches only af
       const input = plain(rawInput);
       calls.push({ capability: capability.capability, input });
       if (capability.capability === "status") {
-        return { run_id: "r", result: { kind: "completed", artifacts: [], result: { settings: { server_url: "http://127.0.0.1:8888", processing: { acknowledged: true, location: "local", description: "local", acknowledged_at: "2026-01-01T00:00:00Z" }, recall_max_results: 8, default_namespace: "personal" }, namespaces: [{ namespace: "personal", title: "Personal", bank_id: "kestral-personal", chat_access: true, retention_days: null, bank_config: {}, sources: 0, failed_sources: 0, retention_due: 0 }], jobs: [], server: { reachable: true, server_url: "http://127.0.0.1:8888", api_version: "1.3.2" } } } };
+        return { run_id: "r", result: { kind: "completed", artifacts: [], result: { settings: { server_url: "http://127.0.0.1:8888", processing: { acknowledged: true, location: "local", description: "local", acknowledged_at: "2026-01-01T00:00:00Z" }, recall_max_results: 8, default_namespace: "personal" }, namespaces: [{ namespace: "personal", title: "Personal", bank_id: "kestral-personal", principal: "chat", resource_id: "memory-ns:personal", chat_access: true, retention_days: null, bank_config: {}, sources: 0, failed_sources: 0, retention_due: 0 }], jobs: [], server: { reachable: true, server_url: "http://127.0.0.1:8888", api_version: "1.3.2" } } } };
       }
       if (capability.capability === "import_items") {
         return { run_id: "r", result: { kind: "completed", artifacts: [], result: { results: input.items.map((item) => ({ source_id: item.source_id, status: "retained" })), job: {}, server_unavailable: null } } };
@@ -248,6 +263,7 @@ test("the dashboard previews an export and imports it in bounded batches only af
   };
   const ui = await launch("../dist/ui/dashboard.html", host);
   await ui.$("#refresh").fire("click");
+  assert.match(ui.$("#namespaces").text(), /belongs to Chat[\s\S]*Resource memory-ns:personal/, "the owner sees which principal and grant resource a namespace uses");
   ui.$("#import-namespace").value = "personal";
   ui.$("#import-format").value = "auto";
   ui.$("#import-file").files = [{ name: "conversations.json", size: 1, lastModified: 1, text: async () => JSON.stringify(many) }];

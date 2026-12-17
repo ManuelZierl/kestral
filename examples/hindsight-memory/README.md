@@ -21,9 +21,13 @@ Kestral → Hindsight Memory example**).
   Malformed records are reported without losing valid ones.
 - Idempotent, resumable imports with deterministic Hindsight document and
   operation IDs and a source ledger with provenance.
-- App-level namespaces mapped to separate Hindsight banks. Chat tools are bound
-  to the live conversation through `x-kestral-host-input`, never a
-  model-chosen namespace.
+- Namespaces mapped to separate Hindsight banks, each bound to Chat or one
+  named identity. The `memory.query`, `memory.summarize`, `memory.put`, and
+  `memory.delete` tools implement Kestral's scoped memory contract
+  (`x-kestral-memory-v1`), so every call needs an exact
+  `memory-ns:<namespace>` grant, and the backend also checks the namespace's
+  principal against the host-bound caller. The live conversation reaches them
+  through `x-kestral-host-input`, so its off switch applies.
 - A Chat `thread-actions` contribution for opt-in automatic capture and recall,
   with a per-conversation off switch. Host-managed config holds the switches.
   The strip injects context through `chat.inject_user_context`, withdraws it
@@ -49,8 +53,8 @@ digests. The tests:
 - run the import adapters against synthetic exports in `test/fixtures/`;
 - drive the real backend against an in-process fake Hindsight API
   (`test/fake-hindsight.mjs`), covering consent, cross-provider recall with
-  provenance, idempotent reimport, namespace isolation and Chat access,
-  correction and deletion, exclusion, outage and resume, retention, and state
+  provenance, idempotent reimport, namespace principals and scoped calls,
+  artifact put and delete, correction and deletion, exclusion, outage and resume, retention, and state
   recovery;
 - exercise the MCP stdio server and the migration command as child processes;
   and
@@ -59,7 +63,10 @@ digests. The tests:
 The fake is a contract double for the endpoints the app uses. It is not a
 substitute for testing against a real Hindsight server. The host test suite
 also inspects `dist/` with Kestral's authoritative package validator
-(`host/src-tauri/tests/hindsight_memory_package.rs`).
+(`host/src-tauri/tests/hindsight_memory_package.rs`) and installs it into a
+kernel to prove that the kernel and host binding deny cross-identity recall
+(`hindsight_memory_denies_cross_identity_recall` in
+`host/src-tauri/tests/packaged_app_lifecycle.rs`).
 
 ## Install
 

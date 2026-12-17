@@ -80,15 +80,17 @@ hidden fallback behavior.
 - Packaged MCP backends do not yet receive broker-mediated own secrets,
   initiate child Runs, consume minimized events, or propose multiple typed
   artifacts through the child protocol.
-- The Hindsight Memory example (`examples/hindsight-memory`) isolates memory
-  namespaces with separate Hindsight banks inside the app. Named identities
-  are kernel principals (`identity.<uuid>`) with independent grants and
-  `DelegatedRun` attribution, but Hindsight does not bind its namespaces to
-  them: one grant to the app or its Chat tools still covers every namespace
-  available to Chat. It cannot use
-  Hindsight API keys, because packaged backends receive no broker secrets.
-  Automatic recall applies to the next Chat turn, and retention runs only on
-  request.
+- The Hindsight Memory example (`examples/hindsight-memory`) binds each
+  namespace to Chat or one named identity, and its memory tools require an
+  exact `memory-ns:<namespace>` grant held by that principal. Its automatic
+  capture and recall still run under the app's own all-conversation Chat
+  grants, which cannot tell which identity a conversation belongs to: they use
+  only Chat's namespaces but also run in identity conversations unless the
+  owner turns memory off there. It cannot use Hindsight API keys, because
+  packaged backends receive no broker secrets. Automatic recall applies to the
+  next Chat turn. Scheduled retention needs an owner-created routine and runs
+  only while Kestral runs. It has not been qualified against a real
+  Hindsight 1.3 deployment with real provider exports.
 
 ## Protocols and remote access
 
