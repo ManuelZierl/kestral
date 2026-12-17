@@ -18,3 +18,13 @@ export function clearAmbientEnvironment(
     if (!isWindowsRuntimeVariable) delete environment[name];
   }
 }
+
+/**
+ * Provider SDKs, OAuth refresh and model discovery all use the global fetch.
+ * Refusing every redirect keeps request content and credentials on the
+ * profile's configured destination, the one its egress consent names.
+ */
+export function refuseRedirects(target: { fetch: typeof fetch } = globalThis): void {
+  const destinationBoundFetch = target.fetch.bind(target);
+  target.fetch = (input, init) => destinationBoundFetch(input, { ...init, redirect: "error" });
+}

@@ -1,22 +1,17 @@
-use std::collections::{BTreeMap, BTreeSet};
+//! Host-owned configuration: the persisted host config document and
+//! `HostConfigService`, which owns it together with the secret backend.
+//! Cohesive parts live in child modules: `endpoint` (egress classification and
+//! activation policy), `provider_credentials` (provider credential component),
+//! `secret_store` (secret backends), `mcp` (MCP server, export and gateway
+//! settings) and `probe` (direct Settings connector probes).
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use jsonschema::validator_for;
-use reqwest::blocking::Client;
-mod endpoint;
-mod provider_credentials;
-#[cfg(test)]
-use endpoint::is_local_base_url;
-pub(crate) use endpoint::runtime_base_url;
-use endpoint::{
-    active_llm_connector_id, cloud_profile_acknowledged, connector_is_cloud,
-    validate_cloud_llm_activation_change, validate_connector_view,
-};
 use serde::{de::Deserializer, Deserialize, Serialize};
 use serde_json::{Map, Value};
-use sha2::Digest;
 
 use app_host_kernel::ids::{AppId, SecretName, SecretRef};
 use app_host_kernel::kernel::Kernel;
@@ -27,376 +22,33 @@ use crate::atomic_json::{
     persist_json_document, standard_writer, AtomicFileWriter, AtomicJsonError,
 };
 
-// -- Secret Storage ----------------------------------------------------------
+mod endpoint;
+mod mcp;
+mod probe;
+mod provider_credentials;
+mod secret_store;
 
-/// Port for host secret storage, designed for a future OS keyring adapter.
-/// Every operation is keyed by `SecretRef` (owner app + local name).
-/// Mutation failures must leave the stored value unchanged.
-pub trait SecretStorage: Send {
-    fn read(&self, ref_: &SecretRef) -> Result<Option<String>, String>;
-    fn write(&mut self, ref_: &SecretRef, value: String) -> Result<(), String>;
-    fn check(&self, ref_: &SecretRef) -> Result<bool, String>;
-    fn clear(&mut self, ref_: &SecretRef) -> Result<(), String>;
-    /// Return all stored entries for bootstrap/rehydration.
-    fn all(&self) -> Result<Vec<(SecretRef, String)>, String>;
-}
-
-fn restore_secret_values(
-    secrets: &mut dyn SecretStorage,
-    cleared: Vec<(SecretRef, Option<String>)>,
-) -> Vec<String> {
-    cleared
-        .into_iter()
-        .filter_map(|(ref_, value)| {
-            value.and_then(|value| {
-                secrets
-                    .write(&ref_, value)
-                    .err()
-                    .map(|error| format!("{}/{}: {error}", ref_.owner, ref_.name))
-            })
-        })
-        .collect()
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SecretReferenceEntry {
-    owner: String,
-    name: String,
-    status: SecretReferenceStatus,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-enum SecretReferenceStatus {
-    Stored,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SecretReferenceDocument {
-    version: u32,
-    secrets: Vec<SecretReferenceEntry>,
-}
-
-trait CredentialBackend: Send + Sync {
-    fn read(&self, account: &str) -> Result<Option<String>, String>;
-    fn write(&self, account: &str, value: &str) -> Result<(), String>;
-    fn clear(&self, account: &str) -> Result<(), String>;
-}
-
-#[cfg(not(test))]
-struct OsCredentialBackend;
-
-#[cfg(not(test))]
-impl OsCredentialBackend {
-    fn entry(account: &str) -> Result<keyring::Entry, String> {
-        keyring::Entry::new("ai-app-host", account)
-            .map_err(|error| format!("open OS credential failed: {error}"))
-    }
-}
-
-#[cfg(not(test))]
-impl CredentialBackend for OsCredentialBackend {
-    fn read(&self, account: &str) -> Result<Option<String>, String> {
-        match Self::entry(account)?.get_password() {
-            Ok(value) => Ok(Some(value)),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(error) => Err(format!("read OS credential failed: {error}")),
-        }
-    }
-
-    fn write(&self, account: &str, value: &str) -> Result<(), String> {
-        Self::entry(account)?
-            .set_password(value)
-            .map_err(|error| format!("write OS credential failed: {error}"))
-    }
-
-    fn clear(&self, account: &str) -> Result<(), String> {
-        match Self::entry(account)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(error) => Err(format!("delete OS credential failed: {error}")),
-        }
-    }
-}
-
-#[cfg(test)]
-struct OsCredentialBackend;
-
-#[cfg(test)]
-impl CredentialBackend for OsCredentialBackend {
-    fn read(&self, account: &str) -> Result<Option<String>, String> {
-        Ok(test_credentials().lock().unwrap().get(account).cloned())
-    }
-
-    fn write(&self, account: &str, value: &str) -> Result<(), String> {
-        test_credentials()
-            .lock()
-            .unwrap()
-            .insert(account.to_string(), value.to_string());
-        Ok(())
-    }
-
-    fn clear(&self, account: &str) -> Result<(), String> {
-        test_credentials().lock().unwrap().remove(account);
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-fn test_credentials() -> &'static std::sync::Mutex<BTreeMap<String, String>> {
-    static CREDENTIALS: std::sync::OnceLock<std::sync::Mutex<BTreeMap<String, String>>> =
-        std::sync::OnceLock::new();
-    CREDENTIALS.get_or_init(|| std::sync::Mutex::new(BTreeMap::new()))
-}
-
-/// Status-only JSON index backed by Windows Credential Manager, macOS
-/// Keychain, or Linux Secret Service. No secret value is serialized here.
-pub struct OsProtectedSecretStore {
-    path: PathBuf,
-    namespace: String,
-    refs: BTreeSet<SecretRef>,
-    backend: Box<dyn CredentialBackend>,
-}
-
-impl OsProtectedSecretStore {
-    pub fn new(path: PathBuf) -> Result<Self, String> {
-        let namespace = path.display().to_string();
-        Self::with_namespace(path, namespace)
-    }
-
-    pub fn with_namespace(path: PathBuf, namespace: String) -> Result<Self, String> {
-        Self::with_backend(path, namespace, Box::new(OsCredentialBackend))
-    }
-
-    fn with_backend(
-        path: PathBuf,
-        namespace: String,
-        backend: Box<dyn CredentialBackend>,
-    ) -> Result<Self, String> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|error| format!("create secret store directory failed: {error}"))?;
-        }
-        let mut store = Self {
-            path: path.clone(),
-            namespace,
-            refs: BTreeSet::new(),
-            backend,
-        };
-        if !path.exists() {
-            store.persist().map_err(AtomicJsonError::into_message)?;
-            return Ok(store);
-        }
-        let raw = fs::read_to_string(&path)
-            .map_err(|error| format!("read secret reference store failed: {error}"))?;
-        let value: Value = serde_json::from_str(&raw).map_err(|error| {
-            format!(
-                "parse secret reference store failed; preserved '{}': {error}",
-                path.display()
-            )
-        })?;
-        match value.get("version").and_then(Value::as_u64) {
-            Some(2) => {
-                let document: SecretReferenceDocument = serde_json::from_value(value)
-                    .map_err(|error| format!("parse secret reference store failed: {error}"))?;
-                for entry in document.secrets {
-                    store.refs.insert(SecretRef {
-                        owner: AppId::new(entry.owner),
-                        name: SecretName::new(entry.name),
-                    });
-                }
-            }
-            other => {
-                return Err(format!(
-                    "unsupported secret reference store version: {other:?}"
-                ))
-            }
-        }
-        Ok(store)
-    }
-
-    fn persist(&self) -> Result<(), AtomicJsonError> {
-        let entries: Vec<SecretReferenceEntry> = self
-            .refs
-            .iter()
-            .map(|ref_| SecretReferenceEntry {
-                owner: ref_.owner.as_str().to_string(),
-                name: ref_.name.as_str().to_string(),
-                status: SecretReferenceStatus::Stored,
-            })
-            .collect();
-        persist_json_document(
-            &self.path,
-            &SecretReferenceDocument {
-                version: 2,
-                secrets: entries,
-            },
-            "secret store",
-            standard_writer().as_ref(),
-        )
-    }
-
-    fn account(&self, ref_: &SecretRef) -> String {
-        let identity = format!("{}\0{}\0{}", self.namespace, ref_.owner, ref_.name);
-        format!("secret-{:x}", sha2::Sha256::digest(identity.as_bytes()))
-    }
-}
-
-impl SecretStorage for OsProtectedSecretStore {
-    fn read(&self, ref_: &SecretRef) -> Result<Option<String>, String> {
-        if !self.refs.contains(ref_) {
-            return Ok(None);
-        }
-        self.backend.read(&self.account(ref_))
-    }
-
-    fn write(&mut self, ref_: &SecretRef, value: String) -> Result<(), String> {
-        let account = self.account(ref_);
-        let previous = self.backend.read(&account)?;
-        let was_indexed = self.refs.contains(ref_);
-        self.backend.write(&account, &value)?;
-        self.refs.insert(ref_.clone());
-        if let Err(error) = self.persist() {
-            if error.is_indeterminate() {
-                return Err(error.into_message());
-            }
-            // Compensation is best effort. Propagating its failure with `?`
-            // discarded the original persist error and returned before the
-            // index was put back, leaving the on-disk index and the OS keyring
-            // disagreeing about whether the secret exists.
-            if !was_indexed {
-                self.refs.remove(ref_);
-            }
-            let rollback = match previous {
-                Some(previous) => self.backend.write(&account, &previous),
-                None => self.backend.clear(&account),
-            };
-            let message = error.into_message();
-            return Err(match rollback {
-                Ok(()) => message,
-                Err(rollback_error) => format!(
-                    "{message}; restoring the previous credential also failed: {rollback_error}"
-                ),
-            });
-        }
-        Ok(())
-    }
-
-    fn check(&self, ref_: &SecretRef) -> Result<bool, String> {
-        Ok(self.refs.contains(ref_) && self.backend.read(&self.account(ref_))?.is_some())
-    }
-
-    fn clear(&mut self, ref_: &SecretRef) -> Result<(), String> {
-        let account = self.account(ref_);
-        let previous = self.backend.read(&account)?;
-        let was_indexed = self.refs.contains(ref_);
-        self.backend.clear(&account)?;
-        self.refs.remove(ref_);
-        if let Err(error) = self.persist() {
-            if error.is_indeterminate() {
-                return Err(error.into_message());
-            }
-            // Restore the index first, then the credential: a `?` on the
-            // credential write used to skip the index restore entirely, so a
-            // failed rollback left the index claiming the secret was gone
-            // while the keyring still held it.
-            if was_indexed {
-                self.refs.insert(ref_.clone());
-            }
-            let rollback = match previous {
-                Some(value) => self.backend.write(&account, &value),
-                None => Ok(()),
-            };
-            let message = error.into_message();
-            return Err(match rollback {
-                Ok(()) => message,
-                Err(rollback_error) => format!(
-                    "{message}; restoring the cleared credential also failed: {rollback_error}"
-                ),
-            });
-        }
-        Ok(())
-    }
-
-    fn all(&self) -> Result<Vec<(SecretRef, String)>, String> {
-        // A ref can be indexed without a live OS credential — e.g. a connector
-        // whose key was cleared while its index entry lingered, or a
-        // credential the OS store lost. Skip those rather than failing the
-        // whole rehydration: one stale entry must not block bootstrap of every
-        // other secret (which in turn gates third-party app reactivation). A
-        // genuine backend read error still propagates.
-        let mut entries = Vec::new();
-        for ref_ in &self.refs {
-            if let Some(value) = self.backend.read(&self.account(ref_))? {
-                entries.push((ref_.clone(), value));
-            }
-        }
-        Ok(entries)
-    }
-}
-
-pub(crate) fn clear_all_indexed_secrets(path: PathBuf, namespace: String) -> Result<(), String> {
-    let mut store = OsProtectedSecretStore::with_namespace(path, namespace)?;
-    let refs: Vec<SecretRef> = store.refs.iter().cloned().collect();
-    for ref_ in refs {
-        store.clear(&ref_).map_err(|error| {
-            format!(
-                "clear protected secret '{}/{}' failed: {error}",
-                ref_.owner, ref_.name
-            )
-        })?;
-    }
-    Ok(())
-}
-
-/// In-memory secret store for tests and `HostConfigService::default()`.
-#[derive(Debug)]
-pub struct InMemorySecretStore {
-    secrets: BTreeMap<SecretRef, String>,
-}
-
-impl InMemorySecretStore {
-    pub fn new() -> Self {
-        Self {
-            secrets: BTreeMap::new(),
-        }
-    }
-}
-
-impl Default for InMemorySecretStore {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl SecretStorage for InMemorySecretStore {
-    fn read(&self, ref_: &SecretRef) -> Result<Option<String>, String> {
-        Ok(self.secrets.get(ref_).cloned())
-    }
-
-    fn write(&mut self, ref_: &SecretRef, value: String) -> Result<(), String> {
-        self.secrets.insert(ref_.clone(), value);
-        Ok(())
-    }
-
-    fn check(&self, ref_: &SecretRef) -> Result<bool, String> {
-        Ok(self.secrets.contains_key(ref_))
-    }
-
-    fn clear(&mut self, ref_: &SecretRef) -> Result<(), String> {
-        self.secrets.remove(ref_);
-        Ok(())
-    }
-
-    fn all(&self) -> Result<Vec<(SecretRef, String)>, String> {
-        Ok(self
-            .secrets
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect())
-    }
-}
+pub(crate) use endpoint::runtime_base_url;
+use endpoint::{
+    active_llm_connector_id, cloud_profile_acknowledged, connector_is_cloud,
+    validate_cloud_llm_activation_change, validate_connector_view,
+};
+use mcp::{
+    mcp_http_auth_owner, validate_mcp_export_profile, validate_mcp_gateway_settings,
+    validate_mcp_server_view,
+};
+pub use mcp::{
+    McpExportInteraction, McpExportProfile, McpExportProfileView, McpExportedCapability,
+    McpGatewaySettings, McpHttpAuthentication, McpServerConfig, McpServerConfigView,
+    McpTransportConfig,
+};
+pub use probe::{
+    run_connector_test, ConnectionTestResult, ConnectorProbe, ModelInfo, ModelListResult,
+};
+use provider_credentials::OAuthRotationLocks;
+pub(crate) use secret_store::clear_all_indexed_secrets;
+use secret_store::{restore_secret_values, secret_store_path};
+pub use secret_store::{InMemorySecretStore, OsProtectedSecretStore, SecretStorage};
 
 // -- Host config --------------------------------------------------------------
 
@@ -608,133 +260,6 @@ pub struct ConnectorConfigView {
     pub secret_refs: BTreeMap<String, String>,
 }
 
-/// How to reach a configured MCP server. Mirrors the adapter's transports;
-/// stored in host-owned config, never inside the kernel. Configuring a
-/// server records it — nothing connects or installs until the user says so.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
-pub enum McpTransportConfig {
-    Stdio {
-        command: String,
-        args: Vec<String>,
-    },
-    StreamableHttp {
-        url: String,
-        authentication: McpHttpAuthentication,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
-pub enum McpHttpAuthentication {
-    None,
-    StaticHeader {
-        header_name: String,
-        value_prefix: String,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct McpServerConfig {
-    pub display_name: String,
-    pub transport: McpTransportConfig,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct McpServerConfigView {
-    pub id: String,
-    pub display_name: String,
-    pub transport: McpTransportConfig,
-}
-
-// -- MCP export profiles (outbound gateway) -----------------------------------
-
-/// One capability a profile exports, named exactly. Remote clients never
-/// submit these; they are resolved host-side from the profile.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct McpExportedCapability {
-    pub provider: String,
-    pub capability: String,
-}
-
-/// How much local interaction each remote call requires. This becomes the
-/// grant condition on the virtual principal's grants, so local trusted
-/// chrome stays authoritative — especially for `RequiresApproval`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "kebab-case")]
-pub enum McpExportInteraction {
-    #[default]
-    RequiresApproval,
-    Notify,
-    Silent,
-}
-
-/// One outbound export: which capabilities a remote MCP client may reach,
-/// under which policy. Nothing is exported by default — profiles start
-/// disabled, hold no token, and export an explicit capability list only.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct McpExportProfile {
-    pub display_name: String,
-    pub enabled: bool,
-    pub capabilities: Vec<McpExportedCapability>,
-    pub interaction: McpExportInteraction,
-    /// Grant lifetime in seconds; absent = non-expiring (each use may still
-    /// require local approval per `interaction`).
-    #[serde(deserialize_with = "deserialize_required_option")]
-    pub expires_after_seconds: Option<std::num::NonZeroU32>,
-    /// Ceiling on remote `tools/call` requests per minute for this profile.
-    pub rate_limit_per_minute: u32,
-    /// Return capability result payloads to the remote client. When false,
-    /// remote clients only learn that the call completed.
-    pub expose_results: bool,
-    /// Return produced artifact summaries (id, type, title) to the remote
-    /// client. Artifact content never leaves the host either way.
-    pub expose_artifacts: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct McpExportProfileView {
-    pub id: String,
-    #[serde(flatten)]
-    pub profile: McpExportProfile,
-}
-
-/// Listener settings for the outbound MCP gateway. Loopback-only by design:
-/// public exposure goes through a local tunnel (e.g. Cloudflare Tunnel),
-/// which forwards to this listener but is NOT authentication — bearer
-/// tokens are checked on every request regardless.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct McpGatewaySettings {
-    pub enabled: bool,
-    pub bind_address: String,
-    /// Origin header values accepted in addition to localhost origins.
-    pub allowed_origins: Vec<String>,
-    /// OAuth 2.1 protected-resource metadata + audience validation is staged
-    /// but NOT implemented; validation rejects `true` until it is correct.
-    pub oauth_enabled: bool,
-}
-
-impl Default for McpGatewaySettings {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            bind_address: default_gateway_bind(),
-            allowed_origins: Vec::new(),
-            oauth_enabled: false,
-        }
-    }
-}
-
-fn default_gateway_bind() -> String {
-    "127.0.0.1:8137".to_string()
-}
-
 fn deserialize_required_option<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: Deserializer<'de>,
@@ -773,39 +298,6 @@ pub struct LlmProfileRuntime {
     pub oauth_secret_ref: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct ConnectionTestResult {
-    pub ok: bool,
-    pub message: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct ModelInfo {
-    pub id: String,
-    pub display_name: Option<String>,
-    pub variants: Vec<ModelVariant>,
-    pub text_verbosity: Vec<TextVerbosity>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct ModelListResult {
-    pub models: Vec<ModelInfo>,
-    pub message: String,
-}
-
-/// Everything a connector HTTP probe needs, captured under the config lock.
-/// The probe itself runs without the lock so a slow provider can never block
-/// commands that need config access (see the lock-ordering note in lib.rs).
-#[derive(Debug, Clone)]
-pub struct ConnectorProbe {
-    pub kind: ConnectorKind,
-    pub url: Option<String>,
-    pub api_key: Option<String>,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HostConfigStoreDocument {
@@ -814,7 +306,7 @@ struct HostConfigStoreDocument {
 }
 
 pub struct HostConfigService {
-    oauth_locks: BTreeMap<String, std::sync::Weak<std::sync::Mutex<()>>>,
+    oauth_locks: OAuthRotationLocks,
     path: Option<PathBuf>,
     secrets_path: Option<PathBuf>,
     document: HostConfig,
@@ -825,7 +317,7 @@ pub struct HostConfigService {
 impl Default for HostConfigService {
     fn default() -> Self {
         Self {
-            oauth_locks: BTreeMap::new(),
+            oauth_locks: OAuthRotationLocks::default(),
             path: None,
             secrets_path: None,
             document: default_host_config(),
@@ -858,31 +350,7 @@ impl HostConfigService {
             }
             validate_host_config(&document.config)?;
         }
-        if secrets_path.exists() {
-            let document: SecretReferenceDocument =
-                serde_json::from_slice(&fs::read(secrets_path).map_err(|error| {
-                    format!(
-                        "read secret reference store '{}' failed: {error}",
-                        secrets_path.display()
-                    )
-                })?)
-                .map_err(|error| format!("parse secret reference store failed: {error}"))?;
-            if document.version != 2 {
-                return Err(format!(
-                    "unsupported secret reference store version: {}",
-                    document.version
-                ));
-            }
-            let mut identities = BTreeSet::new();
-            for secret in document.secrets {
-                if secret.owner.is_empty() || secret.name.is_empty() {
-                    return Err("secret reference identity cannot be empty".into());
-                }
-                if !identities.insert((secret.owner, secret.name)) {
-                    return Err("secret reference store contains a duplicate identity".into());
-                }
-            }
-        }
+        secret_store::validate_reference_document(secrets_path)?;
         Ok(())
     }
 
@@ -956,7 +424,7 @@ impl HostConfigService {
         }
 
         let service = Self {
-            oauth_locks: BTreeMap::new(),
+            oauth_locks: OAuthRotationLocks::default(),
             path: Some(config_path),
             secrets_path: Some(secrets_path),
             document,
@@ -1253,321 +721,6 @@ impl HostConfigService {
         Ok(())
     }
 
-    pub fn list_mcp_servers(&self) -> Vec<McpServerConfigView> {
-        self.document
-            .mcp_servers
-            .iter()
-            .map(|(id, server)| McpServerConfigView {
-                id: id.clone(),
-                display_name: server.display_name.clone(),
-                transport: server.transport.clone(),
-            })
-            .collect()
-    }
-
-    pub fn mcp_server(&self, server_id: &str) -> Option<McpServerConfig> {
-        self.document.mcp_servers.get(server_id).cloned()
-    }
-
-    pub fn mcp_http_auth_header(
-        &self,
-        server_id: &str,
-    ) -> Result<Option<(String, String)>, String> {
-        let server = self
-            .document
-            .mcp_servers
-            .get(server_id)
-            .ok_or_else(|| format!("unknown MCP server: {server_id}"))?;
-        let McpTransportConfig::StreamableHttp { authentication, .. } = &server.transport else {
-            return Ok(None);
-        };
-        let McpHttpAuthentication::StaticHeader {
-            header_name,
-            value_prefix,
-        } = authentication
-        else {
-            return Ok(None);
-        };
-        let secret = self
-            .secrets
-            .read(&mcp_http_auth_ref(server_id))?
-            .ok_or_else(|| {
-                format!(
-                    "MCP server '{server_id}' needs an HTTP authentication credential; add it in Tool server settings"
-                )
-            })?;
-        Ok(Some((
-            header_name.clone(),
-            format!("{value_prefix}{secret}"),
-        )))
-    }
-
-    pub fn put_mcp_http_auth_secret(
-        &mut self,
-        server_id: &str,
-        value: String,
-    ) -> Result<(), String> {
-        if value.trim().is_empty() {
-            return Err("MCP HTTP authentication credential must not be empty".into());
-        }
-        if value.len() > 64 * 1024 {
-            return Err("MCP HTTP authentication credential is too large".into());
-        }
-        let server = self
-            .document
-            .mcp_servers
-            .get(server_id)
-            .ok_or_else(|| format!("unknown MCP server: {server_id}"))?;
-        if !matches!(
-            server.transport,
-            McpTransportConfig::StreamableHttp {
-                authentication: McpHttpAuthentication::StaticHeader { .. },
-                ..
-            }
-        ) {
-            return Err(format!(
-                "MCP server '{server_id}' is not configured for HTTP authentication"
-            ));
-        }
-        self.secrets.write(&mcp_http_auth_ref(server_id), value)
-    }
-
-    pub fn clear_mcp_http_auth_secret(&mut self, server_id: &str) -> Result<(), String> {
-        if !self.document.mcp_servers.contains_key(server_id) {
-            return Err(format!("unknown MCP server: {server_id}"));
-        }
-        self.secrets.clear(&mcp_http_auth_ref(server_id))
-    }
-
-    pub fn has_mcp_http_auth_secret(&self, server_id: &str) -> Result<bool, String> {
-        if !self.document.mcp_servers.contains_key(server_id) {
-            return Err(format!("unknown MCP server: {server_id}"));
-        }
-        self.secrets.check(&mcp_http_auth_ref(server_id))
-    }
-
-    pub fn upsert_mcp_server(
-        &mut self,
-        server: McpServerConfigView,
-    ) -> Result<McpServerConfigView, String> {
-        validate_mcp_server_view(&server)?;
-        let previous = self.document.clone();
-        let previous_secret = if self
-            .document
-            .mcp_servers
-            .get(&server.id)
-            .is_some_and(|existing| existing.transport != server.transport)
-        {
-            let ref_ = mcp_http_auth_ref(&server.id);
-            let value = self.secrets.read(&ref_)?;
-            if value.is_some() {
-                self.secrets.clear(&ref_)?;
-            }
-            value
-        } else {
-            None
-        };
-        self.document.mcp_servers.insert(
-            server.id.clone(),
-            McpServerConfig {
-                display_name: server.display_name.clone(),
-                transport: server.transport.clone(),
-            },
-        );
-        if let Err(error) = self.persist() {
-            if error.is_indeterminate() {
-                return Err(error.into_message());
-            }
-            self.document = previous;
-            let error = error.into_message();
-            if let Some(value) = previous_secret {
-                self.secrets
-                    .write(&mcp_http_auth_ref(&server.id), value)
-                    .map_err(|restore_error| {
-                        format!("{error}; restoring MCP HTTP credential failed: {restore_error}")
-                    })?;
-            }
-            return Err(error);
-        }
-        Ok(server)
-    }
-
-    pub fn delete_mcp_server(&mut self, server_id: &str) -> Result<(), String> {
-        if !self.document.mcp_servers.contains_key(server_id) {
-            return Err(format!("unknown MCP server: {server_id}"));
-        }
-        let previous = self.document.clone();
-        let ref_ = mcp_http_auth_ref(server_id);
-        let previous_secret = self.secrets.read(&ref_)?;
-        if previous_secret.is_some() {
-            self.secrets.clear(&ref_)?;
-        }
-        self.document.mcp_servers.remove(server_id);
-        if let Err(error) = self.persist() {
-            if error.is_indeterminate() {
-                return Err(error.into_message());
-            }
-            self.document = previous;
-            let error = error.into_message();
-            if let Some(value) = previous_secret {
-                self.secrets.write(&ref_, value).map_err(|restore_error| {
-                    format!("{error}; restoring MCP HTTP credential failed: {restore_error}")
-                })?;
-            }
-            return Err(error);
-        }
-        Ok(())
-    }
-
-    pub fn list_mcp_export_profiles(&self) -> Vec<McpExportProfileView> {
-        self.document
-            .mcp_exports
-            .iter()
-            .map(|(id, profile)| McpExportProfileView {
-                id: id.clone(),
-                profile: profile.clone(),
-            })
-            .collect()
-    }
-
-    pub fn mcp_export_profile(&self, profile_id: &str) -> Option<McpExportProfile> {
-        self.document.mcp_exports.get(profile_id).cloned()
-    }
-
-    pub fn upsert_mcp_export_profile(
-        &mut self,
-        view: McpExportProfileView,
-    ) -> Result<McpExportProfileView, String> {
-        validate_mcp_export_profile(&view.id, &view.profile)?;
-        let previous = self.document.clone();
-        self.document
-            .mcp_exports
-            .insert(view.id.clone(), view.profile.clone());
-        self.persist_current(previous)?;
-        Ok(view)
-    }
-
-    pub fn set_mcp_export_enabled(
-        &mut self,
-        profile_id: &str,
-        enabled: bool,
-    ) -> Result<(), String> {
-        let previous = self.document.clone();
-        let profile = self
-            .document
-            .mcp_exports
-            .get_mut(profile_id)
-            .ok_or_else(|| format!("unknown MCP export profile: {profile_id}"))?;
-        profile.enabled = enabled;
-        self.persist_current(previous)?;
-        Ok(())
-    }
-
-    pub fn begin_mcp_export_transition(
-        &mut self,
-        profile_id: &str,
-        enabled: bool,
-    ) -> Result<(), String> {
-        if !self.document.mcp_exports.contains_key(profile_id) {
-            return Err(format!("unknown MCP export profile: {profile_id}"));
-        }
-        let previous = self.document.clone();
-        self.document
-            .mcp_export_transitions
-            .insert(profile_id.to_string(), enabled);
-        self.persist_current(previous)?;
-        Ok(())
-    }
-
-    pub fn complete_mcp_export_transition(&mut self, profile_id: &str) -> Result<(), String> {
-        let Some(enabled) = self
-            .document
-            .mcp_export_transitions
-            .get(profile_id)
-            .copied()
-        else {
-            return Ok(());
-        };
-        let previous = self.document.clone();
-        let Some(profile) = self.document.mcp_exports.get_mut(profile_id) else {
-            self.document = previous;
-            return Err(format!("unknown MCP export profile: {profile_id}"));
-        };
-        profile.enabled = enabled;
-        self.document.mcp_export_transitions.remove(profile_id);
-        self.persist_current(previous)?;
-        Ok(())
-    }
-
-    pub fn mcp_export_transition(&self, profile_id: &str) -> Option<bool> {
-        self.document
-            .mcp_export_transitions
-            .get(profile_id)
-            .copied()
-    }
-
-    pub fn delete_mcp_export_profile(&mut self, profile_id: &str) -> Result<(), String> {
-        if !self.document.mcp_exports.contains_key(profile_id) {
-            return Err(format!("unknown MCP export profile: {profile_id}"));
-        }
-        let previous = self.document.clone();
-        self.document.mcp_exports.remove(profile_id);
-        self.document.mcp_export_transitions.remove(profile_id);
-        self.persist_current(previous)?;
-        // Only now revoke the bearer token. Clearing it first meant a failed
-        // `persist()` restored the profile with its credential already
-        // destroyed: `has_mcp_export_token` would report false and every
-        // remote client using that token would stop authenticating against a
-        // profile the user still has.
-        self.secrets
-            .clear(&mcp_export_token_ref(profile_id))
-            .map_err(|error| {
-                format!(
-                    "MCP export profile '{profile_id}' was removed, but revoking its bearer \
-                     token failed: {error}"
-                )
-            })?;
-        Ok(())
-    }
-
-    pub fn mcp_gateway_settings(&self) -> McpGatewaySettings {
-        self.document.mcp_gateway.clone()
-    }
-
-    /// Mint (or replace) the bearer token remote clients must present for
-    /// this profile. The value is returned exactly once — afterwards only
-    /// the gateway reads it, never the frontend.
-    pub fn rotate_mcp_export_token(&mut self, profile_id: &str) -> Result<String, String> {
-        if !self.document.mcp_exports.contains_key(profile_id) {
-            return Err(format!("unknown MCP export profile: {profile_id}"));
-        }
-        let token = format!("mcp_{}", uuid::Uuid::new_v4().simple());
-        self.secrets
-            .write(&mcp_export_token_ref(profile_id), token.clone())?;
-        Ok(token)
-    }
-
-    pub fn has_mcp_export_token(&self, profile_id: &str) -> bool {
-        self.secrets
-            .check(&mcp_export_token_ref(profile_id))
-            .unwrap_or(false)
-    }
-
-    pub fn revoke_mcp_export_token(&mut self, profile_id: &str) -> Result<(), String> {
-        if !self.document.mcp_exports.contains_key(profile_id) {
-            return Err(format!("unknown MCP export profile: {profile_id}"));
-        }
-        self.secrets.clear(&mcp_export_token_ref(profile_id))
-    }
-
-    /// Gateway-side token lookup. Backend-only: no Tauri command exposes it.
-    pub fn mcp_export_token(&self, profile_id: &str) -> Option<String> {
-        self.secrets
-            .read(&mcp_export_token_ref(profile_id))
-            .ok()
-            .flatten()
-    }
-
     pub fn put_secret(
         &mut self,
         kernel: &mut Kernel,
@@ -1771,24 +924,85 @@ impl HostConfigService {
         Ok(())
     }
 
-    pub fn test_connector_config(
-        &self,
-        connector_id: &str,
-    ) -> Result<ConnectionTestResult, String> {
-        run_connector_test(&self.connector_probe(connector_id)?)
+    // -- Provider credentials (see `provider_credentials`) -------------------
+
+    /// Obtain a profile's OAuth rotation coordinator under the config lock,
+    /// then release the config lock before waiting on it.
+    pub(crate) fn oauth_lock(&mut self, id: &str) -> Arc<std::sync::Mutex<()>> {
+        self.oauth_locks.lock(id)
     }
 
-    pub fn connector_probe(&self, connector_id: &str) -> Result<ConnectorProbe, String> {
-        let connector = self
-            .document
-            .connectors
-            .get(connector_id)
-            .ok_or_else(|| format!("unknown connector profile: {connector_id}"))?;
-        Ok(self.draft_probe(
-            connector.kind,
-            &connector.base_url,
-            connector.secret_refs.get("api_key").map(String::as_str),
-        ))
+    pub(crate) fn require_current_credential(
+        &self,
+        profile: &LlmProfileRuntime,
+        expected: Option<&str>,
+    ) -> Result<(), String> {
+        let current = self.llm_profile(&profile.connector_id)?;
+        provider_credentials::require_current(self.secrets.as_ref(), &current, profile, expected)
+    }
+
+    /// Read an OAuth credential for a configured LLM profile. Backend-only:
+    /// callers receive the serialized credential only inside trusted Rust.
+    pub fn read_llm_profile_oauth_credential(
+        &self,
+        connector_id: &str,
+    ) -> Result<Option<String>, String> {
+        let profile = self.llm_profile(connector_id)?;
+        provider_credentials::read_oauth(self.secrets.as_ref(), &profile)
+    }
+
+    /// Persist a profile OAuth credential without exposing it to a frontend.
+    /// Kernel alias synchronization is deliberately separate for handler-side
+    /// rotations, which execute without access to the kernel mutex.
+    pub fn write_llm_profile_oauth_credential_persisted(
+        &mut self,
+        connector_id: &str,
+        credential: String,
+    ) -> Result<(), String> {
+        let profile = self.llm_profile(connector_id)?;
+        provider_credentials::write_oauth(self.secrets.as_mut(), &profile, &credential)
+    }
+
+    pub fn write_llm_profile_oauth_credential(
+        &mut self,
+        kernel: &mut Kernel,
+        connector_id: &str,
+        credential: String,
+    ) -> Result<(), String> {
+        self.write_llm_profile_oauth_credential_persisted(connector_id, credential)?;
+        self.refresh_active_llm_secret(kernel);
+        Ok(())
+    }
+
+    pub fn sync_active_llm_secret(&self, kernel: &mut Kernel) -> Result<(), String> {
+        let active = self.current_llm_profile()?;
+        provider_credentials::sync_active_alias(self.secrets.as_ref(), kernel, active.as_ref())
+    }
+
+    /// Sync every configured LLM profile's credentials into the kernel broker
+    /// under its canonical per-profile secret name.
+    pub fn refresh_llm_profile_secrets(&self, kernel: &mut Kernel) {
+        provider_credentials::project_profiles(
+            self.secrets.as_ref(),
+            kernel,
+            &self.document.connectors,
+        );
+    }
+
+    /// Clear per-profile broker credentials for a removed LLM connector profile.
+    pub fn clear_llm_profile_secrets(kernel: &mut Kernel, connector_id: &str) {
+        provider_credentials::clear_profile(kernel, connector_id);
+    }
+
+    /// Keep the broker's per-profile LLM credentials and active LLM alias
+    /// current. A profile may validly have no API key until the user enters
+    /// one; handlers requiring it fail when invoked, while callers that
+    /// require it up front use `sync_active_llm_secret`.
+    pub fn refresh_active_llm_secret(&self, kernel: &mut Kernel) {
+        self.refresh_llm_profile_secrets(kernel);
+        // No usable active profile: the alias must not linger.
+        let active = self.current_llm_profile().ok().flatten();
+        provider_credentials::refresh_active_alias(self.secrets.as_ref(), kernel, active.as_ref());
     }
 
     fn validate_active_llm_credential(&self, config: &HostConfig) -> Result<(), String> {
@@ -1799,69 +1013,7 @@ impl HostConfigService {
             .connectors
             .get(&connector_id)
             .ok_or_else(|| format!("missing default LLM profile: {connector_id}"))?;
-        if !connector.kind.defaults().oauth_credential_required {
-            return Ok(());
-        }
-        let local_name = connector
-            .secret_refs
-            .get("oauth")
-            .ok_or_else(|| format!("{connector_id} OAuth secret reference is required"))?;
-        let credential = self.secrets.read(&SecretRef {
-            owner: AppId::new("llm-provider"),
-            name: SecretName::new(local_name),
-        })?;
-        let credential = credential.ok_or_else(|| {
-            format!("OAuth LLM profile '{connector_id}' cannot be selected until login completes")
-        })?;
-        crate::llm_client::OAuthCredential::parse_serialized(&credential)
-            .map(|_| ())
-            .map_err(|error| {
-                format!("OAuth LLM profile '{connector_id}' has an invalid credential: {error}")
-            })
-    }
-
-    /// Build a probe from unsaved draft fields, so model discovery can run
-    /// before the profile is complete enough to save (a default model is
-    /// required to save, but discovery is how you find one).
-    pub fn draft_probe(
-        &self,
-        kind: ConnectorKind,
-        base_url: &str,
-        api_key_secret_name: Option<&str>,
-    ) -> ConnectorProbe {
-        let owner = AppId::new("llm-provider");
-        let api_key = api_key_secret_name.and_then(|name| {
-            let ref_ = SecretRef {
-                owner,
-                name: SecretName::new(name),
-            };
-            self.secrets.read(&ref_).ok().flatten()
-        });
-        match kind {
-            ConnectorKind::Ollama => ConnectorProbe {
-                kind: ConnectorKind::Ollama,
-                url: Some(format!("{}/api/tags", base_url.trim_end_matches('/'))),
-                api_key: None,
-            },
-            ConnectorKind::OpenAiCompatible
-            | ConnectorKind::Openai
-            | ConnectorKind::Openrouter
-            | ConnectorKind::Mistral => ConnectorProbe {
-                kind,
-                url: Some(format!("{}/models", base_url.trim_end_matches('/'))),
-                api_key,
-            },
-            ConnectorKind::Anthropic
-            | ConnectorKind::AnthropicOauth
-            | ConnectorKind::OpenaiCodex
-            | ConnectorKind::GithubCopilot
-            | ConnectorKind::Google
-            | ConnectorKind::AmazonBedrock => ConnectorProbe {
-                kind,
-                url: None,
-                api_key,
-            },
-        }
+        provider_credentials::require_oauth_login(self.secrets.as_ref(), &connector_id, connector)
     }
 
     fn persist(&self) -> Result<(), AtomicJsonError> {
@@ -1907,80 +1059,6 @@ impl HostConfigService {
             self.writer.as_ref(),
         )
     }
-}
-
-/// Token secrets live under a synthetic owner so they are cleared with the
-/// profile and can never collide with a real app's secrets.
-fn mcp_export_token_ref(profile_id: &str) -> SecretRef {
-    SecretRef {
-        owner: AppId::new("mcp-export"),
-        name: SecretName::new(format!("token-{profile_id}")),
-    }
-}
-
-fn secret_store_path(config_path: &Path) -> PathBuf {
-    if config_path.file_name().and_then(|name| name.to_str()) == Some("host-config.json") {
-        return config_path.with_file_name("host-secrets.json");
-    }
-    let stem = config_path
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or("host-config");
-    config_path.with_file_name(format!("{stem}-secrets.json"))
-}
-
-pub fn run_connector_test(probe: &ConnectorProbe) -> Result<ConnectionTestResult, String> {
-    let response = send_probe(probe, "connection failed")?;
-    if response.status().is_success() {
-        Ok(ConnectionTestResult {
-            ok: true,
-            message: "Connection succeeded".into(),
-        })
-    } else {
-        Err(format!("provider returned {}", response.status()))
-    }
-}
-
-fn send_probe(
-    probe: &ConnectorProbe,
-    failure_label: &str,
-) -> Result<reqwest::blocking::Response, String> {
-    let url = probe
-        .url
-        .as_ref()
-        .ok_or_else(|| unsupported_direct_probe(probe.kind))?;
-    let client = Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-        .map_err(|error| format!("http client setup failed: {error}"))?;
-    let mut request = client.get(url);
-    if let Some(key) = &probe.api_key {
-        request = request.bearer_auth(key);
-    }
-    request
-        .send()
-        .map_err(|error| format!("{failure_label}: {error}"))
-}
-
-fn unsupported_direct_probe(kind: ConnectorKind) -> String {
-    let kind = match kind {
-        ConnectorKind::Ollama => "ollama",
-        ConnectorKind::OpenAiCompatible => "open-ai-compatible",
-        ConnectorKind::Openai => "openai",
-        ConnectorKind::Anthropic => "anthropic",
-        ConnectorKind::AnthropicOauth => "anthropic-oauth",
-        ConnectorKind::OpenaiCodex => "openai-codex",
-        ConnectorKind::GithubCopilot => "github-copilot",
-        ConnectorKind::Openrouter => "openrouter",
-        ConnectorKind::Google => "google",
-        ConnectorKind::Mistral => "mistral",
-        ConnectorKind::AmazonBedrock => "amazon-bedrock",
-    };
-    format!(
-        "direct HTTP connection testing is unsupported for '{}' profiles; use worker model capabilities instead",
-        kind
-    )
 }
 
 fn default_host_config() -> HostConfig {
@@ -2092,110 +1170,6 @@ fn validate_host_config(config: &HostConfig) -> Result<(), String> {
     }
     validate_mcp_gateway_settings(&config.mcp_gateway)?;
     Ok(())
-}
-
-fn validate_mcp_export_profile(id: &str, profile: &McpExportProfile) -> Result<(), String> {
-    if id.trim().is_empty() || id.contains(char::is_whitespace) {
-        return Err("MCP export profile id must be non-empty and contain no whitespace".into());
-    }
-    if profile.display_name.trim().is_empty() {
-        return Err(format!("MCP export profile '{id}' needs a display name"));
-    }
-    let mut seen = std::collections::BTreeSet::new();
-    for capability in &profile.capabilities {
-        if capability.provider.trim().is_empty() || capability.capability.trim().is_empty() {
-            return Err(format!(
-                "MCP export profile '{id}' lists a capability with an empty provider or name"
-            ));
-        }
-        if !seen.insert((capability.provider.as_str(), capability.capability.as_str())) {
-            return Err(format!(
-                "MCP export profile '{id}' lists '{}/{}' twice",
-                capability.provider, capability.capability
-            ));
-        }
-    }
-    if profile.rate_limit_per_minute == 0 {
-        return Err(format!(
-            "MCP export profile '{id}' needs a rate limit of at least 1 per minute"
-        ));
-    }
-    Ok(())
-}
-
-fn validate_mcp_gateway_settings(settings: &McpGatewaySettings) -> Result<(), String> {
-    let address: std::net::SocketAddr = settings.bind_address.parse().map_err(|_| {
-        format!(
-            "invalid MCP gateway bind address: {}",
-            settings.bind_address
-        )
-    })?;
-    if !address.ip().is_loopback() {
-        return Err(format!(
-            "MCP gateway must bind a loopback address (got {}); expose it publicly through a \
-             local tunnel, which is transport only — not authentication",
-            settings.bind_address
-        ));
-    }
-    if settings.oauth_enabled {
-        return Err(
-            "MCP gateway OAuth 2.1 protected-resource support is staged but not yet \
-             implemented; keep oauth_enabled=false and use bearer-token auth"
-                .into(),
-        );
-    }
-    Ok(())
-}
-
-fn validate_mcp_server_view(server: &McpServerConfigView) -> Result<(), String> {
-    if server.id.trim().is_empty() || server.id.contains(char::is_whitespace) {
-        return Err("MCP server id must be non-empty and contain no whitespace".into());
-    }
-    if server.display_name.trim().is_empty() {
-        return Err(format!("MCP server '{}' needs a display name", server.id));
-    }
-    match &server.transport {
-        McpTransportConfig::Stdio { command, .. } => {
-            if command.trim().is_empty() {
-                return Err(format!(
-                    "MCP server '{}' has an empty stdio command",
-                    server.id
-                ));
-            }
-        }
-        McpTransportConfig::StreamableHttp {
-            url,
-            authentication,
-        } => {
-            let headers = match authentication {
-                McpHttpAuthentication::None => Vec::new(),
-                McpHttpAuthentication::StaticHeader {
-                    header_name,
-                    value_prefix,
-                } => vec![(header_name.clone(), format!("{value_prefix}credential"))],
-            };
-            mcp_adapter::StreamableHttpTransport::validate_settings(url, &headers).map_err(
-                |error| {
-                    format!(
-                        "MCP server '{}' has invalid HTTP settings: {error}",
-                        server.id
-                    )
-                },
-            )?;
-        }
-    }
-    Ok(())
-}
-
-fn mcp_http_auth_ref(server_id: &str) -> SecretRef {
-    SecretRef {
-        owner: mcp_http_auth_owner(),
-        name: SecretName::new(format!("{server_id}/http-auth")),
-    }
-}
-
-fn mcp_http_auth_owner() -> AppId {
-    AppId::new("com.ma-zierl.host.mcp-client")
 }
 
 fn validate_app_config(

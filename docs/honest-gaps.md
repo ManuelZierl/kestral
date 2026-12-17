@@ -172,6 +172,10 @@ hidden fallback behavior.
   variants are shown only when that catalog or live adapter declares them.
   Text verbosity is shown only for models whose pinned adapter exposes a real
   payload mapping; it is not inferred from model names.
+- Provider egress consent is bound to the configured endpoint URL. Provider
+  traffic never follows HTTP redirects, so a provider that relies on one fails
+  instead of working. Local or cloud classification reads the configured host
+  name; it does not pin DNS resolution or network routing.
 - Kestral does not display remaining ChatGPT Codex subscription quota. OpenAI
   controls account eligibility, model access, quota limits, and revocation;
   exhausted or ineligible accounts fail as provider errors.
