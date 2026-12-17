@@ -179,6 +179,13 @@ grant-aware capability catalog. The same intersection is passed through the
 `agent.run` contract, so a delegated engine cannot recover tools omitted by the
 profile. No profile can issue or widen a grant.
 
+Chat reserves a thread for the lifetime of a send or deletion. A send cannot
+start between revoking a thread's grants and removing its conversation.
+Cancellation signals the running send; deletion must wait for it to finish.
+Admission takes the operation registry before the conversation store, releasing
+both locks before awaiting work. Provider changes take the kernel, operation
+registry and configuration locks in that order and require no active sends.
+
 Chat exposes three conversation-level extension points. `thread-actions` v1
 carries the current thread ID, exact thread resource ID, and observed revision
 for small inline actions such as exporting the visible conversation. The
