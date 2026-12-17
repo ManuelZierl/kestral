@@ -316,7 +316,8 @@ The guard is not a single-use attestation consumed by the kernel and does not
 prove an honestly declared effect. It cannot replace kernel-required approval.
 
 Single appends, batches and recovery use the same per-Run transition checks.
-Preparation checks deadline overflow before recording work. Each invocation
+Preparation checks that both the monotonic and wall-clock deadlines are
+representable before recording work. Each invocation
 starts once, after approval if required, and must finish before the Run ends.
 The in-memory index is rebuilt from the existing ledger format on restart.
 

@@ -772,28 +772,42 @@ fn phase_tokens_cannot_cross_kernel_instances() {
 
 #[test]
 fn unrepresentable_invocation_timeout_is_rejected_without_panicking() {
-    let (mut kernel, _, _) = test_kernel();
-    install_notes(&mut kernel, GrantCondition::Silent);
-    install_chat(&mut kernel);
-    let run_id = chat_message_run(&mut kernel, "timeout overflow");
-
-    assert!(matches!(
-        kernel.prepare_invocation_with_timeout(
-            &run_id,
-            &create_note_ref(),
-            InvocationRequest {
-                input: obj(json!({"text": "x"})),
-                data_scope: DataScope::None,
-            },
+    // Duration::MAX overflows Instant. 1e13 s fits Instant and chrono's
+    // Duration but overflows the wall-clock deadline (year > 262143).
+    for condition in [GrantCondition::Silent, GrantCondition::RequiresApproval] {
+        for timeout in [
             std::time::Duration::MAX,
-        ),
-        Err(KernelError::InvalidInvocationTimeout)
-    ));
-    assert_eq!(kernel.records_for_run(&run_id).count(), 1);
-    kernel.end_run(&run_id, RunTerminalState::Failed).unwrap();
-    app_host_kernel::services::ledger::RunLedger::restore(
-        Arc::new(app_host_kernel::clock::SystemClock),
-        kernel.records().to_vec(),
-    )
-    .unwrap();
+            std::time::Duration::from_secs(10_000_000_000_000),
+        ] {
+            let (mut kernel, _, _) = test_kernel();
+            install_notes(&mut kernel, condition);
+            install_chat(&mut kernel);
+            let run_id = chat_message_run(&mut kernel, "timeout overflow");
+            let before = kernel.records().len();
+
+            assert!(
+                matches!(
+                    kernel.prepare_invocation_with_timeout(
+                        &run_id,
+                        &create_note_ref(),
+                        InvocationRequest {
+                            input: obj(json!({"text": "x"})),
+                            data_scope: DataScope::None,
+                        },
+                        timeout,
+                    ),
+                    Err(KernelError::InvalidInvocationTimeout)
+                ),
+                "{condition:?} {timeout:?}"
+            );
+            assert_eq!(kernel.records().len(), before, "{condition:?} {timeout:?}");
+            assert_eq!(kernel.records_for_run(&run_id).count(), 1);
+            kernel.end_run(&run_id, RunTerminalState::Failed).unwrap();
+            app_host_kernel::services::ledger::RunLedger::restore(
+                Arc::new(app_host_kernel::clock::SystemClock),
+                kernel.records().to_vec(),
+            )
+            .unwrap();
+        }
+    }
 }

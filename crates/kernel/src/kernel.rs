@@ -1476,8 +1476,19 @@ impl Kernel {
     ) -> KernelResult<PrepareInvocation> {
         self.reap_cancelled_pending()?;
         request.data_scope.validate_invocation()?;
+        // Both deadline forms must be representable before any start record:
+        // a durable ApprovalRequested/CapabilityInvoked without a pending
+        // invocation would leave the Run unable to end.
         let deadline = Instant::now()
             .checked_add(timeout)
+            .ok_or(KernelError::InvalidInvocationTimeout)?;
+        let deadline_at = self
+            .clock
+            .now()
+            .checked_add_signed(
+                chrono::Duration::from_std(timeout)
+                    .map_err(|_| KernelError::InvalidInvocationTimeout)?,
+            )
             .ok_or(KernelError::InvalidInvocationTimeout)?;
         let run = self.ledger.run_view(run_id)?;
         if !run.is_active() {
@@ -1598,14 +1609,6 @@ impl Kernel {
             })?;
             None
         };
-        let deadline_at = self
-            .clock
-            .now()
-            .checked_add_signed(
-                chrono::Duration::from_std(timeout)
-                    .map_err(|_| KernelError::InvalidInvocationTimeout)?,
-            )
-            .ok_or(KernelError::InvalidInvocationTimeout)?;
         let cancelled = Arc::new(AtomicBool::new(false));
         let id = NEXT_INVOCATION_ID.fetch_add(1, Ordering::Relaxed);
         self.pending_invocations.insert(
