@@ -82,11 +82,19 @@ fn cookies_are_http_only_strict_and_secure_for_https() {
     let mut auth = auth(&root);
     let token = auth.issue_session(Utc::now());
     let cookie = auth.session_cookie(&token);
+    let scope = auth.draft_scope(Some(&cookie)).unwrap();
+    assert!(!auth.authenticate_cookie(Some(&format!("{SESSION_COOKIE}={scope}"))));
+    let other = auth.issue_session(Utc::now());
+    assert_ne!(
+        auth.draft_scope(Some(&auth.session_cookie(&other))),
+        Some(scope)
+    );
     assert!(cookie.contains("HttpOnly"));
     assert!(cookie.contains("SameSite=Strict"));
     assert!(cookie.contains("Secure"));
     assert!(auth.authenticate_cookie(Some(&format!("other=x; {SESSION_COOKIE}={token}"))));
     auth.logout_cookie(Some(&format!("{SESSION_COOKIE}={token}")));
+    assert_eq!(auth.draft_scope(Some(&cookie)), None);
     assert!(!auth.authenticate_cookie(Some(&format!("{SESSION_COOKIE}={token}"))));
     fs::remove_dir_all(root).unwrap();
 }

@@ -1307,7 +1307,8 @@ async fn handle_request(
             .lock()
             .map(|mut auth| {
                 let authenticated = auth.authenticate_cookie(cookie);
-                json!({ "paired": auth.is_paired(), "authenticated": authenticated })
+                json!({ "paired": auth.is_paired(), "authenticated": authenticated,
+                    "draft_scope": auth.draft_scope(cookie) })
             })
             .map_err(|_| AuthFailure {
                 status: 500,
@@ -1362,10 +1363,11 @@ async fn handle_request(
                     })
                     .and_then(|mut auth| {
                         let token = auth.finish_registration(input)?;
-                        Ok(auth.session_cookie(&token))
+                        let cookie = auth.session_cookie(&token);
+                        Ok((auth.draft_scope(Some(&cookie)), cookie))
                     });
                 match result {
-                    Ok(cookie) => {
+                    Ok((draft_scope, cookie)) => {
                         state.auth_revision.send_modify(|revision| *revision += 1);
                         let mut headers = HeaderMap::new();
                         headers.insert(
@@ -1375,7 +1377,7 @@ async fn handle_request(
                         );
                         json_response_with_headers(
                             200,
-                            json!({ "authenticated": true }),
+                            json!({ "authenticated": true, "draft_scope": draft_scope }),
                             origin.as_deref(),
                             headers,
                         )
@@ -1411,10 +1413,11 @@ async fn handle_request(
                     })
                     .and_then(|mut auth| {
                         let token = auth.finish_authentication(input)?;
-                        Ok(auth.session_cookie(&token))
+                        let cookie = auth.session_cookie(&token);
+                        Ok((auth.draft_scope(Some(&cookie)), cookie))
                     });
                 match result {
-                    Ok(cookie) => {
+                    Ok((draft_scope, cookie)) => {
                         state.auth_revision.send_modify(|revision| *revision += 1);
                         let mut headers = HeaderMap::new();
                         headers.insert(
@@ -1424,7 +1427,7 @@ async fn handle_request(
                         );
                         json_response_with_headers(
                             200,
-                            json!({ "authenticated": true }),
+                            json!({ "authenticated": true, "draft_scope": draft_scope }),
                             origin.as_deref(),
                             headers,
                         )

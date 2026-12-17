@@ -4,6 +4,7 @@ import { listen as tauriListen } from "@tauri-apps/api/event";
 import { openUrl as tauriOpenUrl } from "@tauri-apps/plugin-opener";
 import { createPasskey, getPasskey } from "$lib/remotePasskeys";
 import { writable } from "svelte/store";
+import { bindDraftSession, endDraftSession } from "./stores/tabDrafts";
 import { approvalBatch, eventBatch, type RemoteApprovalBatch, type RemoteEventBatch } from "./remoteBatches";
 
 type Unlisten = () => void;
@@ -481,6 +482,7 @@ function requireCurrentConnection(generation: number): void {
 }
 
 function invalidateConnection(): number {
+  endDraftSession();
   stopEventStream();
   resetRemoteReplayState();
   const generation = eventGeneration;
@@ -499,10 +501,11 @@ export async function restoreRemoteConnection(): Promise<boolean> {
   if (!baseUrl) return false;
   const generation = invalidateConnection();
   try {
-    const status = await responseValue<{ authenticated: boolean }>(
+    const status = await responseValue<{ authenticated: boolean; draft_scope?: string }>(
       await authFetch(baseUrl, "/api/auth/status"),
     );
     if (generation !== eventGeneration) return false;
+    bindDraftSession(status.authenticated ? status.draft_scope : null);
     setRemoteAuthenticated(status.authenticated);
     if (remoteAuthenticated && listeners.size > 0) startEventStream();
     return status.authenticated;
@@ -528,13 +531,14 @@ export async function pairRemoteConnection(url: string, pairingCode: string): Pr
     requireCurrentConnection(generation);
     const credential = await createPasskey(start.options);
     requireCurrentConnection(generation);
-    await responseValue(
+    const registration = await responseValue<{ draft_scope?: string }>(
       await authFetch(nextUrl, "/api/auth/register/finish", {
         method: "POST",
         body: JSON.stringify({ ceremony_id: start.ceremony_id, credential }),
       }),
     );
     requireCurrentConnection(generation);
+    bindDraftSession(registration.draft_scope);
     setRemoteAuthenticated(true);
     if (listeners.size > 0) startEventStream();
   } catch (error) {
@@ -555,13 +559,14 @@ export async function signInRemoteConnection(url: string): Promise<void> {
     requireCurrentConnection(generation);
     const credential = await getPasskey(start.options);
     requireCurrentConnection(generation);
-    await responseValue(
+    const login = await responseValue<{ draft_scope?: string }>(
       await authFetch(nextUrl, "/api/auth/login/finish", {
         method: "POST",
         body: JSON.stringify({ ceremony_id: start.ceremony_id, credential }),
       }),
     );
     requireCurrentConnection(generation);
+    bindDraftSession(login.draft_scope);
     setRemoteAuthenticated(true);
     if (listeners.size > 0) startEventStream();
   } catch (error) {

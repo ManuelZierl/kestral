@@ -153,6 +153,7 @@ new candidate and new external evidence.
 | Browser custom color profiles | v2 |
 | Browser sidebar layout | v2 |
 | Browser pending-send recovery | v2 |
+| Browser opt-in unsent text | v1, tab session only |
 | Named identities (`identities.json`) | v1 |
 | Routine definitions, budgets and history (`routines-v1.json`) | v1 |
 | Private surface state | v2 |
@@ -189,6 +190,7 @@ One owner parses and evolves each durable representation:
 | Custom themes and preference | Frontend Appearance store | Device-local browser storage |
 | Sidebar order, visibility, and collapsed state | Frontend Sidebar store | Device-local browser storage |
 | Pending-send retry IDs and active-thread selection | Frontend Chat store | Device-local browser storage |
+| Opt-in unsent text | Frontend tab drafts | Browser session storage |
 
 Vault secret values are not copied into a profile candidate or backup. The
 coordinator validates the strict owner/name reference index and preserves its
@@ -328,6 +330,12 @@ No automatic replay occurs. The client clears entries for deleted threads
 and completed requests it observes. The unscoped v1 keys remain untouched:
 their owner cannot be verified. Check the original conversation before
 retrying a pre-upgrade send whose result was uncertain.
+
+Opt-in tab drafts use the separate `kestral.tab-drafts.v1` session storage
+key with a public random login identifier and `[scoped thread key, text]`
+pairs. The scope includes the host and active profile. A new login discards
+previous entries. This ID cannot authenticate a request. No draft text is
+included in pending-send recovery or portable workspace archives.
 
 Each MCP gateway audit line is a strict v1 envelope with `format_version`, an
 RFC 3339 `at` timestamp, and an `event` object whose required `event` name and
