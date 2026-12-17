@@ -200,6 +200,10 @@ hidden fallback behavior.
   its own surface binding and context validation. There is no virtualization
   or shared frame yet, so long threads cost proportionally more memory and
   startup work.
+- Routine budgets apply to each routine separately. The only limit shared by
+  a holder's routines is a fixed cap of eight active routine Runs. Several
+  routines for one identity can together exceed any single routine's rolling,
+  child Run or failure budget.
 
 ## Intentionally absent
 
