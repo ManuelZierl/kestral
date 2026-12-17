@@ -194,3 +194,180 @@ fn raw_checksum_removes_only_json_formatting_whitespace() {
         format!("{expected:x}")
     );
 }
+
+/// A populated alpha.1 projection: installed app, issued and revoked grants,
+/// a completed Run with an artifact, and a parked approval on an active Run.
+fn populated_alpha_state() -> DurableKernelState {
+    use crate::test_app::{install_test_app, test_capability_ref, TEST_APP_ID};
+    use app_host_kernel::invocation::InvocationRequest;
+    use app_host_kernel::kernel::{AuthorizeInvocation, Kernel, PrepareInvocation};
+    use app_host_kernel::manifest::GrantRequest;
+    use app_host_kernel::primitives::grant::{
+        DataScope, GrantCondition, GrantDuration, GrantScope,
+    };
+    use app_host_kernel::primitives::run::{Initiator, RunTerminalState};
+
+    let memory = app_host_kernel::durable::MemoryKernelStateStore::shared();
+    let mut kernel =
+        Kernel::with_state_store(Arc::new(crate::tests::StartupTestChrome), memory.clone())
+            .unwrap();
+    install_test_app(&mut kernel, Default::default()).unwrap();
+    let app = app_host_kernel::ids::AppId::new(TEST_APP_ID);
+    let grant = |kernel: &mut Kernel, capability: &str, condition| {
+        let request = GrantRequest {
+            scope: GrantScope::ExactCapability {
+                provider: app.clone(),
+                capability: test_capability_ref(capability).capability,
+            },
+            data_scope: DataScope::None,
+            condition,
+            reason: "migration fixture".into(),
+            duration: GrantDuration::NonExpiring,
+        };
+        match kernel.issue_grant(&app, &request).unwrap() {
+            app_host_kernel::services::broker::IssueResult::Issued(grant) => grant,
+            other => panic!("{other:?}"),
+        }
+    };
+    grant(&mut kernel, "create", GrantCondition::Silent);
+    let revoked = grant(&mut kernel, "delete", GrantCondition::Silent);
+    kernel.revoke_grant(&revoked.grant_id).unwrap();
+    grant(&mut kernel, "write", GrantCondition::RequiresApproval);
+    let initiator = || Initiator::App {
+        app_id: app.clone(),
+        reason: "fixture".into(),
+    };
+    let run = kernel.start_run(initiator(), "create").unwrap();
+    let request = |input: serde_json::Value| InvocationRequest {
+        input: input.as_object().unwrap().clone(),
+        data_scope: DataScope::None,
+    };
+    let PrepareInvocation::Prepared(prepared) = kernel
+        .prepare_invocation(
+            &run,
+            &test_capability_ref("create"),
+            request(serde_json::json!({"title": "t", "body": "kept"})),
+        )
+        .unwrap()
+    else {
+        panic!("create refused")
+    };
+    let AuthorizeInvocation::Authorized(authorized) = kernel
+        .authorize_invocation(prepared.await_approval())
+        .unwrap()
+    else {
+        panic!("create not authorized")
+    };
+    kernel.finalize_invocation(authorized.execute()).unwrap();
+    kernel.end_run(&run, RunTerminalState::Completed).unwrap();
+    let parked = kernel.start_run(initiator(), "write").unwrap();
+    let PrepareInvocation::Prepared(prepared) = kernel
+        .prepare_invocation_with_timeout(
+            &parked,
+            &test_capability_ref("write"),
+            request(serde_json::json!({"target": "item-1", "body": "later"})),
+            std::time::Duration::from_secs(3600),
+        )
+        .unwrap()
+    else {
+        panic!("write refused")
+    };
+    kernel.park_invocation(prepared).unwrap();
+    let state = memory.load().unwrap().unwrap();
+    assert_eq!(state.artifacts.len(), 1);
+    assert_eq!(state.pending_approvals.len(), 1);
+    assert_eq!(state.revoked_grant_ids.len(), 1);
+    state
+}
+
+fn write_alpha_document(path: &std::path::Path, state: &DurableKernelState) {
+    // The alpha.1 writer serialized the typed envelope (field order kept).
+    let document = KernelStateDocument {
+        format_version: 1,
+        state_sha256: FileKernelStateStore::checksum_serializable(state).unwrap(),
+        state,
+    };
+    fs::write(path, serde_json::to_vec_pretty(&document).unwrap()).unwrap();
+}
+
+#[test]
+fn populated_alpha_snapshot_migrates_losslessly_and_restarts_with_its_approval() {
+    let path = temp_path();
+    let state = populated_alpha_state();
+    let store = FileKernelStateStore::open(path.clone()).unwrap();
+    write_alpha_document(&path, &state);
+    let chrome = Arc::new(crate::tests::StartupTestChrome);
+    let kernel =
+        app_host_kernel::kernel::Kernel::with_state_store(chrome.clone(), store.clone()).unwrap();
+    let records = kernel.records().to_vec();
+    let approvals = kernel.waiting_approvals();
+    assert_eq!(approvals.len(), 1);
+    store.finish_migration().unwrap();
+    assert!(sqlite::is_database(&path).unwrap());
+    assert_eq!(
+        FileKernelStateStore::read_persisted(&path).unwrap(),
+        Some(state.clone())
+    );
+    drop(kernel);
+    drop(store);
+
+    let store = FileKernelStateStore::open(path.clone()).unwrap();
+    let kernel = app_host_kernel::kernel::Kernel::with_state_store(chrome, store).unwrap();
+    assert_eq!(kernel.records(), records.as_slice());
+    assert_eq!(
+        kernel.waiting_approvals()[0].prompt.run_id,
+        approvals[0].prompt.run_id
+    );
+    assert_eq!(
+        kernel.artifacts().cloned().collect::<Vec<_>>(),
+        state.artifacts
+    );
+    drop(kernel);
+    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn concurrent_export_reader_does_not_make_a_commit_indeterminate() {
+    let path = temp_path();
+    let store = FileKernelStateStore::open(path.clone()).unwrap();
+    let state = DurableKernelState::empty();
+    assert_eq!(store.commit(&state), CommitOutcome::Committed);
+    let (held, release) = std::sync::mpsc::channel();
+    let reader_path = path.clone();
+    let reader = std::thread::spawn(move || {
+        let mut connection = rusqlite::Connection::open(&reader_path).unwrap();
+        let transaction = connection.transaction().unwrap();
+        let _: i64 = transaction
+            .query_row("SELECT count(*) FROM ledger", [], |row| row.get(0))
+            .unwrap();
+        held.send(()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        transaction.commit().unwrap();
+    });
+    release.recv().unwrap();
+    assert_eq!(store.commit(&state), CommitOutcome::Committed);
+    reader.join().unwrap();
+    drop(store);
+    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn load_discards_abandoned_conversion_candidates() {
+    let path = temp_path();
+    let store = FileKernelStateStore::open(path.clone()).unwrap();
+    write_alpha_document(&path, &DurableKernelState::empty());
+    let name = path.file_name().unwrap().to_string_lossy().to_string();
+    let abandoned = path.with_file_name(format!(".{name}.{}.tmp", Uuid::new_v4()));
+    let abandoned_journal = path.with_file_name(format!(".{name}.{}.tmp-journal", Uuid::new_v4()));
+    let unrelated = path.with_file_name(format!(".{name}.not-a-uuid.tmp"));
+    for file in [&abandoned, &abandoned_journal, &unrelated] {
+        fs::write(file, b"x").unwrap();
+    }
+    assert!(store.load().unwrap().is_some());
+    store.finish_migration().unwrap();
+    assert_eq!(store.load().unwrap(), Some(DurableKernelState::empty()));
+    assert!(!abandoned.exists() && !abandoned_journal.exists());
+    assert!(unrelated.exists());
+    drop(store);
+    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}

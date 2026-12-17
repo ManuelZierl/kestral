@@ -3,7 +3,13 @@
 use super::{CommitOutcome, Digest, DurableKernelState, Sha256};
 use app_host_kernel::{primitives::artifact::Artifact, services::ledger::LedgerRecord};
 use rusqlite::{params, Connection, OpenFlags};
-use std::{fs, io::Read, path::Path};
+use std::{fs, io::Read, path::Path, time::Duration};
+
+/// A portable export reads in its own transaction while Runs keep
+/// committing. A commit that cannot wait for that reader fails with
+/// SQLITE_BUSY, which the kernel must treat as indeterminate. Set the wait
+/// explicitly instead of relying on the binding's 5-second default.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(30);
 
 type Result<T> = std::result::Result<T, String>;
 fn error(e: impl std::fmt::Display) -> String {
@@ -48,6 +54,7 @@ impl Database {
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
         .map_err(error)?;
+        connection.busy_timeout(BUSY_TIMEOUT).map_err(error)?;
         connection
             .execute_batch(
                 "PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON;",
@@ -192,6 +199,33 @@ impl Database {
         }
         CommitOutcome::Committed
     }
+}
+
+/// Remove abandoned conversion candidates and their rollback journals. Call
+/// only under the profile lock, before any connection to `path` exists.
+pub(super) fn discard_abandoned_candidates(path: &Path) -> Result<()> {
+    let (Some(parent), Some(file_name)) = (path.parent(), path.file_name()) else {
+        return Ok(());
+    };
+    let prefix = format!(".{}.", file_name.to_string_lossy());
+    let entries = match fs::read_dir(parent) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(error(e)),
+    };
+    for entry in entries {
+        let entry = entry.map_err(error)?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let candidate = name.strip_prefix(&prefix).and_then(|rest| {
+            rest.strip_suffix(".tmp-journal")
+                .or(rest.strip_suffix(".tmp"))
+        });
+        if candidate.is_some_and(|id| uuid::Uuid::parse_str(id).is_ok()) {
+            fs::remove_file(entry.path()).map_err(error)?;
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn stage_and_replace(path: &Path, mut state: DurableKernelState) -> Result<()> {

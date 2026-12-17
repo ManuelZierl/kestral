@@ -225,6 +225,7 @@ impl KernelStateStore for FileKernelStateStore {
             .database
             .lock()
             .map_err(|_| "kernel store lock poisoned")?;
+        sqlite::discard_abandoned_candidates(&self.path)?;
         if sqlite::is_database(&self.path)? {
             let mut opened = sqlite::Database::open(&self.path)?;
             let state = opened.read()?;

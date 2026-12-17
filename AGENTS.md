@@ -231,7 +231,7 @@ kernel/
 │   │   │   ├── profiles.rs      # Kestral profile registry + per-root profile identity (kestral-profiles.json)
 │   │   │   ├── chrome.rs   # ShellChrome: TrustedChrome impl, PendingApprovals, 5-min timeout; chrome/notices.rs persists trusted notices
 │   │   │   ├── config.rs   # HostConfigService: on-disk config + secrets, connector profiles
-│   │   │   ├── kernel_state.rs  # lifetime profile/registry locks + durable checksummed kernel snapshot
+│   │   │   ├── kernel_state.rs  # lifetime profile/registry locks + checksummed SQLite kernel store (alpha JSON → SQLite conversion)
 │   │   │   ├── profile_migration.rs  # pre-open whole-profile migration coordinator, journal, and authority checks
 │   │   │   ├── atomic_json.rs   # atomic write-then-rename JSON persistence helper
 │   │   │   ├── surface_ui.rs    # sandboxed custom-surface UI bundle registry
@@ -718,9 +718,12 @@ settings, trusted chrome, and shell behavior.
   full ledger at startup (`services/ledger.rs`). Capability input/output and
   artifact JSON Schema validators are compiled once when a manifest is
   registered or restored, not per validation (`schema.rs`, `services/registry.rs`).
-- Durable kernel state is a full checksummed snapshot per transition; this is
-  O(total state), and Windows sudden-power-loss behavior still needs clean-VM
-  verification (`kernel_state.rs`, `docs/versioning.md`).
+- Durable kernel state is a checksummed SQLite projection: ordinary Run
+  transitions append ledger rows, while grant, install, retention, purge and
+  parked-approval transitions rewrite the non-ledger projection and artifact
+  rows. Startup still loads the whole ledger, and Windows sudden-power-loss
+  behavior still needs clean-VM verification (`kernel_state.rs`,
+  `kernel_state/sqlite.rs`, `docs/versioning.md`).
 - Native credential integration is not release-tested on macOS/Linux in this
   Windows workspace. Headless Linux has no plaintext fallback (`config.rs`).
 - Package-layer ed25519 signatures verify against a local trust store
