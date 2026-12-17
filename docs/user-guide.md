@@ -95,6 +95,9 @@ pi-ai catalog. **Default for Chat** selects the saved profile and configured
 model Chat will use, so provider setup and default selection stay on one page.
 While creating a profile, select **Use as Chat default** to apply it immediately
 after saving. Cloud profiles still require the visible data-sharing confirmation.
+Model requests, model discovery, connection tests, and provider sign-in go only
+to the endpoint the profile names and never follow HTTP redirects, so enter the
+provider's final API address; an endpoint that answers with a redirect fails.
 
 **Google AI (Gemini API key)** uses Gemini API billing, which is separate
 from Google AI Pro and Ultra subscriptions. Direct subscription sign-in is

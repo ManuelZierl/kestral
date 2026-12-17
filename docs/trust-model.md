@@ -326,8 +326,12 @@ Kestral does not infer remaining quota or fall back to API-key billing.
 
 Profiles remain explicit authority and policy choices. Cloud profiles require
 the data-egress acknowledgement. Changing the provider kind or effective
-endpoint invalidates the previous acknowledgement. Direct Settings probes
-and fetch-based catalog discovery reject redirects. Ollama and OpenAI-compatible endpoints at
+endpoint invalidates the previous acknowledgement. Consent is bound to that
+configured destination: direct Settings probes reject redirects, and the
+provider worker refuses redirects for every HTTP request it makes, including
+generation and streaming, catalog discovery, and OAuth sign-in and refresh, so
+request content and credentials cannot be forwarded to another host. Amazon
+Bedrock's SDK uses Node's HTTP client, which does not follow redirects. Ollama and OpenAI-compatible endpoints at
 loopback, private or link-local IPv4 addresses, unique-local or link-local IPv6
 addresses, `localhost`, or `.local` hosts are treated as local. Other DNS
 hosts, including names that begin with private-address-looking labels such as
