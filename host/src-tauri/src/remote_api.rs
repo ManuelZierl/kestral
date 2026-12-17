@@ -981,7 +981,6 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "set_chat_thread_profile"
         | "set_chat_agent_engine"
         | "remove_chat_contribution" => Some(&["chat"]),
-        "list_identities" => Some(&["chat", "config"]),
         "create_identity" | "delete_identity" | "bind_thread_identity" => {
             Some(&["chat", "config", "grants", "records"])
         }
@@ -1063,6 +1062,7 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "list_connector_configs"
         | "list_file_resources"
         | "list_grants"
+        | "list_identities"
         | "list_installed_apps"
         | "list_kestral_profiles"
         | "list_managed_app_revisions"

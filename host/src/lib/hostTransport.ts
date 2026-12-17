@@ -4,27 +4,10 @@ import { listen as tauriListen } from "@tauri-apps/api/event";
 import { openUrl as tauriOpenUrl } from "@tauri-apps/plugin-opener";
 import { createPasskey, getPasskey } from "$lib/remotePasskeys";
 import { writable } from "svelte/store";
+import { approvalBatch, eventBatch, type RemoteApprovalBatch, type RemoteEventBatch } from "./remoteBatches";
 
 type Unlisten = () => void;
 type EventHandler<T> = (payload: T) => void;
-
-interface RemoteEvent {
-  sequence: number;
-  event: string;
-  payload: unknown;
-}
-
-interface RemoteEventBatch {
-  instance_id: string;
-  oldest_sequence: number;
-  next_sequence: number;
-  events: RemoteEvent[];
-}
-
-interface RemoteApprovalBatch {
-  instance_id: string;
-  requests: Array<{ request_id?: number }>;
-}
 
 interface RemoteEventGap {
   requested_sequence: number;
@@ -295,7 +278,7 @@ async function requestRemoteEvents(generation: number): Promise<void> {
   try {
     try {
       const pendingResponse = await remoteFetch("/api/approvals");
-      pending = await responseValue<RemoteApprovalBatch>(pendingResponse);
+      pending = approvalBatch(await responseValue(pendingResponse));
       if (generation !== eventGeneration) return;
       adoptRemoteInstance(pending.instance_id);
     } catch (error) {
@@ -304,7 +287,7 @@ async function requestRemoteEvents(generation: number): Promise<void> {
     }
     const requestedSequence = eventCursor;
     const response = await remoteFetch(`/api/events?after=${requestedSequence}`);
-    const batch = await responseValue<RemoteEventBatch>(response);
+    const batch = eventBatch(await responseValue(response));
     if (generation !== eventGeneration) return;
     if (pending && pending.instance_id === batch.instance_id) {
       // Clear before processing: a newer wake-up in this batch must be able to
@@ -359,7 +342,7 @@ function startEventStream(): void {
   source.addEventListener("remote-events", (event) => {
     if (generation !== eventGeneration || source !== eventSource) return;
     try {
-      processRemoteEvents(JSON.parse((event as MessageEvent<string>).data) as RemoteEventBatch, null, generation);
+      processRemoteEvents(eventBatch(JSON.parse((event as MessageEvent<string>).data)), null, generation);
     } catch (error) {
       console.error("Remote host event stream returned invalid data", error);
       void pollEvents();

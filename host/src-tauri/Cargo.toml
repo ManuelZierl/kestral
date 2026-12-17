@@ -66,5 +66,7 @@ keyring = { version = "3.6.3", default-features = false, features = ["windows-na
 openssl = { version = "0.10", features = ["vendored"] }
 
 [dev-dependencies]
+heck = "0.5"
+syn = { version = "2", features = ["full", "visit"] }
 chrono = { workspace = true }
 host = { path = ".", features = ["test-fixtures"] }
