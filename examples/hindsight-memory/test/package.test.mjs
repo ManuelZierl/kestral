@@ -72,19 +72,27 @@ test("the dashboard runs the same adapters as the backend", async () => {
 test("authority defaults are explicit and conservative", async () => {
   const manifest = await json(join(root, "dist/app.json"));
   const effects = Object.fromEntries(manifest.manifest.capabilities.map((capability) => [capability.name, capability.effect]));
-  for (const name of ["import_items", "sync_thread", "remember", "correct_memory", "configure_namespace", "reindex_source"]) assert.equal(effects[name], "external-write", name);
-  for (const name of ["forget_memory", "forget_source", "apply_retention", "delete_namespace"]) assert.equal(effects[name], "destructive", name);
+  for (const name of ["import_items", "sync_thread", "memory.put", "correct_memory", "configure_namespace", "reindex_source"]) assert.equal(effects[name], "external-write", name);
+  for (const name of ["forget_memory", "forget_source", "apply_retention", "delete_namespace", "memory.delete"]) assert.equal(effects[name], "destructive", name);
 
   const automation = manifest.manifest.config_declarations.find((declaration) => declaration.name === "automation");
   assert.deepEqual(automation.default, { auto_capture: false, auto_recall: false }, "automatic capture and recall are opt-in");
 
   const own = new Map(manifest.manifest.grant_requests.filter((grant) => grant.scope.provider === manifest.id).map((grant) => [grant.scope.capability, grant.condition]));
   for (const name of ["forget_memory", "forget_source", "apply_retention", "delete_namespace"]) assert.equal(own.get(name), "requires-approval", name);
-  const chat = Object.fromEntries(manifest.consumer_grant_requests.map((entry) => [entry.request.scope.capability, entry.request.condition]));
-  assert.deepEqual(chat, { recall: "notify", reflect: "notify", remember: "requires-approval" });
-  for (const name of ["recall", "remember", "reflect"]) {
-    const capability = manifest.manifest.capabilities.find((entry) => entry.name === name);
-    assert.equal(capability.input_schema.properties.thread_id["x-kestral-host-input"], "current-chat-thread-id", `${name} is bound to the live conversation, not a model-chosen namespace`);
+  // Chat's install-time permissions name one namespace; every other
+  // namespace, identity, put, and delete needs its own exact grant.
+  const chat = manifest.consumer_grant_requests.map(({ holder, request }) => [holder, request.scope.capability, request.condition, request.data_scope]);
+  const personal = { kind: "resources", resource_ids: ["memory-ns:personal"] };
+  assert.deepEqual(chat, [["chat", "memory.query", "notify", personal], ["chat", "memory.summarize", "notify", personal]]);
+  const scoped = manifest.manifest.capabilities.filter((entry) => entry.input_schema["x-kestral-memory-v1"] === true);
+  assert.deepEqual(scoped.map((entry) => entry.name), ["memory.query", "memory.summarize", "memory.put", "memory.delete"]);
+  for (const capability of scoped) {
+    const { properties, required, additionalProperties } = capability.input_schema;
+    assert.equal(additionalProperties, false, capability.name);
+    assert.ok(required.includes("namespace"), `${capability.name} takes the namespace its grant names`);
+    assert.equal(properties._kestral, undefined, `${capability.name} never declares the host binding as user input`);
+    if (properties.thread_id) assert.equal(properties.thread_id["x-kestral-host-input"], "current-chat-thread-id", `${capability.name} honours the live conversation's memory switch`);
   }
   assert.equal(manifest.backend.authority_mode, "unsandboxed", "the package does not claim a sandbox the host cannot prove");
   assert.deepEqual(manifest.manifest.surfaces.flatMap((surface) => surface.ui.connect_src), [], "surfaces have no network access");

@@ -73,8 +73,10 @@ you trust instead of putting a key in plain configuration.
      memories as context. These cover all conversations, so Kestral marks them
      as broad and leaves them unchecked by default. Deny them to keep automatic
      memory off completely.
-   - Letting Chat use the **recall** and **reflect** tools, which notify you,
-     and the **remember** tool, which needs your approval each time.
+   - Letting Chat use `memory.query` (recall) and `memory.summarize`
+     (Hindsight reflect) on the `memory-ns:personal` resource only. Both
+     notify you. Every other namespace, identity, and tool needs its own
+     permission; see [Memory tools](#memory-tools).
 4. Open **Hindsight Memory** from the sidebar and choose **Load status**.
 5. Under **Server and consent**, enter the server address. Say whether the
    server sends content to local or external models, describe its setup, tick
@@ -109,23 +111,66 @@ a result only with positive evidence that it belongs to the namespace: its
 stamp, its tag, or a source recorded in that namespace's ledger. It drops and
 counts every other result.
 
-- One namespace is the default. Chat conversations use it unless you bind a
+- Each namespace belongs to one principal: ordinary **Chat** (`chat`), or one
+  of Kestral's
+  [named identities]({{ internal_link_prefix }}{% link permissions-and-files.md %}#named-identities)
+  (its `identity.<uuid>` ID). Enter the principal under **Belongs to** when you
+  create the namespace. A namespace with stored sources cannot move to another
+  principal; create a new namespace instead.
+- Each namespace has the Kestral resource ID `memory-ns:<namespace>`, shown in
+  the dashboard. A principal reaches a namespace only through a permission for
+  that exact resource, so Kestral itself refuses every other principal. As a
+  second guard, the app refuses a call from any principal other than the one
+  the namespace belongs to, even when a permission was issued to it by mistake.
+- One namespace is the default. Automatic memory uses it unless you bind a
   conversation to another namespace with **Change namespace** in that
-  conversation's Memory strip.
+  conversation's Memory strip. The default and every namespace bound to a
+  conversation belong to Chat.
 - A namespace that is not **available to Chat** can still be imported into and
-  inspected from the dashboard, but Chat's tools and automatic recall refuse
-  it.
-- The Chat tools take the conversation from Kestral's host-injected thread
-  binding, not from the model. A model therefore cannot pick a different
-  namespace.
+  inspected from the dashboard, but the memory tools and automatic recall
+  refuse it.
 - Bank processing overrides are passed to Hindsight's per-bank configuration,
   for example `{"retain_extraction_mode": "concise"}`. Server-wide model and
   embedding choices stay on the server.
 
-These namespaces are enforced by the app, not by the kernel. Kestral's
-[named identities]({{ internal_link_prefix }}{% link permissions-and-files.md %}#named-identities)
-are separate `identity.<uuid>` principals with their own grants, but Hindsight
-namespaces are not mapped to them; see [Limitations](#limitations).
+## Memory tools
+
+The app implements Kestral's
+[scoped memory contract]({{ internal_link_prefix }}{% link writing-apps.md %}#scoped-memory-v1).
+Chat and named identities use these tools under their own permissions:
+
+| Tool | Does | Permission resources |
+|---|---|---|
+| `memory.query` | Recalls memories related to a query, with their sources. | `memory-ns:<namespace>` |
+| `memory.summarize` | Asks Hindsight to reason over the namespace and answer, with the memories it used. | `memory-ns:<namespace>` |
+| `memory.put` | Remembers the content of one approved artifact. Putting it again replaces the copy. | `memory-ns:<namespace>` and the artifact ID |
+| `memory.delete` | Deletes the remembered copy of an artifact and every memory extracted from it. | `memory-ns:<namespace>` |
+
+The model names the namespace, and Kestral offers it only the namespaces its
+permissions cover. The query, summarize, and put tools also receive the
+current conversation from Kestral, so they refuse a conversation whose memory
+is turned off.
+
+To give a named identity its own memory:
+
+1. In the dashboard, create a namespace such as `finance` with **Belongs to**
+   set to the identity's `identity.…` ID, which **Settings → Identities**
+   shows.
+2. In **Settings → Permissions → Add permission**, choose the identity as the
+   holder, **Hindsight Memory** as the provider, and `memory.query`. Enter
+   `memory-ns:finance` as the resource ID. Repeat for `memory.summarize` if
+   you want it.
+3. For `memory.put`, enter the namespace resource and the artifact ID,
+   separated by a comma, and keep **Requires approval**. For `memory.delete`,
+   enter only the namespace resource.
+
+Chat's install-time permissions cover only `memory-ns:personal`. Add the same
+kind of permission with `chat` as the holder for another Chat namespace. A
+local-only artifact is refused by `memory.put` while your server confirmation
+says content goes to external models.
+
+To add a fact without an artifact, import it as a saved memory under
+**Import history**.
 
 ## Automatic memory in Chat
 
@@ -141,12 +186,12 @@ Automatic memory is off by default. It has two switches, under the dashboard's
 - **Add recalled memories to Chat** recalls memories related to the latest
   exchange and adds them, with their sources, as context for your *next*
   message. Recall does not see a draft you have not sent yet. Ask Chat to use
-  the recall tool when you want memory for the message you are writing.
+  `memory.query` when you want memory for the message you are writing.
 
 Both switches work through a small **Memory** strip that the app contributes to
 each Chat conversation. The strip runs only while that conversation is open.
 **Turn memory off for this chat** is a temporary-chat switch: that conversation
-is not read, captured, or given recalled context, and Chat's memory tools refuse
+is not read, captured, or given recalled context, and the memory tools refuse
 it. Earlier captures stay until you forget them in the dashboard.
 
 Turning memory off for a conversation, or choosing another namespace for it,
@@ -195,7 +240,7 @@ it was derived:
 - **extracted from conversation**: a fact Hindsight extracted from imported or
   captured conversation evidence.
 - **stated by you**: a fact from a saved memory, custom instructions, or
-  something you asked Chat to remember.
+  an artifact you approved for `memory.put`.
 - **inferred across sources**: an observation Hindsight consolidated from
   several memories.
 
@@ -212,8 +257,15 @@ attachment counts.
 | **Apply retention now** | Deletes sources stored longer ago than the namespace's retention period. Retention counts from when Kestral stored a source, not from the original conversation date. |
 | **Delete namespace** | Removes a non-default namespace and, if you choose, its whole Hindsight bank. |
 
-Retention is applied when you choose **Apply retention now**. Kestral has no
-scheduler, so the dashboard shows how many sources are past retention.
+Retention is applied when you choose **Apply retention now**, and the
+dashboard shows how many sources are past retention. To apply it on a
+schedule, create a
+[routine]({{ internal_link_prefix }}{% link permissions-and-files.md %}#routines)
+for the Routines app that calls `apply_retention` from Hindsight Memory with
+input `{"namespace": "personal"}` on a UTC cron such as `0 3 * * *`. Grant the
+Routines app `apply_retention` in **Settings → Permissions**. With
+**Requires approval**, each run waits in the routine approval inbox. The app
+itself has no scheduler, so retention does not run while Kestral is closed.
 
 ## Data and recovery
 
@@ -233,18 +285,23 @@ both gone.
 
 ## Limitations
 
-- Namespace isolation is enforced by the app and by separate Hindsight banks.
-  Named identities have independent kernel grants and `DelegatedRun`
-  attribution, but Hindsight does not bind namespaces to them. A grant to the
-  app or to its Chat tools therefore covers all namespaces that are available
-  to Chat, whichever identity holds it.
-- Hindsight API-key authentication is not supported.
+- Automatic capture and recall run under the app's own permission to read and
+  add context to every Chat conversation. That permission cannot tell which
+  identity a conversation belongs to, so automatic memory only uses
+  namespaces that belong to Chat, and it runs in identity conversations too.
+  Turn memory off for each identity conversation, or leave automatic memory
+  off, to keep identity conversations out of Chat's namespaces.
+- The dashboard, imports, and corrections act as the app itself, on any
+  namespace. Kestral permissions limit which principal may *use* a namespace
+  through the memory tools, not what the owner administers in the dashboard.
+- Hindsight API-key authentication is not supported, because packaged
+  backends cannot receive broker-managed secrets.
 - Recalled context reflects the conversation up to its last completed message.
 - The Memory strip remembers each conversation's switch and sync progress in
   Kestral's per-app surface state, which holds at most 2,000 entries. After
   about 2,000 conversations, the strip reports that limit for new conversations
   instead of syncing them; the backend's own off switch still applies.
-- Retention runs only on request.
+- Retention runs on request or from a routine, and only while Kestral runs.
 - Attachment contents are not imported.
 - The source ledger is one JSON file, which suits thousands of sources but not
   millions.
