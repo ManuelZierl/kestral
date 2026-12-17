@@ -1,212 +1,222 @@
 //! Provider credential ownership, rotation and broker projection.
-use super::{
-    active_llm_api_key_secret, llm_profile_api_key_secret, llm_profile_oauth_secret, AppId, Arc,
-    HostConfigService, Kernel, LlmProfileRuntime, SecretName, SecretRef,
-};
+//!
+//! The component sees only what each operation needs: resolved profiles or
+//! connector secret references, and the host secret backend. Profile
+//! resolution, persistence and policy stay with `HostConfigService`.
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, Weak};
 
-impl HostConfigService {
-    /// Obtain the coordinator under the config lock, then release that lock
-    /// before waiting. Different profiles never queue behind one another.
-    pub(crate) fn oauth_lock(&mut self, id: &str) -> Arc<std::sync::Mutex<()>> {
-        self.oauth_locks.retain(|_, entry| entry.strong_count() > 0);
-        if let Some(lock) = self.oauth_locks.get(id).and_then(|entry| entry.upgrade()) {
+use app_host_kernel::ids::{AppId, SecretName, SecretRef};
+use app_host_kernel::kernel::Kernel;
+
+use super::{
+    active_llm_api_key_secret, llm_profile_api_key_secret, llm_profile_oauth_secret,
+    ConnectorConfig, LlmProfileRuntime, SecretStorage,
+};
+use crate::llm_client::OAuthCredential;
+
+/// Provider credentials are stored and brokered under this owner.
+fn provider_owner() -> AppId {
+    AppId::new("llm-provider")
+}
+
+fn stored_ref(local_name: &str) -> SecretRef {
+    SecretRef {
+        owner: provider_owner(),
+        name: SecretName::new(local_name),
+    }
+}
+
+/// The local secret name holding a profile's request credential.
+fn credential_name(profile: &LlmProfileRuntime) -> Option<&str> {
+    profile
+        .api_key_secret_ref
+        .as_deref()
+        .or(profile.oauth_secret_ref.as_deref())
+}
+
+fn oauth_name(profile: &LlmProfileRuntime) -> Result<&str, String> {
+    profile.oauth_secret_ref.as_deref().ok_or_else(|| {
+        format!(
+            "LLM profile '{}' has no OAuth secret reference",
+            profile.connector_id
+        )
+    })
+}
+
+/// One coordinator per profile. Obtain it under the config lock, then release
+/// that lock before waiting, so different profiles never queue behind one
+/// another and an unused coordinator is dropped.
+#[derive(Default)]
+pub(super) struct OAuthRotationLocks(BTreeMap<String, Weak<Mutex<()>>>);
+
+impl OAuthRotationLocks {
+    pub(super) fn lock(&mut self, connector_id: &str) -> Arc<Mutex<()>> {
+        self.0.retain(|_, entry| entry.strong_count() > 0);
+        if let Some(lock) = self.0.get(connector_id).and_then(Weak::upgrade) {
             return lock;
         }
-        let lock = Arc::new(std::sync::Mutex::new(()));
-        self.oauth_locks
-            .insert(id.to_owned(), Arc::downgrade(&lock));
+        let lock = Arc::new(Mutex::new(()));
+        self.0
+            .insert(connector_id.to_owned(), Arc::downgrade(&lock));
         lock
     }
+}
 
-    pub(crate) fn require_current_credential(
-        &self,
-        profile: &LlmProfileRuntime,
-        expected: Option<&str>,
-    ) -> Result<(), String> {
-        if self.llm_profile(&profile.connector_id)? != *profile {
-            return Err("provider profile changed during operation".into());
-        }
-        let name = profile
-            .api_key_secret_ref
-            .as_ref()
-            .or(profile.oauth_secret_ref.as_ref());
-        if let Some(name) = name {
-            let actual = self.secrets.read(&SecretRef {
-                owner: AppId::new("llm-provider"),
-                name: SecretName::new(name),
-            })?;
-            if actual.as_deref() != expected {
-                return Err("provider credential changed during operation".into());
-            }
-        }
-        Ok(())
+/// Fail closed unless `current` (the profile as configured now) still equals
+/// the `captured` profile and its stored credential is still `expected`.
+pub(super) fn require_current(
+    secrets: &dyn SecretStorage,
+    current: &LlmProfileRuntime,
+    captured: &LlmProfileRuntime,
+    expected: Option<&str>,
+) -> Result<(), String> {
+    if current != captured {
+        return Err("provider profile changed during operation".into());
     }
+    if let Some(name) = credential_name(captured) {
+        if secrets.read(&stored_ref(name))?.as_deref() != expected {
+            return Err("provider credential changed during operation".into());
+        }
+    }
+    Ok(())
+}
 
-    /// Read an OAuth credential for a configured LLM profile. Backend-only:
-    /// callers receive the serialized credential only inside trusted Rust.
-    pub fn read_llm_profile_oauth_credential(
-        &self,
-        connector_id: &str,
-    ) -> Result<Option<String>, String> {
-        let profile = self.llm_profile(connector_id)?;
-        let local_name = profile
-            .oauth_secret_ref
-            .ok_or_else(|| format!("LLM profile '{connector_id}' has no OAuth secret reference"))?;
-        self.secrets.read(&SecretRef {
-            owner: AppId::new("llm-provider"),
-            name: SecretName::new(local_name),
+/// Read a profile's OAuth credential. Backend-only: callers receive the
+/// serialized credential only inside trusted Rust.
+pub(super) fn read_oauth(
+    secrets: &dyn SecretStorage,
+    profile: &LlmProfileRuntime,
+) -> Result<Option<String>, String> {
+    secrets.read(&stored_ref(oauth_name(profile)?))
+}
+
+/// Store a validated, canonically serialized OAuth credential for a profile.
+pub(super) fn write_oauth(
+    secrets: &mut dyn SecretStorage,
+    profile: &LlmProfileRuntime,
+    credential: &str,
+) -> Result<(), String> {
+    let credential = OAuthCredential::parse_serialized(credential)?.serialize()?;
+    secrets.write(&stored_ref(oauth_name(profile)?), credential)
+}
+
+/// An OAuth profile is selectable only once a valid credential is stored.
+pub(super) fn require_oauth_login(
+    secrets: &dyn SecretStorage,
+    connector_id: &str,
+    connector: &ConnectorConfig,
+) -> Result<(), String> {
+    if !connector.kind.defaults().oauth_credential_required {
+        return Ok(());
+    }
+    let local_name = connector
+        .secret_refs
+        .get("oauth")
+        .ok_or_else(|| format!("{connector_id} OAuth secret reference is required"))?;
+    let credential = secrets.read(&stored_ref(local_name))?.ok_or_else(|| {
+        format!("OAuth LLM profile '{connector_id}' cannot be selected until login completes")
+    })?;
+    OAuthCredential::parse_serialized(&credential)
+        .map(|_| ())
+        .map_err(|error| {
+            format!("OAuth LLM profile '{connector_id}' has an invalid credential: {error}")
         })
-    }
+}
 
-    /// Persist a profile OAuth credential without exposing it to a frontend.
-    /// Kernel alias synchronization is deliberately separate for handler-side
-    /// rotations, which execute without access to the kernel mutex.
-    pub fn write_llm_profile_oauth_credential_persisted(
-        &mut self,
-        connector_id: &str,
-        credential: String,
-    ) -> Result<(), String> {
-        let credential =
-            crate::llm_client::OAuthCredential::parse_serialized(&credential)?.serialize()?;
-        let profile = self.llm_profile(connector_id)?;
-        let local_name = profile
-            .oauth_secret_ref
-            .ok_or_else(|| format!("LLM profile '{connector_id}' has no OAuth secret reference"))?;
-        self.secrets.write(
-            &SecretRef {
-                owner: AppId::new("llm-provider"),
-                name: SecretName::new(local_name),
-            },
-            credential,
-        )
-    }
-
-    pub fn write_llm_profile_oauth_credential(
-        &mut self,
-        kernel: &mut Kernel,
-        connector_id: &str,
-        credential: String,
-    ) -> Result<(), String> {
-        self.write_llm_profile_oauth_credential_persisted(connector_id, credential)?;
-        self.refresh_active_llm_secret(kernel);
-        Ok(())
-    }
-
-    pub fn sync_active_llm_secret(&self, kernel: &mut Kernel) -> Result<(), String> {
-        let Some(profile) = self.current_llm_profile()? else {
-            kernel.clear_secret(&SecretRef {
-                owner: AppId::new("llm-provider"),
-                name: active_llm_api_key_secret(),
-            });
-            return Ok(());
-        };
-        let Some(local_name) = profile.api_key_secret_ref.or(profile.oauth_secret_ref) else {
-            return Ok(());
-        };
-        let owner = AppId::new("llm-provider");
-        let ref_ = SecretRef {
-            owner: owner.clone(),
-            name: SecretName::new(&local_name),
-        };
-        let Some(secret_value) = self.secrets.read(&ref_)? else {
-            return Err(format!(
-                "active LLM profile '{}' requires stored secret '{}'",
-                profile.connector_id, local_name
-            ));
-        };
-        let active_ref = SecretRef {
-            owner: AppId::new("llm-provider"),
-            name: active_llm_api_key_secret(),
-        };
-        kernel.put_secret(active_ref, secret_value);
-        Ok(())
-    }
-
-    /// Sync every configured LLM profile's credentials into the kernel broker
-    /// under its canonical per-profile secret name (`llm_profile:<id>:api_key`
-    /// and `llm_profile:<id>:oauth`). Failed reads must not retain an old key.
-    pub fn refresh_llm_profile_secrets(&self, kernel: &mut Kernel) {
-        let owner = AppId::new("llm-provider");
-        for (connector_id, connector) in &self.document.connectors {
-            let pairs = [
-                (
-                    connector.secret_refs.get("api_key").map(String::as_str),
-                    llm_profile_api_key_secret(connector_id),
-                ),
-                (
-                    connector.secret_refs.get("oauth").map(String::as_str),
-                    llm_profile_oauth_secret(connector_id),
-                ),
-            ];
-            for (local_ref, broker_name) in pairs {
-                let broker_ref = SecretRef {
-                    owner: owner.clone(),
-                    name: broker_name,
-                };
-                let Some(local_name) = local_ref else {
-                    kernel.clear_secret(&broker_ref);
-                    continue;
-                };
-                let stored_ref = SecretRef {
-                    owner: owner.clone(),
-                    name: SecretName::new(local_name),
-                };
-                match self.secrets.read(&stored_ref) {
-                    Ok(Some(secret_value)) => kernel.put_secret(broker_ref, secret_value),
-                    Ok(None) | Err(_) => kernel.clear_secret(&broker_ref),
-                }
+/// Publish every configured profile's credentials to the kernel broker under
+/// its canonical per-profile names (`llm_profile:<id>:api_key` and
+/// `llm_profile:<id>:oauth`). A missing or unreadable credential clears the
+/// broker copy, so an old key is never retained.
+pub(super) fn project_profiles(
+    secrets: &dyn SecretStorage,
+    kernel: &mut Kernel,
+    connectors: &BTreeMap<String, ConnectorConfig>,
+) {
+    for (connector_id, connector) in connectors {
+        let pairs = [
+            (
+                connector.secret_refs.get("api_key"),
+                llm_profile_api_key_secret(connector_id),
+            ),
+            (
+                connector.secret_refs.get("oauth"),
+                llm_profile_oauth_secret(connector_id),
+            ),
+        ];
+        for (local_name, broker_name) in pairs {
+            let broker_ref = SecretRef {
+                owner: provider_owner(),
+                name: broker_name,
+            };
+            match local_name.map(|name| secrets.read(&stored_ref(name))) {
+                Some(Ok(Some(value))) => kernel.put_secret(broker_ref, value),
+                _ => kernel.clear_secret(&broker_ref),
             }
-        }
-    }
-
-    /// Clear per-profile broker credentials for a removed LLM connector profile.
-    pub fn clear_llm_profile_secrets(kernel: &mut Kernel, connector_id: &str) {
-        let owner = AppId::new("llm-provider");
-        kernel.clear_secret(&SecretRef {
-            owner: owner.clone(),
-            name: llm_profile_api_key_secret(connector_id),
-        });
-        kernel.clear_secret(&SecretRef {
-            owner,
-            name: llm_profile_oauth_secret(connector_id),
-        });
-    }
-
-    /// Keep the broker's per-profile LLM credentials and active LLM alias
-    /// current. A profile may validly have no API key until the user enters
-    /// one; handlers requiring it fail when invoked, while callers that
-    /// require it up front use `sync_active_llm_secret`.
-    pub fn refresh_active_llm_secret(&self, kernel: &mut Kernel) {
-        self.refresh_llm_profile_secrets(kernel);
-        let active_ref = SecretRef {
-            owner: AppId::new("llm-provider"),
-            name: active_llm_api_key_secret(),
-        };
-        let local_name = match self.current_llm_profile() {
-            Ok(Some(profile)) => profile.api_key_secret_ref.or(profile.oauth_secret_ref),
-            Ok(None) => {
-                kernel.clear_secret(&active_ref);
-                return;
-            }
-            // No usable active profile: the alias must not linger.
-            Err(_) => {
-                kernel.clear_secret(&active_ref);
-                return;
-            }
-        };
-        let Some(local_name) = local_name else {
-            // The active profile intentionally has no key (e.g. a local model).
-            kernel.clear_secret(&active_ref);
-            return;
-        };
-        let ref_ = SecretRef {
-            owner: AppId::new("llm-provider"),
-            name: SecretName::new(&local_name),
-        };
-        match self.secrets.read(&ref_) {
-            // Key present: publish it under the active alias.
-            Ok(Some(secret_value)) => kernel.put_secret(active_ref, secret_value),
-            Ok(None) | Err(_) => kernel.clear_secret(&active_ref),
         }
     }
 }
+
+/// Clear per-profile broker credentials for a removed connector profile.
+pub(super) fn clear_profile(kernel: &mut Kernel, connector_id: &str) {
+    for name in [
+        llm_profile_api_key_secret(connector_id),
+        llm_profile_oauth_secret(connector_id),
+    ] {
+        kernel.clear_secret(&SecretRef {
+            owner: provider_owner(),
+            name,
+        });
+    }
+}
+
+fn active_alias() -> SecretRef {
+    SecretRef {
+        owner: provider_owner(),
+        name: active_llm_api_key_secret(),
+    }
+}
+
+/// Keep the broker's active-profile alias current. No active profile, a
+/// keyless profile (e.g. a local model) or an unreadable credential clears it.
+pub(super) fn refresh_active_alias(
+    secrets: &dyn SecretStorage,
+    kernel: &mut Kernel,
+    active: Option<&LlmProfileRuntime>,
+) {
+    match active
+        .and_then(credential_name)
+        .map(|name| secrets.read(&stored_ref(name)))
+    {
+        Some(Ok(Some(value))) => kernel.put_secret(active_alias(), value),
+        _ => kernel.clear_secret(&active_alias()),
+    }
+}
+
+/// Like [`refresh_active_alias`], but a credential-bearing active profile
+/// whose credential is missing is an error rather than a cleared alias, and a
+/// keyless active profile leaves the alias untouched.
+pub(super) fn sync_active_alias(
+    secrets: &dyn SecretStorage,
+    kernel: &mut Kernel,
+    active: Option<&LlmProfileRuntime>,
+) -> Result<(), String> {
+    let Some(profile) = active else {
+        kernel.clear_secret(&active_alias());
+        return Ok(());
+    };
+    let Some(local_name) = credential_name(profile) else {
+        return Ok(());
+    };
+    let value = secrets.read(&stored_ref(local_name))?.ok_or_else(|| {
+        format!(
+            "active LLM profile '{}' requires stored secret '{local_name}'",
+            profile.connector_id
+        )
+    })?;
+    kernel.put_secret(active_alias(), value);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;
