@@ -34,4 +34,15 @@ describe("routine validation", () => {
       trigger: { kind: "interval", seconds: 0 },
     })).toContain("positive");
   });
+
+  it("accepts only kernel event topics and resource filters on app-data changes", () => {
+    const event = (topic: string, resource_ref: string | null): RoutineSpec => ({
+      ...base,
+      trigger: { kind: "event", topic, resource_ref },
+    });
+    expect(validateRoutineSpec(event("app-data-changed", "folder-1"))).toBeNull();
+    expect(validateRoutineSpec(event("run-ended", null))).toBeNull();
+    expect(validateRoutineSpec(event("artifact-created", null))).toContain("supported event topic");
+    expect(validateRoutineSpec(event("run-ended", "folder-1"))).toContain("app-data-changed");
+  });
 });
