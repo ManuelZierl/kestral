@@ -1011,7 +1011,7 @@ pub fn chat_manifest_for_kernel(kernel: &Kernel) -> SealedManifest {
 }
 
 #[cfg(test)]
-fn install_chat_app(kernel: &mut Kernel) -> app_host_kernel::KernelResult<()> {
+pub(crate) fn install_chat_app(kernel: &mut Kernel) -> app_host_kernel::KernelResult<()> {
     let chat_store = Arc::new(Mutex::new(
         crate::chat_store::ChatStore::new(
             std::env::temp_dir().join(format!("chat-install-{}.json", uuid::Uuid::new_v4())),
