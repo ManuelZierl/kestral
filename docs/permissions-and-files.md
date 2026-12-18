@@ -242,6 +242,8 @@ underlying file or folder.
 File-resource grants constrain calls through the File Broker. They cannot
 constrain an unsandboxed native backend that reads the filesystem directly.
 
-Audio capture is unrelated to the File Broker. Kestral does not bundle Media or
-microphone capture; a future external Media app needs its own explicit device
-and data-access design.
+Audio capture is unrelated to the File Broker. Chat's optional dictation keeps
+its bounded clip in memory and sends it only to a granted `speech.transcribe`
+provider; it creates no file resource. App surfaces have no microphone access,
+and a future external Media app needs its own explicit device and data-access
+design.
