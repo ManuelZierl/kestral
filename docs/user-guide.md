@@ -309,15 +309,25 @@ possible.
 
 Dictation needs a microphone, a browser or webview with `MediaRecorder`
 and microphone access, and a granted `speech.transcribe` provider. Use a
-trusted HTTPS origin for browser access. Native webview permissions and
-mobile recording formats vary; these environments are not yet qualified.
+trusted HTTPS origin for browser access. A reverse proxy that sends a
+`Permissions-Policy` header must allow `microphone=(self)`, as in the
+[browser deployment example]({% link deployment-modes.md %}). Native webview
+permissions and mobile recording formats vary; these environments are not
+yet qualified.
 
 The [Local Dictation example](https://github.com/ManuelZierl/kestral/tree/develop/examples/dictation)
 requires Node.js 22 on the host. Run a trusted Whisper-compatible server
 that accepts multipart `file`, `model=whisper-1` and optional `language`
-at `http://127.0.0.1:8080/v1/audio/transcriptions` and returns JSON with a
-`text` field. Choose a server that accepts your browser's WebM, MP4 or Ogg
-audio. Install the example's `dist` directory under **Apps → Install an app**.
+and returns JSON with a `text` field. The example posts to
+`http://127.0.0.1:8080/v1/audio/transcriptions`. For another loopback port
+or path, rebuild the package before installing it, for example
+`node examples/dictation/build.mjs --endpoint http://127.0.0.1:9000/inference`.
+The endpoint becomes a visible backend argument in the package. Only `http`
+or `https` URLs on `127.0.0.1` or `[::1]` are accepted; the build and the
+backend refuse any other host, credentials or fragments. To change it later,
+uninstall the app and install the rebuilt package. Choose a server that
+accepts your browser's WebM, MP4 or Ogg audio. Install the example's `dist`
+directory under **Apps → Install an app**.
 It requires the unsafe native backend opt-in. Review its unsandboxed authority
 and grant Chat the requested approval-required transcription permission.
 

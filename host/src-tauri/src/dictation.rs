@@ -5,6 +5,7 @@ use app_host_kernel::invocation::{InvocationRequest, InvocationResult};
 use app_host_kernel::primitives::capability::CapabilityRef;
 use app_host_kernel::primitives::grant::DataScope;
 use app_host_kernel::primitives::run::{Initiator, RunTerminalState};
+use app_host_kernel::Kernel;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -112,4 +113,23 @@ pub(crate) fn transcribe(
     }
 }
 
+/// Cancel the active transcription only while `request_id` still names it,
+/// so a stale cancel cannot stop a later clip. The caller holds the kernel
+/// lock, matching the kernel-then-dictation order used by [`transcribe`].
+pub(crate) fn cancel(host: &Host, kernel: &mut Kernel, request_id: &str) -> Result<(), String> {
+    let active = host
+        .dictation
+        .lock()
+        .map_err(|_| "dictation lock poisoned")?;
+    if let Some((id, run)) = active.as_ref() {
+        if id == request_id {
+            kernel.cancel_pending_invocations_for_run(run);
+        }
+    }
+    Ok(())
+}
+
 pub(crate) type Active = Option<(String, RunId)>;
+
+#[cfg(test)]
+mod tests;
