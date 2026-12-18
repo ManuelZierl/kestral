@@ -674,7 +674,7 @@ The `manifest` can declare:
 | `artifacts.query` / `artifacts.read` | Read-only artifact access exposed by the bundled artifact browser app. Query returns metadata and provenance only; read returns bounded content for an exact authorized artifact ID. |
 | `extension_points` | Versioned contextual presentation seams exposed to other apps. |
 | `extension_contributions` | A declared surface contributed to another app's extension point without creating direct app RPC. |
-| `config_declarations` | One host-stored config section in the 0.1 series. The generic host editor supports scalar fields; apps with structured values edit them through a standalone dashboard. |
+| `config_declarations` | One host-stored config section in the 0.1 series. The generic host editor supports scalar fields; apps with structured values edit them through a standalone dashboard. Packaged MCP backends receive the current value with each call (see [Backend kinds](#backend-kinds)). |
 | `grant_requests` | Permissions the app needs; requests confer no authority. |
 | `event_subscriptions` | Limited minimized host event topics, not cross-app RPC. |
 
@@ -1085,11 +1085,13 @@ where audio is sent.
 
 Chat renders **Retrieved sources** from `web-sources` artifacts attached to an
 assistant reply when the artifact was produced by the provider's own
-`web.search` capability. Content is `{ "backend": string, "sources": [...] }`
-with at most five sources. Each source has a 16-character lowercase hex `id`,
-`title` (at most 240 characters), canonical `https://` `url` without
-credentials, `excerpt` (at most 900 characters), `author` (at most 100
-characters) and parseable `retrieved_at`; invalid sources are skipped. Markers
+`web.search` or `web.fetch` capability. Content is
+`{ "backend": string, "sources": [...] }` with at most five sources. Each
+source has a 16-character lowercase hex `id`, `title` (at most 240
+characters), canonical `https://` `url` without credentials, `excerpt` (at
+most 900 characters), `author` (at most 100 characters) and parseable
+`retrieved_at`; invalid sources are skipped. Other fields, such as the full
+page `text` a `web.fetch` result gives the model, are not displayed. Markers
 `[src:<id>]` in the rendered reply link to a matching source. A search query
 leaves Kestral as model-written input with data scope `none`, so local-only
 artifact egress checks do not apply to it; request `requires-approval` so the
@@ -1313,6 +1315,16 @@ the Linux sandbox in this release.
 
 At activation, MCP-backed packages must advertise tools matching their static
 capability declarations. A mismatch blocks activation.
+
+A packaged MCP backend whose manifest declares a config section receives the
+owner's current host-stored settings with every `tools/call`, beside the
+arguments, as `params._meta["kestral/app-config"]`. Until the owner saves
+settings, it receives the declaration's `default`, or `{}` when there is none.
+A saved change applies to the next call without a restart. The host validates
+saved settings against the declared schema, but the backend must still validate
+what it receives. Settings are not secret: they are plain host config shown in
+**Settings**, and the app's own surface can read and write them through the
+surface bridge. Apps without a config section receive no `_meta`.
 
 The general executable contract is deliberately MCP stdio rather than a second
 backend RPC protocol. The language-neutral host therefore only selects and runs

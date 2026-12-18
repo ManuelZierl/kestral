@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 
 use chrono::Utc;
 use semver::Version;
@@ -283,6 +283,9 @@ pub struct AppManager {
     failures: BTreeMap<String, String>,
     /// Live sessions for MCP-backed apps, keyed by app id.
     clients: BTreeMap<String, Arc<McpClient>>,
+    /// Host-stored app config delivered to packaged MCP backends with each
+    /// tool call. Unset in hosts that never deliver config.
+    app_config: Option<Weak<Mutex<HostConfigService>>>,
 }
 
 /// Everything that can be prepared without touching kernel state. In
@@ -309,6 +312,7 @@ pub(crate) struct ActivationPreparation {
     lifecycle_generation: u64,
     kernel_invoker: Option<KernelInvokerClient>,
     data_dir_override: Option<PathBuf>,
+    app_config: Option<Weak<Mutex<HostConfigService>>>,
 }
 
 pub(crate) struct DataMigrationPreparation {
@@ -483,7 +487,14 @@ impl AppManager {
             update_journal: journal,
             failures: BTreeMap::new(),
             clients: BTreeMap::new(),
+            app_config: None,
         })
+    }
+
+    /// Deliver each app's host-stored config to its packaged MCP backend.
+    /// Activations prepared afterwards read the current value on every call.
+    pub fn set_app_config_source(&mut self, config: &Arc<Mutex<HostConfigService>>) {
+        self.app_config = Some(Arc::downgrade(config));
     }
 
     /// In-memory manager for tests (no persistence).
@@ -502,6 +513,7 @@ impl AppManager {
             update_journal: None,
             failures: BTreeMap::new(),
             clients: BTreeMap::new(),
+            app_config: None,
         }
     }
 
@@ -1246,6 +1258,7 @@ impl AppManager {
             lifecycle_generation: record.lifecycle_generation,
             kernel_invoker,
             data_dir_override: None,
+            app_config: self.app_config.clone(),
         })
     }
 

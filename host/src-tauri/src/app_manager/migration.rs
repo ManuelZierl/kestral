@@ -56,6 +56,7 @@ impl DataMigrationPreparation {
             lifecycle_generation: self.lifecycle_generation,
             kernel_invoker: None,
             data_dir_override: Some(candidate_dir),
+            app_config: None,
         }
         .prepare()?;
         if let Some(client) = prepared.client() {

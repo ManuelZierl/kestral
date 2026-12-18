@@ -4134,7 +4134,7 @@ fn build_host_with_lock(
     let file_resources = Arc::new(Mutex::new(FileResourceRegistryService::new(
         file_resource_registry_path(paths.root()).to_path_buf(),
     )?));
-    let app_manager = AppManager::new(
+    let mut app_manager = AppManager::new(
         paths.app_store_path().to_path_buf(),
         paths.trust_store_path().to_path_buf(),
         paths.app_records_root().to_path_buf(),
@@ -4180,6 +4180,7 @@ fn build_host_with_lock(
     }
     let kernel = Arc::new(Mutex::new(kernel));
     let config = Arc::new(Mutex::new(config));
+    app_manager.set_app_config_source(&config);
     let kernel_invoker =
         agent_worker::KernelInvokerClient::spawn(kernel.clone(), Some(config.clone()));
     let surface_ui = Arc::new(Mutex::new(SurfaceUiRegistry::new()));
