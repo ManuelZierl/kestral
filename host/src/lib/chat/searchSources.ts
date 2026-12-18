@@ -10,6 +10,9 @@ interface Source {
   provider: string;
 }
 
+// Search results and pages read from them share the `web-sources` shape.
+const SOURCE_CAPABILITIES = ["web.search", "web.fetch"];
+
 // Only evidence attached by the host to this turn can resolve a marker.
 // The provider supplies the excerpt; the host does not certify its accuracy.
 export function searchSources(message: ChatMessageView, artifacts: Artifact[]): Source[] {
@@ -19,7 +22,7 @@ export function searchSources(message: ChatMessageView, artifacts: Artifact[]): 
   for (const artifact of artifacts) {
     if (!attached.has(artifact.artifact_id) || artifact.artifact_type !== "web-sources") continue;
     const { capability, produced_by } = artifact.provenance;
-    if (capability.capability !== "web.search" || capability.provider !== produced_by) continue;
+    if (!SOURCE_CAPABILITIES.includes(capability.capability) || capability.provider !== produced_by) continue;
     const content = artifact.content;
     if (!content || typeof content !== "object" || Array.isArray(content) ||
         !Array.isArray(content.sources) || content.sources.length > 5) continue;

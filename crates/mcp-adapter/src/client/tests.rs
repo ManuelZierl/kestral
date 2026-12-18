@@ -136,3 +136,54 @@ fn list_tools_rejects_a_non_string_pagination_cursor() {
     let client = McpClient::connect(Box::new(transport)).expect("handshake succeeds");
     assert!(matches!(client.list_tools(), Err(McpError::Protocol(_))));
 }
+
+/// Completes the handshake and echoes each `tools/call` params object back
+/// as the structured tool result.
+struct EchoCallTransport;
+
+impl McpTransport for EchoCallTransport {
+    fn request(
+        &self,
+        method: &str,
+        params: Value,
+        _options: &RequestOptions,
+    ) -> Result<Value, McpError> {
+        match method {
+            "initialize" => Ok(json!({
+                "protocolVersion": LATEST_PROTOCOL_VERSION,
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "echo fake", "version": "1.0.0"},
+            })),
+            "tools/call" => Ok(json!({"content": [], "structuredContent": params})),
+            other => Err(McpError::Protocol(format!("unexpected method '{other}'"))),
+        }
+    }
+
+    fn notify(&self, _method: &str, _params: Value) -> Result<(), McpError> {
+        Ok(())
+    }
+
+    fn shutdown(&self) {}
+}
+
+#[test]
+fn call_meta_travels_beside_the_arguments_only_when_given() {
+    let client = McpClient::connect(Box::new(EchoCallTransport)).unwrap();
+    let arguments = json!({"query": "kestrel"}).as_object().unwrap().clone();
+    let meta = json!({"kestral/app-config": {"backend": "searxng"}})
+        .as_object()
+        .unwrap()
+        .clone();
+    let options = RequestOptions::with_timeout(std::time::Duration::from_secs(1));
+
+    let plain = client.call_tool("search", &arguments, &options).unwrap();
+    assert_eq!(
+        plain,
+        json!({"name": "search", "arguments": {"query": "kestrel"}})
+    );
+    let with_meta = client
+        .call_tool_with_meta("search", &arguments, Some(&meta), &options)
+        .unwrap();
+    assert_eq!(with_meta["arguments"], json!({"query": "kestrel"}));
+    assert_eq!(with_meta["_meta"], Value::Object(meta));
+}

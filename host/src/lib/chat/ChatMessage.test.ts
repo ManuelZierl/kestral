@@ -198,6 +198,29 @@ describe("ChatMessage", () => {
     expect(screen.getByText("Retrieved sources (1)")).toBeTruthy();
   });
 
+  it("links pages read from search results but not other provider capabilities", () => {
+    const item = {
+      id: "0123456789abcdef", title: "Page", author: "docs.example", url: "https://docs.example/guide",
+      excerpt: "Page text", text: "Page text in full", retrieved_at: "2026-07-01T10:00:00Z",
+    };
+    const page = artifact("page");
+    page.artifact_type = "web-sources";
+    page.provenance.produced_by = "research";
+    page.provenance.capability = { provider: "research", capability: "web.fetch" };
+    page.content = { backend: "page", sources: [item] };
+    const other = { ...page, artifact_id: "other",
+      provenance: { ...page.provenance, capability: { provider: "research", capability: "web.crawl" } },
+      content: { backend: "page", sources: [{ ...item, id: "aaaaaaaaaaaaaaaa" }] } };
+    artifacts.set([page, other]);
+    artifactsLoaded.set(true);
+    const { container } = render(ChatMessage, { message: message({
+      artifact_ids: ["page", "other"], text: "[src:0123456789abcdef] [src:aaaaaaaaaaaaaaaa]",
+    }) });
+    expect(container.querySelectorAll(".markdown a")).toHaveLength(1);
+    expect(container.querySelector(".markdown a")?.getAttribute("href")).toBe(item.url);
+    expect(screen.getByText("Retrieved sources (1)")).toBeTruthy();
+  });
+
   it("shows only attached document query evidence as inert text", () => {
     const source = artifact("evidence");
     source.artifact_type = "document-evidence";

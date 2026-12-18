@@ -37,7 +37,7 @@ pub mod transport;
 pub use bridge::{
     handlers_for_mcp_server, manifest_for_mcp_server, McpToolCall, RESULT_CARD_ARTIFACT_TYPE,
 };
-pub use client::McpClient;
+pub use client::{McpClient, ToolCallMeta};
 pub use errors::McpError;
 pub use http::StreamableHttpTransport;
 pub use protocol::McpToolDefinition;
