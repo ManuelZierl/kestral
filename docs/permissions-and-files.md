@@ -41,8 +41,11 @@ grants. A test is a real invocation and counts toward the budget.
 Choose **Interval** in seconds, **UTC cron** (five fields, for example
 `0 9 * * 1-5` for weekday mornings), or **Event**. For a watched directory,
 use `app-data-changed` and filter by the registered folder's resource ID.
-Approve the topic subscription. The event triggers the configured input;
-it does not read or insert file contents. Events are bounded, may coalesce,
+Each scan reports new files as `created` and removed files as `deleted`.
+Edits, renames and mixed changes in one scan are `updated`. With no **Change kinds** selected, every change
+triggers the routine, including a deletion. Select `created` to react only to
+new exports. Approve the topic subscription. The event triggers the configured
+input; it does not read or insert file contents. Events are bounded, may coalesce,
 and are lost on restart. Missed schedule ticks are not replayed individually.
 
 Set limits for starts per rolling window, simultaneous Runs, child Runs and

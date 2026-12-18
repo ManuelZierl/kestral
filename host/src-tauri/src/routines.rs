@@ -440,11 +440,7 @@ fn tick(host: &Arc<Host>) -> Result<(), String> {
         if r.next_at.is_some_and(|at| at <= now) {
             due.insert(r.id.clone());
         }
-        if let Trigger::Event {
-            topic,
-            resource_ref,
-        } = &r.spec.trigger
-        {
+        if let Trigger::Event { topic, .. } = &r.spec.trigger {
             let events = match feeds.entry(topic) {
                 std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
                 std::collections::btree_map::Entry::Vacant(entry) => {
@@ -452,13 +448,11 @@ fn tick(host: &Arc<Host>) -> Result<(), String> {
                     entry.insert(k.drain_inbox(&feed).map_err(|e| e.to_string())?)
                 }
             };
-            if events.iter().any(|event| match event {
-                AppEventEnvelope::AppDataChanged {
-                    resource_ref: changed,
-                    ..
-                } => resource_ref.as_ref().is_none_or(|filter| filter == changed),
-                AppEventEnvelope::RunEvent { actor, .. } => actor != &r.spec.holder(),
-            }) {
+            let holder = r.spec.holder();
+            if events
+                .iter()
+                .any(|event| r.spec.trigger.accepts(&holder, event))
+            {
                 due.insert(r.id.clone());
             }
         }

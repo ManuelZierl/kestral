@@ -1,10 +1,24 @@
 import { invoke } from "$lib/api";
-import type { CapabilityEffect, CapabilityRef, DataScope, JsonObject } from "$lib/api";
+import type { AppDataChangeKind, CapabilityEffect, CapabilityRef, DataScope, JsonObject } from "$lib/api";
 
 export type RoutineTrigger =
   | { kind: "interval"; seconds: number }
   | { kind: "cron"; expression: string }
-  | { kind: "event"; topic: string; resource_ref: string | null };
+  | {
+    kind: "event";
+    topic: string;
+    resource_ref: string | null;
+    /** `null` accepts every app-data change kind, including deletions. */
+    change_kinds: AppDataChangeKind[] | null;
+  };
+
+export const APP_DATA_CHANGE_KINDS: AppDataChangeKind[] = [
+  "created",
+  "updated",
+  "deleted",
+  "completed",
+  "availability-changed",
+];
 
 export interface RoutineBudget {
   max_runs: number;
@@ -90,6 +104,10 @@ export function validateRoutineSpec(spec: RoutineSpec): string | null {
   }
   if (spec.trigger.kind === "event" && !spec.trigger.topic.trim()) {
     return "Enter an event topic.";
+  }
+  if (spec.trigger.kind === "event" && spec.trigger.change_kinds !== null &&
+      (spec.trigger.topic !== "app-data-changed" || spec.trigger.change_kinds.length === 0)) {
+    return "Change kinds apply only to app-data-changed events.";
   }
   const budgetValues = Object.entries(spec.budget);
   if (budgetValues.some(([key, value]) => !Number.isInteger(value) || value < (key === "max_children" ? 0 : 1))) {

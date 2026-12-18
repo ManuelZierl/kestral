@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("$lib/api", () => ({ invoke: vi.fn() }));
 
+import type { AppDataChangeKind } from "$lib/api";
 import { validateCronExpression, validateRoutineSpec, type RoutineSpec } from "$lib/routinesApi";
 
 const base: RoutineSpec = {
@@ -33,5 +34,16 @@ describe("routine validation", () => {
       ...base,
       trigger: { kind: "interval", seconds: 0 },
     })).toContain("positive");
+  });
+
+  it("allows change-kind filters only on app-data-changed events", () => {
+    const event = (topic: string, change_kinds: AppDataChangeKind[] | null): RoutineSpec => ({
+      ...base,
+      trigger: { kind: "event", topic, resource_ref: null, change_kinds },
+    });
+    expect(validateRoutineSpec(event("app-data-changed", ["created"]))).toBeNull();
+    expect(validateRoutineSpec(event("app-data-changed", null))).toBeNull();
+    expect(validateRoutineSpec(event("app-data-changed", []))).toContain("Change kinds");
+    expect(validateRoutineSpec(event("run-ended", ["created"]))).toContain("Change kinds");
   });
 });
