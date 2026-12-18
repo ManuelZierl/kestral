@@ -389,14 +389,21 @@ curl -fL https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/874164186
 ```
 
 1. Use `chat` for ordinary Chat threads or replace it with a named identity's
-   exact `identity.…` app ID. Install `dist` from **Apps**. Keep the three
-   management permissions exclusive to Documents.
-2. In **Settings → File resources**, register the file or folder. Grant
-   **Documents** read access and copy the **Resource ID**. In Documents,
-   enter that ID, the relative path for a folder, and the format. Select
-   **Preview**. Check the sample and target principal, then **Index preview**
-   within two minutes. **Cancel preview** discards the selection; an active
-   parser can finish locally but its result won't be indexed automatically.
+   exact `identity.…` app ID. Install `dist` from **Apps**. Keep the four
+   management permissions exclusive to Documents. Sending a file segment is
+   `silent` because nothing becomes searchable; preview, indexing and removal
+   keep per-use approval.
+2. Choose the source. For a file up to 512 KiB, register it or its folder in
+   **Settings → File resources**, grant **Documents** read access and enter
+   the **Resource ID**, plus the relative path for a folder. For a larger file,
+   use **Or choose a file on this device**; its copy uses resource ID `device`
+   and the file name. Pick the format and select **Preview**. Documents sends
+   the file in 512 KiB parts. Kestral asks you to confirm each part, and the
+   progress bar and status line show which part or stage is running. Check the
+   sample, the unread regions and the target principal, then **Index preview**
+   within two minutes. **Cancel preview** stops sending parts and discards the
+   selection; an active parser can finish locally but its result won't be
+   indexed automatically.
 3. In **Settings → Permissions → Add permission**, grant only the chosen
    principal `memory.query` from Documents with `memory-ns:chat` or the
    matching `memory-ns:identity.…` resource. Keep per-use approval. In a
@@ -408,17 +415,38 @@ curl -fL https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/874164186
    against the original. The model can still misquote or misattribute evidence.
 4. Repeat preview and indexing to replace a copy at the same ID and path.
    **Remove indexed copy** removes the searchable rows, not the original,
-   backups, prior answers or preview/search artifacts. Revoking file access
-   does not remove copies. Purge artifacts separately.
+   backups, prior answers or preview/search artifacts. To remove a device copy,
+   choose the same file again or enter resource ID `device` and its file name.
+   Revoking file access does not remove copies. Purge artifacts separately.
 
-Files over 512 KiB must be split. Limits include 50 PDF pages (adjustable
-downward), 8 megapixels per raster, 16 MiB expanded Office data, 500,000
-extracted characters, 4,096 chunks per file and 32,768 per library. A parser
-has 12 CPU seconds and 16 seconds elapsed. PDF text takes precedence over
-English OCR, so mixed pages may omit image text. PNG and JPEG support text
-recognition only. OCR can misread values. UTF-8 text and Markdown use line
-numbers, DOCX uses paragraph order, CSV and XLSX use rows and one-based column
-numbers. XLSX reads cached values only. Macros and formulas are never run.
+Open **Settings → App settings → Document budgets** to lower the maximum file
+size (default 2,048 KiB, at most 8,192 KiB), excerpt length (200–1,200
+characters, applied to the next preview) and excerpts per search (1–6, applied
+to searches after the next indexing, because the search runs without the
+settings screen). Other limits are fixed: 50 PDF pages (adjustable downward),
+8 megapixels per raster, 16 MiB expanded Office data, 8,192 chunks per file and
+65,536 per library. A parser has 30 CPU seconds and 40 seconds elapsed. The
+library stages parts in an anonymous temporary file and streams parser output
+to disk, so it never holds a whole file or extraction in memory.
+
+Documents reports regions it did not read instead of guessing them. The preview
+lists them under **Not read (needs vision)**, and each search returns them for
+the matched files so the model can say what is missing. They cover image
+regions on PDF pages that have a text layer (PDF text takes precedence, so
+those images skip OCR), OCR-only pages and PNG/JPEG files (printed English text
+only; figures, charts, photos and handwriting are not interpreted), embedded
+DOCX images and objects, and XLSX charts, images or drawings. Vector drawings
+and table layout in PDFs are not detected. OCR can misread values. UTF-8 text
+and Markdown use line numbers, DOCX uses paragraph order, CSV and XLSX use rows
+and one-based column numbers. XLSX reads cached values only. Macros and
+formulas are never run.
+
+The parser requires Linux Bubblewrap. On Windows and macOS, `build.py` refuses
+to build the package, so Documents is unavailable there; there is no
+unsandboxed parser fallback. The plan is to run the same `extract.py` contract
+under Kestral's packaged-backend isolation once that covers those platforms,
+instead of the example launching Bubblewrap itself. See
+[Alpha limitations]({{ internal_link_prefix }}{% link honest-gaps.md %}#document-retrieval).
 
 ### Scoped memory
 

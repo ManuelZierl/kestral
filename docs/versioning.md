@@ -532,6 +532,12 @@ app-data revision (format 1, SQLite `user_version` 1). The FTS5 index
 stores namespace, artifact and Run IDs, writer and extracted content.
 No format transitions are declared.
 
+The optional Documents example owns `documents.sqlite` in its versioned
+app-data revision (format 1). SQLite `user_version` 2 adds unread-region and
+search-setting tables to the FTS5 chunk index. On open, the backend upgrades a
+`user_version` 1 index in place in one transaction and refuses any other
+version. No package format transitions are declared.
+
 Managed app updates retain verified code revisions and can revert to a prior
 content-addressed payload without downloading it again. App configuration,
 secrets, and data are keyed by app ID and survive the host-orchestrated

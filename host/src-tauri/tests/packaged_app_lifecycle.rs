@@ -149,17 +149,28 @@ fn documents_preview_and_index_through_packaged_surface() {
         }
         other => panic!("{other:?}"),
     };
+    let staged = call(
+        "stage",
+        json!({
+            "resource_id":"fixture", "path":"notes.txt", "total_bytes":11, "offset":0,
+            "content_base64":"aGVsbG8g"
+        }),
+    );
+    assert_eq!(staged["received"], 6);
     let preview = call(
         "preview",
         json!({
-            "resource_id":"fixture", "path":"notes.txt", "format":"txt", "pages":1,
-            "content_base64":"aGVsbG8=", "total_bytes":5,
-            "sha256":"2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+            "resource_id":"fixture", "path":"notes.txt", "total_bytes":11, "offset":6,
+            "content_base64":"d29ybGQ=", "format":"txt", "pages":1, "chunk_chars":1200
         }),
     );
-    assert_eq!(preview["preview"][0][3], "hello");
+    assert_eq!(preview["preview"][0][3], "hello world");
     assert_eq!(
-        call("index", json!({"token":preview["token"]}))["indexed"],
+        preview["sha256"],
+        "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"
+    );
+    assert_eq!(
+        call("index", json!({"token":preview["token"], "excerpts":6}))["indexed"],
         1
     );
     assert_eq!(
