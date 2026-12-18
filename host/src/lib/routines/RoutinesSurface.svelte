@@ -2,7 +2,9 @@
   import { onMount } from "svelte";
   import { dataScopeLabel } from "$lib/system/dataScopeLabel";
   import { capabilityLabel } from "$lib/system/capabilityLabel";
+  import type { AppDataChangeKind } from "$lib/api";
   import {
+    APP_DATA_CHANGE_KINDS,
     createRoutine,
     listIdentities,
     listRoutines,
@@ -34,6 +36,7 @@
   let cronExpression = $state("0 * * * *");
   let eventTopic = $state("");
   let eventResource = $state("");
+  let eventChangeKinds = $state<AppDataChangeKind[]>([]);
   let approvalTtl = $state(300);
   let formError = $state<string | null>(null);
 
@@ -102,7 +105,12 @@
         ? { kind: "interval", seconds: intervalSeconds }
         : triggerKind === "cron"
           ? { kind: "cron", expression: cronExpression }
-          : { kind: "event", topic: eventTopic, resource_ref: eventResource || null },
+          : {
+            kind: "event",
+            topic: eventTopic,
+            resource_ref: eventResource || null,
+            change_kinds: eventTopic === "app-data-changed" && eventChangeKinds.length > 0 ? eventChangeKinds : null,
+          },
       budget,
       approval_ttl_seconds: approvalTtl,
     };
@@ -213,6 +221,16 @@
       </div>
       {#if triggerKind === "event"}
         <label>Resource reference (optional) <input bind:value={eventResource} /></label>
+        {#if eventTopic === "app-data-changed"}
+          <fieldset>
+            <legend>Change kinds (none selected: any change, including deletions)</legend>
+            <div class="kinds">
+              {#each APP_DATA_CHANGE_KINDS as kind (kind)}
+                <label class="kind"><input type="checkbox" value={kind} bind:group={eventChangeKinds} /> {kind}</label>
+              {/each}
+            </div>
+          </fieldset>
+        {/if}
       {/if}
       <fieldset>
         <legend>Run budget</legend>
@@ -261,6 +279,9 @@
   .intro, .muted, dt { color: var(--color-text-muted); } .intro { margin-top: .4rem; line-height: 1.5; }
   .form, .routine-list { display: grid; gap: .85rem; } label { display: grid; gap: .3rem; font-weight: 600; }
   input, textarea, select { width: 100%; border: 1px solid var(--color-border-strong); border-radius: .45rem; padding: .55rem; background: var(--color-surface-raised); color: var(--color-text); font: inherit; }
+  .kinds { display: flex; flex-wrap: wrap; gap: .4rem 1rem; }
+  .kind { display: flex; align-items: center; gap: .4rem; font-weight: 400; }
+  .kind input { width: auto; }
   .two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: .75rem; }
   button { border: 1px solid var(--color-border-strong); border-radius: .45rem; padding: .55rem .8rem; background: var(--color-surface-raised); color: var(--color-text); font: inherit; }
   button.primary { background: var(--color-accent); border-color: var(--color-accent); color: var(--color-accent-contrast); }
