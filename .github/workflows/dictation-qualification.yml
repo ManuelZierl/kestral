@@ -111,6 +111,26 @@ jobs:
       - name: WebView2 in the desktop app
         timeout-minutes: 10
         run: node scripts/qualify-dictation.mjs --engine webview2 --binary target/debug/kestral.exe --evidence webview2.json
+      - name: TEMPORARY diagnosis
+        if: failure()
+        shell: pwsh
+        run: |
+          $env:KESTRAL_DATA_DIR = "$env:RUNNER_TEMP/diag"
+          $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=9777"
+          $env:WEBVIEW2_USER_DATA_FOLDER = "$env:RUNNER_TEMP/diagwv"
+          $p = Start-Process target/debug/kestral.exe -PassThru -RedirectStandardError diag.err -RedirectStandardOutput diag.out
+          Start-Sleep 25
+          "exited: $($p.HasExited) code: $($p.ExitCode) title: $((Get-Process -Id $p.Id).MainWindowTitle)"
+          Get-Content diag.err, diag.out
+          Get-CimInstance Win32_Process | Where-Object Name -match 'webview2|kestral' | ForEach-Object { "$($_.Name) $($_.CommandLine)" }
+          try { (Invoke-WebRequest http://127.0.0.1:9777/json).Content } catch { "$_" }
+          (Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}').pv
+          Get-ChildItem -Recurse -Depth 1 "$env:RUNNER_TEMP/diagwv" | Select-Object -ExpandProperty FullName
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $bmp.Save("webview2.json.desktop.png")
       - uses: actions/upload-artifact@v6
         if: always()
         with:

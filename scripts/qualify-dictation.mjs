@@ -414,8 +414,11 @@ const watchTracks = () => run(`
     window.__tracks.push(...stream.getTracks());
     return stream;
   };`);
-const microphoneReleased = () => until("released microphone", () =>
-  run(`return window.__tracks.length > 0 && window.__tracks.every(track => track.readyState === "ended")`));
+const microphoneReleased = () => until("released microphone", async () => {
+  const states = await run("return window.__tracks?.map(track => track.readyState)");
+  if (states?.length && states.every(state => state === "ended")) return true;
+  throw new Error(`track states: ${JSON.stringify(states)}`);
+});
 
 const ready = () => until("the shell", async () =>
   !await approvePermissions() && find(`//*[@aria-label="App navigation"]`), 60_000);
@@ -441,6 +444,9 @@ async function recordClip(milliseconds = 2_500) {
   await see("Recording ready");
   await microphoneReleased();
 }
+
+const openWithoutPress = () => runAsync(`return navigator.mediaDevices.getUserMedia({ audio: true }).then(
+  stream => { stream.getTracks().forEach(track => track.stop()); return "captured"; }, error => error.name);`);
 
 async function sandboxedFrameIsRefused() {
   const result = await runAsync(`
@@ -572,8 +578,7 @@ try {
 
   if (native) {
     // Without a Dictate press the shell document itself gets nothing.
-    const refused = await runAsync(`return navigator.mediaDevices.getUserMedia({ audio: true }).then(() => "captured", error => error.name);`);
-    assert.equal(refused, "NotAllowedError");
+    assert.equal(await openWithoutPress(), "NotAllowedError");
     pass("the shell cannot open the microphone without a Dictate press");
     await reload(); // WebKitGTK remembers a refusal for the loaded page.
   } else {
@@ -629,6 +634,13 @@ try {
     network.interrupt = false;
   }
   await dictates();
+  if (native) {
+    // WebKitGTK remembers an allowed request until the page reloads, with no
+    // way to forget it. WebView2 must ask the host every time.
+    const later = await openWithoutPress();
+    assert.equal(later, engine === "webkitgtk" ? "captured" : "NotAllowedError");
+    pass("an earlier press on the same page", later);
+  }
 
   await formatMatrix();
   console.log(`dictation qualified on ${engine}: ${evidence.userAgent}`);
