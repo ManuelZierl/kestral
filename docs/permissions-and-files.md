@@ -39,8 +39,10 @@ input, and exact resource IDs if needed. The selected holder needs its own
 grants. A test is a real invocation and counts toward the budget.
 
 Choose **Interval** in seconds, **UTC cron** (five fields, for example
-`0 9 * * 1-5` for weekday mornings), or **Event**. For a watched directory,
-use `app-data-changed` and filter by the registered folder's resource ID.
+`0 9 * * 1-5` for weekday mornings), or **Event**. An event **Topic** is a Run
+ledger event kind, such as `run-ended`, or `app-data-changed`. Run events from
+the routine's own holder never trigger it. For a watched directory, use
+`app-data-changed` and filter by the registered folder's resource ID.
 Approve the topic subscription. The event triggers the configured input;
 it does not read or insert file contents. Events are bounded, may coalesce,
 and are lost on restart. Missed schedule ticks are not replayed individually.

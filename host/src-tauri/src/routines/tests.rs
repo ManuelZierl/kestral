@@ -5,6 +5,9 @@ use app_host_kernel::ids::CapabilityName;
 use app_host_kernel::invocation::{CapabilityHandler, CapabilityOutcome};
 use app_host_kernel::manifest::GrantRequest;
 use app_host_kernel::primitives::grant::{GrantCondition, GrantDuration, GrantScope};
+use app_host_kernel::services::ledger::LedgerEvent;
+use app_host_kernel::services::registry::APP_DATA_CHANGED_TOPIC;
+use app_host_kernel::services::router::AppDataChangeKind;
 use std::path::Path;
 
 /// Messages of the durable routine notices, read back from disk.
@@ -84,6 +87,139 @@ fn grant_target(host: &Host, condition: GrantCondition) {
             },
         )
         .unwrap();
+}
+
+fn create_routine(host: &Arc<Host>, trigger: Trigger) -> String {
+    let request = RoutineSpec { trigger, ..spec() };
+    tauri::async_runtime::block_on(create(host.clone(), request)).unwrap();
+    list(host).unwrap().remove(0).id
+}
+
+/// Waits for scheduler-spawned work to record `message`.
+fn wait_for_history(host: &Host, id: &str, message: &str) -> Vec<String> {
+    for _ in 0..200 {
+        let history: Vec<_> = store(host)
+            .unwrap()
+            .get(id)
+            .unwrap()
+            .history
+            .iter()
+            .map(|e| e.message.clone())
+            .collect();
+        if history.iter().any(|m| m == message) {
+            return history;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("routine never recorded {message:?}");
+}
+
+fn provider() -> AppId {
+    test_capability_ref("list").provider
+}
+
+#[test]
+fn app_data_change_fires_only_a_matching_resource_filter() {
+    let path = startup_test_dir("routine-data-event");
+    let host = open(&path);
+    grant_target(&host, GrantCondition::Silent);
+    let id = create_routine(
+        &host,
+        Trigger::Event {
+            topic: APP_DATA_CHANGED_TOPIC.into(),
+            resource_ref: Some("folder-a".into()),
+        },
+    );
+    let publish = |resource: &str| {
+        kernel(&host)
+            .unwrap()
+            .publish_app_data_change(&provider(), resource, 1, AppDataChangeKind::Created)
+            .unwrap();
+    };
+
+    publish("folder-b");
+    assert!(due(&host).unwrap().is_empty());
+    publish("folder-a");
+    tick(&host).unwrap();
+
+    let history = wait_for_history(&host, &id, "Completed · 0 artifacts");
+    assert_eq!(history.iter().filter(|m| *m == "Triggered").count(), 1);
+    // The matching event was consumed; nothing fires again without a new one.
+    assert!(due(&host).unwrap().is_empty());
+    drop(host);
+    let _ = std::fs::remove_dir_all(path);
+}
+
+#[test]
+fn run_event_fires_for_other_apps_but_not_the_holders_own_runs() {
+    let path = startup_test_dir("routine-run-event");
+    let host = open(&path);
+    let id = create_routine(
+        &host,
+        Trigger::Event {
+            topic: "run-ended".into(),
+            resource_ref: None,
+        },
+    );
+    let run_as = |app_id: AppId| {
+        let mut k = kernel(&host).unwrap();
+        let run = k
+            .start_run(
+                Initiator::App {
+                    app_id,
+                    reason: "test".into(),
+                },
+                "work",
+            )
+            .unwrap();
+        k.end_run(&run, RunTerminalState::Completed).unwrap();
+    };
+
+    run_as(app_id());
+    assert!(due(&host).unwrap().is_empty());
+    run_as(provider());
+    assert_eq!(due(&host).unwrap(), BTreeSet::from([id]));
+    drop(host);
+    let _ = std::fs::remove_dir_all(path);
+}
+
+#[test]
+fn backend_only_server_schedules_routines_without_a_client() {
+    let path = startup_test_dir("routine-background");
+    std::fs::create_dir_all(path.join("idle")).unwrap();
+    std::fs::create_dir_all(path.join("scheduled")).unwrap();
+    let idle = build_test_host(path.join("idle")).unwrap();
+    tauri::async_runtime::block_on(crate::remote_api::start_background_routines(idle.clone()))
+        .unwrap();
+    // Without routines the server waits for a client to bootstrap.
+    assert!(kernel(&idle).unwrap().installed_app(&app_id()).is_err());
+    drop(idle);
+
+    let host = open(&path.join("scheduled"));
+    grant_target(&host, GrantCondition::Silent);
+    let id = create_routine(&host, Trigger::Interval { seconds: 1 });
+    tauri::async_runtime::block_on(crate::remote_api::start_background_routines(host.clone()))
+        .unwrap();
+
+    wait_for_history(&host, &id, "Completed · 0 artifacts");
+    drop(host);
+    let _ = std::fs::remove_dir_all(path);
+}
+
+#[test]
+fn surface_event_topics_match_the_kernel_topic_set() {
+    let source = include_str!("../../../src/lib/routinesApi.ts");
+    let list = source
+        .split_once("ROUTINE_EVENT_TOPICS = [")
+        .and_then(|(_, rest)| rest.split_once(']'))
+        .unwrap()
+        .0;
+    let surface: BTreeSet<&str> = list.split('"').skip(1).step_by(2).collect();
+    let kernel: BTreeSet<&str> = LedgerEvent::ALL_KINDS
+        .into_iter()
+        .chain([APP_DATA_CHANGED_TOPIC])
+        .collect();
+    assert_eq!(surface, kernel);
 }
 
 #[test]

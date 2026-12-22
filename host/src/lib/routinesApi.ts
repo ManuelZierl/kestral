@@ -1,6 +1,27 @@
 import { invoke } from "$lib/api";
 import type { CapabilityEffect, CapabilityRef, DataScope, JsonObject } from "$lib/api";
 
+/** Event topics a routine can wait for: every Run ledger event kind plus
+ * host app-data changes. A host test keeps this list equal to the kernel's
+ * closed topic set. */
+export const ROUTINE_EVENT_TOPICS = [
+  "app-data-changed",
+  "run-started",
+  "capability-invoked",
+  "capability-completed",
+  "capability-failed",
+  "invocation-refused",
+  "invocation-cancelled",
+  "approval-requested",
+  "approval-granted",
+  "approval-denied",
+  "artifact-produced",
+  "run-ended",
+] as const;
+
+/** Only app-data changes carry a resource reference to filter on. */
+export const RESOURCE_FILTER_TOPIC = "app-data-changed";
+
 export type RoutineTrigger =
   | { kind: "interval"; seconds: number }
   | { kind: "cron"; expression: string }
@@ -88,8 +109,13 @@ export function validateRoutineSpec(spec: RoutineSpec): string | null {
     const error = validateCronExpression(spec.trigger.expression);
     if (error) return error;
   }
-  if (spec.trigger.kind === "event" && !spec.trigger.topic.trim()) {
-    return "Enter an event topic.";
+  if (spec.trigger.kind === "event") {
+    if (!(ROUTINE_EVENT_TOPICS as readonly string[]).includes(spec.trigger.topic)) {
+      return "Choose a supported event topic.";
+    }
+    if (spec.trigger.resource_ref !== null && spec.trigger.topic !== RESOURCE_FILTER_TOPIC) {
+      return "Only app-data-changed events can filter by resource.";
+    }
   }
   const budgetValues = Object.entries(spec.budget);
   if (budgetValues.some(([key, value]) => !Number.isInteger(value) || value < (key === "max_children" ? 0 : 1))) {

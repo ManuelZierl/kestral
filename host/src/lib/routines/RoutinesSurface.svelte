@@ -1,11 +1,14 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { SvelteSet } from "svelte/reactivity";
   import { dataScopeLabel } from "$lib/system/dataScopeLabel";
   import { capabilityLabel } from "$lib/system/capabilityLabel";
   import {
     createRoutine,
     listIdentities,
     listRoutines,
+    RESOURCE_FILTER_TOPIC,
+    ROUTINE_EVENT_TOPICS,
     setRoutinePaused,
     testRoutine,
     validateRoutineSpec,
@@ -32,7 +35,7 @@
   let triggerKind = $state<"interval" | "cron" | "event">("interval");
   let intervalSeconds = $state(3600);
   let cronExpression = $state("0 * * * *");
-  let eventTopic = $state("");
+  let eventTopic = $state<string>(RESOURCE_FILTER_TOPIC);
   let eventResource = $state("");
   let approvalTtl = $state(300);
   let formError = $state<string | null>(null);
@@ -46,7 +49,8 @@
   });
   let loadingInFlight: Promise<void> | null = null;
   let poller: ReturnType<typeof setInterval> | null = null;
-  const actionBusy = $state(new Set<string>());
+  // A plain Set inside $state is not reactive; buttons would stay "Working…".
+  const actionBusy = new SvelteSet<string>();
 
   async function load() {
     if (loadingInFlight) return loadingInFlight;
@@ -102,7 +106,11 @@
         ? { kind: "interval", seconds: intervalSeconds }
         : triggerKind === "cron"
           ? { kind: "cron", expression: cronExpression }
-          : { kind: "event", topic: eventTopic, resource_ref: eventResource || null },
+          : {
+            kind: "event",
+            topic: eventTopic,
+            resource_ref: eventTopic === RESOURCE_FILTER_TOPIC && eventResource.trim() ? eventResource.trim() : null,
+          },
       budget,
       approval_ttl_seconds: approvalTtl,
     };
@@ -208,10 +216,14 @@
         {:else if triggerKind === "cron"}
           <label>Five UTC fields <input bind:value={cronExpression} placeholder="0 * * * *" /></label>
         {:else}
-          <label>Topic <input bind:value={eventTopic} placeholder="artifact-created" /></label>
+          <label>Topic
+            <select bind:value={eventTopic}>
+              {#each ROUTINE_EVENT_TOPICS as topic (topic)}<option value={topic}>{topic}</option>{/each}
+            </select>
+          </label>
         {/if}
       </div>
-      {#if triggerKind === "event"}
+      {#if triggerKind === "event" && eventTopic === RESOURCE_FILTER_TOPIC}
         <label>Resource reference (optional) <input bind:value={eventResource} /></label>
       {/if}
       <fieldset>
