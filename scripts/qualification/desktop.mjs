@@ -66,7 +66,7 @@ async function launchLinux(binary, env) {
   });
   const session = `/session/${sessionId}`;
   // The driver is private to this launch, so its only child is Kestral.
-  const pid = Number((await readFile(`/proc/${driver.pid}/task/${driver.pid}/children`, "utf8")).trim());
+  const pid = Number((await readFile(`/proc/${driver.pid}/task/${driver.pid}/children`, "utf8")).split(" ")[0]);
   return {
     startedAt,
     pid,

@@ -163,7 +163,10 @@ record("declared dependencies resolve every shared library", binaries);
 
 // Test tools come after that check so they cannot hide a missing dependency.
 rmSync(`/etc/sudoers.d/${user}`);
-apt("install", "--no-install-recommends", "xvfb", "xauth", "webkit2gtk-driver", "gnome-keyring", "libsecret-tools",
+// Ubuntu 26.04 renamed the WebKitGTK driver package.
+const driverPackage = ["webkit2gtk-driver", "webkitgtk-webdriver"]
+  .find((name) => /Candidate: \d/.test(exec("apt-cache", ["policy", name], { allowFailure: true }).stdout));
+apt("install", "--no-install-recommends", "xvfb", "xauth", driverPackage, "gnome-keyring", "libsecret-tools",
   "dbus", "dbus-x11", "xdotool", "libgtk-3-bin", "fonts-dejavu-core");
 require(asUser("sudo", ["-n", "apt", "--version"], { allowFailure: true }).status !== 0, "the desktop user must hold no sudo rights while Kestral runs");
 record("Kestral runs without sudo rights", `sudo permission removed from ${user} before the first launch`);
@@ -172,9 +175,9 @@ checks.push(...journey("first"));
 const menu = asUser("xvfb-run", ["-a", "dbus-run-session", "--", "sh", "-c",
   `gtk-launch Kestral && window=$(timeout 30 xdotool search --sync --onlyvisible --name '^Kestral$' | head -1) &&
    pid=$(xdotool getwindowpid "$window") && readlink "/proc/$pid/exe" && ps -o user= -p "$pid" && kill "$pid"`]);
-const [menuExecutable, menuUser] = lines(menu.stdout).slice(-2).map((line) => line.trim());
-require(menuExecutable === "/usr/bin/kestral" && menuUser === user, `menu launch started ${menu.stdout}`);
-record("desktop menu entry opens the Kestral window", { entry: "/usr/share/applications/Kestral.desktop", executable: menuExecutable, process_user: menuUser });
+// xvfb-run mixes unrelated session messages into its output.
+require(menu.output.includes(`/usr/bin/kestral\n${user}\n`), `unexpected menu launch: ${menu.output}`);
+record("desktop menu entry opens the Kestral window", { entry: "/usr/share/applications/Kestral.desktop", executable: "/usr/bin/kestral", process_user: user });
 
 // Removal and purge must leave the user's data alone.
 writeFileSync(`/etc/sudoers.d/${user}`, `${user} ALL=(root) NOPASSWD: /usr/bin/apt\n`, { mode: 0o440 });
