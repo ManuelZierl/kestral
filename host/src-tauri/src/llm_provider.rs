@@ -548,6 +548,32 @@ pub fn llm_provider_manifest() -> AppManifest {
 pub fn llm_provider_handlers(
     host_config: Arc<Mutex<HostConfigService>>,
 ) -> BTreeMap<CapabilityName, CapabilityHandler> {
+    llm_provider_handlers_with_backend(host_config, |secrets, profile, oauth_credential| {
+        backend_from_profile_secrets(
+            secrets,
+            &profile.connector_id,
+            profile.kind,
+            profile.base_url.clone(),
+            profile.api_key_secret_ref.is_some(),
+            oauth_credential,
+        )
+    })
+}
+
+/// `make_backend` receives the invocation's broker snapshot, the resolved
+/// profile, and the OAuth credential captured under the profile's rotation
+/// lock. Tests substitute it to observe refresh coordination without a worker.
+fn llm_provider_handlers_with_backend(
+    host_config: Arc<Mutex<HostConfigService>>,
+    make_backend: impl Fn(
+            &app_host_kernel::services::broker::SecretResolver,
+            &LlmProfileRuntime,
+            Option<String>,
+        ) -> Result<Box<dyn LlmBackend>, String>
+        + Send
+        + Sync
+        + 'static,
+) -> BTreeMap<CapabilityName, CapabilityHandler> {
     let generate_config = Arc::clone(&host_config);
     let generate_handler: CapabilityHandler = Box::new(move |input, context| {
         if context.cancellation.is_cancelled() {
@@ -588,15 +614,8 @@ pub fn llm_provider_handlers(
         if context.cancellation.is_cancelled() {
             return Err(HandlerFailure("LLM request cancelled".into()));
         }
-        let backend = backend_from_profile_secrets(
-            &context.secrets,
-            &profile.connector_id,
-            profile.kind,
-            profile.base_url.clone(),
-            profile.api_key_secret_ref.is_some(),
-            oauth_credential.clone(),
-        )
-        .map_err(|e| HandlerFailure(format!("LLM backend init failed: {e}")))?;
+        let backend = make_backend(&context.secrets, &profile, oauth_credential.clone())
+            .map_err(|e| HandlerFailure(format!("LLM backend init failed: {e}")))?;
 
         let request = CompletionRequest {
             model,

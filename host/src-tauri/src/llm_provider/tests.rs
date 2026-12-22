@@ -764,3 +764,272 @@ fn llm_zone_and_profile_grants_block_cloud_egress_for_local_only_apps() {
         crate::surface_intent_with_llm_scope(&kernel, &config, &local_app, explicit).unwrap();
     assert_eq!(resolved.data_scope, local_scope);
 }
+
+#[test]
+fn concurrent_oauth_generations_serialize_refresh_and_reject_stale_writeback() {
+    use app_host_kernel::invocation::InvocationResult;
+    use app_host_kernel::kernel::{AuthorizeInvocation, PrepareInvocation};
+    use app_host_kernel::manifest::GrantRequest;
+    use app_host_kernel::primitives::grant::{GrantCondition, GrantDuration, GrantScope};
+    use app_host_kernel::primitives::run::Initiator;
+    use app_host_kernel::services::chrome::{
+        ApprovalDecision, CapabilityApprovalPrompt, ChromeNotice, ChromeNoticeError,
+        EventSubscriptionPrompt, GrantIssuancePrompt, TrustedChrome,
+    };
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    struct ApproveAll;
+    impl TrustedChrome for ApproveAll {
+        fn confirm_grant(&self, _: GrantIssuancePrompt) -> ApprovalDecision {
+            ApprovalDecision::Approved
+        }
+        fn approve_capability(&self, _: CapabilityApprovalPrompt) -> ApprovalDecision {
+            ApprovalDecision::Approved
+        }
+        fn confirm_event_subscriptions(&self, _: EventSubscriptionPrompt) -> ApprovalDecision {
+            ApprovalDecision::Approved
+        }
+        fn show_notice(&self, _: ChromeNotice) -> Result<(), ChromeNoticeError> {
+            Ok(())
+        }
+    }
+
+    /// Stands in for the pi-ai worker: reports the access token it was
+    /// handed, waits for the test, then refreshes it to `refreshed`.
+    struct RefreshingBackend {
+        access: String,
+        refreshed: StdMutex<Option<OAuthCredential>>,
+        entered: StdMutex<mpsc::Sender<String>>,
+        release: Arc<StdMutex<mpsc::Receiver<()>>>,
+    }
+
+    impl LlmBackend for RefreshingBackend {
+        fn complete(&self, _: &CompletionRequest) -> Result<LlmResponse, LlmProviderError> {
+            self.entered
+                .lock()
+                .unwrap()
+                .send(self.access.clone())
+                .unwrap();
+            self.release.lock().unwrap().recv().unwrap();
+            Ok(LlmResponse {
+                message: ChatMessage {
+                    role: "assistant".into(),
+                    content: "ok".into(),
+                    tool_calls: None,
+                    tool_call_id: None,
+                    name: None,
+                },
+                reasoning: None,
+                usage: None,
+                provider_metrics: None,
+                finish_reason: "stop".into(),
+            })
+        }
+
+        fn take_credential_update(&self) -> Result<Option<OAuthCredential>, LlmProviderError> {
+            Ok(self.refreshed.lock().unwrap().take())
+        }
+    }
+
+    fn credential(access: &str) -> String {
+        format!(r#"{{"type":"oauth","access":"{access}","refresh":"r-{access}","expires":1}}"#)
+    }
+    fn access_of(serialized: &str) -> String {
+        serde_json::from_str::<Value>(serialized).unwrap()["access"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    let connector_id = "llm-provider/codex";
+    let config = Arc::new(Mutex::new(HostConfigService::default()));
+    {
+        let mut config = config.lock().unwrap();
+        config
+            .upsert_connector_config_with_egress_acknowledgement(
+                crate::config::ConnectorConfigView {
+                    id: connector_id.into(),
+                    kind: crate::config::ConnectorKind::OpenaiCodex,
+                    base_url: "https://api.openai.com/v1".into(),
+                    default_model: "model".into(),
+                    default_variant: None,
+                    default_text_verbosity: None,
+                    secret_refs: BTreeMap::from([("oauth".into(), "codex-oauth".into())]),
+                },
+            )
+            .unwrap();
+        config
+            .write_llm_profile_oauth_credential_persisted(connector_id, credential("access-0"))
+            .unwrap();
+    }
+    let stored = || {
+        access_of(
+            &config
+                .lock()
+                .unwrap()
+                .read_llm_profile_oauth_credential(connector_id)
+                .unwrap()
+                .unwrap(),
+        )
+    };
+
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let entered_tx = StdMutex::new(entered_tx);
+    let release_rx = Arc::new(StdMutex::new(release_rx));
+    let handlers = llm_provider_handlers_with_backend(config.clone(), move |_, _, oauth| {
+        let access = access_of(&oauth.expect("OAuth profile captures its credential"));
+        let refreshed = OAuthCredential::parse_serialized(&credential(&format!("{access}+")))?;
+        Ok(Box::new(RefreshingBackend {
+            access,
+            refreshed: StdMutex::new(Some(refreshed)),
+            entered: StdMutex::new(entered_tx.lock().unwrap().clone()),
+            release: release_rx.clone(),
+        }))
+    });
+
+    let mut kernel = Kernel::new(Arc::new(ApproveAll));
+    let install = kernel
+        .prepare_install_with_grant_origin(
+            seal(llm_provider_manifest()),
+            handlers,
+            GrantOrigin::SystemBundled,
+        )
+        .unwrap();
+    kernel.commit_install(install.await_approval()).unwrap();
+    let consumer = AppId::new("oauth-consumer");
+    let scope = DataScope::Resources {
+        resource_ids: vec![llm_profile_resource_id(connector_id)],
+    };
+    let install = kernel
+        .prepare_install(
+            seal(AppManifest {
+                app_id: consumer.clone(),
+                version: "0.1.0".into(),
+                display_name: "OAuth consumer".into(),
+                description: "Calls one OAuth profile concurrently".into(),
+                capabilities: vec![],
+                surfaces: vec![],
+                agents: vec![],
+                skills: vec![],
+                assistant_profiles: vec![],
+                automations: vec![],
+                connectors: vec![],
+                config_declarations: vec![],
+                artifact_types: vec![],
+                extension_points: vec![],
+                extension_contributions: vec![],
+                grant_requests: vec![GrantRequest {
+                    scope: GrantScope::ExactCapability {
+                        provider: llm_provider_app_id(),
+                        capability: CapabilityName::new("llm.generate"),
+                    },
+                    data_scope: scope.clone(),
+                    condition: GrantCondition::Silent,
+                    reason: "Generate with the Codex profile".into(),
+                    duration: GrantDuration::NonExpiring,
+                }],
+                event_subscriptions: vec![],
+            }),
+            BTreeMap::new(),
+        )
+        .unwrap();
+    kernel.commit_install(install.await_approval()).unwrap();
+    let kernel = Arc::new(StdMutex::new(kernel));
+
+    // Prepare and authorize under the kernel lock, then run the handler
+    // without it, exactly like the host's phased action path.
+    let spawn_generate = || {
+        let mut locked = kernel.lock().unwrap();
+        let run_id = locked
+            .start_run(
+                Initiator::App {
+                    app_id: consumer.clone(),
+                    reason: "refresh race".into(),
+                },
+                "generate",
+            )
+            .unwrap();
+        let PrepareInvocation::Prepared(prepared) = locked
+            .prepare_invocation(
+                &run_id,
+                &CapabilityRef {
+                    provider: llm_provider_app_id(),
+                    capability: CapabilityName::new("llm.generate"),
+                },
+                app_host_kernel::invocation::InvocationRequest {
+                    input: object(json!({
+                        "profile": connector_id,
+                        "messages": [{"role": "user", "content": "hi"}]
+                    })),
+                    data_scope: scope.clone(),
+                },
+            )
+            .unwrap()
+        else {
+            panic!("generation refused");
+        };
+        let AuthorizeInvocation::Authorized(authorized) = locked
+            .authorize_invocation(prepared.await_approval())
+            .unwrap()
+        else {
+            panic!("generation refused during authorization");
+        };
+        drop(locked);
+        let kernel = kernel.clone();
+        std::thread::spawn(move || {
+            let executed = authorized.execute();
+            kernel
+                .lock()
+                .unwrap()
+                .finalize_invocation(executed)
+                .unwrap()
+        })
+    };
+    let profile = config.lock().unwrap().llm_profile(connector_id).unwrap();
+    let rotation_held = || {
+        rotation_lock(&config, &profile)
+            .unwrap()
+            .unwrap()
+            .try_lock()
+            .is_err()
+    };
+
+    // Two refreshing calls on one profile: the second waits for the first's
+    // rotation and then starts from its refreshed credential.
+    let first = spawn_generate();
+    assert_eq!(entered_rx.recv().unwrap(), "access-0");
+    let second = spawn_generate();
+    assert!(entered_rx.recv_timeout(Duration::from_millis(200)).is_err());
+    assert!(rotation_held());
+    release_tx.send(()).unwrap();
+    assert!(matches!(
+        first.join().unwrap(),
+        InvocationResult::Completed { .. }
+    ));
+    assert_eq!(entered_rx.recv().unwrap(), "access-0+");
+    release_tx.send(()).unwrap();
+    assert!(matches!(
+        second.join().unwrap(),
+        InvocationResult::Completed { .. }
+    ));
+    assert_eq!(stored(), "access-0++");
+    assert!(!rotation_held());
+
+    // A rotation that lands while a call is in flight (for example a new
+    // sign-in) wins: the in-flight call's stale refresh is not written back.
+    let third = spawn_generate();
+    assert_eq!(entered_rx.recv().unwrap(), "access-0++");
+    config
+        .lock()
+        .unwrap()
+        .write_llm_profile_oauth_credential_persisted(connector_id, credential("signed-in"))
+        .unwrap();
+    release_tx.send(()).unwrap();
+    let InvocationResult::Failed { error } = third.join().unwrap() else {
+        panic!("a stale OAuth writeback must fail the call");
+    };
+    assert!(error.contains("credential changed"), "{error}");
+    assert_eq!(stored(), "signed-in");
+}
