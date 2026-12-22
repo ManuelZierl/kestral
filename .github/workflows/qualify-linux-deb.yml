@@ -9,6 +9,7 @@ on:
     paths:
       - .github/workflows/qualify-linux-deb.yml
       - scripts/qualification/desktop.mjs
+      - scripts/qualification/download.sh
       - scripts/qualification/evidence.mjs
       - scripts/qualification/journey.mjs
       - scripts/qualification/linux-deb.mjs

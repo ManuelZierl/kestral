@@ -239,9 +239,10 @@ contract mismatch blocks release publication.
 The **Qualify Linux deb** workflow installs one exact `.deb` on clean Ubuntu
 containers. An ordinary user then launches Kestral, configures a loopback
 provider with a disposable credential, chats, restarts, removes the package,
-reinstalls it and purges it. The workflow fails if the package needs root for
-anything but its own files, if a file stays behind, or if removal changes the
-profile.
+reinstalls it and purges it. The workflow fails if the package carries
+maintainer scripts, services, setuid files or paths outside `/usr`, if a
+packaged file stays behind, or if removal changes the profile. Other traces,
+such as package-manager logs, are recorded.
 
 Start it with `tag` to test a published release, or with `run_id` to test the
 assembled candidate of a manual **Release** run before tagging. Pull requests
