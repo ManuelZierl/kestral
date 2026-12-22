@@ -23,6 +23,8 @@ const REMOTE_EVENT_GAP = "host-remote:event-gap";
 const MAX_DELIVERED_APPROVAL_IDS = 1_024;
 const APPROVAL_REFRESH_RETRY_INITIAL_MS = 250;
 const APPROVAL_REFRESH_RETRY_MAX_MS = 4_000;
+const BUSY_RETRY_MS = 200;
+const BUSY_RETRIES = 50;
 let eventCursor = 0;
 let eventInstanceId: string | null = null;
 let eventSource: EventSource | null = null;
@@ -126,10 +128,19 @@ export async function invokeHost<T>(command: string, args: Record<string, unknow
     }
   }
   const generation = eventGeneration;
-  const response = await remoteFetch(`/api/invoke/${encodeURIComponent(command)}`, {
+  const send = () => remoteFetch(`/api/invoke/${encodeURIComponent(command)}`, {
     method: "POST",
     body: JSON.stringify(args),
   });
+  let response = await send();
+  // An HTTP/2 proxy lets the browser exceed the backend's command limit. The
+  // backend refuses with 429 before it dispatches anything, so repeating the
+  // request cannot run a command twice.
+  for (let retry = 0; response.status === 429 && retry < BUSY_RETRIES; retry += 1) {
+    await new Promise((resolve) => setTimeout(resolve, BUSY_RETRY_MS));
+    requireCurrentConnection(generation);
+    response = await send();
+  }
   const value = await responseValue<T>(response);
   requireCurrentConnection(generation);
   return value;

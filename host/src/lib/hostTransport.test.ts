@@ -64,6 +64,33 @@ describe("remote owner session", () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
+  it("repeats a command the busy host refused before running it", async () => {
+    vi.useFakeTimers();
+    try {
+      sessionStorage.setItem("host.remote.url", "https://host.example");
+      const busy = () => Response.json({ error: "too many host commands are already running" }, { status: 429 });
+      const fetch = vi.fn()
+        .mockResolvedValueOnce(busy())
+        .mockResolvedValueOnce(busy())
+        .mockResolvedValueOnce(Response.json(["done"]));
+      vi.stubGlobal("fetch", fetch);
+
+      const result = invokeHost("list_artifacts", { limit: 1 });
+      await vi.runAllTimersAsync();
+
+      await expect(result).resolves.toEqual(["done"]);
+      expect(fetch).toHaveBeenCalledTimes(3);
+      expect(fetch.mock.calls[2]).toEqual(fetch.mock.calls[0]);
+
+      fetch.mockImplementation(async () => busy());
+      const refused = expect(invokeHost("list_artifacts")).rejects.toThrow("too many host commands");
+      await vi.runAllTimersAsync();
+      await refused;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each(["command", "pair", "logout", "restore"] as const)(
     "ignores a delayed %s from a previous connection",
     async (operation) => {

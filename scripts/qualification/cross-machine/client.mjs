@@ -1,16 +1,6 @@
 import assert from "node:assert/strict";
 
 /**
- * Background reads fail fast while the kernel works, and the client retries
- * them (docs/honest-gaps.md). Every other failed response is a problem.
- */
-async function describeFailure(response) {
-  const body = await response.text().catch(() => "");
-  if (response.status() === 400 && /kernel[ _]busy/.test(body)) return null;
-  return `HTTP ${response.status()} ${new URL(response.url()).pathname}: ${body.slice(0, 300)}`;
-}
-
-/**
  * Drives the released browser client the way an owner does: visible controls
  * only. The page and its virtual passkey live in the browser on machine B.
  */
@@ -35,6 +25,8 @@ export class Client {
     return client;
   }
 
+  /** Commands the backend refused because too many already ran. */
+  refusedForLoad = 0;
   /** Pending descriptions of failed responses and browser errors; `null` when expected. */
   #problems = [];
 
@@ -43,7 +35,7 @@ export class Client {
     this.page = page;
     this.origin = origin;
     page.on("response", (response) => {
-      if (response.status() >= 400) this.#problems.push(describeFailure(response));
+      if (response.status() >= 400) this.#problems.push(this.#describeFailure(response));
     });
     page.on("pageerror", (error) => this.#problems.push(`page error: ${error.message}`));
     page.on("console", (message) => {
@@ -52,6 +44,21 @@ export class Client {
         this.#problems.push(`console: ${message.text()}`);
       }
     });
+  }
+
+  /**
+   * Two refusals happen before a command runs and are not failures by
+   * themselves: background reads fail fast while the kernel works, and the
+   * backend limits concurrent commands. The latter are counted for the record.
+   */
+  async #describeFailure(response) {
+    const body = await response.text().catch(() => "");
+    if (response.status() === 400 && /kernel[ _]busy/.test(body)) return null;
+    if (response.status() === 429 && body.includes("too many host commands")) {
+      this.refusedForLoad += 1;
+      return null;
+    }
+    return `HTTP ${response.status()} ${new URL(response.url()).pathname}: ${body.slice(0, 300)}`;
   }
 
   /** Failures the owner's browser saw since the last call. */
