@@ -1230,6 +1230,11 @@ fn descendant_run_ids(records: &[LedgerRecord], root_run_id: &str) -> BTreeSet<S
 }
 
 fn user_facing_chat_error(error: &str) -> String {
+    // The executor's post-dispatch recording failure outranks every other
+    // cause: the call may have had effects that no Run records.
+    if error.contains("may have executed, but recording failed") {
+        return "A model or tool call may have run, but Kestral could not record it. Restart Kestral and check System before retrying.".into();
+    }
     if error.contains("cancelled") {
         return "You cancelled this request. Work that completed before cancellation remains in the run history.".into();
     }
