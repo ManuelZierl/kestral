@@ -58,9 +58,48 @@ jobs:
           path: candidate
           if-no-files-found: error
 
+  current:
+    name: Build current archives
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: host/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+          npm ci --prefix host
+          node scripts/generate-third-party-notices.mjs
+      - name: Build and package the backend and browser client
+        run: |
+          npm run --prefix host build
+          cargo build --locked -p host --release --bin host-server
+          version="$(node -p 'require("./host/package.json").version')"
+          bash scripts/package-linux-server.sh "$version"
+          (cd host/build && zip -qr "../../target/release/public/kestral-browser-client-${version}.zip" .)
+          mkdir candidate
+          mv target/release/public/* candidate/
+          cp -r examples/daily-review/dist candidate/app
+          jq -n --arg commit "$(git rev-parse HEAD)" --arg version "$version" \
+            '{label: "unreleased build of \($version) at \($commit)", release: null, source_commit: $commit}' > candidate/candidate.json
+      - uses: actions/upload-artifact@v6
+        with:
+          name: candidate-current
+          path: candidate
+          if-no-files-found: error
+
   qualify:
     name: Two machines (${{ matrix.candidate }})
-    needs: [published]
+    needs: [published, current]
     # Each candidate reports its own result even when the other one is missing.
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
@@ -68,7 +107,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        candidate: [published]
+        candidate: [published, current]
     steps:
       - uses: actions/checkout@v6
         with:

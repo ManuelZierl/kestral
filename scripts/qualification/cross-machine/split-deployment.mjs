@@ -267,5 +267,5 @@ await evidence.check("sign-out", "Sign-out ends the session for the browser and 
 });
 
 await deployment.close();
-await evidence.finish("passed");
+await evidence.finish("passed", { commands_refused_for_load: client.refusedForLoad });
 console.log(`split deployment qualification passed for ${config.record.candidate.label}`);

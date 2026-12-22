@@ -49,7 +49,8 @@ export class Evidence {
     }
   }
 
-  async finish(outcome) {
+  async finish(outcome, summary = {}) {
+    Object.assign(this.#record, summary);
     this.#record.outcome = outcome;
     this.#record.finished_at = new Date().toISOString();
     await writeFile(this.#path, `${JSON.stringify(this.#record, null, 2)}\n`);
