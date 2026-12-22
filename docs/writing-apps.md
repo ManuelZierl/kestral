@@ -1318,11 +1318,11 @@ platform allows:
 
 On Windows, parent directories of the payload cannot be inspected, so code that
 resolves its own real path fails. Kestral sets `NODE_PRESERVE_SYMLINKS` and
-`NODE_PRESERVE_SYMLINKS_MAIN` for Node.js. The `NUL` device is
-unavailable there, and Node.js cannot create the pipes that `child_process` uses
-by default: start child processes with `stdio: "inherit"`, because a piped call
-does not return and an ignored stream prevents the start. A payload or app-data directory that
-contains a symbolic link or junction is refused there.
+`NODE_PRESERVE_SYMLINKS_MAIN` for Node.js. The `NUL` device is unavailable
+there, and Node.js cannot create the pipes that `child_process` uses by default:
+start child processes with `stdio: "inherit"`, because a piped call does not
+return and an ignored stream prevents the start. A payload or app-data directory
+that contains a symbolic link or junction is refused there.
 
 Kestral supplies the Node.js runtime for a sandboxed `agent-worker`. Bundle the
 worker's dependencies in the payload.

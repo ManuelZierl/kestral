@@ -51,7 +51,20 @@ impl Fixture {
         let path = self
             .payload
             .join(format!("probe{}", std::env::consts::EXE_SUFFIX));
-        fs::copy(env!("CARGO_BIN_EXE_sandbox_probe"), &path).unwrap();
+        let source = env!("CARGO_BIN_EXE_sandbox_probe");
+        // Copying in this process would hold the executable open for writing.
+        // A process forked by a parallel test could inherit that descriptor,
+        // and Unix refuses to execute a file that is open for writing.
+        if cfg!(unix) {
+            let copied = std::process::Command::new("cp")
+                .arg(source)
+                .arg(&path)
+                .status()
+                .unwrap();
+            assert!(copied.success());
+        } else {
+            fs::copy(source, &path).unwrap();
+        }
         text(&path)
     }
 }
@@ -213,11 +226,12 @@ fn every_attack_works_without_a_sandbox() {
     every_leaf(&report["allowed"], true, &[]);
     // Reaching the internet depends on the machine, and Linux containers may
     // hide even a process's own parent environment.
-    every_leaf(
-        &report["attacks"],
-        true,
-        &["tcp_external", "host_environment"],
-    );
+    let depends_on_machine: &[&str] = if cfg!(target_os = "linux") {
+        &["tcp_external", "host_process_details"]
+    } else {
+        &["tcp_external"]
+    };
+    every_leaf(&report["attacks"], true, depends_on_machine);
     every_leaf(&Value::Object(targets.arrivals()), true, &[]);
     assert_descendants_end_with(&fixture, transport);
 }
