@@ -190,7 +190,7 @@ fn documents_preview_and_index_through_packaged_surface() {
             "annual-report.pdf",
             3,
             "page 2",
-            "North quay    641    702",
+            "North quay 641 702",
             json!([["page 3", skipped]]),
         ),
         (

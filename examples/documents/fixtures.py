@@ -29,8 +29,8 @@ def text_pdf(data):
     pages = [
         ["Meridian Harbour annual report 2025", "The harbour authority employed 214 people at year end.",
          "The new east quay opened on 14 March 2025."],
-        ["Cargo handled by terminal, in thousand tonnes", "Terminal    2024    2025",
-         "East quay    0    318", "North quay    641    702", "Container yard    1180    1093"],
+        ["Cargo handled by terminal, in thousand tonnes", "Terminal 2024 2025",
+         "East quay 0 318", "North quay 641 702", "Container yard 1180 1093"],
         ["Outlook", "Dredging of the north channel is planned for 2027. The chart below shows the budget."],
     ]
     for number, lines in enumerate(pages, 1):
