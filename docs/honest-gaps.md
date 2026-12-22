@@ -122,8 +122,9 @@ These limits apply to the optional Documents example (`examples/documents`).
   its parser is confined, in a Bubblewrap namespace of its own. On Windows and
   macOS both run in Kestral's backend sandbox, so a parser taken over by a
   hostile document could also read or change that library's index, though not
-  other files or the network. macOS does not enforce a memory limit; the server
-  stops a parser that it sees above 768 MiB, twenty times a second.
+  other files or the network. macOS does not enforce a memory limit: the parser
+  checks its own use twenty times a second and stops above 768 MiB, which a
+  taken-over parser could disable.
 - Files are limited to the configured budget and an 8 MiB ceiling. Each
   512 KiB part of a file resource needs one read approval and one confirmed
   action under the custom-surface guard above; a file chosen on the device

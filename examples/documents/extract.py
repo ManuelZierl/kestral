@@ -9,6 +9,8 @@ import json
 import os
 import re
 import sys
+import threading
+import time
 import zipfile
 
 MEMORY, CPU_SECONDS, OUTPUT = 768 << 20, 30, 128 << 20
@@ -42,14 +44,24 @@ def limit_windows():
     kernel.CloseHandle(job)
 
 
+def watch_memory():
+    """macOS enforces no memory limit, and its sandbox lets no other process
+    look at this one, so the parser watches its own peak."""
+    while resource.getrusage(resource.RUSAGE_SELF).ru_maxrss < MEMORY:
+        time.sleep(0.05)
+    os._exit(1)
+
+
 if sys.platform == "win32":
     limit_windows()
 else:
     import resource
     resource.setrlimit(resource.RLIMIT_CPU, (CPU_SECONDS, CPU_SECONDS))
     resource.setrlimit(resource.RLIMIT_FSIZE, (OUTPUT, OUTPUT))
-    if sys.platform == "linux":  # macOS does not enforce it; server.py watches instead.
+    if sys.platform == "linux":
         resource.setrlimit(resource.RLIMIT_AS, (MEMORY, MEMORY))
+    else:
+        threading.Thread(target=watch_memory, daemon=True).start()
 
 # Outside Linux the package carries its parser libraries and OCR model.
 HERE = os.path.dirname(os.path.abspath(__file__))

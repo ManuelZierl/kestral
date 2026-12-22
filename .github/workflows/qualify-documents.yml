@@ -46,11 +46,11 @@ jobs:
       - name: Start the model
         env:
           GH_TOKEN: ${{ github.token }}
-          LLAMA: b13209
+          LLAMA: ""
         run: |
           mkdir "$RUNNER_TEMP/llama"
-          gh release view "$LLAMA" --repo ggml-org/llama.cpp --json assets --jq '.assets[]|select(.name|test("ubuntu-x64"))|.name+" "+.digest'
-          gh release download "$LLAMA" --repo ggml-org/llama.cpp --pattern '*-bin-ubuntu-x64.tar.gz' --output "$RUNNER_TEMP/llama.tar.gz"
+          gh release view $LLAMA --repo ggml-org/llama.cpp --json assets,tagName --jq '.tagName,(.assets[]|select(.name|test("ubuntu-x64"))|.name+" "+.digest)'
+          gh release download $LLAMA --repo ggml-org/llama.cpp --pattern '*-bin-ubuntu-x64.tar.gz' --output "$RUNNER_TEMP/llama.tar.gz"
           sha256sum "$RUNNER_TEMP/llama.tar.gz"
           tar -xzf "$RUNNER_TEMP/llama.tar.gz" -C "$RUNNER_TEMP/llama" --strip-components 1
           curl --fail --location --silent --retry 3 "https://huggingface.co/${{ matrix.repository }}/resolve/${{ matrix.revision }}/${{ matrix.file }}" -o "$RUNNER_TEMP/model.gguf"
