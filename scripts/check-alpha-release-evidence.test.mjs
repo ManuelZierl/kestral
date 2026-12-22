@@ -6,6 +6,7 @@ import {
   parseArguments,
   validateEvidenceReport,
 } from "./check-alpha-release-evidence.mjs";
+import { desktopPerformance } from "./desktop-performance.mjs";
 
 const { version: hostVersion } = JSON.parse(await readFile("host/package.json", "utf8"));
 const coreCommit = "a".repeat(40);
@@ -52,6 +53,17 @@ test("future qualification rejects missing, invalid and over-budget desktop meas
   assert.throws(() => measure({ idleRssMiB: [1] }), /ten valid/);
   assert.throws(() => measure({ idleCpuPercent: Array(10).fill(null) }), /ten valid/);
   assert.throws(() => measure({ retainedMs: [...Array(9).fill(10), 5001] }), /exceeds/);
+});
+
+test("the recorded alpha.1 desktop baseline stays within the release ceilings", async () => {
+  const directory = "release/qualification/v0.1.0-alpha.1";
+  const report = await readFile(`${directory}/desktop-performance.md`, "utf8");
+  const summary = desktopPerformance(report, "0.1.0-alpha.1");
+  for (const [platform, file] of [["windows", "windows-nsis"], ["linux", "linux-deb"]]) {
+    const { measurement } = JSON.parse(await readFile(`${directory}/performance-${file}.json`, "utf8"));
+    assert.equal(summary[platform].firstLaunchMs.value, measurement.firstLaunchMs);
+    assert.ok(report.includes(measurement.sha256));
+  }
 });
 
 test("the current report has the exact required structure", () => {

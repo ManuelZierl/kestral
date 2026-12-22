@@ -147,7 +147,7 @@ await deleteProfile();
 
 const method = [
   `Time from process start to an enabled Send button after typing into the Chat composer, polled every 25 ms through ${windows ? "WebView2 DevTools" : "WebKitWebDriver, including its session start"}.`,
-  "The first launch is the first one on a new machine and account, right after installation.",
+  "The first launch directly follows installation on a virtual machine that never ran Kestral.",
   "It and the fresh launches use a new profile and new web-view data with the operating-system file cache dropped; the first permission review is approved automatically as soon as it appears, so no reading time is included.",
   "Retained launches reopen the last profile with a warm file cache.",
   `Idle samples cover the Kestral process and all descendants once per second after ${SETTLE_SECONDS} s without input: CPU from ${windows ? "Win32_Process kernel and user time" : "/proc/<pid>/stat"}, memory as summed ${windows ? "working sets" : "resident pages"}, so shared pages count more than once.`,

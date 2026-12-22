@@ -1,5 +1,6 @@
 // Release limits, not measurements. Changing a limit requires a source change
-// before the candidate freeze, not an edit to the candidate's evidence.
+// before the candidate freeze, not an edit to the candidate's evidence. The
+// reasons for each value are in docs/contributing.md.
 const limits = { freshMs: 10000, retainedMs: 5000, idleCpuPercent: 10, idleRssMiB: 768 };
 // One launch per machine cannot be a percentile, so it has its own limit.
 const firstLaunchLimitMs = 20000;
