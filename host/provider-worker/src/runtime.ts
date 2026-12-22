@@ -18,3 +18,13 @@ export function clearAmbientEnvironment(
     if (!isWindowsRuntimeVariable) delete environment[name];
   }
 }
+
+/**
+ * Provider SDKs (except Bedrock's, whose HTTP client never follows redirects),
+ * OAuth refresh and model discovery use the global fetch. Refusing every
+ * redirect keeps request content and credentials on the host the adapter chose.
+ */
+export function refuseRedirects(target: { fetch: typeof fetch } = globalThis): void {
+  const destinationBoundFetch = target.fetch.bind(target);
+  target.fetch = (input, init) => destinationBoundFetch(input, { ...init, redirect: "error" });
+}

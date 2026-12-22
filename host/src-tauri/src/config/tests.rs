@@ -12,7 +12,7 @@ use app_host_kernel::services::chrome::{
     EventSubscriptionPrompt, GrantIssuancePrompt, TrustedChrome,
 };
 
-struct SilentChrome;
+pub(super) struct SilentChrome;
 
 struct FailingClearSecretStore {
     inner: InMemorySecretStore,
@@ -180,22 +180,6 @@ fn app_data_backup_retention_never_allows_zero() {
         validate_host_config(&config).unwrap_err(),
         "app_data_backup_retention must be at least 1"
     );
-}
-
-#[test]
-fn secret_namespace_survives_secret_store_path_moves() {
-    let path1 = temp_config_path();
-    let path2 = temp_config_path();
-    let ref_ = owner_ref("api-key");
-    let mut store1 =
-        OsProtectedSecretStore::with_namespace(path1.clone(), "stable-profile-id".into()).unwrap();
-    store1.write(&ref_, "secret-value".into()).unwrap();
-
-    std::fs::copy(&path1, &path2).unwrap();
-    let store2 =
-        OsProtectedSecretStore::with_namespace(path2.clone(), "stable-profile-id".into()).unwrap();
-
-    assert_eq!(store2.read(&ref_).unwrap(), Some("secret-value".into()));
 }
 
 #[test]
@@ -404,74 +388,6 @@ fn dedicated_provider_profiles_require_auth_and_flow_through_runtime_profiles() 
 }
 
 #[test]
-fn cloud_policy_covers_all_provider_kinds_and_generic_loopback_is_local() {
-    let connector = |kind, base_url: &str| ConnectorConfig {
-        kind,
-        base_url: base_url.into(),
-        default_model: "model".into(),
-        default_variant: None,
-        default_text_verbosity: None,
-        secret_refs: BTreeMap::new(),
-    };
-
-    // Ollama follows the same endpoint classification as OpenAI-compatible
-    // profiles: a loopback endpoint is local, a remote host is cloud egress.
-    assert!(!connector_is_cloud(&connector(
-        ConnectorKind::Ollama,
-        "http://127.0.0.1:11434"
-    )));
-    assert!(connector_is_cloud(&connector(
-        ConnectorKind::Ollama,
-        "https://remote.example"
-    )));
-    assert!(!connector_is_cloud(&connector(
-        ConnectorKind::OpenAiCompatible,
-        "http://127.0.0.1:8080/v1"
-    )));
-    for base_url in [
-        "http://10.1.2.3:8080/v1",
-        "http://172.16.0.1:8080/v1",
-        "http://192.168.1.2:8080/v1",
-        "http://[::1]:8080/v1",
-    ] {
-        assert!(
-            !connector_is_cloud(&connector(ConnectorKind::OpenAiCompatible, base_url)),
-            "{base_url}"
-        );
-    }
-    for base_url in [
-        "https://10.attacker.example/v1",
-        "https://172.16.attacker.example/v1",
-        "https://192.168.attacker.example/v1",
-    ] {
-        assert!(
-            connector_is_cloud(&connector(ConnectorKind::OpenAiCompatible, base_url)),
-            "{base_url}"
-        );
-    }
-    assert!(connector_is_cloud(&connector(
-        ConnectorKind::OpenAiCompatible,
-        "https://remote.example/v1"
-    )));
-    for kind in [
-        ConnectorKind::Openai,
-        ConnectorKind::Anthropic,
-        ConnectorKind::AnthropicOauth,
-        ConnectorKind::OpenaiCodex,
-        ConnectorKind::GithubCopilot,
-        ConnectorKind::Openrouter,
-        ConnectorKind::Google,
-        ConnectorKind::Mistral,
-        ConnectorKind::AmazonBedrock,
-    ] {
-        assert!(connector_is_cloud(&connector(
-            kind,
-            "http://localhost:8080"
-        )));
-    }
-}
-
-#[test]
 fn update_host_config_switches_active_profile() {
     let mut service = HostConfigService::default();
     service
@@ -632,23 +548,6 @@ fn per_profile_broker_secrets_resolve_concurrently_without_changing_default() {
             .unwrap(),
         "sk-personal"
     );
-}
-
-#[test]
-fn local_endpoint_classification_rejects_deceptive_private_ip_hostnames() {
-    assert!(is_local_base_url("http://127.0.0.1:11434"));
-    assert!(is_local_base_url("http://10.0.0.5:8000/v1"));
-    assert!(is_local_base_url("http://172.16.0.1:8000/v1"));
-    assert!(is_local_base_url("http://192.168.1.20:8000/v1"));
-    assert!(is_local_base_url("http://[::1]:11434"));
-    assert!(is_local_base_url("http://[fd00::1]:8000/v1"));
-    assert!(is_local_base_url("http://localhost:11434"));
-    assert!(is_local_base_url("http://workstation.local:11434"));
-
-    assert!(!is_local_base_url("https://10.evil.com/v1"));
-    assert!(!is_local_base_url("https://192.168.evil.com/v1"));
-    assert!(!is_local_base_url("https://172.16.evil.com/v1"));
-    assert!(!is_local_base_url("https://api.openai.com/v1"));
 }
 
 #[test]
@@ -959,33 +858,6 @@ fn fresh_config_seeds_removable_kestral_docs_server_until_user_removes_it() {
     assert!(reloaded.mcp_server(KESTRAL_GITMCP_SERVER_ID).is_none());
 
     let _ = std::fs::remove_file(path);
-}
-
-#[test]
-fn clearing_all_indexed_secrets_removes_the_protected_credentials() {
-    let config_path = temp_config_path();
-    let secrets_path = config_path.with_extension("secrets.json");
-    let namespace = format!("reset-test-{}", uuid::Uuid::new_v4());
-    let ref_ = owner_ref("reset-secret");
-    let account = {
-        let mut store =
-            OsProtectedSecretStore::with_namespace(secrets_path.clone(), namespace.clone())
-                .unwrap();
-        store.write(&ref_, "sensitive".into()).unwrap();
-        let account = store.account(&ref_);
-        assert_eq!(
-            store.backend.read(&account).unwrap().as_deref(),
-            Some("sensitive")
-        );
-        account
-    };
-
-    clear_all_indexed_secrets(secrets_path.clone(), namespace).unwrap();
-
-    assert!(OsCredentialBackend.read(&account).unwrap().is_none());
-    let raw = std::fs::read_to_string(&secrets_path).unwrap();
-    assert!(raw.contains("\"secrets\": []"));
-    std::fs::remove_file(secrets_path).unwrap();
 }
 
 #[test]

@@ -27,7 +27,7 @@ pub(super) fn connector_is_cloud(connector: &ConnectorConfig) -> bool {
     }
 }
 
-pub(super) fn is_local_base_url(base_url: &str) -> bool {
+fn is_local_base_url(base_url: &str) -> bool {
     // Keep local-endpoint detection aligned with
     // host/src/lib/settings/connectorProfiles.ts.
     let Ok(url) = Url::parse(base_url) else {
@@ -182,3 +182,6 @@ pub(crate) fn runtime_base_url(kind: ConnectorKind, base_url: &str) -> String {
         | ConnectorKind::AmazonBedrock => base_url.trim_end_matches('/').to_string(),
     }
 }
+
+#[cfg(test)]
+mod tests;
