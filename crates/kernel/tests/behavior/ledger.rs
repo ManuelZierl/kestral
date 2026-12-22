@@ -234,3 +234,130 @@ fn delegated_child_cannot_claim_an_unrelated_caller() {
         KernelError::ChildRunAttributionMismatch { .. }
     ));
 }
+
+fn child_of(kernel: &mut Kernel, app_id: AppId, parent: &RunId) -> Result<RunId, KernelError> {
+    kernel.start_run(
+        Initiator::Run {
+            app_id,
+            parent_run_id: parent.clone(),
+        },
+        "child",
+    )
+}
+
+fn run_count(kernel: &Kernel) -> usize {
+    kernel
+        .records()
+        .iter()
+        .filter(|record| matches!(record.event, LedgerEvent::RunStarted { .. }))
+        .count()
+}
+
+#[test]
+fn child_budget_covers_nested_descendants_and_is_never_refilled() {
+    let (mut kernel, _, _) = test_kernel();
+    install_chat(&mut kernel);
+    let root = chat_message_run(&mut kernel, "routine");
+    kernel.limit_children(&root, 2).unwrap();
+    let child = child_of(&mut kernel, chat_app(), &root).unwrap();
+    // A grandchild spends the root's budget, not only its own parent's.
+    child_of(&mut kernel, chat_app(), &child).unwrap();
+    assert!(!kernel.child_limit_hit(&root));
+    // Re-applying the limit (as after an approval resume) never refills it.
+    kernel.limit_children(&root, 2).unwrap();
+    let started = run_count(&kernel);
+
+    let error = child_of(&mut kernel, chat_app(), &child).unwrap_err();
+
+    assert!(matches!(error, KernelError::ChildBudgetExhausted(ref id) if *id == root));
+    assert!(kernel.child_limit_hit(&root));
+    assert_eq!(
+        run_count(&kernel),
+        started,
+        "a refused child is not recorded"
+    );
+    kernel.end_run(&root, RunTerminalState::Failed).unwrap();
+    assert!(!kernel.child_limit_hit(&root));
+    assert!(matches!(
+        kernel.limit_children(&root, 1),
+        Err(KernelError::RunAlreadyEnded(_))
+    ));
+}
+
+#[test]
+fn exhausted_outer_budget_does_not_charge_an_inner_budget() {
+    let (mut kernel, _, _) = test_kernel();
+    install_chat(&mut kernel);
+    let root = chat_message_run(&mut kernel, "routine");
+    kernel.limit_children(&root, 1).unwrap();
+    let child = child_of(&mut kernel, chat_app(), &root).unwrap();
+    kernel.limit_children(&child, 1).unwrap();
+
+    assert!(matches!(
+        child_of(&mut kernel, chat_app(), &child),
+        Err(KernelError::ChildBudgetExhausted(ref id)) if *id == root
+    ));
+    assert!(!kernel.child_limit_hit(&child));
+    kernel.end_run(&root, RunTerminalState::Completed).unwrap();
+    // Only the inner limit remains; its single child was never spent.
+    child_of(&mut kernel, chat_app(), &child).unwrap();
+    assert!(matches!(
+        child_of(&mut kernel, chat_app(), &child),
+        Err(KernelError::ChildBudgetExhausted(ref id)) if *id == child
+    ));
+}
+
+#[test]
+fn delegated_children_spend_the_callers_root_budget() {
+    let (mut kernel, _, _) = test_kernel();
+    install_notes(&mut kernel, GrantCondition::Silent);
+    install_chat_with_grant_condition(&mut kernel, GrantCondition::RequiresApproval);
+    let root = chat_message_run(&mut kernel, "routine");
+    kernel.limit_children(&root, 1).unwrap();
+    let app_host_kernel::PrepareInvocation::Prepared(token) = kernel
+        .prepare_invocation(
+            &root,
+            &create_note_ref(),
+            InvocationRequest {
+                input: obj(json!({"text":"test"})),
+                data_scope: DataScope::None,
+            },
+        )
+        .unwrap()
+    else {
+        panic!("expected preparation")
+    };
+    let app_host_kernel::AuthorizeInvocation::Authorized(_invocation) =
+        kernel.authorize_invocation(token.await_approval()).unwrap()
+    else {
+        panic!("expected approval")
+    };
+    let delegated = kernel
+        .start_run(
+            Initiator::DelegatedRun {
+                app_id: notes_app(),
+                parent_run_id: root.clone(),
+                delegated_by: chat_app(),
+            },
+            "delegated operation",
+        )
+        .unwrap();
+
+    // The delegated provider's own nested child still counts against the
+    // caller's root Run.
+    let error = child_of(&mut kernel, notes_app(), &delegated).unwrap_err();
+
+    assert!(matches!(error, KernelError::ChildBudgetExhausted(ref id) if *id == root));
+    assert!(kernel.child_limit_hit(&root));
+    assert!(matches!(
+        kernel.start_run(
+            Initiator::DelegatedRun {
+                app_id: notes_app(),
+                parent_run_id: root.clone(),
+                delegated_by: chat_app(),
+            },
+            "second delegated operation",
+        ),
+        Err(KernelError::ChildBudgetExhausted(ref id)) if *id == root
+    ));
+}

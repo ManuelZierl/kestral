@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use app_host_kernel::durable::{CommitOutcome, DurableKernelState, KernelStateStore};
 use app_host_kernel::ids::{AppId, ArtifactTypeName, CapabilityName};
 use app_host_kernel::invocation::{
     CapabilityHandler, CapabilityOutcome, HandlerFailure, InvocationResult, RefusalReason,
@@ -14,6 +15,7 @@ use app_host_kernel::services::chrome::{
     ApprovalDecision, CapabilityApprovalPrompt, ChromeNotice, ChromeNoticeError,
     EventSubscriptionPrompt, GrantIssuancePrompt, TrustedChrome,
 };
+use app_host_kernel::services::ledger::{LedgerEvent, LedgerRecord};
 use app_host_kernel::Kernel;
 use kestral_action_script_prototype::{BindingPolicy, BindingSpec, Compiler, Progress, Session};
 use serde_json::{json, Value};
@@ -621,4 +623,63 @@ fn declared_write_cannot_be_downgraded_to_verified_read_only() {
         }],
     );
     assert!(result.is_err());
+}
+
+/// Refuses to commit Run ends while `refuse_run_end` is set.
+#[derive(Default)]
+struct RunEndStore {
+    refuse_run_end: AtomicBool,
+}
+
+impl KernelStateStore for RunEndStore {
+    fn load(&self) -> Result<Option<DurableKernelState>, String> {
+        Ok(None)
+    }
+
+    fn commit(&self, _: &DurableKernelState) -> CommitOutcome {
+        CommitOutcome::Committed
+    }
+
+    fn commit_transition(&self, _: &[LedgerRecord], state: DurableKernelState) -> CommitOutcome {
+        let ends_run = state
+            .ledger_records
+            .iter()
+            .any(|record| matches!(record.event, LedgerEvent::RunEnded { .. }));
+        if ends_run && self.refuse_run_end.load(Ordering::SeqCst) {
+            CommitOutcome::NotCommitted("injected run end failure".into())
+        } else {
+            CommitOutcome::Committed
+        }
+    }
+}
+
+#[test]
+fn failed_run_end_leaves_the_session_able_to_close_its_run() {
+    let store = Arc::new(RunEndStore::default());
+    let mut kernel = Kernel::with_state_store(Arc::new(Chrome::default()), store.clone()).unwrap();
+    install(
+        &mut kernel,
+        "action-script",
+        vec![],
+        vec![],
+        vec![],
+        BTreeMap::new(),
+    );
+    let program = Compiler::new(&kernel, AppId::new("action-script"), vec![])
+        .unwrap()
+        .compile("return 1;")
+        .unwrap();
+    let mut run = Session::start(&mut kernel, program, "unrecorded end").unwrap();
+    let run_id = run.run_id().clone();
+
+    store.refuse_run_end.store(true, Ordering::SeqCst);
+    assert!(run.prepare_next(&mut kernel).is_err());
+    assert!(kernel.run_view(&run_id).unwrap().is_active());
+
+    store.refuse_run_end.store(false, Ordering::SeqCst);
+    run.cancel(&mut kernel).unwrap();
+    assert_eq!(
+        kernel.run_view(&run_id).unwrap().terminal_state,
+        Some(RunTerminalState::Cancelled)
+    );
 }
