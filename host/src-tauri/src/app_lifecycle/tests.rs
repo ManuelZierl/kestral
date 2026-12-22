@@ -140,3 +140,177 @@ fn agent_worker_package_installs_and_grants_chat() {
     drop(host);
     let _ = std::fs::remove_dir_all(path);
 }
+
+const APP: &str = "com.example.lifecycle";
+
+fn write_package(root: &std::path::Path, version: &str) {
+    std::fs::create_dir_all(root).unwrap();
+    let document = serde_json::json!({
+        "format_version": 1,
+        "id": APP,
+        "version": version,
+        "display_name": "Lifecycle",
+        "description": "Lifecycle fixture",
+        "min_host_version": "0.0.1",
+        "manifest": {},
+        "backend": {"kind": "none"},
+        "data": {"kind": "none"},
+        "integrity": {"algorithm": "sha256", "assets": {}},
+    });
+    std::fs::write(
+        root.join("app.json"),
+        serde_json::to_vec(&document).unwrap(),
+    )
+    .unwrap();
+}
+
+/// A host running version 1.0.0 with a planned update to 1.1.0.
+fn host_with_planned_update(path: &std::path::Path) -> (Arc<Host>, ManagedAppTransitionPlan) {
+    let host = build_test_host(path.to_path_buf()).unwrap();
+    let (current, target) = (path.join("current"), path.join("target"));
+    write_package(&current, "1.0.0");
+    write_package(&target, "1.1.0");
+    let inspection = host.app_manager.lock().unwrap().inspect(&current).unwrap();
+    tauri::async_runtime::block_on(install_app(
+        &host,
+        inspection.staged_id,
+        inspection.package_digest,
+    ))
+    .unwrap();
+    assert_eq!(live_version(&host), "1.0.0");
+    let inspection = host.app_manager.lock().unwrap().inspect(&target).unwrap();
+    let plan = plan_transition(
+        &host,
+        ManagedAppTransitionRequest {
+            operation: ManagedAppOperation::Update,
+            staged_id: Some(inspection.staged_id),
+            package_digest: Some(inspection.package_digest),
+            app_id: None,
+            revision_id: None,
+            acknowledge_downgrade: false,
+            acknowledge_revert_data_caveat: false,
+        },
+    )
+    .unwrap_or_else(|error| panic!("{}", error.message));
+    (host, plan)
+}
+
+fn live_version(host: &Host) -> String {
+    let kernel = host.kernel.lock().unwrap();
+    assert!(kernel.is_app_live(&AppId::new(APP)));
+    kernel
+        .installed_app(&AppId::new(APP))
+        .unwrap()
+        .manifest
+        .version
+        .clone()
+}
+
+/// The version the durable install record would activate next.
+fn recorded_version(host: &Host) -> String {
+    let manager = host.app_manager.lock().unwrap();
+    let record = manager.records().find(|record| record.id == APP).unwrap();
+    record
+        .revisions
+        .iter()
+        .find(|revision| revision.revision_id == record.active_revision_id)
+        .unwrap()
+        .version
+        .clone()
+}
+
+/// Journal the update without running it, as if the host had stopped there.
+fn begin_update(host: &Host, plan: &ManagedAppTransitionPlan) -> UpdateJournal {
+    let mut manager = host.app_manager.lock().unwrap();
+    let plan = manager
+        .take_managed_app_transition_plan(&plan.transition_id)
+        .unwrap();
+    manager.begin_journaled_transition(plan).unwrap().unwrap()
+}
+
+/// Make the target revision fail verification, so it can never activate.
+fn break_target(journal: &UpdateJournal) {
+    let manifest = std::path::Path::new(&journal.target_revision.payload_dir).join("app.json");
+    let mut permissions = std::fs::metadata(&manifest).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    permissions.set_readonly(false);
+    std::fs::set_permissions(&manifest, permissions).unwrap();
+    std::fs::write(&manifest, "{}").unwrap();
+}
+
+#[test]
+fn applying_an_update_activates_and_records_the_target_revision() {
+    let path = startup_test_dir("lifecycle-update");
+    let (host, plan) = host_with_planned_update(&path);
+
+    tauri::async_runtime::block_on(apply_transition(&host, plan.transition_id)).unwrap();
+
+    assert_eq!(live_version(&host), "1.1.0");
+    assert_eq!(recorded_version(&host), "1.1.0");
+    assert!(!host.paths.update_journal_path().exists());
+    drop(host);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn startup_recovery_completes_an_update_that_was_only_journaled() {
+    let path = startup_test_dir("lifecycle-recovery");
+    let (host, plan) = host_with_planned_update(&path);
+    assert_eq!(begin_update(&host, &plan).phase, UpdatePhase::Prepared);
+    drop(host);
+
+    let host = build_test_host(path.clone()).unwrap();
+    assert!(host.paths.update_journal_path().exists());
+    tauri::async_runtime::block_on(recover_transition(&host)).unwrap();
+
+    assert_eq!(live_version(&host), "1.1.0");
+    assert_eq!(recorded_version(&host), "1.1.0");
+    assert!(!host.paths.update_journal_path().exists());
+    drop(host);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn a_target_that_cannot_activate_is_rolled_back_to_the_previous_revision() {
+    let path = startup_test_dir("lifecycle-rollback");
+    let (host, plan) = host_with_planned_update(&path);
+    let journal = begin_update(&host, &plan);
+    break_target(&journal);
+
+    let error = tauri::async_runtime::block_on(continue_journaled_transition(&host, journal, true))
+        .unwrap_err();
+
+    assert!(
+        error.starts_with("update activation failed and was rolled back to the previous revision"),
+        "{error}"
+    );
+    assert_eq!(live_version(&host), "1.0.0");
+    assert_eq!(recorded_version(&host), "1.0.0");
+    assert!(!host.paths.update_journal_path().exists());
+    drop(host);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn startup_recovery_finishes_an_interrupted_rollback() {
+    let path = startup_test_dir("lifecycle-rollback-recovery");
+    let (host, plan) = host_with_planned_update(&path);
+    let mut journal = begin_update(&host, &plan);
+    host.app_manager
+        .lock()
+        .unwrap()
+        .begin_journaled_rollback(&mut journal)
+        .unwrap();
+    assert_eq!(journal.phase, UpdatePhase::RollingBack);
+    drop(host);
+
+    let host = build_test_host(path.clone()).unwrap();
+    let error = tauri::async_runtime::block_on(recover_transition(&host)).unwrap_err();
+
+    assert!(error.contains("interrupted target activation"), "{error}");
+    assert_eq!(live_version(&host), "1.0.0");
+    assert_eq!(recorded_version(&host), "1.0.0");
+    assert!(!host.paths.update_journal_path().exists());
+    drop(host);
+    std::fs::remove_dir_all(path).unwrap();
+}

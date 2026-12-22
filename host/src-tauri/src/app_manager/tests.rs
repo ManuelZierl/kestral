@@ -1,4 +1,4 @@
-use super::update_journal::{UpdateJournal, UpdatePhase};
+use super::update_journal::UpdateJournal;
 use super::*;
 use crate::package;
 use app_host_kernel::ids::ExtensionPointName;
@@ -1149,108 +1149,6 @@ fn retain_recent_revisions_keeps_active_and_newest_two() {
     assert_eq!(revisions.len(), 2);
     assert_eq!(revisions[0].revision_id, "r2");
     assert_eq!(revisions[1].revision_id, "r3");
-}
-
-#[test]
-fn prepared_journal_recovery_completes_a_transition() {
-    let root = workspace("journal-recovery");
-    let current = package_dir(&root).join("current");
-    let target = package_dir(&root).join("target");
-    write_package(
-        &current,
-        "com.example.recover",
-        "1.0.0",
-        "Recover",
-        "current",
-        None,
-        vec![],
-    );
-    write_package(
-        &target,
-        "com.example.recover",
-        "1.1.0",
-        "Recover",
-        "target",
-        None,
-        vec![],
-    );
-
-    let mut manager = open_manager(&root);
-    let _installed = install_revision(&mut manager, &current);
-    let target_inspection = manager.inspect(&target).unwrap();
-    let staged_dir =
-        package::staged_dir(manager.staging_root(), &target_inspection.staged_id).unwrap();
-    let app_root = manager
-        .apps_root
-        .join("com.example.recover")
-        .join("revisions");
-    fs::create_dir_all(&app_root).unwrap();
-    let revision_id = "revision-target".to_string();
-    let payload_dir = app_root.join(&revision_id);
-    package::copy_verified_package(&staged_dir, &payload_dir, &target_inspection.package_digest)
-        .unwrap();
-
-    let mut stored = manager.record("com.example.recover").unwrap().clone();
-    let target_revision = AppRevision {
-        revision_id: revision_id.clone(),
-        version: "1.1.0".into(),
-        display_name: "Recover".into(),
-        description: "target".into(),
-        backend_kind: "none".into(),
-        publisher: None,
-        signature_verdict: target_inspection.signature.label().to_string(),
-        signature_key_id: target_inspection
-            .signature
-            .key_id()
-            .map(|value| value.to_string()),
-        min_host_version: "0.0.1".into(),
-        installed_at: "2026-07-18T00:00:03Z".into(),
-        payload_dir: payload_dir.to_string_lossy().to_string(),
-        package_digest: target_inspection.package_digest.clone(),
-    };
-    stored.revisions.push(target_revision.clone());
-    fs::write(
-        root.join("installed-apps.json"),
-        serde_json::to_vec(&json!({
-            "version": 4,
-            "apps": [stored],
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    let journal = UpdateJournal::new(
-        "transition-recover".into(),
-        "com.example.recover".into(),
-        ManagedAppOperation::Update,
-        Some("revision-current".into()),
-        target_revision,
-        vec![],
-        true,
-    );
-    let journal = UpdateJournal {
-        phase: UpdatePhase::Prepared,
-        ..journal
-    };
-    fs::write(
-        root.join("update-journal.json"),
-        serde_json::to_vec(&journal).unwrap(),
-    )
-    .unwrap();
-
-    let mut reloaded = open_manager(&root);
-    let (kernel, invoker) = kernel_and_invoker();
-    let mut surface_ui = crate::surface_ui::SurfaceUiRegistry::new();
-    {
-        let mut kernel = kernel.lock().unwrap();
-        reloaded
-            .recover_managed_app_transition(&mut kernel, &mut surface_ui, invoker)
-            .unwrap();
-    }
-
-    assert!(!root.join("update-journal.json").exists());
-    let recovered = reloaded.record("com.example.recover").unwrap();
-    assert_eq!(recovered.active_revision_id, "revision-target");
-    assert_eq!(recovered.revisions.len(), 2);
 }
 
 #[test]
