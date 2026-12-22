@@ -16,6 +16,7 @@ test("the LAN guide contains one proxy and one service configuration", () => {
 test("the v0.1.0-alpha.1 exceptions apply to the documented proxy", () => {
   const published = proxyConfiguration(guide, "v0.1.0-alpha.1");
   assert.match(published, /script-src 'self' 'sha256-[^']+=';/);
+  assert.match(published, /^\{[^}]*auto_https disable_redirects\s+servers \{\s+protocols h1\s+\}\s+\}/);
   assert.match(published, /reverse_proxy 127\.0\.0\.1:4310 \{\s+transport http \{\s+keepalive off\s+\}\s+\}/);
 });
 

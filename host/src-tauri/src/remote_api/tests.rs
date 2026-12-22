@@ -317,30 +317,28 @@ fn a_response_that_leaves_the_request_body_unread_closes_the_connection_openly()
     let app = Router::new().fallback(handle_request).with_state(state);
     let server = runtime.spawn(async move { axum::serve(listener, app).await });
 
-    let request = |path: &str, body: &str| {
+    let respond = |path: &str, length: usize, sent: &str| {
         let mut connection = std::net::TcpStream::connect(address).unwrap();
         connection
             .set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
-        // A proxy may forward the headers before the body, as this does.
         write!(
             connection,
-            "POST {path} HTTP/1.1\r\nHost: kestral.example\r\nOrigin: https://kestral.example\r\nContent-Length: {}\r\n\r\n",
-            body.len()
+            "POST {path} HTTP/1.1\r\nHost: kestral.example\r\nOrigin: https://kestral.example\r\nContent-Length: {length}\r\n\r\n{sent}"
         )
         .unwrap();
-        std::thread::sleep(Duration::from_millis(50));
-        let _ = connection.write_all(body.as_bytes());
         let mut response = vec![0; 4096];
         let length = connection.read(&mut response).unwrap();
         String::from_utf8_lossy(&response[..length]).to_ascii_lowercase()
     };
 
-    let unread = request("/api/invoke/list_apps", "{}");
+    // A proxy may forward the headers first, so the refusal overtakes the body.
+    let unread = respond("/api/invoke/list_apps", 2, "");
     assert!(unread.starts_with("http/1.1 401"), "{unread}");
     assert!(unread.contains("connection: close\r\n"), "{unread}");
 
-    let read = request("/api/auth/register/start", r#"{"pairing_code":"wrong"}"#);
+    let body = r#"{"pairing_code":"wrong"}"#;
+    let read = respond("/api/auth/register/start", body.len(), body);
     assert!(read.starts_with("http/1.1 401"), "{read}");
     assert!(!read.contains("connection: close"), "{read}");
 
