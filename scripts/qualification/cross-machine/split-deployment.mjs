@@ -9,49 +9,20 @@
 // configure.mjs writes `config.json`.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
-import { chromium } from "playwright";
 
-import { Client } from "./client.mjs";
-import { Evidence } from "./evidence.mjs";
-import { Machine, machineFacts, quote } from "./machine.mjs";
+import { Deployment } from "./deployment.mjs";
+import { machineFacts, quote } from "./machine.mjs";
 
 const [configPath, evidencePath] = process.argv.slice(2);
 if (!configPath || !evidencePath) throw new Error("usage: split-deployment.mjs <config.json> <evidence.json>");
-const config = JSON.parse(await readFile(configPath, "utf8"));
-const { hostname } = new URL(config.origin);
-const backend = new Machine("backend", config.backend.shell);
-const browserMachine = new Machine("browser", config.browser.shell);
-const asOwner = (command) => backend.run(`sudo -iu ${config.backend.account} -- bash -c ${quote(command)}`);
-// curl on machine B, ignoring any proxy so it measures the LAN path.
-const curl = (args) => browserMachine.try(`curl --noproxy '*' --silent --show-error --max-time 15 ${args}`);
-const status = async (args) => (await curl(`--output /dev/null --write-out '%{http_code}' ${args}`)).stdout;
-
-// The published v0.1.0-alpha.1 cannot use a model server without a key, so it
-// gets a synthetic one, kept in machine A's Secret Service. It also predates
-// per-model permissions, so Chat asks for nothing before its first model turn.
-const isAlpha1 = config.record.candidate.release === "v0.1.0-alpha.1";
+const deployment = await Deployment.load(configPath);
+const { config, origin, hostname, isAlpha1, backend, browserMachine } = deployment;
 
 const SHARED_PATH = "/srv/kestral-qualification";
 const BROWSER_ONLY_PATH = "/srv/kestral-qualification-browser-only";
 const marker = { backend: `machine-a-${randomBytes(12).toString("hex")}`, browser: `machine-b-${randomBytes(12).toString("hex")}` };
-const problemsDuring = async (client, run) => {
-  await client.takeProblems();
-  await run();
-  const problems = await client.takeProblems();
-  assert.deepEqual(problems, [], "the browser client reported failures");
-};
 
-let browser;
-let client;
-const evidence = new Evidence(evidencePath, config.record, async (id) => {
-  if (!client) return;
-  const directory = join(dirname(evidencePath), "failure");
-  await mkdir(directory, { recursive: true });
-  await client.page.screenshot({ path: join(directory, `${id}.png`) });
-  console.error("browser problems:", await client.takeProblems());
-});
+const evidence = deployment.evidence(evidencePath, "split-deployment");
 
 await evidence.check("separate-machines", "The backend and the browser run on two separate machines", async () => {
   const machines = { backend: await machineFacts(backend), browser: await machineFacts(browserMachine) };
@@ -69,7 +40,7 @@ await evidence.check("local-dns", "Machine B resolves the private name through t
   return { query: hostname, answer: answer.replace(/\s+/g, " ") };
 });
 
-await evidence.check("exact-backend", "Machine A runs the exact host-server and worker from the archive", async () => {
+await evidence.check("exact-backend", "Machine A runs the exact host-server from the archive", async () => {
   const running = await backend.run("sudo sha256sum /proc/$(pgrep -x host-server)/exe | cut -d' ' -f1");
   assert.equal(running, config.backend.host_server_sha256);
   return { running_host_server_sha256: running };
@@ -96,31 +67,22 @@ PY`, { timeoutMs: 600_000 })).split(" ").filter(Boolean).map(Number);
   assert.deepEqual(open, config.expected_open_ports);
   const listener = await backend.run("sudo ss -Hltnp 'sport = :4310'");
   assert.match(listener, /127\.0\.0\.1:4310/);
-  const plain = await curl(`--output /dev/null --write-out '%{http_code}' http://${hostname}/`);
+  const plain = await deployment.curl(`--output /dev/null --write-out '%{http_code}' http://${hostname}/`);
   assert.equal(plain.code, 7, "plain HTTP on port 80 must be refused");
-  const plainOnTls = await status(`http://${hostname}:443/api/auth/status`);
+  const plainOnTls = await deployment.status(`http://${hostname}:443/api/auth/status`);
   assert.equal(plainOnTls, "400", "the TLS port must not answer a plain HTTP request");
   return { open_tcp_ports: open, plain_http_port_80: "refused", plain_http_on_443: "HTTP 400", backend_listener: "127.0.0.1:4310" };
 });
 
-const connectBrowser = async () => {
-  browser = await chromium.connect(config.browser.ws);
-};
-const restartBrowser = async () => {
-  await browser?.close();
-  await browserMachine.run(config.browser.restart_command);
-  await connectBrowser();
-};
-
-await connectBrowser();
+await deployment.connectBrowser();
 await evidence.check("untrusted-certificate", "Before the CA is trusted, machine B refuses the connection", async () => {
-  const page = await browser.newPage();
-  const failure = await page.goto(config.origin).then(() => "loaded", (error) => error.message.split("\n")[0]);
+  const page = await deployment.browser.newPage();
+  const failure = await page.goto(origin).then(() => "loaded", (error) => error.message.split("\n")[0]);
   await page.close();
   assert.match(failure, /ERR_CERT_AUTHORITY_INVALID/);
-  const refused = await curl(`${config.origin}/api/auth/status`);
+  const refused = await deployment.curl(`${origin}/api/auth/status`);
   assert.equal(refused.code, 60, "curl must refuse the untrusted issuer");
-  return { browser: browser.version(), chromium: "ERR_CERT_AUTHORITY_INVALID", curl_exit_code: refused.code };
+  return { browser: deployment.browser.version(), chromium: "ERR_CERT_AUTHORITY_INVALID", curl_exit_code: refused.code };
 });
 
 await evidence.check("trust-ca", "Machine B trusts only the CA whose fingerprint matches machine A", async () => {
@@ -132,7 +94,7 @@ await evidence.check("trust-ca", "Machine B trusts only the CA whose fingerprint
   const onClient = await browserMachine.run(`${fingerprint} /tmp/kestral-root.crt`);
   assert.equal(onClient, onServer);
   await browserMachine.run(config.browser.trust_command);
-  await restartBrowser();
+  await deployment.restartBrowser();
   return { root_sha256_fingerprint: onServer.split("=")[1] };
 });
 
@@ -141,7 +103,7 @@ await evidence.check("tls-transport", "Machine B reaches Kestral only through ve
     `openssl s_client -connect ${hostname}:443 -servername ${hostname} -CAfile /tmp/kestral-root.crt -verify_hostname ${hostname} -verify_return_error </dev/null 2>/dev/null`,
   );
   assert.match(session, /Verify return code: 0 \(ok\)/);
-  assert.equal(await status(`${config.origin}/api/auth/status`), "200");
+  assert.equal(await deployment.status(`${origin}/api/auth/status`), "200");
   return {
     protocol_and_cipher: session.match(/^(?:New, )?(TLSv[\d.]+, Cipher is \S+)/m)?.[1],
     issuer: session.match(/^issuer=(.+)$/m)?.[1],
@@ -151,7 +113,7 @@ await evidence.check("tls-transport", "Machine B reaches Kestral only through ve
 
 await evidence.check("exact-browser-client", "Machine B receives the exact files of the browser-client archive", async () => {
   const files = Object.entries(config.browser.client_sha256);
-  const urls = files.map(([path]) => `-o - ${quote(`${config.origin}/${path === "index.html" ? "" : path}`)}`);
+  const urls = files.map(([path]) => `-o - ${quote(`${origin}/${path === "index.html" ? "" : path}`)}`);
   const hashes = await browserMachine.run(
     urls.map((url) => `curl --noproxy '*' --silent --show-error --fail ${url} | sha256sum | cut -d' ' -f1`).join("\n"),
   );
@@ -159,13 +121,11 @@ await evidence.check("exact-browser-client", "Machine B receives the exact files
   return { files_compared: files.length, index_html_sha256: config.browser.client_sha256["index.html"] };
 });
 
-client = await Client.open(browser, config.origin);
+const client = await deployment.openClient();
 await evidence.check("pairing", "A one-time SSH code pairs a passkey on machine B", async () => {
   await client.load();
-  const pairing = await asOwner(`cd ${quote(config.backend.install_dir)} && export KESTRAL_DATA_DIR=${quote(config.backend.data_dir)} && ./host-server owner pair`);
-  const code = pairing.match(/valid for 10 minutes\): (\S+)/)?.[1];
-  assert.ok(code, "owner pair must print a one-time code");
-  await problemsDuring(client, async () => {
+  const code = await deployment.pairingCode();
+  await deployment.withoutProblems(async () => {
     await client.pair(code);
     await client.answer(/Review requested permissions .*llm-provider\/llm\.generate/, "Grant selected");
   });
@@ -178,14 +138,14 @@ await evidence.check("pairing", "A one-time SSH code pairs a passkey on machine 
 
 await evidence.check("owner-views", "Every host view loads for the signed-in owner", async () => {
   const views = ["Apps", "Artifacts", "Settings", "System", "Chat"];
-  await problemsDuring(client, async () => {
+  await deployment.withoutProblems(async () => {
     for (const view of views) await client.view(view);
   });
   return { views };
 });
 
 await evidence.check("model-provider", "The owner configures a model server that runs on machine A", async () => {
-  await problemsDuring(client, async () => {
+  await deployment.withoutProblems(async () => {
     await client.settings("Model providers");
     const { page } = client;
     await client.button("Add another provider").click();
@@ -211,7 +171,7 @@ await evidence.check("model-provider", "The owner configures a model server that
 
 await evidence.check("custom-app-action", "A custom app installed on machine A completes a model action", async () => {
   const { page } = client;
-  await problemsDuring(client, async () => {
+  await deployment.withoutProblems(async () => {
     await client.view("Apps");
     await client.button("Add app").click();
     await page.getByLabel("Package directory path").fill(config.backend.app_dir);
@@ -240,7 +200,7 @@ await evidence.check("custom-app-action", "A custom app installed on machine A c
 
 await evidence.check("chat-turn", "Chat completes a scripted model turn", async () => {
   const { page } = client;
-  await problemsDuring(client, async () => {
+  await deployment.withoutProblems(async () => {
     await client.view("Chat");
     await client.sendChat("Say hello across machines");
     if (!isAlpha1) await client.answer(/Permission request Chat .*llm-provider\/llm\.generate .*LLM profile llm-provider\/scripted/, "Grant permission");
@@ -292,26 +252,20 @@ await evidence.check("backend-file-authority", "File Broker reads machine A and 
 
 await evidence.check("sign-out", "Sign-out ends the session for the browser and for a copied cookie", async () => {
   const former = await client.sessionCookie();
-  const header = `--header ${quote(`Cookie: ${former.name}=${former.value}`)} --header ${quote(`Origin: ${config.origin}`)}`;
-  const listApps = `${header} --json '{}' ${config.origin}/api/invoke/list_apps`;
-  assert.equal(await status(listApps), "200", "the copied cookie must work before sign-out");
+  assert.deepEqual(await deployment.replay(former), { list_apps: "200", events_stream: "200" }, "the copied cookie must work before sign-out");
   await client.signOut();
   const session = await client.authStatus();
   assert.equal(session.authenticated, false);
-  const after = {
-    list_apps: await status(listApps),
-    events_stream: await status(`${header} ${config.origin}/api/events/stream`),
-  };
+  const after = await deployment.replay(former);
   assert.deepEqual(after, { list_apps: "401", events_stream: "401" });
   await client.takeProblems();
   await client.signIn();
   const renewed = await client.sessionCookie();
   assert.notEqual(renewed.value, former.value);
-  assert.equal(await status(listApps), "401", "a new sign-in must not revive the former session");
-  return { former_session_before: "200", former_session_after: after, passkey_sign_in_again: true };
+  assert.deepEqual(await deployment.replay(former), after, "a new sign-in must not revive the former session");
+  return { former_session_before: "HTTP 200", former_session_after: after, passkey_sign_in_again: true };
 });
 
-await client.context.close();
-await browser.close();
+await deployment.close();
 await evidence.finish("passed");
 console.log(`split deployment qualification passed for ${config.record.candidate.label}`);
