@@ -259,6 +259,7 @@ class Documents(unittest.TestCase):
             self.library.db.close()
             self.library = Library(path, "identity.a", trained)
             self.assertEqual(self.search("927")[0]["location"], "line 1")
+            self.library.db.close()  # Windows cannot delete an open file.
 
 
 if __name__ == "__main__":
