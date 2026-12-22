@@ -158,7 +158,10 @@ export const test = base.extend<{ chat: Page }, { kestral: Kestral }>({
     await context.addCookies(kestral.cookies);
     await page.goto(kestral.origin);
     await page.getByRole("button", { name: "New chat" }).click();
-    await expect(page.getByRole("heading", { name: "Ask anything" })).toBeVisible();
+    // The empty view also shows while the chat is still being opened.
+    await composer(page).fill("ready");
+    await expect(page.getByRole("button", { name: "send message" })).toBeEnabled();
+    await composer(page).fill("");
     await use(page);
     kestral.gateway.restore();
     kestral.model.finish();
