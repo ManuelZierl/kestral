@@ -30,7 +30,7 @@ impl AgentHostBridge for FakeBridge {
         _arguments: JsonObject,
         _timeout: Duration,
         _is_cancelled: &dyn Fn() -> bool,
-    ) -> Result<ToolInvocationOutcome, String> {
+    ) -> Result<ToolInvocation, String> {
         Err("no tool expected".into())
     }
 }
@@ -72,7 +72,7 @@ impl AgentHostBridge for UsageBridge {
         _arguments: JsonObject,
         _timeout: Duration,
         _is_cancelled: &dyn Fn() -> bool,
-    ) -> Result<ToolInvocationOutcome, String> {
+    ) -> Result<ToolInvocation, String> {
         Err("no tool expected".into())
     }
 }
@@ -103,6 +103,106 @@ fn agent_apps_reuse_provider_runtime() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+struct ToolBridge;
+
+impl AgentHostBridge for ToolBridge {
+    fn generate(
+        &self,
+        _request: AgentLlmRequest,
+        _timeout: Duration,
+        _is_cancelled: &dyn Fn() -> bool,
+    ) -> Result<LlmResponse, String> {
+        Err("no model call expected".into())
+    }
+
+    fn invoke_tool(
+        &self,
+        tool_name: &str,
+        _arguments: JsonObject,
+        _timeout: Duration,
+        _is_cancelled: &dyn Fn() -> bool,
+    ) -> Result<ToolInvocation, String> {
+        assert_eq!(tool_name, "notes__read");
+        Ok(ToolInvocation {
+            outcome: ToolInvocationOutcome::Completed("bounded text".into()),
+            value: Some(json!({"id": 9_007_199_254_740_993_i64})),
+            dispatched: true,
+        })
+    }
+}
+
+/// Reports the two commands it received, verbatim.
+const ECHO_WORKER: &str = r#"import { createInterface } from "node:readline";
+const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
+send(READY);
+let started;
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const command = JSON.parse(line);
+  if (command.command === "agent-run") {
+    started = line;
+    send({ type: "tool-request", request_id: command.request_id, tool_call_id: "1", tool_name: "notes__read", arguments: {} });
+  } else if (command.command === "tool-result") {
+    send({ type: "completed", request_id: command.target_request_id, text: `${started}\n${line}`, finish_reason: "stop", turns: 1, transcript: [] });
+  } else if (command.command === "shutdown") {
+    send({ type: "acknowledged", request_id: command.request_id, command: "shutdown" });
+    process.exit(0);
+  }
+});
+"#;
+
+#[test]
+fn only_a_worker_that_asks_receives_contracts_and_structured_results() {
+    let contract = ToolContract {
+        provider: AppId::new("notes"),
+        capability: CapabilityName::new("read"),
+        effect: CapabilityEffect::ReadOnly,
+        condition: GrantCondition::Silent,
+        output_schema: None,
+    };
+    let run = |ready: &str| -> Vec<Value> {
+        let fixture = WorkerFixture::with_source(&ECHO_WORKER.replace("READY", ready));
+        let result = run_agent_job_with_paths(
+            fixture.paths.clone(),
+            AgentJob {
+                system_prompt: None,
+                messages: vec![],
+                tools: vec![],
+                tool_contracts: BTreeMap::from([("notes__read".into(), contract.clone())]),
+                model: None,
+                reasoning: None,
+                max_turns: 2,
+                max_duration: Duration::from_secs(60),
+            },
+            &ToolBridge,
+            &ProgressReporter::default(),
+            &|| false,
+        )
+        .unwrap();
+        result
+            .text
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    };
+
+    let plain = run(r#"{ type: "ready", protocol_version: 1 }"#);
+    assert!(plain[0].get("tool_contracts").is_none());
+    assert_eq!(plain[1]["content"], "bounded text");
+    assert!(plain[1].get("value").is_none() && plain[1].get("dispatched").is_none());
+
+    let informed = run(r#"{ type: "ready", protocol_version: 1, tool_contracts: true }"#);
+    assert_eq!(
+        informed[0]["tool_contracts"],
+        json!({"notes__read": {
+            "provider": "notes", "capability": "read",
+            "effect": "read-only", "condition": "silent",
+        }})
+    );
+    assert_eq!(informed[1]["content"], "bounded text");
+    assert_eq!(informed[1]["value"]["id"], 9_007_199_254_740_993_i64);
+    assert_eq!(informed[1]["dispatched"], true);
+}
+
 struct WorkerFixture {
     paths: WorkerPaths,
     root: PathBuf,
@@ -110,11 +210,7 @@ struct WorkerFixture {
 
 impl WorkerFixture {
     fn new() -> Self {
-        let root = env::temp_dir().join(format!("agent-worker-fixture-{}", Uuid::new_v4()));
-        let worker = root.join("worker.mjs");
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(
-            &worker,
+        Self::with_source(
             r#"import { createInterface } from "node:readline";
 
 function send(message) {
@@ -156,7 +252,13 @@ lines.on("line", (line) => {
 });
 "#,
         )
-        .unwrap();
+    }
+
+    fn with_source(source: &str) -> Self {
+        let root = env::temp_dir().join(format!("agent-worker-fixture-{}", Uuid::new_v4()));
+        let worker = root.join("worker.mjs");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(&worker, source).unwrap();
         let paths = resolve_package_agent_worker_paths(worker).unwrap();
         Self { paths, root }
     }
@@ -183,6 +285,7 @@ fn agent_worker_protocol_round_trips_model_calls_without_credentials() {
                 name: None,
             }],
             tools: vec![],
+            tool_contracts: BTreeMap::new(),
             model: None,
             reasoning: None,
             max_turns: 2,
@@ -213,6 +316,7 @@ fn agent_worker_protocol_does_not_receive_host_only_usage() {
                 name: None,
             }],
             tools: vec![],
+            tool_contracts: BTreeMap::new(),
             model: None,
             reasoning: None,
             max_turns: 2,

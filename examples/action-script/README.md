@@ -1,136 +1,140 @@
-# Restricted action scripts (prototype)
+# Action Scripts
 
-**Status: experimental userland runtime adapter, not a shipped/installable app.**
-This is the parser + host-action-path proof of concept for [issue #16](https://github.com/ManuelZierl/kestral/issues/16).
-It intentionally does **not** change `crates/kernel`, introduce a workflow engine,
-or execute arbitrary Rhai. It uses Rhai **only for parsing**. The code lives
-outside the root Cargo workspace so its exactly pinned Rhai frontend can be
-evaluated without adding it to the trusted core's dependencies.
-
-## Grammar: `kestral-action-1`
+**Status: experimental example app for [issue #16](https://github.com/ManuelZierl/kestral/issues/16).**
+It runs a short script that calls tools of your other apps. The script is
+checked as a whole before its first call, each call is an ordinary Kestral
+action under this app's own permissions, and progress is saved after each step.
 
 ```rhai
 let person = contacts.lookup("Anna");
-let receipt = directory.mask(person.iban);
+let receipt = payments.send(person.iban, 10, "EUR", #{note: "Lunch"});
 return receipt;
 ```
 
-Field access applies to named results only: bind a call's result with `let`
-before reading a field from it. `contacts.lookup("Anna").iban` and multi-level
-access such as `person.address.city` are rejected.
+The app is an ordinary [agent worker](../../docs/agent-workers.md) package.
+Nothing about scripts is in the kernel or the host. The engine is Rust, compiled
+to a WebAssembly module that imports nothing: no clock, file, network or
+environment. [Rhai](https://rhai.rs) is only its parser, and no Rhai code is
+evaluated. `app/worker.mjs` carries protocol lines between Kestral and the
+module.
 
-Allowed:
-- `let name = literal | capability_call | previous_result | previous_result.field`;
-- UTF-8 string, 64-bit integer, boolean and `()`/null literals;
-- static `provider.action(arg, ...)` bindings; a call may be passed directly
-  as an argument when its whole result matches the parameter type;
-- direct fields on previously returned objects with *required, typed* output
-  schema properties; a final explicit `return expression;`;
-- plain capability-call statements whose result is intentionally discarded.
+## Decision
 
-Rejected: all other syntax, including assignment, loops, branching, functions,
-closures, arithmetic, imports, dynamic dispatch, indexing, native Rhai
-functions, interpolated strings, and property mutation. No `eval_ast` or
-`Engine::eval` is used.
+DECISION
 
-The **host** supplies an explicit `BindingSpec` map:
-`provider.action` alias → canonical `CapabilityRef`, positional JSON property
-names, trusted effect policy, and coarse sensitivity flags. Generated scripts
-cannot choose grants, change argument mappings, or use arbitrary registry tools.
-A binding requires an installed provider with a compatible declared schema.
-Any nontrivial JSON Schema construct not covered by the MVP's static checking
-remains subject to the kernel's full input/output JSON Schema validation.
+## Build and install
 
-`CompiledProgram::inspect()` returns a stable, serializable
-`kestral-action-1` plan containing canonical capability identities and typed
-reference expressions. It is for inspection, **not an authorization token**.
+You need Rust with the `wasm32-unknown-unknown` target and Node.js 22 or newer.
 
-## Run and approval behavior
+```sh
+rustup target add wasm32-unknown-unknown
+node examples/action-script/build.mjs
+```
 
-`Session::start` opens a real Run under the installed consuming app.
-`prepare_next` resolves only the next step's arguments using immutable prior
-results, then calls `Kernel::prepare_invocation`. `resume` consumes that
-single-use prepared token, calls `await_approval` in the **host-owned** trusted
-chrome, `authorize_invocation`, then executes and finalizes the capability.
-The kernel validates the grant, schema, cancellation, and provider identity,
-writes approval/attempt/result events, and stamps artifact provenance.
+This writes `examples/action-script/dist`, about 0.5 MiB. The same package runs
+on every platform that Kestral supports: it contains no native binary, and
+Kestral brings the Node.js runtime. `app.json` pins the SHA-256 of each file.
+The package is unsigned, and two builds may differ, because the module contains
+paths of the machine that built it.
 
-The session deliberately pauses **before** trusted approval, and remembers
-completed results in-process. Calling `prepare_next` again on a pending
-step does not redo work; calling `resume` without a pending step fails. Denied
-approvals stop the run without performing the denied call. Approval is bound
-by the kernel to the **resolved JSON arguments**, not to source text.
+1. Install it under **Apps → Install an app**. A release build needs the opt-in
+   for unsandboxed native backends, because agent workers have no operating
+   system sandbox yet. The WebAssembly module cannot reach your system, but the
+   Node.js process around it could, so the warning applies.
+2. Under **Settings → Permissions**, give **Action Scripts** each tool that a
+   script may use. Choose **Requires approval** for everything that can change
+   or send something.
+3. Open **Action Scripts**. Write a script, or describe the goal and let your
+   local model write one. **Check script** runs nothing.
 
-For non-verified capabilities, `BindingPolicy::RequiresApproval` rejects
-a silent/notify grant that might bypass trusted chrome. An imported MCP tool's
-`readOnlyHint`, declared `effect`, or generated description is **not evidence**
-that it is read-only. `VerifiedReadOnly` is reserved for an operator-verified
-wrapper with genuinely constrained credentials/behavior.
+## The language
 
-`sensitive_output` / `accepts_sensitive` implement a conservative **single
-result-flow guard**, not complete information-flow control. A lookup result
-cannot be passed to an unapproved sink unless the host explicitly enables it.
-Sensitive values can still be present in user literals or returned to the app;
-do not treat this flag as DLP.
+A script is a list of statements that ends with `return`:
 
-## Budgets
+- `let name = value;`, a tool call, or `return value;`
+- A value is a string, number, `true`, `false`, `()` (null), an earlier name, a
+  field of an earlier result, or a tool call.
+- `app.action(a, b)` gives the required parameters in the order in which the
+  tool lists them. A final `#{name: value}` sets optional ones.
 
-| Limit | Prototype value |
+There is no arithmetic, condition, loop, function, list, or string building.
+These are errors when the script is checked, like unknown tools, wrong types,
+and fields that a tool does not promise to return. Kestral validates the values
+of every call again.
+
+The names come from the tools that this app has permission for. `mcp-people`
+becomes `mcp_people`. **Tools a script can use** lists them, and says why any
+other tool cannot be used.
+
+| Limit | Value |
 | --- | --- |
-| Source UTF-8 | 8 KiB |
-| Parsed AST nodes | 256 |
-| Static capability steps | 16 |
-| Arguments per step | 16 |
-| Concurrent capability calls per script | 1 |
-| Whole-session wall time | 120 seconds |
-| Stored result per step | 64 KiB |
-| Sum of stored results | 256 KiB |
-| Loops/recursion | None |
+| Script | 8 KiB, 256 syntax nodes, 16 calls |
+| Values of a call that asks you | 4 KiB, the most an approval shows in full |
+| One result, all results | 32 KiB, 64 KiB |
+| WebAssembly memory | 128 MiB |
+| One call, including your answer | 120 seconds |
 
-This is an **in-process prototype**. Hard process memory limits and crash
-containment require a sandboxed worker. The kernel's per-invocation timeout
-and cooperative cancellation still apply. It cannot force a remote tool to
-roll back a side effect already performed.
+## What is checked
 
-## Run tests
+Before the first call, and again before every later one:
+
+- **A tool that is not declared read-only needs a "Requires approval"
+  permission.** MCP tools never count as read-only, whatever they claim. The
+  approval is Kestral's own prompt and shows the values that will be used, not
+  the script.
+- **Data stays with its app unless you agree.** Every result carries the names
+  of all apps whose data went into it, also through several calls. Passing it to
+  another app needs a tool that asks. The exception is a read-only tool of an
+  app that you list under **Local apps** in this app's settings.
+
+A script cannot branch, so data can influence only the values it is written
+into, and a tool's output can never add a step. The model that writes a script
+sees your request and the list of tools, never a tool's output. What a tool does
+with its input is beyond these checks, and a wrong but valid script is still
+wrong: read it, and read the approvals.
+
+## Stopping and continuing
+
+Each step is its own Kestral action. The app saves the ID of a try before it
+requests the step, and clears it together with the answer. So after a restart
+of the app or of Kestral:
+
+- Finished steps are not run again. Their results are part of the saved run.
+- A step that you denied, or did not answer in time, did not run. You can run it
+  again.
+- A step that failed, or whose answer is missing, may have taken effect. The app
+  first looks for the answer in its own transcripts. Otherwise it says so and
+  waits. Only you can run that step again, and you are asked for approval again.
+- Nothing continues by itself.
+
+**Stop** also ends a step that waits for your approval, and approving it later
+starts nothing. The app then still treats that step as one without an answer.
+To skip a step, deny it instead. Tool servers are not reconnected after a
+restart of Kestral: connect them, then open the app again.
+
+If a tool has a text parameter named `idempotency_key`, the app fills it with an
+ID that is the same for every try of that step, so the tool can recognize a
+repetition. The app cannot undo a step.
+
+A saved run is refused if the script or the declaration of one of its tools
+changed since.
+
+The engine can also run a whole script in one action, with the job
+`{"job": "run", "key": "...", "source": "..."}` as the only user message of
+`agent.run`. That is for callers that keep no state. The tools then run under
+the permissions of the app that calls it, and an interrupted run cannot continue.
+
+## Tests
 
 ```sh
 cargo test --manifest-path examples/action-script/Cargo.toml
-cargo fmt --manifest-path examples/action-script/Cargo.toml -- --check
+node --test examples/action-script/test/package.test.mjs examples/action-script/test/runs.test.mjs
+cargo test -p host --all-features --lib action_script -- --ignored
 ```
 
-Tests install ordinary provider/consumer app manifests into the real kernel,
-including a two-capability chain, provenance, exact-argument approvals,
-deny/no-write, a one-time mock write, malformed scripts, static types,
-budgets, a simulated unavailable MCP tool, and partial completion.
-
-## Three separate guarantees
-
-1. **Script correctness:** a restricted parser and plan compiler reject
-   unsupported code and known type errors *before effects*. Runtime fields
-   and output size may still fail after prior steps have completed.
-2. **Capability permission:** only the kernel's grants and trusted approval
-   authorize effects. The script language itself confers **zero** authority.
-3. **Real-world reversibility:** not provided. A successful external write
-   may be irreversible. The runtime never retries an effect automatically,
-   claims a transaction rollback, or treats preparation as read-only without
-   evidence.
-
-## Remaining work before a production Kestral app
-
-- Package this userland adapter into an installable app with a restricted
-  broker-mediated host RPC/MCP transport, *without passing a raw Kernel handle
-  to untrusted external code*. The current `Kernel` integration is a host
-  adapter spike/test harness only.
-- Preserve approvals/resume tokens through an async host executor. Today's
-  session is in-memory; crash recovery marks incomplete Runs interrupted,
-  but does not resume external effects. A durable resumable design must have
-  operation IDs, result checkpoints, and idempotency handling.
-- Enforce fine-grained resource data scopes, robust taint tracking, schema
-  unions, cancellation propagation across an app process, and deliberate
-  human-in-the-loop prompts for ambiguous/partial data.
-- Benchmark the grammar against direct tool-calling and shell generation on
-  the same ~1.7B local model and tasks.
-
-**Do not attach live payment, PostgreSQL-write, or broad HTTP tools to this
-prototype.** Use mock providers or trusted read-only wrappers for the spike.
+The first runs the engine against the real kernel with stand-in tools. The
+second runs the built package's worker process and stops the app at every point
+of a step. The third installs the package in a real host with Kestral's approval
+prompts and an MCP server process, and covers denial, cancellation, a late
+approval, a server that dies during a call, and a restart of the host. The last
+two need the built package.

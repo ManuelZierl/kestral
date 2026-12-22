@@ -1,26 +1,28 @@
 //! Generic agent-worker adapter and kernel-mediated invocation dispatcher.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use app_host_kernel::ids::{AppId, ArtifactTypeName, CapabilityName, RunId};
 use app_host_kernel::invocation::{
     CancellationHandle, CapabilityHandler, CapabilityOutcome, HandlerFailure, InvocationResult,
-    ProgressReporter,
+    ProgressReporter, RefusalReason,
 };
 use app_host_kernel::kernel::{Kernel, PrepareInvocation};
 use app_host_kernel::primitives::artifact::ArtifactDraft;
-use app_host_kernel::primitives::capability::CapabilityRef;
+use app_host_kernel::primitives::capability::{CapabilityEffect, CapabilityRef};
+use app_host_kernel::primitives::grant::GrantCondition;
 use app_host_kernel::primitives::run::{Initiator, RunTerminalState};
 use app_host_kernel::JsonObject;
 use serde_json::Value;
 
 use crate::agent_worker_protocol::{
-    self, AgentHostBridge, AgentJob, AgentLlmRequest, AgentResult, ToolInvocationOutcome,
+    self, AgentHostBridge, AgentJob, AgentLlmRequest, AgentResult, ToolContract, ToolInvocation,
+    ToolInvocationOutcome,
 };
 use crate::llm_client::{ChatMessage, LlmResponse};
 use crate::node_worker::WorkerPaths;
@@ -31,6 +33,9 @@ const LLM_PROVIDER: &str = "llm-provider";
 const LLM_GENERATE: &str = "llm.generate";
 const TRANSCRIPT_ARTIFACT: &str = "agent-transcript";
 const MAX_TOOL_RESULT_CHARS: usize = 32 * 1024;
+/// Largest structured result handed to a worker that asked for tool contracts.
+const MAX_TOOL_VALUE_BYTES: usize = 1024 * 1024;
+const INVOKER_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const INVOKER_WORKERS: usize = 8;
 const INVOKER_QUEUE_CAPACITY: usize = 32;
 const MAX_OUTSTANDING_INVOCATIONS_PER_APP: usize = 4;
@@ -276,12 +281,69 @@ impl Drop for InvokerPermit {
 enum InvokerRequest {
     Available {
         app_id: AppId,
-        reply: Sender<Result<Vec<app_host_kernel::kernel::CapabilityUseView>, String>>,
+        reply: Sender<Result<Vec<AvailableTool>, String>>,
     },
     Invoke {
         request: ChildInvocation,
         reply: Sender<Result<InvocationResult, String>>,
     },
+}
+
+struct AvailableTool {
+    view: app_host_kernel::kernel::CapabilityUseView,
+    effect: CapabilityEffect,
+    output_schema: Option<JsonObject>,
+}
+
+impl AvailableTool {
+    fn contract(&self) -> ToolContract {
+        let conditions = || self.view.authorizations.iter().map(|grant| grant.condition);
+        let least = [GrantCondition::Silent, GrantCondition::Notify]
+            .into_iter()
+            .find(|condition| conditions().any(|actual| actual == *condition));
+        ToolContract {
+            provider: self.view.provider_app_id.clone(),
+            capability: self.view.capability.clone(),
+            effect: self.effect,
+            condition: least.unwrap_or(GrantCondition::RequiresApproval),
+            output_schema: self.output_schema.clone(),
+        }
+    }
+}
+
+/// Decides once whether a child invocation reaches provider code or is given
+/// up by its agent, so that "not dispatched" is certain and not a guess.
+#[derive(Clone, Default)]
+struct DispatchGate(Arc<AtomicU8>);
+
+impl DispatchGate {
+    const WAITING: u8 = 0;
+    const DISPATCHED: u8 = 1;
+    const ABANDONED: u8 = 2;
+
+    fn settle(&self, state: u8) -> bool {
+        self.0
+            .compare_exchange(Self::WAITING, state, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    /// `false` when the agent already stopped waiting.
+    fn dispatch(&self) -> bool {
+        self.settle(Self::DISPATCHED)
+    }
+
+    /// `false` when provider code may already run.
+    fn abandon(&self) -> bool {
+        self.settle(Self::ABANDONED)
+    }
+
+    fn is_abandoned(&self) -> bool {
+        self.0.load(Ordering::Acquire) == Self::ABANDONED
+    }
+
+    fn is_dispatched(&self) -> bool {
+        self.0.load(Ordering::Acquire) == Self::DISPATCHED
+    }
 }
 
 struct ChildInvocation {
@@ -292,6 +354,7 @@ struct ChildInvocation {
     timeout: Duration,
     progress: ProgressReporter,
     cancellation: CancellationHandle,
+    gate: DispatchGate,
 }
 
 impl KernelInvokerClient {
@@ -377,10 +440,7 @@ impl KernelInvokerClient {
         }
     }
 
-    fn available(
-        &self,
-        app_id: AppId,
-    ) -> Result<Vec<app_host_kernel::kernel::CapabilityUseView>, String> {
+    fn available(&self, app_id: AppId) -> Result<Vec<AvailableTool>, String> {
         let (reply, result) = mpsc::channel();
         self.enqueue(
             &app_id,
@@ -398,16 +458,32 @@ impl KernelInvokerClient {
         }
     }
 
+    /// Wait for one child. When the agent is cancelled or nobody approved in
+    /// time, a child that has not started is given up and reported as
+    /// cancelled; a later answer to its prompt no longer starts it.
     fn invoke(&self, request: ChildInvocation) -> Result<InvocationResult, String> {
-        let response_timeout = request.timeout + Duration::from_secs(5);
+        let deadline = Instant::now() + request.timeout + Duration::from_secs(5);
+        let gate = request.gate.clone();
+        let cancellation = request.cancellation.clone();
         let app_id = request.app_id.clone();
         let (reply, result) = mpsc::channel();
         self.enqueue(&app_id, InvokerRequest::Invoke { request, reply })?;
-        match result.recv_timeout(response_timeout) {
-            Ok(result) => result,
-            Err(mpsc::RecvTimeoutError::Timeout) => Err("agent kernel dispatcher timed out".into()),
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                Err("agent kernel dispatcher stopped".into())
+        loop {
+            match result.recv_timeout(INVOKER_POLL_INTERVAL) {
+                Ok(result) => return result,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err("agent kernel dispatcher stopped".into());
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+            let expired = Instant::now() >= deadline;
+            if (expired || cancellation.is_cancelled()) && gate.abandon() {
+                return Ok(InvocationResult::Refused {
+                    reason: RefusalReason::Cancelled,
+                });
+            }
+            if expired {
+                return Err("agent kernel dispatcher timed out".into());
             }
         }
     }
@@ -455,10 +531,27 @@ fn handle_request(
                 });
                 crate::permissions_app::contextualize_tools(&guard, &app_id, &mut available)?;
                 crate::artifacts_app::contextualize_tools(&guard, &mut available);
-                Ok(available)
+                available
+                    .into_iter()
+                    .map(|view| {
+                        let capability = CapabilityRef {
+                            provider: view.provider_app_id.clone(),
+                            capability: view.capability.clone(),
+                        };
+                        let declaration = guard
+                            .capability_declaration(&capability)
+                            .map_err(|error| error.to_string())?;
+                        Ok(AvailableTool {
+                            effect: declaration.effect,
+                            output_schema: declaration.output_schema.clone(),
+                            view,
+                        })
+                    })
+                    .collect()
             });
             let _ = reply.send(result);
         }
+        InvokerRequest::Invoke { request, .. } if request.gate.is_abandoned() => {}
         InvokerRequest::Invoke { request, reply } => {
             let result = upgrade_kernel(kernel)
                 .and_then(|kernel| dispatch_invocation(&kernel, host_config, request));
@@ -480,6 +573,7 @@ fn dispatch_invocation(
         timeout,
         progress,
         cancellation,
+        gate,
     } = request;
     reject_composer_only(&capability)?;
     // The agent runtime is only an execution adapter. Child work belongs to
@@ -532,7 +626,7 @@ fn dispatch_invocation(
     let prepared = (|| {
         if cancellation.is_cancelled() {
             return Ok(PrepareInvocation::Refused(InvocationResult::Refused {
-                reason: app_host_kernel::invocation::RefusalReason::Cancelled,
+                reason: RefusalReason::Cancelled,
             }));
         }
         {
@@ -566,7 +660,7 @@ fn dispatch_invocation(
         prepared,
         RunTerminalState::Failed,
         |authorized| {
-            if cancellation.is_cancelled() {
+            if !gate.dispatch() || cancellation.is_cancelled() {
                 if let Ok(mut kernel) = kernel.lock() {
                     kernel.cancel_pending_invocations_for_run(&child_run_id);
                 }
@@ -655,6 +749,7 @@ impl AgentHostBridge for JobBridge {
             timeout,
             progress: self.progress.clone(),
             cancellation: self.cancellation.clone(),
+            gate: DispatchGate::default(),
         })?;
         match result {
             InvocationResult::Completed { result, .. } => serde_json::from_value(result)
@@ -670,12 +765,13 @@ impl AgentHostBridge for JobBridge {
         arguments: JsonObject,
         timeout: Duration,
         _is_cancelled: &dyn Fn() -> bool,
-    ) -> Result<ToolInvocationOutcome, String> {
+    ) -> Result<ToolInvocation, String> {
         let binding = self
             .tools
             .get(tool_name)
             .cloned()
             .ok_or_else(|| format!("unknown agent tool: {tool_name}"))?;
+        let gate = DispatchGate::default();
         let result = self.invoker.invoke(ChildInvocation {
             app_id: self.app_id.clone(),
             parent_run_id: self.parent_run_id.clone(),
@@ -684,8 +780,15 @@ impl AgentHostBridge for JobBridge {
             timeout,
             progress: ProgressReporter::default(),
             cancellation: self.cancellation.clone(),
+            gate: gate.clone(),
         })?;
-        Ok(match result {
+        let value = match &result {
+            InvocationResult::Completed { result, .. } => {
+                Some(result.clone()).filter(|value| value.to_string().len() <= MAX_TOOL_VALUE_BYTES)
+            }
+            _ => None,
+        };
+        let outcome = match result {
             InvocationResult::Completed { result, .. } => {
                 ToolInvocationOutcome::Completed(bounded_tool_result(tool_name, &result))
             }
@@ -693,6 +796,11 @@ impl AgentHostBridge for JobBridge {
                 ToolInvocationOutcome::Refused(format!("tool refused: {reason:?}"))
             }
             InvocationResult::Failed { error } => ToolInvocationOutcome::Failed(error),
+        };
+        Ok(ToolInvocation {
+            outcome,
+            value,
+            dispatched: gate.is_dispatched(),
         })
     }
 }
@@ -735,7 +843,8 @@ pub(crate) fn agent_worker_handlers(
             .available(context.invoked_by.clone())
             .map_err(HandlerFailure)?
             .into_iter()
-            .filter(|view| {
+            .filter(|tool| {
+                let view = &tool.view;
                 let provider = view.provider_app_id.as_str();
                 provider != engine_app_id.as_str()
                     && provider != LLM_PROVIDER
@@ -751,7 +860,9 @@ pub(crate) fn agent_worker_handlers(
             .map_err(HandlerFailure)?;
         let mut reverse = HashMap::new();
         let mut tools = Vec::with_capacity(views.len());
-        for view in &views {
+        let mut tool_contracts = BTreeMap::new();
+        for available in &views {
+            let view = &available.view;
             let capability = CapabilityRef {
                 provider: view.provider_app_id.clone(),
                 capability: view.capability.clone(),
@@ -772,6 +883,7 @@ pub(crate) fn agent_worker_handlers(
                 continue;
             };
             tools.push(tool.definition);
+            tool_contracts.insert(name.clone(), available.contract());
             reverse.insert(name, tool.binding);
         }
         let bridge = JobBridge {
@@ -803,6 +915,7 @@ pub(crate) fn agent_worker_handlers(
                         .map(str::to_string),
                     messages,
                     tools,
+                    tool_contracts,
                     model: input
                         .get("model")
                         .and_then(Value::as_str)

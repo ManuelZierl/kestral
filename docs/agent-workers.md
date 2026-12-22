@@ -33,6 +33,10 @@ The worker must emit this first:
 {"type":"ready","protocol_version":1}
 ```
 
+A worker that plans tool calls itself, instead of leaving that to a model, can
+add `"tool_contracts": true`. It then also receives the
+[tool contracts](#tool-contracts). Other workers see no difference.
+
 The exact `agent.run` capability input may pin `profile`, `model`, `reasoning`,
 `temperature`, and `max_output_tokens`. Its optional `tools` policy accepts
 `exclude_providers` and an exact `allow_capabilities` list. The host applies
@@ -78,14 +82,22 @@ hooks, account storage and retained sessions remain outside Kestral grants.
 The terminal sandbox is not process isolation. Kestral cannot verify the
 CLI's active billing source or manage its account, quotas or models.
 
+## Optional Action Scripts example
+
+The [Action Scripts example](https://github.com/ManuelZierl/kestral/tree/develop/examples/action-script)
+is an agent worker without a model in its loop. It runs a short script of tool
+calls, checks the whole script before the first call, and saves its progress
+after every step. It is experimental. Its README describes the language, the
+limits, and what an evaluation with a small local model showed.
+
 ## Host commands
 
 Every command has a unique non-empty `request_id`.
 
 | `command` | Required fields | Purpose |
 |---|---|---|
-| `agent-run` | `request_id`, `messages`, `tools`, `max_turns` | Starts the job. Optional fields are `system_prompt`, `model`, and `reasoning`. The supplied tools are the initiating app's currently granted capabilities, not the worker app's authority. |
-| `tool-result` | `request_id`, `target_request_id`, `tool_call_id`, `outcome`, `content` | Answers a worker tool request. `outcome` is `completed`, `refused`, or `failed`. |
+| `agent-run` | `request_id`, `messages`, `tools`, `max_turns` | Starts the job. Optional fields are `system_prompt`, `model`, and `reasoning`. The supplied tools are the initiating app's currently granted capabilities, not the worker app's authority. `tool_contracts` is present when requested. |
+| `tool-result` | `request_id`, `target_request_id`, `tool_call_id`, `outcome`, `content` | Answers a worker tool request. `outcome` is `completed`, `refused`, or `failed`. `value` and `dispatched` are present when tool contracts were requested. |
 | `llm-completed` | `request_id`, `call_id`, `response` | Answers a model callback with an assistant message, optional reasoning, and `finish_reason`. |
 | `llm-failed` | `request_id`, `call_id`, `message` | Fails one model callback without fabricating a model result. |
 | `cancel` | `request_id`, `target_request_id` | Requests cancellation of an active job. |
@@ -110,6 +122,37 @@ messages, 256 tools, and 128 tool calls per assistant message. IDs and ordinary
 string fields are bounded to 16 KiB; message and tool-result content is bounded
 to 2 MiB. The host separately caps model-visible completed tool content to 32
 KiB and marks it as untrusted.
+
+### Tool contracts
+
+`tool_contracts` maps each supplied tool name to facts from the kernel:
+
+```json
+{
+  "notes__read": {
+    "provider": "com.example.notes",
+    "capability": "read",
+    "effect": "read-only",
+    "condition": "requires-approval",
+    "output_schema": {"type": "object"}
+  }
+}
+```
+
+`effect` is what the provider declares, not proof. `condition` is the least
+interactive one among the initiating app's live grants for the tool: `silent`,
+`notify`, or `requires-approval`. `output_schema` is absent when the provider
+declares none. A contract is information for planning. It grants nothing, and
+the kernel checks every use again.
+
+Each `tool-result` then has two more fields:
+
+- `value` is the complete result as JSON. It is not wrapped or shortened like
+  `content`, and just as untrusted. It is absent for results over 1 MiB and for
+  calls that did not complete.
+- `dispatched` is `false` only when the provider's code was certainly not
+  started, for example after a denied approval. With `true`, the call may have
+  taken effect, also when its outcome is `refused` or `failed`.
 
 ## Worker events
 
@@ -141,11 +184,15 @@ backpressures the worker. Requests are capped at 16 MiB before the newline;
 writes time out after at most two seconds. Captured stderr is capped at
 16 KiB and omitted from exit diagnostics. On teardown the host terminates
 the worker's Unix process group or Windows job. A callback
-resets the idle deadline. Cancellation sends `cancel`, waits one second, and
+and the answer to it reset the idle deadline. A tool or model call that nobody
+approves within 125 seconds arrives as refused, and approving its prompt later
+starts nothing. The same happens at once when the job is cancelled while a
+prompt is open. Cancellation sends `cancel`, waits one second, and
 then terminates the process if needed. Shutdown has a two-second deadline.
 Late output cannot commit after cancellation because kernel finalization
 revalidates the Run, grant, app identity, and deadline.
 
 Protocol version 1 ships with the host adapter contract. Host and worker changes
 that alter this shape require a coordinated protocol-version release; there is
-no permissive fallback.
+no permissive fallback. An addition that a worker must request in its `ready`
+event, like `tool_contracts`, keeps version 1.

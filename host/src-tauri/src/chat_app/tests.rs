@@ -303,7 +303,7 @@ impl crate::agent_worker::AgentEngine for ToolCallingEngine {
         if cancellation.is_cancelled() {
             return Err("agent cancelled".into());
         }
-        let outcome = bridge.invoke_tool(
+        let invocation = bridge.invoke_tool(
             &selected_tool.function.name,
             self.tool_arguments
                 .as_object()
@@ -312,7 +312,7 @@ impl crate::agent_worker::AgentEngine for ToolCallingEngine {
             Duration::from_secs(5),
             &|| cancellation.is_cancelled(),
         )?;
-        match (&self.expected, outcome) {
+        match (&self.expected, invocation.outcome) {
             (
                 ToolOutcomeExpectation::Completed,
                 crate::agent_worker_protocol::ToolInvocationOutcome::Completed(_),
