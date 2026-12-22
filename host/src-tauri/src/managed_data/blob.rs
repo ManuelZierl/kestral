@@ -1,5 +1,6 @@
 use super::{
-    AppId, ManagedDataStore, ManagedDocumentRecord, V2_MAX_CHUNK_BYTES, V2_MAX_DOCUMENT_BYTES,
+    is_sha256, AppId, ManagedDataStore, ManagedDocumentRecord, V2_MAX_CHUNK_BYTES,
+    V2_MAX_DOCUMENT_BYTES,
 };
 use sha2::{Digest, Sha256};
 use std::io::{Read, Seek, SeekFrom};
@@ -76,5 +77,49 @@ impl ManagedDataStore {
                 .collect(),
         });
         Ok(bytes[range].to_vec())
+    }
+
+    pub(super) fn write_blob(
+        &self,
+        app_id: &AppId,
+        hash: &str,
+        content: &[u8],
+    ) -> Result<bool, String> {
+        if !is_sha256(hash) {
+            return Err("managed-data blob hash is invalid".into());
+        }
+        let actual = format!("sha256-{:x}", Sha256::digest(content));
+        if actual != hash {
+            return Err("managed-data document content digest mismatch".into());
+        }
+        std::fs::create_dir_all(self.blob_dir(app_id))
+            .map_err(|error| format!("create managed-data blob directory failed: {error}"))?;
+        let path = self.blob_path(app_id, hash);
+        self.reject_linked_path(&path, "managed data blob")?;
+        if path.is_file() {
+            let existing = std::fs::read(&path)
+                .map_err(|error| format!("read existing managed-data blob failed: {error}"))?;
+            if existing != content {
+                return Err(
+                    "managed-data content-addressed blob already exists with different content"
+                        .into(),
+                );
+            }
+            return Ok(false);
+        }
+        if let Err(error) = self.writer.write_and_sync(&path, content) {
+            let failure = format!("write managed-data blob failed: {error}");
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                return Err(failure);
+            }
+            return match self.writer.remove_file(&path) {
+                Ok(()) => Err(failure),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(failure),
+                Err(error) => Err(format!(
+                    "{failure}; remove partial managed-data blob failed: {error}"
+                )),
+            };
+        }
+        Ok(true)
     }
 }
