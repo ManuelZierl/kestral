@@ -68,7 +68,8 @@ impl AppEventEnvelope {
             | LedgerEvent::InvocationCancelled { capability, .. }
             | LedgerEvent::ApprovalRequested { capability, .. }
             | LedgerEvent::ApprovalGranted { capability, .. }
-            | LedgerEvent::ApprovalDenied { capability, .. } => {
+            | LedgerEvent::ApprovalDenied { capability, .. }
+            | LedgerEvent::ApprovalExpired { capability, .. } => {
                 (Some(capability.clone()), None, None)
             }
             LedgerEvent::ArtifactProduced { artifact_id, .. } => {

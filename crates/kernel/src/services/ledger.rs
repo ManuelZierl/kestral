@@ -88,6 +88,15 @@ pub enum LedgerEvent {
         grant_id: GrantId,
         data_scope: DataScope,
     },
+    /// Nobody answered a parked approval before its deadline. The grant stayed
+    /// valid and no provider code ran, so this is neither a denial, a grant
+    /// refusal nor a cancellation.
+    ApprovalExpired {
+        run_id: RunId,
+        capability: CapabilityRef,
+        grant_id: GrantId,
+        data_scope: DataScope,
+    },
     ArtifactProduced {
         run_id: RunId,
         artifact_id: ArtifactId,
@@ -113,6 +122,7 @@ pub mod kinds {
     pub const APPROVAL_REQUESTED: &str = "approval-requested";
     pub const APPROVAL_GRANTED: &str = "approval-granted";
     pub const APPROVAL_DENIED: &str = "approval-denied";
+    pub const APPROVAL_EXPIRED: &str = "approval-expired";
     pub const ARTIFACT_PRODUCED: &str = "artifact-produced";
     pub const RUN_ENDED: &str = "run-ended";
 }
@@ -129,6 +139,7 @@ impl LedgerEvent {
             | LedgerEvent::ApprovalRequested { run_id, .. }
             | LedgerEvent::ApprovalGranted { run_id, .. }
             | LedgerEvent::ApprovalDenied { run_id, .. }
+            | LedgerEvent::ApprovalExpired { run_id, .. }
             | LedgerEvent::ArtifactProduced { run_id, .. }
             | LedgerEvent::RunEnded { run_id, .. } => run_id,
         }
@@ -146,6 +157,7 @@ impl LedgerEvent {
             LedgerEvent::ApprovalRequested { .. } => kinds::APPROVAL_REQUESTED,
             LedgerEvent::ApprovalGranted { .. } => kinds::APPROVAL_GRANTED,
             LedgerEvent::ApprovalDenied { .. } => kinds::APPROVAL_DENIED,
+            LedgerEvent::ApprovalExpired { .. } => kinds::APPROVAL_EXPIRED,
             LedgerEvent::ArtifactProduced { .. } => kinds::ARTIFACT_PRODUCED,
             LedgerEvent::RunEnded { .. } => kinds::RUN_ENDED,
         }
@@ -154,7 +166,7 @@ impl LedgerEvent {
     /// The closed set of routing topics — one per variant, in declaration
     /// order, matching [`LedgerEvent::kind`]. A manifest cannot subscribe to
     /// a topic outside this set.
-    pub const ALL_KINDS: [&'static str; 11] = [
+    pub const ALL_KINDS: [&'static str; 12] = [
         kinds::RUN_STARTED,
         kinds::CAPABILITY_INVOKED,
         kinds::CAPABILITY_COMPLETED,
@@ -164,6 +176,7 @@ impl LedgerEvent {
         kinds::APPROVAL_REQUESTED,
         kinds::APPROVAL_GRANTED,
         kinds::APPROVAL_DENIED,
+        kinds::APPROVAL_EXPIRED,
         kinds::ARTIFACT_PRODUCED,
         kinds::RUN_ENDED,
     ];
@@ -456,6 +469,14 @@ impl RunLedger {
                     capability: capability.clone(),
                     data_scope: data_scope.clone(),
                 }),
+                LedgerEvent::ApprovalExpired {
+                    capability,
+                    data_scope,
+                    ..
+                } => view.invocations.push(InvocationRecord::Expired {
+                    capability: capability.clone(),
+                    data_scope: data_scope.clone(),
+                }),
                 LedgerEvent::ApprovalGranted {
                     capability,
                     grant_id,
@@ -488,6 +509,23 @@ impl RunLedger {
             }
         }
         Ok(view)
+    }
+
+    /// A Run followed by its ancestors, nearest first. A child outlives an
+    /// interrupted parent only while its own approval is parked.
+    pub fn lineage(&self, run_id: &RunId) -> KernelResult<Vec<RunId>> {
+        let mut lineage = vec![run_id.clone()];
+        loop {
+            let run_id = &lineage[lineage.len() - 1];
+            let (initiator, _) = self
+                .find_start(run_id)
+                .ok_or_else(|| KernelError::UnknownRun(run_id.clone()))?;
+            match initiator {
+                Initiator::Run { parent_run_id, .. }
+                | Initiator::DelegatedRun { parent_run_id, .. } => lineage.push(parent_run_id),
+                Initiator::App { .. } | Initiator::SurfaceAction { .. } => return Ok(lineage),
+            }
+        }
     }
 
     fn find_start(&self, run_id: &RunId) -> Option<(Initiator, String)> {
@@ -543,6 +581,12 @@ impl RunLedger {
                 grant_id,
                 data_scope,
                 ..
+            }
+            | LedgerEvent::ApprovalExpired {
+                capability,
+                grant_id,
+                data_scope,
+                ..
             } => Self::remove_exact(
                 &mut actions.requested_approvals,
                 &ApprovalKey {
@@ -550,7 +594,7 @@ impl RunLedger {
                     grant_id: grant_id.clone(),
                     data_scope: data_scope.clone(),
                 },
-                "approval denial has no matching request",
+                "approval refusal has no matching request",
             )?,
             LedgerEvent::CapabilityInvoked {
                 capability,

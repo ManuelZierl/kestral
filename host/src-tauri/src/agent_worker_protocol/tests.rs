@@ -226,3 +226,57 @@ fn agent_worker_protocol_does_not_receive_host_only_usage() {
 
     assert_eq!(result.text, "usage stays host-side");
 }
+
+/// Takes longer than the whole job may, all of it waiting for the owner.
+struct WaitingBridge;
+
+const OWNER_WAIT: Duration = Duration::from_secs(6);
+
+impl AgentHostBridge for WaitingBridge {
+    fn generate(
+        &self,
+        request: AgentLlmRequest,
+        timeout: Duration,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> Result<LlmResponse, String> {
+        std::thread::sleep(OWNER_WAIT);
+        FakeBridge.generate(request, timeout, is_cancelled)
+    }
+
+    fn invoke_tool(
+        &self,
+        _tool_name: &str,
+        _arguments: JsonObject,
+        _timeout: Duration,
+        _is_cancelled: &dyn Fn() -> bool,
+    ) -> Result<ToolInvocationOutcome, String> {
+        Err("no tool expected".into())
+    }
+
+    fn approval_wait(&self) -> Duration {
+        OWNER_WAIT
+    }
+}
+
+#[test]
+fn waiting_for_the_owner_does_not_use_up_the_agents_time() {
+    let fixture = WorkerFixture::new();
+    let result = run_agent_job_with_paths(
+        fixture.paths.clone(),
+        AgentJob {
+            system_prompt: None,
+            messages: vec![],
+            tools: vec![],
+            model: None,
+            reasoning: None,
+            max_turns: 2,
+            max_duration: OWNER_WAIT - Duration::from_secs(1),
+        },
+        &WaitingBridge,
+        &ProgressReporter::default(),
+        &|| false,
+    )
+    .unwrap();
+
+    assert_eq!(result.turns, 1);
+}

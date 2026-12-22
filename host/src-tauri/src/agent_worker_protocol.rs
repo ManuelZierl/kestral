@@ -78,6 +78,12 @@ pub(crate) trait AgentHostBridge: Send + Sync {
         timeout: Duration,
         is_cancelled: &dyn Fn() -> bool,
     ) -> Result<ToolInvocationOutcome, String>;
+
+    /// Total time callbacks spent waiting in the routine approval inbox. The
+    /// routine's own deadline bounds it, so it does not use up the agent's.
+    fn approval_wait(&self) -> Duration {
+        Duration::ZERO
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -213,7 +219,8 @@ pub(crate) fn run_agent_job_with_paths(
     progress: &ProgressReporter,
     is_cancelled: &dyn Fn() -> bool,
 ) -> Result<AgentResult, String> {
-    let total_deadline = Instant::now() + job.max_duration;
+    let started = Instant::now();
+    let deadline = || started + job.max_duration + bridge.approval_wait();
     let mut worker = NodeWorkerProcess::<AgentWorkerEvent>::spawn(&paths, "agent worker")?;
     match worker.recv(READY_TIMEOUT)? {
         AgentWorkerEvent::Ready { protocol_version } if protocol_version == PROTOCOL_VERSION => {}
@@ -237,7 +244,7 @@ pub(crate) fn run_agent_job_with_paths(
             reasoning: job.reasoning,
             max_turns: job.max_turns,
         },
-        total_deadline,
+        deadline(),
         is_cancelled,
     )?;
     let mut idle_deadline = Instant::now() + IDLE_TIMEOUT;
@@ -255,6 +262,7 @@ pub(crate) fn run_agent_job_with_paths(
             idle_deadline = Instant::now() + CANCEL_GRACE;
         }
         let now = Instant::now();
+        let total_deadline = deadline();
         let total_remaining = total_deadline.saturating_duration_since(now);
         if total_remaining.is_zero() {
             return Err("agent request duration limit exceeded".into());
@@ -308,7 +316,8 @@ pub(crate) fn run_agent_job_with_paths(
                         message,
                     },
                 };
-                send_until(&mut worker, &command, total_deadline, is_cancelled)?;
+                send_until(&mut worker, &command, deadline(), is_cancelled)?;
+                idle_deadline = Instant::now() + IDLE_TIMEOUT;
             }
             AgentWorkerEvent::ToolRequest {
                 request_id: event_request_id,
@@ -338,9 +347,10 @@ pub(crate) fn run_agent_job_with_paths(
                         outcome,
                         content,
                     },
-                    total_deadline,
+                    deadline(),
                     is_cancelled,
                 )?;
+                idle_deadline = Instant::now() + IDLE_TIMEOUT;
             }
             AgentWorkerEvent::AgentEvent {
                 request_id: event_request_id,

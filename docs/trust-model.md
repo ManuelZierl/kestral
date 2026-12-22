@@ -364,7 +364,10 @@ Routine definitions and parked requests include plaintext inputs in the
 profile. Use broker-managed credentials rather than embedding secrets.
 Trigger subscription grants no capability access. A scheduled invocation
 uses the chosen principal's ordinary permissions; approving a parked Run
-cannot restore a revoked grant or extend its deadline.
+cannot restore a revoked grant or extend its deadline. The same holds for a
+step an agent requests inside a routine: the owner reviews its exact stored
+input, the answer covers that input once, and no answer means it never runs.
+The agent can propose further steps, but each needs its own permission.
 
 No provider is selected in a fresh profile. An unconfigured `llm.generate`
 invocation fails visibly without reading a credential, starting the provider

@@ -617,6 +617,11 @@
       <div id="routine-approval-body">
         <h2 id="routine-approval-title">Allow this routine action?</h2>
         <p><strong>{currentRoutineApproval.routine_name}</strong> wants to run <code>{capabilityLabel(currentRoutineApproval.capability)}</code>.</p>
+        {#if currentRoutineApproval.origin === "step"}
+          <p class="detail">This is one step of a running routine. The routine waits for your answer.</p>
+        {:else if currentRoutineApproval.origin === "interrupted-step"}
+          <p class="detail">Kestral restarted while this step was waiting. Allowing it runs only this step, once. The interrupted routine Run will not continue.</p>
+        {/if}
         <p class="detail">Permission holder: <code>{currentRoutineApproval.holder}</code></p>
         <p class="detail">{currentRoutineApproval.description}</p>
         <p class="detail">Provider-declared effect: {capabilityEffectSummary(currentRoutineApproval.effect)}</p>

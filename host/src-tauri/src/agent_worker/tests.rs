@@ -433,6 +433,7 @@ fn agent_tools_never_include_or_dispatch_speech_transcription() {
     let (reply, available) = mpsc::channel();
     handle_request(
         &weak,
+        &Arc::default(),
         None,
         InvokerRequest::Available {
             app_id: AppId::new("caller"),

@@ -19,6 +19,7 @@ mod agent_worker;
 mod agent_worker_protocol;
 mod app_data;
 pub mod app_manager;
+mod approval_inbox;
 mod artifacts_app;
 mod atomic_json;
 pub mod chat_app;
@@ -1108,7 +1109,7 @@ async fn set_routine_paused(host: HostState<'_>, id: String, paused: bool) -> Re
 #[tauri::command]
 async fn test_routine(host: HostState<'_>, id: String) -> Result<(), String> {
     let host = host.inner().clone();
-    routines::blocking(move || routines::fire(&host, &id, true)).await
+    routines::blocking(move || routines::test(&host, &id)).await
 }
 
 #[tauri::command]
