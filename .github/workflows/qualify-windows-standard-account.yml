@@ -1,0 +1,66 @@
+name: Qualify Windows standard account
+
+# Installs, uses and removes the exact release artifacts as a newly created
+# standard Windows account and retains the observations as JSON evidence.
+# It never publishes anything.
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/qualify-windows-standard-account.yml
+      - scripts/qualification/desktop.mjs
+      - scripts/qualification/download.sh
+      - scripts/qualification/evidence.mjs
+      - scripts/qualification/journey.mjs
+      - scripts/qualification/windows-*
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published release to test, for example v0.1.0-alpha.1
+        type: string
+      run_id:
+        description: Or a Release workflow run whose assembled candidate to test
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  standard-account:
+    name: ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # windows-11-arm is the only hosted client edition. It runs the x86_64
+        # artifacts through Windows' own emulation.
+        runner: [windows-2025, windows-2022, windows-11-arm]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Download the exact artifacts
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || 'v0.1.0-alpha.1' }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          bash scripts/qualification/download.sh '*-windows-x86_64-nsis.exe'
+          rm -rf candidate
+          bash scripts/qualification/download.sh '*-windows-x86_64-portable.zip'
+          mv candidate/SHA256SUMS.txt artifact/
+      - name: Qualify as a standard account
+        shell: pwsh
+        env:
+          QUALIFICATION_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: scripts/qualification/windows-standard-account.ps1 -Artifacts artifact -Source $env:ARTIFACT_SOURCE -Output evidence
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: standard-account-${{ matrix.runner }}
+          path: evidence
+          if-no-files-found: ignore
