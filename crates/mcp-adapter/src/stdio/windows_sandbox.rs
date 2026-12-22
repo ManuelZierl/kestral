@@ -118,17 +118,13 @@ fn launch_contained(launch: &SandboxLaunch<'_>) -> Result<SandboxedProcess, McpE
     let folder = container.folder()?;
     let scratch = folder.join("Temp");
     std::fs::create_dir_all(&scratch).map_err(|error| fail("create sandbox scratch", error))?;
-    // Windows gives the folder itself no writable entry for the container.
-    edit_acl(
-        &scratch,
-        &container.sid,
-        Some((
-            READ_WRITE_AND_EXECUTE,
-            OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE,
-        )),
-    )
-    .map_err(|code| acl_error(&scratch, code))?;
-    let environment = environment_block(launch, &folder, &scratch);
+    // Windows itself appends `Packages\<name>\AC` to LOCALAPPDATA for the new
+    // process and points TEMP and TMP below it, so it needs the common parent.
+    let local_app_data = folder
+        .ancestors()
+        .nth(3)
+        .ok_or_else(|| McpError::Transport("unexpected AppContainer folder".into()))?;
+    let environment = environment_block(launch, local_app_data, &scratch);
 
     let (child_stdin, stdin) = pipe(PipeEnd::Read)?;
     let (child_stdout, stdout) = pipe(PipeEnd::Write)?;
@@ -735,7 +731,11 @@ fn system_root() -> PathBuf {
     std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from("C:\\Windows"), PathBuf::from)
 }
 
-fn environment_block(launch: &SandboxLaunch<'_>, folder: &Path, scratch: &Path) -> Vec<u16> {
+fn environment_block(
+    launch: &SandboxLaunch<'_>,
+    local_app_data: &Path,
+    scratch: &Path,
+) -> Vec<u16> {
     let root = system_root();
     let mut path = root.join("System32").into_os_string();
     path.push(";");
@@ -743,7 +743,7 @@ fn environment_block(launch: &SandboxLaunch<'_>, folder: &Path, scratch: &Path) 
     let one = || OsStr::new("1").to_owned();
     // Sorted by name, as Windows expects.
     let mut variables = vec![
-        ("LOCALAPPDATA", folder.as_os_str().to_owned()),
+        ("LOCALAPPDATA", local_app_data.as_os_str().to_owned()),
         // Node otherwise resolves entry points through parent directories
         // that an AppContainer may not inspect.
         ("NODE_PRESERVE_SYMLINKS", one()),
