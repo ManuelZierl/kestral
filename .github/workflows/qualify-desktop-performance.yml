@@ -9,12 +9,14 @@ on:
     paths:
       - .github/workflows/qualify-desktop-performance.yml
       - scripts/desktop-performance.mjs
+      - scripts/qualification/as-standard-user.ps1
       - scripts/qualification/desktop.mjs
       - scripts/qualification/download.sh
       - scripts/qualification/drop-file-cache.ps1
       - scripts/qualification/evidence.mjs
       - scripts/qualification/performance*.mjs
       - scripts/qualification/processes.ps1
+      - scripts/qualification/windows-performance.*
   workflow_dispatch:
     inputs:
       tag:
@@ -98,26 +100,9 @@ jobs:
       - name: Download the exact artifact
         shell: bash
         run: bash scripts/qualification/download.sh '${{ matrix.pattern }}'
-      - name: Install the artifact
+      - name: Measure as a standard account
         shell: pwsh
-        run: |
-          if ("${{ matrix.format }}" -eq "nsis") {
-            $setup = Start-Process -FilePath "artifact/$env:ARTIFACT" -ArgumentList "/S" -Wait -PassThru
-            if ($setup.ExitCode -ne 0) { throw "installer exited with $($setup.ExitCode)" }
-            $binary = "$env:LOCALAPPDATA\Kestral\kestral.exe"
-          } else {
-            Expand-Archive "artifact/$env:ARTIFACT" portable
-            $binary = "$PWD\portable\kestral.exe"
-          }
-          if (-not (Test-Path $binary)) { throw "$binary is missing" }
-          "BINARY=$binary" >> $env:GITHUB_ENV
-      - name: Measure
-        shell: bash
-        run: |
-          mkdir evidence
-          node scripts/qualification/performance.mjs \
-            "$BINARY" "artifact/$ARTIFACT" "$ARTIFACT_SHA256" "$ARTIFACT_SOURCE" evidence/windows-${{ matrix.format }}.json
-          cat evidence/*.json
+        run: scripts/qualification/windows-performance.ps1 -Artifacts artifact -Source $env:ARTIFACT_SOURCE -Output evidence
       - uses: actions/upload-artifact@v6
         with:
           name: performance-windows-${{ matrix.format }}

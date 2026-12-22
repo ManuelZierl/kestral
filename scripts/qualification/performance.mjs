@@ -5,7 +5,7 @@
 // It creates and deletes the current user's Kestral profile, so it refuses to
 // start when one exists. Run it only on a disposable machine.
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { cpus, homedir, release, totalmem } from "node:os";
 import { dirname, join } from "node:path";
@@ -22,15 +22,24 @@ const [binary, artifactPath, expectedSha256, source, output] = process.argv.slic
 if (!output) throw new Error("usage: performance.mjs <kestral binary> <artifact> <sha256> <source> <output.json>");
 const here = dirname(fileURLToPath(import.meta.url));
 const windows = process.platform === "win32";
-const powershell = (...args) => execFileSync("pwsh", ["-NoProfile", ...args], { encoding: "utf8" });
+const powershell = (...args) => execFileSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", ...args], { encoding: "utf8" });
 const profileRoots = (windows
   ? [process.env.APPDATA, process.env.LOCALAPPDATA]
   : [join(homedir(), ".config"), join(homedir(), ".local/share"), join(homedir(), ".cache")]
 ).map((parent) => join(parent, "com.ma-zierl.host"));
 
-function dropFileCache() {
-  if (windows) powershell("-File", join(here, "drop-file-cache.ps1"));
-  else execFileSync("sudo", ["-n", "sh", "-c", "sync; echo 3 > /proc/sys/vm/drop_caches"]);
+async function dropFileCache() {
+  if (!windows) {
+    execFileSync("sudo", ["-n", "sh", "-c", "sync; echo 3 > /proc/sys/vm/drop_caches"]);
+    return;
+  }
+  // windows-performance.ps1 answers from its elevated shell by deleting the file.
+  const request = join(dirname(output), "drop-file-cache.request");
+  writeFileSync(request, "");
+  for (let waited = 0; existsSync(request); waited += 100) {
+    if (waited > 30_000) throw new Error("the file cache was not dropped");
+    await sleep(100);
+  }
 }
 
 async function deleteProfile() {
@@ -107,7 +116,7 @@ const retainedMs = [];
 let idle;
 for (let index = 0; index < LAUNCHES; index += 1) {
   await deleteProfile();
-  dropFileCache();
+  await dropFileCache();
   const app = await launchDesktop(binary);
   const { ms, permissionReviews } = await app.chatInputReady();
   if (permissionReviews === 0) throw new Error("a fresh profile did not ask for its first permissions");
