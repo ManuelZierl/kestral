@@ -107,6 +107,23 @@ devices may enforce additional policy. Verify checksums and the public CI run.
 sha256sum --check --ignore-missing SHA256SUMS.txt
 ```
 
+Removing the `.deb` is separate from deleting your data:
+
+- `sudo apt remove kestral` deletes the application files. The package has no
+  system configuration, services or maintainer scripts, so
+  `sudo apt purge kestral` removes the same files. Dependencies stay until you
+  run `sudo apt autoremove`.
+- Neither command touches a profile. Installing Kestral again opens the
+  retained one. To delete it, close Kestral and remove
+  `~/.config/com.ma-zierl.host` and `~/.local/share/com.ma-zierl.host` as your
+  own user.
+- Credentials stay in the Secret Service. Choose **Clear key** in **Settings →
+  Model providers** before you uninstall, or delete the entries whose service is
+  `ai-app-host` in your keyring application.
+
+The AppImage installs nothing: delete the file to remove it. It uses the same
+profile directories and credential entries as the `.deb`.
+
 Linux credentials require an available, unlocked Secret Service. Headless
 Linux fails closed rather than storing provider secrets in plaintext.
 

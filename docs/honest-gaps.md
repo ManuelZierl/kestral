@@ -22,7 +22,9 @@ hidden fallback behavior.
   and portable ZIP are not intended to require elevation.
 - Linux AppImage and server archives normally run without root; `.deb`
   installation normally requires root or `sudo`. Managed Linux policy and
-  package-source warnings can still apply.
+  package-source warnings can still apply. The `.deb` is qualified on clean
+  Ubuntu 22.04, 24.04 and 26.04 containers with a virtual display, not on other
+  distributions or on a physical desktop.
 - No MSI is published for the alpha because the current Tauri/WiX bundler
   rejects a non-numeric SemVer prerelease identifier.
 - The frontend dependency audit can still report moderate advisories in

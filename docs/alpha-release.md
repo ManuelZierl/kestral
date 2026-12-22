@@ -112,6 +112,14 @@ On Linux, the AppImage normally runs from a user's home directory after
 Desktop tools can warn about packages outside trusted repositories, and managed
 systems can add execution policy. Verify checksums and the release CI provenance.
 
+The published `.deb` was qualified after publication on clean Ubuntu 22.04,
+24.04 and 26.04 images. An ordinary user needed `sudo` only for the
+`apt install`, `apt remove` and `apt purge` commands. First launch, provider
+setup, restart, reinstall and removal passed, and the profile stayed unchanged
+until the user deleted it. The records under
+`release/qualification/v0.1.0-alpha.1/` name the workflow run, the package's
+SHA-256 and what was not tested, such as a physical desktop session.
+
 ## Deployment choices
 
 - **Desktop mode:** Tauri shell and local Kestral runtime on Windows or Linux.
