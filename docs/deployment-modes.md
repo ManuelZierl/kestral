@@ -5,6 +5,8 @@ parent: Operations
 nav_order: 1
 ---
 
+{% assign internal_link_prefix = "" %}{% assign jekyll_major = jekyll.version | split: "." | first %}{% if jekyll_major == "3" %}{% assign internal_link_prefix = site.baseurl %}{% endif %}
+
 # Deployment modes
 {: .no_toc }
 
@@ -50,7 +52,7 @@ owner/root login, not app or integration authority. Expose selected capabilities
 through an MCP export profile instead.
 
 For a LAN browser that connects **without an SSH tunnel**, start with the
-[secure LAN access guide](https://manuelzierl.github.io/kestral/lan-access.html).
+[secure LAN access guide]({{ internal_link_prefix }}{% link lan-access.md %}).
 It compares certificate and private-network options and includes the firewall,
 origin, pairing, and second-device verification steps. Do not expose the owner
 console directly or use a non-loopback HTTP bind.

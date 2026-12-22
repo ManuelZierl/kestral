@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { SvelteSet } from "svelte/reactivity";
   import { dataScopeLabel } from "$lib/system/dataScopeLabel";
   import { capabilityLabel } from "$lib/system/capabilityLabel";
   import type { AppDataChangeKind } from "$lib/api";
@@ -8,6 +9,8 @@
     createRoutine,
     listIdentities,
     listRoutines,
+    RESOURCE_FILTER_TOPIC,
+    ROUTINE_EVENT_TOPICS,
     setRoutinePaused,
     testRoutine,
     validateRoutineSpec,
@@ -34,7 +37,7 @@
   let triggerKind = $state<"interval" | "cron" | "event">("interval");
   let intervalSeconds = $state(3600);
   let cronExpression = $state("0 * * * *");
-  let eventTopic = $state("");
+  let eventTopic = $state<string>(RESOURCE_FILTER_TOPIC);
   let eventResource = $state("");
   let eventChangeKinds = $state<AppDataChangeKind[]>([]);
   let approvalTtl = $state(300);
@@ -49,7 +52,8 @@
   });
   let loadingInFlight: Promise<void> | null = null;
   let poller: ReturnType<typeof setInterval> | null = null;
-  const actionBusy = $state(new Set<string>());
+  // A plain Set inside $state is not reactive; buttons would stay "Working…".
+  const actionBusy = new SvelteSet<string>();
 
   async function load() {
     if (loadingInFlight) return loadingInFlight;
@@ -108,8 +112,8 @@
           : {
             kind: "event",
             topic: eventTopic,
-            resource_ref: eventResource || null,
-            change_kinds: eventTopic === "app-data-changed" && eventChangeKinds.length > 0 ? eventChangeKinds : null,
+            resource_ref: eventTopic === RESOURCE_FILTER_TOPIC && eventResource.trim() ? eventResource.trim() : null,
+            change_kinds: eventTopic === RESOURCE_FILTER_TOPIC && eventChangeKinds.length > 0 ? eventChangeKinds : null,
           },
       budget,
       approval_ttl_seconds: approvalTtl,
@@ -216,21 +220,23 @@
         {:else if triggerKind === "cron"}
           <label>Five UTC fields <input bind:value={cronExpression} placeholder="0 * * * *" /></label>
         {:else}
-          <label>Topic <input bind:value={eventTopic} placeholder="artifact-created" /></label>
+          <label>Topic
+            <select bind:value={eventTopic}>
+              {#each ROUTINE_EVENT_TOPICS as topic (topic)}<option value={topic}>{topic}</option>{/each}
+            </select>
+          </label>
         {/if}
       </div>
-      {#if triggerKind === "event"}
+      {#if triggerKind === "event" && eventTopic === RESOURCE_FILTER_TOPIC}
         <label>Resource reference (optional) <input bind:value={eventResource} /></label>
-        {#if eventTopic === "app-data-changed"}
-          <fieldset>
-            <legend>Change kinds (none selected: any change, including deletions)</legend>
-            <div class="kinds">
-              {#each APP_DATA_CHANGE_KINDS as kind (kind)}
-                <label class="kind"><input type="checkbox" value={kind} bind:group={eventChangeKinds} /> {kind}</label>
-              {/each}
-            </div>
-          </fieldset>
-        {/if}
+        <fieldset>
+          <legend>Change kinds (none selected: any change, including deletions)</legend>
+          <div class="kinds">
+            {#each APP_DATA_CHANGE_KINDS as kind (kind)}
+              <label class="kind"><input type="checkbox" value={kind} bind:group={eventChangeKinds} /> {kind}</label>
+            {/each}
+          </div>
+        </fieldset>
       {/if}
       <fieldset>
         <legend>Run budget</legend>

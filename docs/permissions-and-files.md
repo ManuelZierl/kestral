@@ -39,19 +39,29 @@ input, and exact resource IDs if needed. The selected holder needs its own
 grants. A test is a real invocation and counts toward the budget.
 
 Choose **Interval** in seconds, **UTC cron** (five fields, for example
-`0 9 * * 1-5` for weekday mornings), or **Event**. For a watched directory,
-use `app-data-changed` and filter by the registered folder's resource ID.
+`0 9 * * 1-5` for weekday mornings), or **Event**. An event **Topic** is a Run
+ledger event kind, such as `run-ended`, or `app-data-changed`. Run events from
+the routine's own holder never trigger it. For a watched directory, use
+`app-data-changed` and filter by the registered folder's resource ID.
 Each scan reports new files as `created` and removed files as `deleted`.
-Edits, renames and mixed changes in one scan are `updated`. With no **Change kinds** selected, every change
-triggers the routine, including a deletion. Select `created` to react only to
-new exports. Approve the topic subscription. The event triggers the configured
-input; it does not read or insert file contents. Events are bounded, may coalesce,
+Edits, renames and mixed changes in one scan are `updated`. With no
+**Change kinds** selected, every change triggers the routine, including a
+deletion. Select `created` to react only to new exports. Approve the topic
+subscription. The event triggers the configured input; it does not read or
+insert file contents. Events are bounded, may coalesce,
 and are lost on restart. Missed schedule ticks are not replayed individually.
 
 Set limits for starts per rolling window, simultaneous Runs, child Runs and
-consecutive failures. **Pause** cancels active work cooperatively. **Resume**
-resets the failure counter, not the rolling charges. Review routine history
-and trusted notices before resuming after a budget stop or interrupted Run.
+consecutive failures. Each limit applies to one routine. The child Run limit
+counts every nested and delegated child below one routine Run. Reaching the
+start, child Run or failure limit pauses the routine and records a trusted
+notice with the reason. Across routines, one holder, the Routines app or a
+named identity, has at most eight active routine Runs. Further starts are
+skipped, and **Test now** is refused. There is no shared start, child Run or
+failure budget per identity. **Pause** cancels active work cooperatively.
+**Resume** resets the failure counter, not the rolling charges. Review routine
+history and trusted notices before resuming after a budget stop or interrupted
+Run.
 
 An action requiring approval waits in the **Routine approval inbox** until
 you approve, deny or the deadline passes. **Review later** defers the decision.

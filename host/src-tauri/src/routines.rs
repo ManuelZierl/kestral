@@ -412,9 +412,23 @@ pub fn resolve(host: &Host, run_id: RunId, approved: bool) -> Result<(), String>
 }
 
 fn tick(host: &Arc<Host>) -> Result<(), String> {
+    for id in due(host)? {
+        let host = host.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            if let Err(error) = fire(&host, &id, false) {
+                eprintln!("Routine {id} failed: {error}");
+            }
+        });
+    }
+    Ok(())
+}
+
+/// Settle expired approvals, drain event feeds and return the routines whose
+/// schedule or event trigger is due now.
+fn due(host: &Host) -> Result<BTreeSet<String>, String> {
     let state = store(host)?;
     if state.all().is_empty() {
-        return Ok(());
+        return Ok(BTreeSet::new());
     }
     let now = Utc::now();
     let mut due = BTreeSet::new();
@@ -469,15 +483,7 @@ fn tick(host: &Arc<Host>) -> Result<(), String> {
             })),
         )?;
     }
-    for id in due {
-        let host = host.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            if let Err(error) = fire(&host, &id, false) {
-                eprintln!("Routine {id} failed: {error}");
-            }
-        });
-    }
-    Ok(())
+    Ok(due)
 }
 
 pub fn start(host: &Arc<Host>) -> Result<(), String> {

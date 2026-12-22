@@ -60,14 +60,7 @@ pub(crate) fn execute(
             .finalize_invocation(executed)
             .map_err(|e| e.to_string())
     })();
-    let terminal = match &result {
-        Ok(InvocationResult::Completed { .. }) => RunTerminalState::Completed,
-        Ok(InvocationResult::Refused {
-            reason: RefusalReason::Cancelled,
-        }) => RunTerminalState::Cancelled,
-        Ok(InvocationResult::Refused { .. }) => refusal,
-        Ok(InvocationResult::Failed { .. }) | Err(_) => RunTerminalState::Failed,
-    };
+    let terminal = terminal_state(&result, refusal);
     let close =
         lock().and_then(|mut kernel| kernel.end_run(run, terminal).map_err(|e| e.to_string()));
     match (result, close) {
@@ -85,3 +78,20 @@ pub(crate) fn execute(
         }
     }
 }
+
+fn terminal_state(
+    result: &Result<InvocationResult, String>,
+    refusal: RunTerminalState,
+) -> RunTerminalState {
+    match result {
+        Ok(InvocationResult::Completed { .. }) => RunTerminalState::Completed,
+        Ok(InvocationResult::Refused {
+            reason: RefusalReason::Cancelled,
+        }) => RunTerminalState::Cancelled,
+        Ok(InvocationResult::Refused { .. }) => refusal,
+        Ok(InvocationResult::Failed { .. }) | Err(_) => RunTerminalState::Failed,
+    }
+}
+
+#[cfg(test)]
+mod tests;

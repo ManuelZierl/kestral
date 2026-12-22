@@ -52,3 +52,87 @@ fn agent_failure_does_not_prescribe_reinstalling_the_engine() {
         "Agent Engine could not complete this request. Retry once. If it keeps failing, open System for the run details."
     );
 }
+
+#[test]
+fn post_dispatch_recording_failure_warns_against_blind_retry() {
+    use crate::tests::{build_test_host, failing_kernel, startup_test_dir, FailAt, FailingStore};
+    use app_host_kernel::invocation::{CapabilityHandler, CapabilityOutcome};
+    use app_host_kernel::primitives::grant::GrantOrigin;
+    use std::sync::atomic::AtomicUsize;
+
+    let path = startup_test_dir("chat-recording-failure");
+    let host = build_test_host(path.clone()).unwrap();
+    let store = FailingStore::new(FailAt::Finalization);
+    let calls = Arc::new(AtomicUsize::new(0));
+    {
+        let mut kernel = host.kernel.lock().unwrap();
+        *kernel = failing_kernel(&store);
+        let handler = |result: serde_json::Value, calls: Option<Arc<AtomicUsize>>| {
+            Box::new(move |_: &_, _: &_| {
+                if let Some(calls) = &calls {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                }
+                Ok(CapabilityOutcome {
+                    result: result.clone(),
+                    artifacts: vec![],
+                })
+            }) as CapabilityHandler
+        };
+        let prepared = kernel
+            .prepare_install_with_grant_origin(
+                app_host_kernel::manifest::seal(crate::llm_provider::llm_provider_manifest()),
+                std::collections::BTreeMap::from([
+                    (
+                        CapabilityName::new("llm.generate"),
+                        handler(
+                            serde_json::json!({
+                                "message": {"role": "assistant", "content": "Hello"},
+                                "finish_reason": "stop"
+                            }),
+                            Some(calls.clone()),
+                        ),
+                    ),
+                    (
+                        CapabilityName::new("llm.models.list"),
+                        handler(serde_json::json!({"models": [], "refreshed": false}), None),
+                    ),
+                    (
+                        CapabilityName::new("llm.models.refresh"),
+                        handler(serde_json::json!({"models": [], "refreshed": true}), None),
+                    ),
+                ]),
+                GrantOrigin::SystemBundled,
+            )
+            .unwrap();
+        kernel.commit_install(prepared.await_approval()).unwrap();
+        let prepared = kernel
+            .prepare_install_with_grant_origin(
+                chat_app::chat_manifest_for_kernel(&kernel),
+                chat_app::chat_handlers(host.chat_store.clone()),
+                GrantOrigin::SystemBundled,
+            )
+            .unwrap();
+        kernel.commit_install(prepared.await_approval()).unwrap();
+    }
+    let thread = host.chat_store.lock().unwrap().create_thread().unwrap();
+
+    let result = tauri::async_runtime::block_on(send_chat_message_with_progress(
+        host.clone(),
+        thread.id,
+        "hello".into(),
+        "request-1".into(),
+        Arc::new(|_| {}),
+    ))
+    .unwrap();
+
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let reply = result.thread.messages().pop().unwrap();
+    assert_eq!(reply.status, Some(ChatMessageStatus::Failed));
+    assert_eq!(
+        reply.text,
+        "A model or tool call may have run, but Kestral could not record it. Restart Kestral and check System before retrying."
+    );
+    assert!(host.kernel.try_lock().is_ok());
+    drop(host);
+    let _ = std::fs::remove_dir_all(path);
+}

@@ -113,3 +113,6 @@ pub(crate) fn transcribe(
 }
 
 pub(crate) type Active = Option<(String, RunId)>;
+
+#[cfg(test)]
+mod tests;
