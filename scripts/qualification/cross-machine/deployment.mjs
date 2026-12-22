@@ -88,6 +88,15 @@ export class Deployment {
     return this.client;
   }
 
+  /**
+   * The optional Chat integrations are declined; the app must work without
+   * them. Kestral asks again whenever the backend starts the app.
+   */
+  async declineChatIntegrations() {
+    await this.client.answer(/Permission request Chat .*daily-review\/list_tasks/, "Don't allow");
+    await this.client.answer(/Permission request Chat .*daily-review\/propose_task_title/, "Don't allow");
+  }
+
   /** Runs owner steps that must not produce a single failure in the browser. */
   async withoutProblems(run) {
     await this.client.takeProblems();

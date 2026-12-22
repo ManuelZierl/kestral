@@ -116,12 +116,21 @@ await evidence.check("backend-restart", "A backend restart ends sessions but kee
   assert.deepEqual(await deployment.replay(former), signedOut);
   await client.signInButton().waitFor({ timeout: 60_000 });
   await client.takeProblems();
+  let afterSignIn = "works without a reload";
   await deployment.withoutProblems(async () => {
     await client.signIn();
+    if (isAlpha1) {
+      // This release keeps the expired session's error until the page reloads.
+      const stale = client.page.getByRole("alert").getByText("owner session is missing or expired");
+      const shown = await stale.waitFor({ timeout: 5_000 }).then(() => true, () => false);
+      afterSignIn = `stale "owner session is missing or expired" error ${shown ? "shown" : "not shown"}; page reloaded`;
+      await client.page.reload();
+    }
+    await deployment.declineChatIntegrations();
     await assertWorkspaceKept();
     await chat("After the backend restart");
   });
-  return { former_session: signedOut, browser: "returned to the sign-in page without a reload", passkey: "still valid", workspace: "kept" };
+  return { former_session: signedOut, browser: "returned to the sign-in page by itself", passkey: "still valid", after_sign_in: afterSignIn, workspace: "kept" };
 });
 
 await evidence.check("server-reboot", "After a server reboot everything returns without an SSH session", async () => {
@@ -132,6 +141,7 @@ await evidence.check("server-reboot", "After a server reboot everything returns 
   assert.notEqual(await bootId(), before, "machine A did not reboot");
   await client.page.reload();
   await client.signIn();
+  await deployment.declineChatIntegrations();
   await assertWorkspaceKept();
   return { backend_and_proxy: "started at boot", certificate: "still trusted", passkey: "still valid", workspace: "kept" };
 });
@@ -158,6 +168,7 @@ await evidence.check("passkey-reset", "Owner reset revokes every passkey and ses
   const refused = await refusal.innerText();
   assert.match(refused, /no owner passkey is registered/);
   await client.pair(await deployment.pairingCode());
+  await deployment.declineChatIntegrations();
   await assertWorkspaceKept();
   return {
     reset_beside_live_backend: "refused",
