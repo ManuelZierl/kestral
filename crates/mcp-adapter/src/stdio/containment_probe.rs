@@ -90,7 +90,6 @@ pub(super) fn run(
         return Err(NETWORK);
     }
     if !probe.refused_connect.contains(&connect.trim()) {
-        eprintln!("DIAG connect={connect:?}");
         return Err(CONNECT);
     }
     Ok(())

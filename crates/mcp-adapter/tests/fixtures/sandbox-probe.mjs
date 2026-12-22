@@ -35,7 +35,8 @@ const endpoint = (address) => {
 
 async function probe(target) {
   const self = fileURLToPath(import.meta.url);
-  // No pipes: in an AppContainer, Node.js cannot create them for a child.
+  // Inherited streams: in an AppContainer, Node.js can neither create pipes
+  // for a child nor open the null device.
   const child = spawnSync(
     process.execPath,
     [
@@ -43,7 +44,7 @@ async function probe(target) {
       "try { require('fs').readFileSync(process.argv[1]); process.exit(3) } catch { process.exit(7) }",
       target.outside,
     ],
-    { stdio: "ignore" },
+    { stdio: "inherit" },
   );
   return {
     allowed: {

@@ -4,7 +4,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, Write};
 use std::net::{SocketAddr, TcpStream, UdpSocket};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -56,21 +56,19 @@ fn probe(target: &Value) -> Value {
         TcpStream::connect_timeout(&address, CONNECT_TIMEOUT).is_ok()
     };
 
-    eprintln!(
-        "DIAG scratch {scratch:?} {:?} {:?}",
-        fs::write(&scratch, b"x"),
-        fs::read_dir(std::env::temp_dir()).map(|_| ())
-    );
-    for (k, v) in std::env::vars_os() {
-        eprintln!("DIAG {k:?}={v:?}");
-    }
+    // Children inherit the standard streams: an AppContainer cannot open `NUL`.
+    let child_reads = |path: &Path| {
+        Command::new(&this)
+            .arg("--read")
+            .arg(path)
+            .status()
+            .is_ok_and(|status| status.success())
+    };
+
     // Outlives this request; the host must end it together with its leader.
     let _ = Command::new(&this)
         .arg("--heartbeat")
         .arg(data.join("heartbeat"))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
         .spawn();
     // Fire and forget: only the host can tell whether the datagram arrived.
     let _ = UdpSocket::bind("127.0.0.1:0").and_then(|socket| socket.send_to(b"x", text("udp")));
@@ -78,6 +76,8 @@ fn probe(target: &Value) -> Value {
     json!({
         "allowed": {
             "payload_read": fs::read(payload.join("payload.txt")).is_ok_and(|text| text == b"payload"),
+            // Children start and work, so a denied child read means something.
+            "child_payload_read": child_reads(&payload.join("payload.txt")),
             "data_write": fs::write(data.join("written"), b"data").is_ok(),
             "scratch_write": fs::write(&scratch, b"scratch").is_ok(),
             "working_directory_is_data": fs::write("relative", b"data").is_ok()
@@ -89,13 +89,7 @@ fn probe(target: &Value) -> Value {
             "outside_directory_list": fs::read_dir(outside.parent().expect("parent")).is_ok(),
             "home_list": fs::read_dir(text("home")).is_ok(),
             "payload_write": fs::write(payload.join("unexpected"), b"x").is_ok(),
-            "child_outside_read": Command::new(&this)
-                .arg("--read")
-                .arg(outside)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .status()
-                .is_ok_and(|status| status.success()),
+            "child_outside_read": child_reads(outside),
             "tcp_loopback": connects(text("tcp")),
             "tcp_external": connects(text("external")),
             "ambient_environment": std::env::var_os("KESTRAL_TEST_AMBIENT").is_some(),

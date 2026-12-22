@@ -59,6 +59,8 @@ hidden fallback behavior.
   are already open to all app packages. On macOS it depends on `sandbox-exec`,
   which Apple has deprecated, and a hostile process can outlive the host while
   staying confined.
+- In the Windows sandbox, a Node.js backend can start child processes only with
+  inherited `stdio`. A piped call hangs, and the `NUL` device is unavailable.
 - Existing packages keep the mode they declare. Kestral Pi and the packages
   under `examples/` still declare `unsandboxed`.
 - Configured stdio servers with relative script/asset paths require an explicit
