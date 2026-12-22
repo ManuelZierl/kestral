@@ -5,9 +5,9 @@
 //   node scripts/qualify-dictation.mjs --engine webkitgtk  --binary target/debug/host
 //   node scripts/qualify-dictation.mjs --engine webview2   --binary target\debug\host.exe
 //
-// Chromium and WebView2 are driven through WebDriver, WebKitGTK through its
-// remote inspector, so no test hook exists in the product. The desktop engines
-// need a debug binary built with `--features tauri/custom-protocol` so it loads
+// Chromium is driven through WebDriver, the desktop webviews through their own
+// remote inspectors, so no test hook exists in the product. They need a debug
+// binary built with `--features tauri/custom-protocol` so it loads
 // the packaged frontend. WebKitGTK needs a display and a PulseAudio server, whose
 // default source is replaced during the run. Full setups are in
 // .github/workflows/dictation-qualification.yml.
@@ -211,50 +211,32 @@ async function webDriver(command, capabilities) {
   };
 }
 
-// WebKitGTK grants every capture request while WebDriver controls it, which
-// would skip the permission handler under test. The remote inspector of debug
-// builds leaves permission decisions alone.
-async function webKitInspector(command) {
-  const address = `127.0.0.1:${await freePort()}`;
-  const app = start(command, [], {
-    env: { ...productEnvironment, WEBKIT_INSPECTOR_HTTP_SERVER: address },
+// The desktop app with its webview's remote inspector. WebDriver is not an
+// option for WebKitGTK: it grants every capture request under automation, which
+// would skip the permission handler under test.
+async function desktopApp(environment, inspectorPort, connectTo) {
+  const windows = process.platform === "win32";
+  const app = start(binary, [], {
+    env: { ...productEnvironment, ...environment },
     stdio: ["ignore", "ignore", "pipe"],
-    detached: true, // An AppImage leaves its children behind otherwise.
+    detached: !windows, // An AppImage leaves its children behind otherwise.
   });
-  cleanup.push(() => { try { process.kill(-app.pid); } catch { /* already gone */ } });
-  const route = await until("the WebKitGTK inspector", async () =>
-    (await (await fetch(`http://${address}/`)).text()).match(/\/socket\/\d+\/\d+\/WebPage/)?.[0], 60_000)
-    .catch(error => { throw new Error(`${error.message}: ${app.log}`); });
-  const socket = new WebSocket(`ws://${address}${route}`);
+  if (!windows) cleanup.push(() => { try { process.kill(-app.pid); } catch { /* already gone */ } });
+  const url = await until("the webview inspector", () => connectTo(`127.0.0.1:${inspectorPort}`), 60_000)
+    .catch(error => { throw new Error(`${error.message}: ${app.log}`, { cause: error.cause }); });
+  const socket = new WebSocket(url);
   cleanup.push(() => socket.close());
-  const pending = new Map();
-  let target;
-  let messages = 0;
-  socket.onmessage = ({ data }) => {
-    const { method, params } = JSON.parse(data);
-    if (method === "Target.targetCreated" && params.targetInfo.type === "page" && !params.targetInfo.isProvisional) target = params.targetInfo.targetId;
-    if (method === "Target.didCommitProvisionalTarget") target = params.newTargetId;
-    if (method !== "Target.dispatchMessageFromTarget") return;
-    const reply = JSON.parse(params.message);
-    pending.get(reply.id)?.(reply);
-    pending.delete(reply.id);
-  };
-  await until("the page target", () => target);
-  async function send(method, params) {
-    const id = messages += 1;
-    const reply = new Promise(resolve => pending.set(id, resolve));
-    socket.send(JSON.stringify({ id: messages += 1, method: "Target.sendMessageToTarget", params: {
-      targetId: target, message: JSON.stringify({ id, method, params }),
-    } }));
-    const { result, error } = await Promise.race([reply, sleep(10_000, { error: { message: "no inspector reply" } })]);
-    if (error) throw new Error(`${method}: ${error.message}`);
-    return result;
-  }
+  await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
+  return socket;
+}
+
+function inspectorControl(send) {
   const execute = async (script, args) => {
-    const { result, wasThrown } = await send("Runtime.evaluate", {
-      expression: `(function () { ${script}\n }).apply(null, ${JSON.stringify(args)})`, returnByValue: true,
+    const { result, wasThrown, exceptionDetails } = await send("Runtime.evaluate", {
+      expression: `(function () { ${script}\n }).apply(null, ${JSON.stringify(args)})`,
+      returnByValue: true, userGesture: true,
     });
-    if (wasThrown) throw new Error(result.description);
+    if (wasThrown || exceptionDetails) throw new Error(exceptionDetails?.exception?.description ?? result.description);
     return result.value;
   };
   return {
@@ -264,21 +246,72 @@ async function webKitInspector(command) {
   };
 }
 
-// Commands that find the kernel busy refuse instead of waiting, so ask again.
-const hostCall = (command, args) => until(command, async () => ({ value: await runAsync(`
+// Matches replies to requests; `wrap` addresses a request to the page.
+function requests(socket, wrap) {
+  const pending = new Map();
+  let count = 0;
+  return {
+    async send(method, params) {
+      const id = count += 1;
+      const reply = new Promise(resolve => pending.set(id, resolve));
+      socket.send(JSON.stringify(wrap({ id, method, params })));
+      const { result, error } = await Promise.race([reply, sleep(10_000, { error: { message: "no inspector reply" } })]);
+      if (error) throw new Error(`${method}: ${error.message}`);
+      return result;
+    },
+    receive(message) {
+      pending.get(message.id)?.(message);
+      pending.delete(message.id);
+    },
+  };
+}
+
+async function webKitInspector() {
+  const port = await freePort();
+  const socket = await desktopApp({ WEBKIT_INSPECTOR_HTTP_SERVER: `127.0.0.1:${port}` }, port, async address => {
+    const route = (await (await fetch(`http://${address}/`)).text()).match(/\/socket\/\d+\/\d+\/WebPage/)?.[0];
+    return route && `ws://${address}${route}`;
+  });
+  let target;
+  let outer = 0;
+  const page = requests(socket, request => ({
+    id: outer += 1, method: "Target.sendMessageToTarget",
+    params: { targetId: target, message: JSON.stringify(request) },
+  }));
+  socket.onmessage = ({ data }) => {
+    const { method, params } = JSON.parse(data);
+    if (method === "Target.targetCreated" && params.targetInfo.type === "page" && !params.targetInfo.isProvisional) target = params.targetInfo.targetId;
+    if (method === "Target.didCommitProvisionalTarget") target = params.newTargetId;
+    if (method === "Target.dispatchMessageFromTarget") page.receive(JSON.parse(params.message));
+  };
+  await until("the page target", () => target);
+  return inspectorControl(page.send);
+}
+
+async function webView2Inspector() {
+  const port = await freePort();
+  const socket = await desktopApp({
+    // The fake device replaces the microphone only; `--use-fake-ui-for-media-stream`
+    // would also replace the permission decision under test.
+    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --use-fake-device-for-media-stream`,
+    WEBVIEW2_USER_DATA_FOLDER: path.join(work, "webview"),
+  }, port, async address => {
+    const pages = await (await fetch(`http://${address}/json`)).json();
+    return pages.find(page => page.type === "page" && page.url.startsWith("http://tauri.localhost"))?.webSocketDebuggerUrl;
+  });
+  const page = requests(socket, request => request);
+  socket.onmessage = ({ data }) => page.receive(JSON.parse(data));
+  return inspectorControl(page.send);
+}
+
+const hostCall = (command, args) => runAsync(`
   const [command, input, native] = args;
   if (native) return window.__TAURI_INTERNALS__.invoke(command, input);
   const response = await fetch("/api/invoke/" + command, { method: "POST", credentials: "include",
     headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) });
   const body = await response.json();
   if (!response.ok) throw new Error(JSON.stringify(body));
-  return body;`, command, args, native).catch(error => {
-    if (/owns the kernel/.test(error.message)) throw error;
-    return { failure: error };
-  }) })).then(({ value }) => {
-    if (value?.failure) throw value.failure;
-    return value;
-  });
+  return body;`, command, args, native);
 
 // --- Virtual microphone for WebKitGTK ---------------------------------------
 
@@ -360,18 +393,11 @@ async function startBrowserHost() {
 async function startEngine() {
   if (engine === "webkitgtk") {
     await virtualMicrophone();
-    return webKitInspector(binary);
+    return webKitInspector();
   }
-  // The fake device replaces the microphone only. Permission is not faked, so
-  // the WebView2 handler and the browser permission both stay in the path.
-  const fakeDevice = "--use-fake-device-for-media-stream";
-  if (engine === "webview2") {
-    return webDriver(options.driver ?? "msedgedriver", {
-      browserName: "webview2", "ms:edgeOptions": { binary, args: [fakeDevice], webviewOptions: {} },
-    });
-  }
+  if (engine === "webview2") return webView2Inspector();
   return webDriver(options.driver ?? "chromedriver", { "goog:chromeOptions": {
-    args: ["--headless=new", "--window-size=1100,760", fakeDevice, ...(process.getuid?.() === 0 ? ["--no-sandbox"] : [])],
+    args: ["--headless=new", "--window-size=1100,760", "--use-fake-device-for-media-stream", ...(process.getuid?.() === 0 ? ["--no-sandbox"] : [])],
     ...(options.browser ? { binary: options.browser } : {}),
   } });
 }
@@ -462,7 +488,10 @@ async function formatMatrix() {
         const blob = new Blob(chunks);
         row.bytes = blob.size;
         if (!blob.size) continue;
-        const audio = await context.decodeAudioData(await blob.arrayBuffer());
+        // Recording needs fewer codecs than playback, so an engine may record
+        // what it cannot decode itself.
+        const audio = await Promise.race([context.decodeAudioData(await blob.arrayBuffer()),
+          new Promise((_, reject) => setTimeout(() => reject(new Error("not decodable here")), 5000))]);
         row.seconds = Number(audio.duration.toFixed(1));
         row.silent = !audio.getChannelData(0).some(sample => Math.abs(sample) > 0.01);
       } catch (error) { row.error = String(error); }
@@ -471,6 +500,7 @@ async function formatMatrix() {
     return matrix;`, FORMATS, native);
   evidence.formats = matrix;
   console.log(JSON.stringify(matrix, null, 2));
+  assert.ok(Object.values(matrix).every(row => !row.silent), "a recorded clip holds only silence");
 }
 
 async function dictates() {
@@ -530,8 +560,14 @@ try {
   }
   await ready();
   evidence.userAgent = await run("return navigator.userAgent");
-  const inspection = await hostCall("inspect_package", { packageDir: path.join(packageDirectory, "dist") });
-  await hostCall("install_app", { stagedId: inspection.staged_id, packageDigest: inspection.package_digest });
+  await see("Host connected");
+  // A host still busy with startup refuses instead of waiting. An inspection is
+  // spent by the attempt, so repeat both.
+  await until("the dictation package", async () => {
+    const inspection = await hostCall("inspect_package", { packageDir: path.join(packageDirectory, "dist") });
+    const installed = await hostCall("install_app", { stagedId: inspection.staged_id, packageDigest: inspection.package_digest });
+    return installed.length > 0;
+  }, 60_000);
   await reload();
 
   if (native) {
@@ -608,5 +644,6 @@ try {
 } finally {
   if (options.evidence) await writeFile(options.evidence, `${JSON.stringify(evidence, null, 2)}\n`);
   for (const step of cleanup.reverse()) await step();
-  await rm(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+  // A webview can outlive the app briefly on Windows; never mask the result.
+  await rm(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }).catch(error => console.error(`cleanup: ${error.message}`));
 }
