@@ -459,3 +459,117 @@ fn agent_tools_never_include_or_dispatch_speech_transcription() {
         .is_active());
     assert_eq!(chrome.capability_prompts.load(Ordering::Relaxed), 0);
 }
+
+/// Calls its one tool and keeps the bridge error the engine would see.
+struct ToolErrorEngine(Arc<Mutex<Option<String>>>);
+
+impl AgentEngine for ToolErrorEngine {
+    fn run(
+        &self,
+        job: AgentJob,
+        bridge: &dyn AgentHostBridge,
+        _progress: &ProgressReporter,
+        cancellation: &CancellationHandle,
+    ) -> Result<AgentResult, String> {
+        let error = bridge
+            .invoke_tool(
+                &job.tools[0].function.name,
+                JsonObject::new(),
+                Duration::from_secs(5),
+                &|| cancellation.is_cancelled(),
+            )
+            .err()
+            .unwrap_or_default();
+        *self.0.lock().unwrap() = Some(error.clone());
+        Err(error)
+    }
+}
+
+#[test]
+fn tool_recording_failure_reaches_the_engine_with_its_dispatch_state() {
+    use crate::tests::{
+        failing_kernel, install_counted_provider, install_holder, FailAt, FailingStore,
+        INJECTED_FAILURE,
+    };
+
+    for (fail_at, dispatched) in [(FailAt::Authorization, false), (FailAt::Finalization, true)] {
+        let store = FailingStore::new(fail_at);
+        let kernel = Arc::new(Mutex::new(failing_kernel(&store)));
+        let seen = Arc::new(Mutex::new(None));
+        let _invoker =
+            install_test_agent_with_engine(kernel.clone(), Arc::new(ToolErrorEngine(seen.clone())))
+                .unwrap();
+        let caller = AppId::new("caller");
+        let (prepared, calls) = {
+            let mut kernel = kernel.lock().unwrap();
+            let (tool, calls) = install_counted_provider(&mut kernel, "act", json!({}));
+            install_holder(
+                &mut kernel,
+                &caller,
+                vec![],
+                &tool,
+                Some(GrantCondition::RequiresApproval),
+            );
+            kernel
+                .issue_grant(
+                    &caller,
+                    &GrantRequest {
+                        scope: GrantScope::ExactCapability {
+                            provider: test_agent_app_id(),
+                            capability: CapabilityName::new(AGENT_RUN),
+                        },
+                        data_scope: DataScope::None,
+                        condition: GrantCondition::Silent,
+                        reason: "test".into(),
+                        duration: GrantDuration::NonExpiring,
+                    },
+                )
+                .unwrap();
+            let agent_run = kernel
+                .start_run(
+                    Initiator::App {
+                        app_id: caller.clone(),
+                        reason: "chat".into(),
+                    },
+                    "agent",
+                )
+                .unwrap();
+            let PrepareInvocation::Prepared(prepared) = kernel
+                .prepare_invocation(
+                    &agent_run,
+                    &CapabilityRef {
+                        provider: test_agent_app_id(),
+                        capability: CapabilityName::new(AGENT_RUN),
+                    },
+                    app_host_kernel::invocation::InvocationRequest {
+                        input: obj(json!({
+                            "messages": [{"role": "user", "content": "act"}],
+                            "tools": {"allow_capabilities": [tool.qualified_name()]}
+                        })),
+                        data_scope: DataScope::None,
+                    },
+                )
+                .unwrap()
+            else {
+                panic!("agent invocation refused");
+            };
+            (prepared, calls)
+        };
+        let approval = prepared.await_approval();
+        let AuthorizeInvocation::Authorized(authorized) = kernel
+            .lock()
+            .unwrap()
+            .authorize_invocation(approval)
+            .unwrap()
+        else {
+            panic!("agent invocation refused during authorization");
+        };
+        let _ = authorized.execute();
+
+        let error = seen.lock().unwrap().clone().unwrap();
+        assert!(error.contains(INJECTED_FAILURE), "{error}");
+        assert_eq!(error.contains("may have executed"), dispatched, "{error}");
+        assert_eq!(calls.load(Ordering::SeqCst), usize::from(dispatched));
+        assert!(kernel.try_lock().is_ok());
+    }
+}
