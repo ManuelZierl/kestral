@@ -1,5 +1,5 @@
 import { Channel, invoke as tauriInvoke } from "@tauri-apps/api/core";
-import { CommandError, decodeCommandError } from "./commandError";
+import { CommandError, HostUnreachableError, decodeCommandError } from "./commandError";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import { openUrl as tauriOpenUrl } from "@tauri-apps/plugin-opener";
 import { createPasskey, getPasskey } from "$lib/remotePasskeys";
@@ -23,6 +23,9 @@ const REMOTE_EVENT_GAP = "host-remote:event-gap";
 const MAX_DELIVERED_APPROVAL_IDS = 1_024;
 const APPROVAL_REFRESH_RETRY_INITIAL_MS = 250;
 const APPROVAL_REFRESH_RETRY_MAX_MS = 4_000;
+const STREAM_RESTART_INITIAL_MS = 1_000;
+const STREAM_RESTART_MAX_MS = 30_000;
+const EVENT_REQUEST_TIMEOUT_MS = 15_000;
 let eventCursor = 0;
 let eventInstanceId: string | null = null;
 let eventSource: EventSource | null = null;
@@ -33,6 +36,8 @@ const deliveredApprovalOrder: number[] = [];
 let approvalRefreshPending = false;
 let approvalRefreshRetry: ReturnType<typeof setTimeout> | null = null;
 let approvalRefreshRetryDelay = APPROVAL_REFRESH_RETRY_INITIAL_MS;
+let streamRestart: ReturnType<typeof setTimeout> | null = null;
+let streamRestartDelay = STREAM_RESTART_INITIAL_MS;
 let remoteAuthenticated = false;
 export const remoteConnectionAuthenticated = writable(false);
 
@@ -69,14 +74,16 @@ async function remoteFetch(path: string, init?: RequestInit): Promise<Response> 
   const generation = eventGeneration;
   const baseUrl = remoteUrl();
   if (!baseUrl) throw new Error("Remote host connection is not configured");
-  const response = await fetch(`${baseUrl}${path}`, {
-    ...init,
-    credentials: "include",
-    headers: {
-      ...(init?.body ? { "Content-Type": "application/json" } : {}),
-      ...init?.headers,
-    },
-  });
+  let response: Response;
+  try {
+    response = await authFetch(baseUrl, path, init);
+  } catch (error) {
+    requireCurrentConnection(generation);
+    throw new HostUnreachableError(
+      "Kestral can't reach its host. It refreshes when the connection returns.",
+      { cause: error },
+    );
+  }
   requireCurrentConnection(generation);
   if (response.status === 401) invalidateConnection();
   return response;
@@ -100,7 +107,7 @@ async function responseValue<T>(response: Response): Promise<T> {
   } catch {
     // An unproxied static file server often returns HTML for /api/ requests.
     // A JSON parsing error would hide the real connection problem.
-    throw new Error(
+    throw new HostUnreachableError(
       `Host URL did not return a Kestral API JSON response (HTTP ${response.status}). ` +
       "If the browser client is served separately, enter the backend address; " +
       "otherwise configure an /api/ reverse proxy.",
@@ -271,6 +278,12 @@ function processRemoteEvents(
   if (approvalRefreshNeeded) requestApprovalRefresh();
 }
 
+// A socket that died while the page was suspended may never report an error.
+// Later polls join the current one, so it has to end by itself.
+function eventRequestInit(): RequestInit {
+  return { signal: AbortSignal.timeout(EVENT_REQUEST_TIMEOUT_MS) };
+}
+
 async function requestRemoteEvents(generation: number): Promise<void> {
   let pending: RemoteApprovalBatch | null = null;
   // Recovery is incomplete until both authoritative snapshots have been read
@@ -278,7 +291,7 @@ async function requestRemoteEvents(generation: number): Promise<void> {
   approvalRefreshPending = true;
   try {
     try {
-      const pendingResponse = await remoteFetch("/api/approvals");
+      const pendingResponse = await remoteFetch("/api/approvals", eventRequestInit());
       pending = approvalBatch(await responseValue(pendingResponse));
       if (generation !== eventGeneration) return;
       adoptRemoteInstance(pending.instance_id);
@@ -287,7 +300,7 @@ async function requestRemoteEvents(generation: number): Promise<void> {
       console.error("Remote host approval recovery failed", error);
     }
     const requestedSequence = eventCursor;
-    const response = await remoteFetch(`/api/events?after=${requestedSequence}`);
+    const response = await remoteFetch(`/api/events?after=${requestedSequence}`, eventRequestInit());
     const batch = eventBatch(await responseValue(response));
     if (generation !== eventGeneration) return;
     if (pending && pending.instance_id === batch.instance_id) {
@@ -338,6 +351,18 @@ function startEventStream(): void {
   eventSource = source;
   source.addEventListener("open", () => {
     if (generation !== eventGeneration || source !== eventSource) return;
+    streamRestartDelay = STREAM_RESTART_INITIAL_MS;
+    void pollEvents();
+  });
+  source.addEventListener("error", () => {
+    if (generation !== eventGeneration || source !== eventSource) return;
+    // Browsers resume a dropped stream themselves but give up for good on an
+    // HTTP error, for example while a proxy has no backend. 2 is CLOSED.
+    if (source.readyState !== 2) return;
+    stopEventStream();
+    streamRestart = setTimeout(startEventStream, streamRestartDelay);
+    streamRestartDelay = Math.min(streamRestartDelay * 2, STREAM_RESTART_MAX_MS);
+    // Also notices an ended session, which a stream error cannot express.
     void pollEvents();
   });
   source.addEventListener("remote-events", (event) => {
@@ -356,8 +381,20 @@ function startEventStream(): void {
 }
 
 function stopEventStream(): void {
+  if (streamRestart !== null) clearTimeout(streamRestart);
+  streamRestart = null;
   eventSource?.close();
   eventSource = null;
+}
+
+/// Replace a stream that may have died unnoticed while the page was suspended
+/// or the network changed. Replay continues from the last processed event.
+export function reconnectRemoteEvents(): void {
+  if (listeners.size === 0 || !isRemoteConnectionReady()) return;
+  stopEventStream();
+  streamRestartDelay = STREAM_RESTART_INITIAL_MS;
+  eventRequest = null;
+  startEventStream();
 }
 
 function stopEventStreamIfIdle(): void {
@@ -497,8 +534,9 @@ export function clearRemoteConnection(): void {
 
 export async function restoreRemoteConnection(): Promise<boolean> {
   if (isTauriRuntime()) return true;
-  const baseUrl = remoteUrl();
-  if (!baseUrl) return false;
+  // The address lives in tab storage, which a relaunched home-screen app or a
+  // new tab does not have, while the owner's session cookie is still valid.
+  const baseUrl = normalizedUrl(remoteUrlDefault());
   const generation = invalidateConnection();
   try {
     const status = await responseValue<{ authenticated: boolean; draft_scope?: string }>(
@@ -506,6 +544,7 @@ export async function restoreRemoteConnection(): Promise<boolean> {
     );
     if (generation !== eventGeneration) return false;
     bindDraftSession(status.authenticated ? status.draft_scope : null);
+    if (status.authenticated) sessionStorage.setItem(REMOTE_URL_KEY, baseUrl);
     setRemoteAuthenticated(status.authenticated);
     if (remoteAuthenticated && listeners.size > 0) startEventStream();
     return status.authenticated;

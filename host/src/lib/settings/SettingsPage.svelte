@@ -110,6 +110,16 @@
     if (appSettingsHighlightTimer) clearTimeout(appSettingsHighlightTimer);
   });
 
+  let sectionContent = $state<HTMLElement | null>(null);
+
+  // On a phone the section list fills the first screen, so choosing one would
+  // otherwise change nothing the owner can see.
+  async function selectSection(section: SettingsSection) {
+    activeSection = section;
+    await tick();
+    if (window.matchMedia?.("(max-width: 30em)").matches) scrollTargetIntoView(sectionContent, "start");
+  }
+
   const settingsGroups: {
     label: string;
     sections: { id: SettingsSection; label: string }[];
@@ -161,7 +171,7 @@
             type="button"
             class:active={activeSection === section.id}
             aria-current={activeSection === section.id ? "page" : undefined}
-            onclick={() => (activeSection = section.id)}
+            onclick={() => void selectSection(section.id)}
           >
             {section.label}
           </button>
@@ -170,7 +180,7 @@
     {/each}
   </nav>
 
-  <div class="settings">
+  <div class="settings" bind:this={sectionContent}>
   {#if activeSection === "general"}
   <section class="group">
     <header class="group-header">
@@ -549,7 +559,7 @@
   @media (max-width: 30em) {
     .settings-nav {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
       align-items: start;
       gap: 0.75rem 0.5rem;
       overflow-x: visible;

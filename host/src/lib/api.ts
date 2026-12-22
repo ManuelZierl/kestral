@@ -1653,6 +1653,14 @@ export const sendChatMessage = (
   { threadId, message },
   onStream,
 );
+export type ChatRequestStatus =
+  | { state: "running"; text: string; reasoning: string }
+  | { state: "completed" }
+  | { state: "interrupted" }
+  | { state: "unknown" };
+/// Reads what the host knows about a send. Never starts or repeats one.
+export const getChatRequestStatus = (threadId: string, requestId: string) =>
+  invoke<ChatRequestStatus>("get_chat_request_status", { threadId, requestId });
 export const transcribeChatAudio = (provider: string, requestId: string, recording: {
   audio_base64: string; mime_type: string; language: string;
 }) => invoke<string>("transcribe_chat_audio", { provider, requestId, recording });

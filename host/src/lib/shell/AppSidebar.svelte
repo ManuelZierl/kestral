@@ -400,6 +400,7 @@
       border-right: none;
       border-bottom: 1px solid var(--color-sidebar-border);
       flex-direction: row;
+      gap: 0.4rem;
     }
     .brand,
     .sidebar.collapsed .brand {
@@ -418,15 +419,16 @@
     }
     .nav button {
       width: auto;
-      min-width: 2.75rem;
+      /* Narrow enough that every host destination fits 20rem unscrolled. */
+      min-width: 1.75rem;
       min-height: 2.75rem;
       flex: 1;
-      padding: 0.5rem;
+      padding: 0.5rem 0;
     }
     .customize-toggle,
     .sidebar.collapsed .customize-toggle {
-      width: 2.75rem;
-      min-width: 2.75rem;
+      width: 2.25rem;
+      min-width: 2.25rem;
       min-height: 2.75rem;
       align-self: center;
       justify-content: center;

@@ -41,7 +41,8 @@ function customOpenAiProvider(config: ProviderConfig, modelId: string): Provider
     models: [model],
     refreshModels: async () => discoverOpenAiCompatibleModels(config, model),
     api: openAICompletionsApi(),
-    auth: { apiKey: { name: "Request API key", resolve: async ({ credential }) => ({ auth: { apiKey: credential?.key } }) } },
+    // Local servers usually take no key, but pi-ai refuses to send without one.
+    auth: { apiKey: { name: "Request API key", resolve: async ({ credential }) => ({ auth: { apiKey: credential?.key ?? "unused" } }) } },
   });
 }
 

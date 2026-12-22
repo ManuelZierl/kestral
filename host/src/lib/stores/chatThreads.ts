@@ -2,6 +2,7 @@ import {
   cancelChatMessage,
   createChatThread,
   deleteChatThread,
+  getChatRequestStatus,
   getChatThread,
   listChatThreads,
   renameChatThread,
@@ -14,8 +15,12 @@ import {
   type ChatThread,
   type ChatThreadSummary,
 } from "$lib/api";
+import { HostUnreachableError } from "$lib/commandError";
 import {
+  ChatSendOutcomeError,
   deleteThreadAndChooseNext,
+  interruptedSend,
+  unreceivedSend,
   upsertThreadSummary,
 } from "$lib/chat/chatThreadsModel";
 import type { ChatContribution, ChatProfileReceipt } from "$lib/api";
@@ -26,6 +31,12 @@ import { recoverText, rememberText } from "./tabDrafts";
 
 const ACTIVE_THREAD_STORAGE_KEY = "kernel.active-chat-thread";
 const PENDING_SEND_STORAGE_KEY = "kernel.pending-chat-sends";
+const FOLLOW_INTERVAL_MS = 1_000;
+const FOLLOW_RETRY_MS = 3_000;
+// A request can still be on its way through a proxy, or from another tab, so
+// one unknown answer does not prove that the host never received it.
+const UNKNOWN_ANSWERS_AFTER_LOSS = 2;
+const UNKNOWN_ANSWERS_AFTER_RELOAD = 3;
 
 export const chatThreads = writable<ChatThreadSummary[]>([]);
 export const activeChatThread = writable<ChatThread | null>(null);
@@ -43,6 +54,14 @@ export interface ChatDraft {
   contributions: ChatContribution[];
 }
 export const chatDrafts = writable<ReadonlyMap<string, ChatDraft>>(new Map());
+/// What became of a send that this page did not see through, by thread.
+export const chatSendNotices = writable<ReadonlyMap<string, string>>(new Map());
+/// Sends this page is waiting for. Calling an entry reads the host's view of
+/// it instead of trusting a response that may never arrive.
+const sendsInFlight = new Map<string, () => void>();
+const reattaching = new Set<string>();
+/// Requests the host no longer runs, so a refresh does not ask again.
+const settledRequests = new Set<string>();
 const threadMutationEpochs = new Map<string, number>();
 const threadMutationsInFlight = new Map<string, number>();
 
@@ -58,6 +77,10 @@ export function resetChatThreads() {
   sendingChatThreadIds.set(new Set());
   streamingChatReplies.set(new Map());
   chatDrafts.set(new Map());
+  chatSendNotices.set(new Map());
+  sendsInFlight.clear();
+  reattaching.clear();
+  settledRequests.clear();
 }
 
 function beginThreadMutation(threadId: string): () => void {
@@ -129,6 +152,15 @@ function updateStreamingReply(threadId: string, value: StreamingChatReply | null
   });
 }
 
+function setSendNotice(threadId: string, notice: string | null) {
+  chatSendNotices.update((current) => {
+    const next = new Map(current);
+    if (notice) next.set(threadId, notice);
+    else next.delete(threadId);
+    return next;
+  });
+}
+
 function markThreadSending(threadId: string, sending: boolean) {
   sendingChatThreadIds.update((current) => {
     const next = new Set(current);
@@ -157,13 +189,20 @@ function persistActiveThreadId(threadId: string | null) {
 
 export async function refreshChatThreads() {
   const session = workspaceSession();
+  const openId = get(activeChatThreadId);
   const summaries = await listChatThreads();
   if (session !== workspaceSession()) return;
+  // This list may predate a conversation opened in the meantime and would move
+  // the view away from it.
+  if (get(activeChatThreadId) !== openId) return refreshChatThreads();
   const pending = readPendingSends();
   for (const id of Object.keys(pending)) {
     if (!summaries.some((thread) => thread.id === id) && !threadMutationsInFlight.has(id)) {
       persistPendingSend(id, null);
     }
+  }
+  for (const [id, { requestId }] of Object.entries(readPendingSends())) {
+    void reattachSend(id, requestId);
   }
   chatThreads.set(summaries);
   const currentId = get(activeChatThreadId) ?? restoreActiveThreadId();
@@ -215,6 +254,12 @@ export async function selectChatThread(threadId: string) {
     text: get(chatDrafts).get(threadId)?.text ?? recoverText(threadId) ?? "",
     contributions: thread.contributions ?? get(chatDrafts).get(threadId)?.contributions ?? [],
   });
+  // The thread itself shows a send that is still open, including one made from
+  // another device. Before the host has recorded it, only this browser knows.
+  const open = thread.messages.findLast((message) =>
+    message.status === "pending" && message.client_request_id
+  )?.client_request_id ?? pendingSend(threadId)?.requestId;
+  if (open) void reattachSend(threadId, open);
 }
 
 let ensureChatThreadInFlight: Promise<void> | null = null;
@@ -224,8 +269,9 @@ async function ensureChatThreadOnce() {
   const session = workspaceSession();
   const currentThreadId = get(activeChatThreadId) ?? restoreActiveThreadId();
   const currentThread = get(activeChatThread);
+  const openId = get(activeChatThreadId);
   const summaries = await listChatThreads();
-  if (session !== workspaceSession()) return;
+  if (session !== workspaceSession() || get(activeChatThreadId) !== openId) return;
   chatThreads.set(summaries);
 
   const nextId = summaries.some((thread) => thread.id === currentThreadId)
@@ -327,6 +373,8 @@ export async function deleteExistingChatThread(threadId: string) {
   await deleteChatThread(threadId);
   if (session !== workspaceSession()) return;
   persistPendingSend(threadId, null);
+  rememberText(submittedTextKey(threadId), "");
+  setSendNotice(threadId, null);
   clearChatDraft(threadId);
   const nextState = deleteThreadAndChooseNext(
     {
@@ -406,6 +454,143 @@ async function messageDigest(message: string): Promise<string> {
   return Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+/// Opt-in tab recovery keeps submitted text until the host has it. Without
+/// this, a page discarded mid-send would lose text that was never delivered.
+function submittedTextKey(threadId: string) {
+  return `submitted:${threadId}`;
+}
+
+const pause = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+/// Follow an existing send by reading host state until it has an outcome.
+/// Returns the finished thread, or null once `active` no longer holds. It
+/// cannot start or repeat a send.
+async function followSend(
+  threadId: string,
+  requestId: string,
+  options: {
+    active: () => boolean;
+    onRunning: (reply: StreamingChatReply) => void;
+    unreceived: (seen: number) => boolean;
+  },
+): Promise<ChatThread | null> {
+  let unknown = 0;
+  while (options.active()) {
+    let delay = FOLLOW_INTERVAL_MS;
+    try {
+      const status = await getChatRequestStatus(threadId, requestId);
+      if (!options.active()) break;
+      if (status.state === "completed") return await getChatThread(threadId);
+      if (status.state === "interrupted") throw interruptedSend();
+      if (status.state === "running") {
+        unknown = 0;
+        options.onRunning({ text: status.text, reasoning: status.reasoning });
+      } else if (options.unreceived((unknown += 1))) {
+        throw unreceivedSend(true);
+      }
+    } catch (error) {
+      if (!(error instanceof HostUnreachableError)) throw error;
+      delay = FOLLOW_RETRY_MS;
+    }
+    await pause(delay);
+  }
+  return null;
+}
+
+/// Send once. If the response is lost, or may have been, ask the host for the
+/// outcome of this request instead of failing or sending again.
+async function sendAndFollow(
+  threadId: string,
+  message: string,
+  requestId: string,
+  onReply: (update: (reply: StreamingChatReply) => StreamingChatReply) => void,
+): Promise<ChatThread | null> {
+  const session = workspaceSession();
+  let finished = false;
+  let responseLost = false;
+  let following: Promise<ChatThread | null> | null = null;
+  const follow = () => following ??= followSend(threadId, requestId, {
+    active: () => !finished && session === workspaceSession(),
+    // Snapshots replace the live feed, which may have dropped a part.
+    onRunning: (reply) => onReply(() => reply),
+    unreceived: (seen) => responseLost && seen >= UNKNOWN_ANSWERS_AFTER_LOSS,
+  });
+  try {
+    return await new Promise<ChatThread | null>((resolve, reject) => {
+      sendsInFlight.set(threadId, () => follow().then(resolve, reject));
+      sendChatMessage(threadId, message, requestId, (event) => {
+        if (finished || following) return;
+        onReply((reply) => event.kind === "llm-stream-start"
+          ? { text: "", reasoning: "" }
+          : { text: reply.text + event.content, reasoning: reply.reasoning + event.reasoning });
+      }).then((result) => resolve(result.thread), (error) => {
+        if (!(error instanceof HostUnreachableError)) return reject(error);
+        responseLost = true;
+        follow().then(resolve, reject);
+      });
+    });
+  } finally {
+    finished = true;
+    sendsInFlight.delete(threadId);
+  }
+}
+
+/// The page was suspended, the network changed or events were dropped, so a
+/// response or a part of a reply may be missing without any error.
+export function reconcileSends() {
+  for (const reconcile of [...sendsInFlight.values()]) reconcile();
+}
+
+/// Pick up a send that this page did not start or no longer remembers, for
+/// example after the browser discarded and reloaded the tab.
+async function reattachSend(threadId: string, requestId: string): Promise<void> {
+  if (settledRequests.has(requestId) || reattaching.has(requestId) || get(sendingChatThreadIds).has(threadId)) return;
+  const session = workspaceSession();
+  let shown = false;
+  reattaching.add(requestId);
+  try {
+    const thread = await followSend(threadId, requestId, {
+      active: () => session === workspaceSession() && (shown || !get(sendingChatThreadIds).has(threadId)),
+      onRunning: (reply) => {
+        shown = true;
+        markThreadSending(threadId, true);
+        updateStreamingReply(threadId, reply);
+      },
+      unreceived: (seen) => seen >= UNKNOWN_ANSWERS_AFTER_RELOAD,
+    });
+    if (!thread || session !== workspaceSession()) return;
+    settledRequests.add(requestId);
+    if (pendingSend(threadId)?.requestId === requestId) persistPendingSend(threadId, null);
+    rememberText(submittedTextKey(threadId), "");
+    if (!threadMutationsInFlight.has(threadId)) applyThreadResult(threadId, thread, true);
+  } catch (error) {
+    if (session !== workspaceSession()) return;
+    if (!(error instanceof ChatSendOutcomeError)) {
+      console.error("Could not follow an open Chat message", error);
+      return;
+    }
+    settledRequests.add(requestId);
+    const text = recoverText(submittedTextKey(threadId));
+    rememberText(submittedTextKey(threadId), "");
+    if (error.outcome === "interrupted") {
+      // The message itself is recorded and visible in the thread.
+      setSendNotice(threadId, error.message);
+      return;
+    }
+    if (text) {
+      const draft = get(chatDrafts).get(threadId)?.text ?? recoverText(threadId);
+      setChatDraftText(threadId, [text, draft].filter(Boolean).join("\n\n"));
+    }
+    setSendNotice(threadId, unreceivedSend(!!text).message);
+  } finally {
+    reattaching.delete(requestId);
+    if (shown && session === workspaceSession()) {
+      updateStreamingReply(threadId, null);
+      markThreadSending(threadId, false);
+    }
+  }
+}
+
 export async function sendMessageToActiveThread(
   message: string,
 ) {
@@ -413,12 +598,15 @@ export async function sendMessageToActiveThread(
   if (!threadId) {
     throw new Error("No active chat thread");
   }
+  rememberText(submittedTextKey(threadId), message);
+  setSendNotice(threadId, null);
   const composedMessage = message;
   const session = workspaceSession();
   const digest = await messageDigest(message);
   if (session !== workspaceSession()) throw new Error("Workspace changed before sending");
   const retry = pendingSend(threadId);
   const requestId = retry?.digest === digest ? retry.requestId : crypto.randomUUID();
+  settledRequests.delete(requestId);
   const finishMutation = beginThreadMutation(threadId);
   const optimisticMessageId = `pending-user-${requestId}`;
   try {
@@ -452,22 +640,14 @@ export async function sendMessageToActiveThread(
           : thread,
       );
     }
-    const result = await sendChatMessage(threadId, composedMessage, requestId, (event) => {
+    const thread = await sendAndFollow(threadId, composedMessage, requestId, (update) => {
       if (session !== workspaceSession()) return;
-      if (event.kind === "llm-stream-start") {
-        updateStreamingReply(threadId, { text: "", reasoning: "" });
-        return;
-      }
-      const current = get(streamingChatReplies).get(threadId) ?? { text: "", reasoning: "" };
-      updateStreamingReply(threadId, {
-        text: current.text + event.content,
-        reasoning: current.reasoning + event.reasoning,
-      });
+      updateStreamingReply(threadId, update(get(streamingChatReplies).get(threadId) ?? { text: "", reasoning: "" }));
     });
-    if (session !== workspaceSession()) return;
+    if (!thread || session !== workspaceSession()) return;
     try {
       await synchronizeArtifactReferences(
-        result.thread.messages.flatMap((message) => message.artifact_ids),
+        thread.messages.flatMap((message) => message.artifact_ids),
       );
     } catch {
       // The completed message is durable. Show it and let host polling retry
@@ -476,8 +656,12 @@ export async function sendMessageToActiveThread(
     }
     if (session !== workspaceSession()) return;
     persistPendingSend(threadId, null);
-    applyThreadResult(threadId, result.thread, true);
+    applyThreadResult(threadId, thread, true);
   } catch (error) {
+    if (session === workspaceSession()) {
+      settledRequests.add(requestId);
+      if (error instanceof ChatSendOutcomeError) setSendNotice(threadId, error.message);
+    }
     // Roll back the optimistic user message so a failed send leaves no ghost
     // message behind (the caller restores the draft text for a retry).
     if (session === workspaceSession() && get(activeChatThreadId) === threadId) {
@@ -493,6 +677,8 @@ export async function sendMessageToActiveThread(
     throw error;
   } finally {
     if (session === workspaceSession()) {
+      // Delivered, or handed back to the caller as a draft.
+      rememberText(submittedTextKey(threadId), "");
       updateStreamingReply(threadId, null);
       markThreadSending(threadId, false);
     }

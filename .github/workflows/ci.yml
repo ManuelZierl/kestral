@@ -199,6 +199,19 @@ jobs:
           npm run tauri build -- --bundles appimage,deb
       - name: Smoke-test backend-only remote transport
         run: node scripts/smoke-host-server.mjs target/release/host-server
+      # Uses the binary and client built above and the Chrome of the runner image.
+      - name: Test the browser client on phone viewports
+        working-directory: host
+        env:
+          KESTRAL_E2E_CHANNEL: chrome
+        run: npm run test:e2e
+      - name: Preserve browser test screenshots
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: browser-tests-linux
+          path: host/test-results
+          if-no-files-found: ignore
       - name: Package Linux backend and static browser client
         shell: bash
         run: |

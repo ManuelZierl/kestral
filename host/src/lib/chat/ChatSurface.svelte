@@ -1,6 +1,6 @@
 <script lang="ts">
   import { isKernelBusy } from "$lib/commandError";
-  import { onDestroy, onMount, tick } from "svelte";
+  import { onDestroy, onMount, tick, untrack } from "svelte";
   import { latestRead, latestRequest } from "./latestRead";
   import {
     getChatPromptPreview,
@@ -27,7 +27,7 @@
     getChatContentVersion,
     isNearBottomPosition,
   } from "$lib/chat/chatScroll";
-  import { describeChatActionError } from "$lib/chat/chatThreadsModel";
+  import { ChatSendOutcomeError, describeChatActionError } from "$lib/chat/chatThreadsModel";
   import ChatExtensionSlot from "$lib/chat/ChatExtensionSlot.svelte";
   import KestralMark from "$lib/shell/KestralMark.svelte";
   import { hostInitialized, refreshHost } from "$lib/stores/hostState";
@@ -42,6 +42,7 @@
   import {
     activeChatThread,
     chatDrafts,
+    chatSendNotices,
     chatThreads,
     cancelMessageForActiveThread,
     createNewChatThread,
@@ -212,11 +213,23 @@
   const streamingReply = $derived(
     $activeChatThread ? ($streamingChatReplies.get($activeChatThread.id) ?? null) : null,
   );
+  // Opening a conversation takes a moment on a phone. Text typed meanwhile
+  // belongs to the one being opened, not to the one still on screen.
+  let opening = $state(0);
+  let earlyText = $state("");
+  const composerThreadId = $derived(opening > 0 ? undefined : $activeChatThread?.id);
   const activeDraft = $derived(
-    $activeChatThread
-      ? ($chatDrafts.get($activeChatThread.id) ?? { text: "", contributions: [] })
-      : { text: "", contributions: [] },
+    composerThreadId
+      ? ($chatDrafts.get(composerThreadId) ?? { text: "", contributions: [] })
+      : { text: earlyText, contributions: [] },
   );
+  $effect(() => {
+    const threadId = composerThreadId;
+    if (!threadId || earlyText === "") return;
+    const stored = untrack(() => $chatDrafts.get(threadId)?.text);
+    setChatDraftText(threadId, [stored, earlyText].filter(Boolean).join("\n\n"));
+    earlyText = "";
+  });
 
   // Chat is only mounted while it is the active destination, so the component's
   // own lifetime is the "is the user in Chat" gate. Leaving the tab tears this
@@ -453,7 +466,7 @@
   }
 
   async function sendCurrentMessage() {
-    const threadId = $activeChatThread?.id;
+    const threadId = composerThreadId;
     // Gate on this specific thread being in flight, not a component-wide flag —
     // otherwise a slow reply in one thread would block sending in every other.
     if (!threadId || $sendingChatThreadIds.has(threadId) || !chatInstalled) return;
@@ -476,7 +489,8 @@
         contributions: [...submittedDraft.contributions, ...(currentDraft?.contributions ?? [])],
       });
       forceScrollToBottom = false;
-      sendError = describeChatActionError("send", error);
+      // Its thread shows what became of the message.
+      if (!(error instanceof ChatSendOutcomeError)) sendError = describeChatActionError("send", error);
       console.error(error);
     } finally {
       if (session === workspaceSession()) await refreshHost();
@@ -545,8 +559,9 @@
   }
 
   function updateDraftText(text: string) {
-    const threadId = $activeChatThread?.id;
+    const threadId = composerThreadId;
     if (threadId) setChatDraftText(threadId, text);
+    else earlyText = text;
   }
 
   async function removeContribution(contribution: import("$lib/api").ChatContribution) {
@@ -633,20 +648,26 @@
 
   async function handleNewChat() {
     threadActionError = null;
+    opening += 1;
     try {
       await createNewChatThread();
     } catch (error) {
       threadActionError = describeChatActionError("create", error);
+    } finally {
+      opening -= 1;
     }
   }
 
   async function handleSelectThread(threadId: string) {
     threadActionError = null;
+    opening += 1;
     try {
       await selectChatThread(threadId);
       threadListOpen = false;
     } catch (error) {
       threadActionError = describeChatActionError("open", error);
+    } finally {
+      opening -= 1;
     }
   }
 
@@ -991,7 +1012,7 @@
                   >
                     {tool.capability}
                     <small>{grantConditionLabel(tool.grantCondition)}</small>
-                    <small>{tool.description}</small>
+                    <small class="tool-description">{tool.description}</small>
                     <code>{group.id}/{tool.capability}</code>
                   </span>
                 {/each}
@@ -1201,6 +1222,9 @@
           </button>
         </div>
       {/if}
+      {#if $activeChatThread && $chatSendNotices.has($activeChatThread.id)}
+        <p class="send-error" role="status">{$chatSendNotices.get($activeChatThread.id)}</p>
+      {/if}
       {#if sendError}
         <p class="send-error" role="alert">{sendError}</p>
       {/if}
@@ -1344,7 +1368,7 @@
         <button
           type="submit"
           class="send-btn"
-          disabled={activeThreadWorking || !chatInstalled || !$activeChatThread || (activeDraft.text.trim() === "" && activeDraft.contributions.length === 0) || activeDraft.contributions.some((contribution) => contribution.completeness === "unavailable" || (contribution.kind === "resource-ref" && contribution.lifecycle !== "accepted"))}
+          disabled={activeThreadWorking || !chatInstalled || !composerThreadId || (activeDraft.text.trim() === "" && activeDraft.contributions.length === 0) || activeDraft.contributions.some((contribution) => contribution.completeness === "unavailable" || (contribution.kind === "resource-ref" && contribution.lifecycle !== "accepted"))}
           aria-label="send message"
         >
           <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
@@ -1774,12 +1798,16 @@
     margin: 0;
   }
   .tool-list {
+    min-width: 0;
     display: flex;
     gap: 0.4rem;
     flex-wrap: wrap;
   }
   .tool-chip {
-    border-radius: 999px;
+    min-width: 0;
+    max-width: 100%;
+    flex-wrap: wrap;
+    border-radius: 0.75rem;
     background: var(--color-success-soft);
     color: var(--color-success-text);
     padding: 0.22rem 0.65rem;
@@ -1801,6 +1829,11 @@
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.02em;
+  }
+  .tool-chip .tool-description {
+    font-weight: 400;
+    text-transform: none;
+    letter-spacing: normal;
   }
   .tool-chip code {
     max-width: 100%;
@@ -2285,6 +2318,27 @@
     }
     .running {
       display: none;
+    }
+  }
+  /* While typing above a phone keyboard, the conversation and the composer
+     matter more than controls that return with the full height. Limited to
+     touch, so keyboard users at high zoom keep every control in tab order. */
+  @media (pointer: coarse) {
+    @container shell (max-height: 30em) {
+      .chat:has(.composer:focus-within) {
+        grid-template-rows: minmax(0, 1fr);
+      }
+      .chat:has(.composer:focus-within) :is(.threads, .conversation-header, .identity-binding, .draft-recovery, .composer-hint) {
+        display: none;
+      }
+      .composer:focus-within {
+        padding-block: 0.4rem;
+      }
+      .composer:focus-within textarea {
+        max-height: 5rem;
+        /* The inline value was chosen for the taller limit above. */
+        overflow-y: auto !important;
+      }
     }
   }
 </style>

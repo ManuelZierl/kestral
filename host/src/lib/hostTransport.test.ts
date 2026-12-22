@@ -14,6 +14,7 @@ import {
   needsRemoteConnection,
   openExternalUrl,
   pairRemoteConnection,
+  reconnectRemoteEvents,
   remoteConnectionAuthenticated,
   remoteUrlDefault,
   resolveHostResourceUrl,
@@ -21,10 +22,12 @@ import {
   signInRemoteConnection,
   signOutRemoteConnection,
 } from "$lib/hostTransport";
+import { HostUnreachableError } from "$lib/commandError";
 import { get } from "svelte/store";
 
 class FakeEventSource {
   static instances: FakeEventSource[] = [];
+  readyState = 1;
   readonly listeners = new Map<string, Array<(event: Event) => void>>();
   closed = false;
 
@@ -263,6 +266,73 @@ describe("remote owner session", () => {
     expect(FakeEventSource.instances[0].closed).toBe(false);
     unlistenSecond();
     expect(FakeEventSource.instances[0].closed).toBe(true);
+  });
+
+  it("replaces an event stream that gave up or may have died unnoticed", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url.includes("/api/approvals")) return Response.json({ instance_id: "one", requests: [] });
+      if (url.includes("/api/events")) {
+        return Response.json({ instance_id: "one", oldest_sequence: 0, next_sequence: 0, events: [] });
+      }
+      return Response.json({ ceremony_id: "login", options: {}, authenticated: true });
+    }));
+    await signInRemoteConnection("https://kestral.example");
+    const unlisten = await listenHostEvent("trusted-chrome:request", vi.fn());
+    const [first] = FakeEventSource.instances;
+
+    vi.useFakeTimers();
+    try {
+      // CONNECTING: the browser is already retrying by itself.
+      first.readyState = 0;
+      first.emit("error", new Event("error"));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(FakeEventSource.instances).toHaveLength(1);
+
+      first.readyState = 2;
+      first.emit("error", new Event("error"));
+      expect(FakeEventSource.instances).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(FakeEventSource.instances).toHaveLength(2);
+
+      reconnectRemoteEvents();
+      expect(FakeEventSource.instances[1].closed).toBe(true);
+      expect(FakeEventSource.instances).toHaveLength(3);
+
+      FakeEventSource.instances[2].readyState = 2;
+      FakeEventSource.instances[2].emit("error", new Event("error"));
+      unlisten();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(FakeEventSource.instances).toHaveLength(3);
+      reconnectRemoteEvents();
+      expect(FakeEventSource.instances).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("restores a valid session cookie without a stored address", async () => {
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json({ authenticated: true }));
+    vi.stubGlobal("fetch", fetch);
+
+    expect(await restoreRemoteConnection()).toBe(true);
+
+    expect(fetch.mock.calls[0][0]).toBe(`${window.location.origin}/api/auth/status`);
+    expect(isRemoteConnectionReady()).toBe(true);
+  });
+
+  it("tells a missing answer apart from a refusal", async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ ceremony_id: "login", options: {} }))
+      .mockResolvedValueOnce(Response.json({ authenticated: true }))
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockResolvedValueOnce(new Response("<h1>Bad gateway</h1>", { status: 502 }))
+      .mockResolvedValueOnce(Response.json({ error: "refused" }, { status: 400 }));
+    vi.stubGlobal("fetch", fetch);
+    await signInRemoteConnection("https://kestral.example");
+
+    await expect(invokeHost("list_apps")).rejects.toBeInstanceOf(HostUnreachableError);
+    await expect(invokeHost("list_apps")).rejects.toBeInstanceOf(HostUnreachableError);
+    await expect(invokeHost("list_apps")).rejects.not.toBeInstanceOf(HostUnreachableError);
   });
 
   it("rejects a malformed batch before delivery and recovers from the original cursor", async () => {

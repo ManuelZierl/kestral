@@ -217,9 +217,8 @@ fn desktop_and_remote_argument_keys_match() {
     }
 }
 
-#[test]
-fn remote_create_chat_thread_does_not_nest_async_runtimes() {
-    let path = std::env::temp_dir().join(format!("remote-create-chat-{}", Uuid::new_v4()));
+fn chat_host() -> (PathBuf, Arc<Host>, Arc<RemoteEventHub>) {
+    let path = std::env::temp_dir().join(format!("remote-chat-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&path).unwrap();
     let events = Arc::new(RemoteEventHub::default());
     let pending = Arc::new(PendingApprovals::default());
@@ -248,6 +247,12 @@ fn remote_create_chat_thread_does_not_nest_async_runtimes() {
             .unwrap();
         kernel.commit_install(prepared.await_approval()).unwrap();
     }
+    (path, host, events)
+}
+
+#[test]
+fn remote_create_chat_thread_does_not_nest_async_runtimes() {
+    let (path, host, events) = chat_host();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -270,6 +275,39 @@ fn remote_create_chat_thread_does_not_nest_async_runtimes() {
             false
         );
     }
+    drop(host);
+    let _ = std::fs::remove_dir_all(path);
+}
+
+#[test]
+fn an_accepted_command_finishes_after_its_client_disconnects() {
+    let (path, host, events) = chat_host();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    runtime.block_on(async {
+        let mut request = Box::pin(run_command(
+            host.clone(),
+            events.clone(),
+            None,
+            "create_chat_thread".into(),
+            Map::new(),
+        ));
+        assert!(futures_util::poll!(request.as_mut()).is_pending());
+        // The HTTP server does exactly this when the connection closes.
+        drop(request);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while events.since(0).unwrap().events.is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the command reports its state change without a client");
+    });
+
+    assert_eq!(host.chat_store.lock().unwrap().list_threads().len(), 1);
     drop(host);
     let _ = std::fs::remove_dir_all(path);
 }

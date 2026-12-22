@@ -50,6 +50,14 @@ pub(crate) async fn send_chat_message_with_progress(
         Admission::Started(guard) => guard,
         Admission::Completed(thread) => return Ok(SendChatMessageResult { thread: *thread }),
     };
+    let on_event: Arc<dyn Fn(ChatStreamEvent) + Send + Sync> = {
+        let operations = host.chat_operations.clone();
+        let thread_id = thread_id.clone();
+        Arc::new(move |event| {
+            operations.record_stream(&thread_id, &event);
+            on_event(event);
+        })
+    };
 
     let (pinned_model_profile, selected_agent_engine_receipt, identity_id) = {
         let store = host

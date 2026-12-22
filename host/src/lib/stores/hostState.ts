@@ -1,8 +1,8 @@
-import { isKernelBusy } from "$lib/commandError";
+import { HostUnreachableError, isKernelBusy } from "$lib/commandError";
 import { get, writable } from "svelte/store";
 import { bootstrapStartupApps, getActiveKestralProfile, ledgerRecords, type LedgerRecord } from "$lib/api";
-import { isRemoteTransport, listenHostEvent, remoteUrlDefault } from "$lib/hostTransport";
-import { ensureChatThread, refreshChatThreads, resetChatThreads } from "$lib/stores/chatThreads";
+import { isRemoteTransport, listenHostEvent, reconnectRemoteEvents, remoteUrlDefault } from "$lib/hostTransport";
+import { ensureChatThread, reconcileSends, refreshChatThreads, resetChatThreads } from "$lib/stores/chatThreads";
 import { refreshApps, resetApps } from "$lib/stores/apps";
 import { refreshArtifacts, resetArtifacts } from "$lib/stores/artifacts";
 import { refreshConfig, resetConfig } from "$lib/stores/config";
@@ -61,6 +61,11 @@ export function refreshRecords(): Promise<void> {
   return refresh;
 }
 
+function reportRefreshError(error: unknown): void {
+  if (isKernelBusy(error)) return;
+  shellError.set(error instanceof HostUnreachableError ? error.message : String(error));
+}
+
 async function refreshHostOnce(includeRecords: boolean) {
   const session = workspaceSession();
   try {
@@ -75,10 +80,7 @@ async function refreshHostOnce(includeRecords: boolean) {
     shellError.set(bootstrapError);
   } catch (error) {
     if (session !== workspaceSession()) return;
-    const message = String(error);
-    if (!isKernelBusy(error)) {
-      shellError.set(message);
-    }
+    reportRefreshError(error);
   }
 }
 
@@ -116,8 +118,7 @@ async function refreshChangedState(scopes: ReadonlySet<StateScope>): Promise<voi
     shellError.set(bootstrapError);
   } catch (error) {
     if (session !== workspaceSession()) return;
-    const message = String(error);
-    if (!isKernelBusy(error)) shellError.set(message);
+    reportRefreshError(error);
   }
 }
 
@@ -152,6 +153,17 @@ function stateChanged(payload: { scopes?: unknown }): void {
 function refreshVisibleHost(): void {
   if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
   void refreshHost({ includeRecords: get(currentTab) === "system" });
+}
+
+/// The page may have been suspended or moved to another network. Nothing
+/// reports work or events lost in between, so read them again.
+function resumeHost(): void {
+  if (document.visibilityState !== "visible") return;
+  if (isRemoteTransport()) {
+    reconnectRemoteEvents();
+    reconcileSends();
+  }
+  refreshVisibleHost();
 }
 
 export async function initializeHost() {
@@ -199,24 +211,26 @@ export function startPolling() {
       if (session === workspaceSession()) stateChanged(payload);
     }),
     listenHostEvent("host-remote:event-gap", () => {
-      if (session === workspaceSession()) queueStateRefresh(STATE_SCOPES);
+      if (session !== workspaceSession()) return;
+      reconcileSends();
+      queueStateRefresh(STATE_SCOPES);
     }),
   ]).then(([unlistenState, unlistenGap]) => () => {
     unlistenState();
     unlistenGap();
   });
   poller = setInterval(refreshVisibleHost, SAFETY_REFRESH_MS);
-  document.addEventListener("visibilitychange", refreshVisibleHost);
-  window.addEventListener("online", refreshVisibleHost);
-  window.addEventListener("pageshow", refreshVisibleHost);
+  document.addEventListener("visibilitychange", resumeHost);
+  window.addEventListener("online", resumeHost);
+  window.addEventListener("pageshow", resumeHost);
 }
 
 export function stopPolling() {
   if (poller) clearInterval(poller);
   poller = null;
-  document.removeEventListener("visibilitychange", refreshVisibleHost);
-  window.removeEventListener("online", refreshVisibleHost);
-  window.removeEventListener("pageshow", refreshVisibleHost);
+  document.removeEventListener("visibilitychange", resumeHost);
+  window.removeEventListener("online", resumeHost);
+  window.removeEventListener("pageshow", resumeHost);
   const unlisten = stateUnlisten;
   stateUnlisten = null;
   void unlisten?.then((stop) => stop());

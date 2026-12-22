@@ -201,7 +201,7 @@ kernel/
 │   └── tests/              # bridge tests (criterion 5) + stdio/HTTP conformance suites
 │
 ├── host/                   # Tauri 2 + SvelteKit shell
-│   ├── package.json        # npm scripts: dev, build, check, test (vitest)
+│   ├── package.json        # npm scripts: dev, build, check, test (vitest), test:e2e (Playwright)
 │   ├── src/                # Svelte frontend
 │   │   ├── lib/
 │   │   │   ├── api.ts      # typed kernel wire shapes + Tauri invoke wrappers
@@ -285,6 +285,10 @@ cargo test -p host
 # Frontend type-check and unit tests (Vitest)
 cd host && npm run check
 cd host && npm test
+
+# Browser tests: built client + real host-server + scripted model (Playwright)
+# (needs a host-server binary, `npm run build` and `provider-worker:package`)
+cd host && npm run test:e2e
 
 # Full desktop app (dev mode — requires Node.js + Rust toolchain)
 cd host && npm install && npm run tauri dev
@@ -682,6 +686,14 @@ Vitest with a jsdom environment. Pure helper/logic tests for models,
 validation, and rendering helpers, plus mounted component tests
 (@testing-library/svelte) for Chat (`ChatSurface`, `ChatMessage`), app surfaces,
 settings, trusted chrome, and shell behavior.
+
+### Browser tests (`host/e2e/`)
+
+Playwright drives the built client in Chromium against a real `host-server`, a
+scripted model and a proxy that can cut connections. The suite covers what
+jsdom cannot: layout and touch targets of every view at phone widths in both
+themes, the on-screen keyboard, keyboard navigation, recovery of a running send
+and installability. Add a view here when it gets its own destination.
 
 ## Architecture → code map
 

@@ -70,6 +70,29 @@ test("streams a pi-ai OpenAI-compatible completion and normalizes usage", async 
   });
 });
 
+test("generates through a local server without an API key", async () => {
+  await withServer((request, response) => {
+    request.resume();
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.write('data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"Hello"},"finish_reason":null}]}\n\n');
+    response.write('data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n');
+    response.end("data: [DONE]\n\n");
+  }, async (baseUrl) => {
+    const events: Record<string, unknown>[] = [];
+    await new WorkerService().handle({
+      command: "generate",
+      request_id: "generate-local",
+      provider: { kind: "ollama", base_url: baseUrl },
+      model: "fixture-model",
+      messages: [{ role: "user", content: "hello" }],
+      timeout_ms: 5_000,
+    }, (event) => events.push(event));
+
+    const completed = events.find((event) => event.type === "completed");
+    assert(completed, JSON.stringify(events));
+  });
+});
+
 test("refreshes Ollama models through the custom pi provider", async () => {
   await withServer((request, response) => {
     assert.equal(request.url, "/api/tags");

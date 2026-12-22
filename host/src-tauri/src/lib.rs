@@ -3613,6 +3613,18 @@ async fn cancel_chat_message(host: HostState<'_>, thread_id: String) -> Result<(
     .await
 }
 
+/// Lets a client that lost the response to a send follow it by request id.
+/// Read-only: it never starts or repeats a send.
+#[tauri::command]
+fn get_chat_request_status(
+    host: HostState<'_>,
+    thread_id: String,
+    request_id: String,
+) -> Result<chat_operations::ChatRequestStatus, String> {
+    host.chat_operations
+        .request_status(&host.chat_store, &thread_id, &request_id)
+}
+
 #[tauri::command]
 async fn send_chat_message(
     host: HostState<'_>,
@@ -4545,6 +4557,7 @@ pub fn run() {
             disconnect_mcp_server,
             export_portable_profile,
             discover_connector_models_draft,
+            get_chat_request_status,
             get_chat_thread,
             get_chat_prompt_preview,
             list_chat_profiles,

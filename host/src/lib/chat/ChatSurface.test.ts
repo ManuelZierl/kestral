@@ -1,4 +1,5 @@
 import { CommandError } from "$lib/commandError";
+import { unreceivedSend } from "$lib/chat/chatThreadsModel";
 import { render, screen, fireEvent } from "@testing-library/svelte";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as microphone from "./recording";
@@ -78,6 +79,7 @@ vi.mock("$lib/stores/chatThreads", async () => {
     chatDrafts,
     sendingChatThreadIds: writable(new Set()),
     streamingChatReplies: writable(new Map()),
+    chatSendNotices: writable(new Map()),
     ensureChatThread: vi.fn(async () => {}),
     createNewChatThread: vi.fn(async () => {}),
     deleteExistingChatThread: vi.fn(async () => {}),
@@ -110,6 +112,7 @@ const activeChatThread = chatStores.activeChatThread as Writable<ChatThread | nu
 const activeChatThreadId = chatStores.activeChatThreadId as Writable<string | null>;
 const chatDrafts = chatStores.chatDrafts as Writable<ReadonlyMap<string, import("$lib/stores/chatThreads").ChatDraft>>;
 const sendingChatThreadIds = chatStores.sendingChatThreadIds as Writable<ReadonlySet<string>>;
+const chatSendNotices = chatStores.chatSendNotices as Writable<ReadonlyMap<string, string>>;
 const ensureChatThread = vi.mocked(chatStores.ensureChatThread);
 const sendMessageToActiveThread = vi.mocked(chatStores.sendMessageToActiveThread);
 const renameExistingChatThread = vi.mocked(chatStores.renameExistingChatThread);
@@ -801,6 +804,54 @@ describe("ChatSurface composer", () => {
 
     expect(await screen.findByText(/Couldn't send your message/)).toBeTruthy();
     expect((composer as HTMLTextAreaElement).value).toBe("important message");
+  });
+
+  it("keeps text typed before the first conversation opened", async () => {
+    render(ChatSurface);
+    const composer = screen.getByLabelText("chat message") as HTMLTextAreaElement;
+    await fireEvent.input(composer, { target: { value: "typed early" } });
+
+    chatDrafts.set(new Map([["thread-1", { text: "recovered draft", contributions: [] }]]));
+    seedActiveThread();
+
+    await vi.waitFor(() => expect(get(chatDrafts).get("thread-1")?.text).toBe("recovered draft\n\ntyped early"));
+    expect(composer.value).toBe("recovered draft\n\ntyped early");
+  });
+
+  it("gives text typed while a new chat opens to that chat, not the old one", async () => {
+    seedActiveThread();
+    let opened!: () => void;
+    createNewChatThread.mockReturnValueOnce(new Promise((resolve) => { opened = resolve as () => void; }));
+    render(ChatSurface);
+    const composer = screen.getByLabelText("chat message") as HTMLTextAreaElement;
+
+    await fireEvent.click(screen.getByRole("button", { name: "New chat" }));
+    await fireEvent.input(composer, { target: { value: "for the new chat" } });
+    await fireEvent.keyDown(composer, { key: "Enter" });
+    expect(sendMessageToActiveThread).not.toHaveBeenCalled();
+
+    seedActiveThread({ ...thread(), id: "thread-2" });
+    opened();
+    await vi.waitFor(() => expect(get(chatDrafts).get("thread-2")?.text).toBe("for the new chat"));
+    expect(get(chatDrafts).get("thread-1")?.text ?? "").toBe("");
+    expect(composer.value).toBe("for the new chat");
+  });
+
+  it("explains an undelivered message once and returns its text", async () => {
+    seedActiveThread();
+    const outcome = unreceivedSend(true);
+    chatSendNotices.set(new Map([["thread-1", outcome.message]]));
+    sendMessageToActiveThread.mockRejectedValueOnce(outcome);
+    render(ChatSurface);
+    const composer = screen.getByLabelText("chat message") as HTMLTextAreaElement;
+
+    await fireEvent.input(composer, { target: { value: "lost on the way" } });
+    await fireEvent.keyDown(composer, { key: "Enter" });
+
+    await vi.waitFor(() => expect(composer.value).toBe("lost on the way"));
+    expect(screen.getAllByText(/did not receive your last message/)).toHaveLength(1);
+    expect(screen.queryByText(/Couldn't send your message/)).toBeNull();
+    chatSendNotices.set(new Map());
   });
 
   it("restores failed context without discarding text typed during the send", async () => {

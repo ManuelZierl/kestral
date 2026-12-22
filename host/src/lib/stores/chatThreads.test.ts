@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { get } from "svelte/store";
 import { webcrypto } from "node:crypto";
 import { bindWorkspaceStorage, endWorkspaceSession, workspaceKey } from "./workspace";
@@ -112,10 +112,12 @@ vi.mock("$lib/api", () => ({
     return cloneThread(thread);
   }),
   cancelChatMessage: vi.fn(async () => undefined),
+  getChatRequestStatus: vi.fn(async () => ({ state: "unknown" })),
 }));
 
 import {
   createChatThread,
+  getChatRequestStatus,
   getChatThread,
   listArtifacts,
   listChatThreads,
@@ -138,7 +140,14 @@ import {
   sendMessageToActiveThread,
   chatDrafts,
   setChatDraftText,
+  chatSendNotices,
+  reconcileSends,
+  refreshChatThreads,
+  sendingChatThreadIds,
+  streamingChatReplies,
 } from "$lib/stores/chatThreads";
+import { HostUnreachableError } from "$lib/commandError";
+import { bindDraftSession, configureTabDrafts } from "./tabDrafts";
 
 describe("chatThreads store", () => {
   beforeEach(() => {
@@ -461,6 +470,22 @@ describe("chatThreads store", () => {
     expect(vi.mocked(sendChatMessage).mock.calls.at(-1)).toHaveLength(4);
   });
 
+  it("does not leave a new chat for a list that was read before it existed", async () => {
+    await createNewChatThread();
+    await sendMessageToActiveThread("older chat");
+    const staleList = backend.threads.map(summarize);
+    let answer!: (threads: ChatThreadSummary[]) => void;
+    vi.mocked(listChatThreads).mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+
+    const refresh = refreshChatThreads();
+    const created = await createNewChatThread();
+    answer(staleList);
+    await refresh;
+
+    expect(get(activeChatThreadId)).toBe(created.id);
+    expect(get(chatThreads).map((thread) => thread.id)).toContain(created.id);
+  });
+
   it("drops an out-of-order selection response instead of jumping threads", async () => {
     await createNewChatThread();
     await sendMessageToActiveThread("seed first chat");
@@ -545,5 +570,140 @@ describe("chatThreads store", () => {
     await sendMessageToActiveThread(draft.text);
 
     expect(vi.mocked(sendChatMessage).mock.calls.at(-1)?.[1]).toBe("Please review this");
+  });
+
+  describe("sends whose response was lost", () => {
+    const requestId = () => vi.mocked(sendChatMessage).mock.calls.at(-1)![2];
+    const record = (threadId: string, text: string, id: string, status: "pending" | "completed") => {
+      const thread = backend.threads.find((candidate) => candidate.id === threadId)!;
+      thread.messages = [{
+        id: "message-1", role: "user", text, run_id: null, artifact_ids: [], status,
+        created_at: "2026-07-09T09:00:00.000Z", completed_at: null, client_request_id: id,
+      }];
+    };
+
+    // Hashing the text for the request id runs outside the fake clock.
+    const sendStarted = async () => {
+      while (vi.mocked(sendChatMessage).mock.calls.length === 0) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+    };
+
+    beforeEach(async () => {
+      resetChatThreads();
+      vi.mocked(sendChatMessage).mockClear();
+      vi.mocked(getChatRequestStatus).mockReset().mockResolvedValue({ state: "unknown" });
+      await createNewChatThread();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+      bindDraftSession(null);
+    });
+
+    it("follows the running request to its reply without sending again", async () => {
+      const threadId = get(activeChatThreadId)!;
+      vi.mocked(sendChatMessage).mockRejectedValueOnce(new HostUnreachableError("cut"));
+      vi.mocked(getChatRequestStatus)
+        .mockRejectedValueOnce(new HostUnreachableError("still offline"))
+        .mockResolvedValueOnce({ state: "running", text: "Half a", reasoning: "" })
+        .mockImplementationOnce(async (thread, id) => {
+          record(thread, "hello", id, "completed");
+          return { state: "completed" };
+        });
+
+      const sent = sendMessageToActiveThread("hello");
+      await sendStarted();
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(get(streamingChatReplies).get(threadId)?.text).toBe("Half a");
+      await vi.advanceTimersByTimeAsync(1_000);
+      await sent;
+
+      expect(sendChatMessage).toHaveBeenCalledOnce();
+      expect(getChatRequestStatus).toHaveBeenLastCalledWith(threadId, requestId());
+      expect(get(activeChatThread)?.messages[0].status).toBe("completed");
+      expect(get(sendingChatThreadIds).size).toBe(0);
+      expect(get(chatSendNotices).size).toBe(0);
+    });
+
+    it("checks a send on resume even when its connection never reports an error", async () => {
+      vi.mocked(sendChatMessage).mockReturnValueOnce(new Promise(() => {}));
+      const sent = sendMessageToActiveThread("hello");
+      await sendStarted();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(getChatRequestStatus).not.toHaveBeenCalled();
+      vi.mocked(getChatRequestStatus).mockImplementationOnce(async (thread, id) => {
+        record(thread, "hello", id, "completed");
+        return { state: "completed" };
+      });
+
+      reconcileSends();
+      await sent;
+
+      expect(sendChatMessage).toHaveBeenCalledOnce();
+      expect(get(activeChatThread)?.messages).toHaveLength(1);
+    });
+
+    it("hands back a message the host never received and keeps its request id", async () => {
+      vi.mocked(sendChatMessage).mockRejectedValueOnce(new HostUnreachableError("cut"));
+      const sent = expect(sendMessageToActiveThread("hello")).rejects.toMatchObject({ outcome: "unreceived" });
+      await sendStarted();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await sent;
+      expect(get(activeChatThread)?.messages).toEqual([]);
+      expect(get(chatSendNotices).get(get(activeChatThreadId)!)).toContain("back in the composer");
+
+      const first = requestId();
+      await sendMessageToActiveThread("hello");
+      expect(requestId()).toBe(first);
+      expect(get(chatSendNotices).size).toBe(0);
+    });
+
+    it("never repeats a send that the host started but did not finish", async () => {
+      vi.mocked(sendChatMessage).mockRejectedValueOnce(new HostUnreachableError("cut"));
+      vi.mocked(getChatRequestStatus).mockResolvedValue({ state: "interrupted" });
+      await expect(sendMessageToActiveThread("hello")).rejects.toMatchObject({ outcome: "interrupted" });
+      expect(sendChatMessage).toHaveBeenCalledOnce();
+    });
+
+    it("reattaches to a running send after the page was reloaded", async () => {
+      const threadId = get(activeChatThreadId)!;
+      record(threadId, "hello", "from-before", "pending");
+      vi.mocked(getChatRequestStatus)
+        .mockResolvedValueOnce({ state: "running", text: "Half a", reasoning: "" })
+        .mockImplementationOnce(async (thread, id) => {
+          record(thread, "hello", id, "completed");
+          return { state: "completed" };
+        });
+
+      await selectChatThread(threadId);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(get(sendingChatThreadIds).has(threadId)).toBe(true);
+      expect(get(streamingChatReplies).get(threadId)?.text).toBe("Half a");
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(get(sendingChatThreadIds).size).toBe(0);
+      expect(get(activeChatThread)?.messages[0].status).toBe("completed");
+      expect(sendChatMessage).not.toHaveBeenCalled();
+    });
+
+    it("returns undelivered text after a reload when the tab keeps text", async () => {
+      const threadId = get(activeChatThreadId)!;
+      bindDraftSession("session-1");
+      configureTabDrafts(true, new Map());
+      vi.mocked(sendChatMessage).mockReturnValueOnce(new Promise(() => {}));
+      void sendMessageToActiveThread("do not lose me");
+      await sendStarted();
+
+      // The browser discarded the page: only its storage is left.
+      resetChatThreads();
+      bindDraftSession("session-1");
+      await refreshChatThreads();
+      await vi.advanceTimersByTimeAsync(3_000);
+
+      expect(get(chatDrafts).get(threadId)?.text).toBe("do not lose me");
+      expect(get(chatSendNotices).get(threadId)).toContain("back in the composer");
+      expect(sendChatMessage).toHaveBeenCalledOnce();
+    });
   });
 });

@@ -416,21 +416,68 @@ Ubuntu backend remains the durable authority even when the browser disconnects.
 
 Open the same trusted HTTPS address used for pairing. Where available, choose
 **Add to Home Screen** or **Install app** in the browser menu. If the installed
-window has its own cookie storage, sign in with your passkey again. Kestral
-needs a network connection and does not install an offline service worker.
+window has its own cookie storage, sign in with your passkey again. While the
+session is valid, a new tab or a relaunched app at the same address opens
+without another sign-in.
 
-Returning to a visible page or regaining connectivity refreshes workspace
-state without resending messages. Mobile browsers can suspend streaming in
-the background. Check the thread before retrying an interrupted send.
+Kestral needs a network connection. It installs no service worker and marks
+API responses `no-store`, so the browser keeps no copy of conversations,
+credentials or the session for offline use.
+
+#### When the phone locks or changes networks
+
+The host finishes a message that it has accepted, even if the page is
+suspended, closed or offline. Use **Cancel** to stop it; closing the page does
+not. When the page returns, it asks the host about that message and shows one
+of these outcomes:
+
+- The reply is still being written. The page shows the text so far, adds to it
+  about once a second, and **Cancel** works.
+- The reply is finished and appears in the thread.
+- The host never received the message. Its text returns to the composer with a
+  notice. If the page itself was discarded, the text returns only when
+  **Keep unsent text in this tab across reloads** was on.
+- The host stopped before the reply finished. The thread says so. Start a new
+  chat to continue, because actions may already have happened.
+
+Checking never sends a message again. Sending the same text yourself after a
+failure reuses its request identity, so the host can recognize a message that
+it already has.
+
 By default, unsent text stays in memory. In browser Chat, **Keep unsent text
 in this tab across reloads** saves current and future unsent text in the
 tab's `sessionStorage` as plaintext. Only enable it on a trusted device.
 Recovery requires the same login, host, profile and thread. It never sends
-recovered text automatically. Submitting clears that draft; disabling the
-option or signing out clears this tab's saved drafts. Browser tab duplication
-and session restoration can copy or retain storage. Closing a tab, losing the
-session, storage eviction or restarting the host can lose drafts.
-Physical iOS and Android home-screen workflows are not yet qualified.
+recovered text automatically. A submitted message is kept until its outcome is
+known, then cleared; disabling the option or signing out clears this tab's
+saved drafts. Browser tab duplication and session restoration can copy or
+retain storage. Closing a tab, losing the session, storage eviction or
+restarting the host can lose drafts.
+
+#### What has been checked
+
+Automated tests run the client in desktop Chromium with phone viewports from
+320 to 412 CSS pixels wide, touch input, both color schemes, a reduced height
+for the on-screen keyboard and cut connections. Safari's engine is not tested,
+and iOS keyboard behavior is only simulated. **No physical iPhone or Android
+phone has been qualified yet.** To check one, use iOS Safari and Android
+Chrome over your HTTPS address:
+
+1. Pair or sign in with the phone's passkey.
+2. Add Kestral to the home screen, open it from there and sign in if asked.
+   Close it, open it again and confirm that you are still signed in.
+3. Tap the message field. The field and the send button must stay above the
+   keyboard, also with several lines of text and in landscape.
+4. Send a message that takes a while, lock the phone for a minute and unlock
+   it. The reply must continue or be complete, and the message must not be
+   repeated.
+5. Repeat step 4 while switching from Wi-Fi to mobile data, if the address is
+   reachable from both.
+6. Send a message in airplane mode, then reconnect. The text must return to the
+   composer.
+7. Open a permission request. Its heading, **Don't allow** and
+   **Grant permission** must all be reachable.
+8. Sign out and confirm that going back shows no conversation.
 
 The SSE stream uses the same HttpOnly owner-session cookie as command requests.
 The backend revalidates that session every 15 seconds and closes the stream when

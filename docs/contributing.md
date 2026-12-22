@@ -62,6 +62,24 @@ npm run check
 npm test
 ```
 
+The browser tests drive the built client in Chromium against a real
+`host-server` and a scripted local model. They cover phone viewports, keyboard
+use, lost connections and installability:
+
+```sh
+cargo build -p host --release --bin host-server
+cd host
+npm run provider-worker:package
+npm run build
+npx playwright install chromium
+npm run test:e2e
+```
+
+Set `KESTRAL_E2E_HOST_SERVER` to test another binary,
+`KESTRAL_E2E_CHANNEL=chrome` to use an installed Chrome instead of a download,
+and `KESTRAL_E2E_SCREENSHOTS` to an existing directory to keep a picture of
+every view.
+
 Build the documentation locally from `docs/` with Ruby and Bundler:
 
 ```sh
@@ -325,4 +343,5 @@ secrets removed, and whether the problem reproduces after restart.
 
 Rust unit tests live in child modules (`src/foo/tests.rs`), not inline test
 blocks in production files. Integration tests live under each crate's `tests/`
-directory. Frontend tests use Vitest and jsdom.
+directory. Frontend unit tests use Vitest and jsdom; browser tests live in
+`host/e2e/` and use Playwright.

@@ -278,6 +278,14 @@
     }
   }
 
+  // A request longer than the screen opens at its heading. Plain focus() would
+  // scroll straight to the buttons, past what is being decided.
+  async function focusDecision() {
+    await tick();
+    denyButton?.focus({ preventScroll: true });
+    if (dialog) dialog.scrollTop = 0;
+  }
+
   // A fresh request clears any stale error and moves focus to Deny (the safe
   // default), so keyboard users land inside the dialog on the non-committing
   // choice.
@@ -293,13 +301,13 @@
         (grant) => !scopeSummary(grant.scope).wildcard && !dataScopeIsBroad(grant.data_scope),
       );
     }
-    void tick().then(() => denyButton?.focus());
+    void focusDecision();
   });
 
   $effect(() => {
     if (!currentRoutineApproval) return;
     currentRoutineApproval.run_id;
-    void tick().then(() => denyButton?.focus());
+    void focusDecision();
   });
 
   $effect(() => {
