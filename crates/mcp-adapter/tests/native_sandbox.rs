@@ -51,7 +51,20 @@ impl Fixture {
         let path = self
             .payload
             .join(format!("probe{}", std::env::consts::EXE_SUFFIX));
-        fs::copy(env!("CARGO_BIN_EXE_sandbox_probe"), &path).unwrap();
+        let source = env!("CARGO_BIN_EXE_sandbox_probe");
+        // Copying in this process would hold the executable open for writing.
+        // A process forked by a parallel test could inherit that descriptor,
+        // and Unix refuses to execute a file that is open for writing.
+        if cfg!(unix) {
+            let copied = std::process::Command::new("cp")
+                .arg(source)
+                .arg(&path)
+                .status()
+                .unwrap();
+            assert!(copied.success());
+        } else {
+            fs::copy(source, &path).unwrap();
+        }
         text(&path)
     }
 }
