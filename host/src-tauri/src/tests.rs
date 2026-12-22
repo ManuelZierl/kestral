@@ -20,6 +20,7 @@ use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use uuid::Uuid;
 
+mod app_secrets;
 mod provider_change;
 
 pub(super) struct StartupTestChrome;

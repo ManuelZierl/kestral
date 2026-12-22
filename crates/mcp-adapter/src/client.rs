@@ -5,6 +5,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use app_host_kernel::invocation::InvocationContext;
 use serde_json::{json, Value};
 
 use crate::bridge::McpToolCall;
@@ -15,10 +16,11 @@ use crate::protocol::{
 };
 use crate::transport::{McpTransport, RequestOptions};
 
-/// Produces the `_meta` object sent with each `tools/call`, if any. An error
-/// fails that call before anything is sent.
-pub type ToolCallMeta =
-    Arc<dyn Fn() -> Result<Option<app_host_kernel::JsonObject>, String> + Send + Sync>;
+/// Produces the `_meta` object sent with each `tools/call`, if any, from the
+/// invocation being served. An error fails that call before anything is sent.
+pub type ToolCallMeta = Arc<
+    dyn Fn(&InvocationContext) -> Result<Option<app_host_kernel::JsonObject>, String> + Send + Sync,
+>;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
@@ -193,7 +195,7 @@ impl McpClient {
     /// the installed handlers exist, and honors the invocation's
     /// cooperative cancellation while waiting on the server.
     pub fn as_tool_call(self: &Arc<Self>) -> McpToolCall {
-        self.as_tool_call_with_meta(Arc::new(|| Ok(None)))
+        self.as_tool_call_with_meta(Arc::new(|_| Ok(None)))
     }
 
     /// Like [`Self::as_tool_call`], with `_meta` read fresh for every call.
@@ -205,7 +207,7 @@ impl McpClient {
                 timeout: CALL_TIMEOUT,
                 cancel: Some(Arc::new(move || cancellation.is_cancelled())),
             };
-            let meta = meta()?;
+            let meta = meta(context)?;
             client
                 .call_tool_with_meta(tool, arguments, meta.as_ref(), &options)
                 .map_err(|error| error.to_string())
