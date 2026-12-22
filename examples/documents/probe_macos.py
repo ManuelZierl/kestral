@@ -1,36 +1,43 @@
-"""Temporary: which macOS memory measure and sandbox rule the parser tolerates."""
-import ctypes, pathlib, subprocess, sys, tempfile
+"""Temporary: the narrowest self-only rule pdfium needs, and what it exposes."""
+import os, pathlib, subprocess, sys
 here = pathlib.Path(__file__).resolve().parent / "dist/backend"
-source = (here / "extract.py").read_text()
-report = '''
-import atexit, ctypes, os, resource, sys
-def report():
-    lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
-    usage = (ctypes.c_uint64 * 64)()
-    code = lib.proc_pid_rusage(os.getpid(), 0, ctypes.byref(usage))
-    lib.mach_task_self.restype = ctypes.c_uint32
-    info, count = (ctypes.c_uint32 * 128)(), ctypes.c_uint32(128)
-    task = lib.task_info(lib.mach_task_self(), 22, ctypes.byref(info), ctypes.byref(count))
-    raw = bytes(info)
-    print("REPORT maxrss_mib", resource.getrusage(resource.RUSAGE_SELF).ru_maxrss >> 20,
-          "pid_rusage", code, usage[9] >> 20, "task_vm_info", task, count.value,
-          "footprint_mib", int.from_bytes(raw[144:152], "little") >> 20, file=sys.stderr, flush=True)
-atexit.register(report)
-_exit = os._exit
-def noisy(code):
-    report(); print("WATCHER", file=sys.stderr, flush=True); _exit(code)
-os._exit = noisy
+python = os.path.realpath(sys._base_executable)
+fixtures = pathlib.Path(sys.argv[1])
+spy = '''
+import ctypes, sys
+lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+pid = int(sys.argv[1])
+path = ctypes.create_string_buffer(4096)
+a = lib.proc_pidpath(pid, path, 4096)
+name = (ctypes.c_int * 3)(1, 49, pid)
+data, size = ctypes.create_string_buffer(1 << 20), ctypes.c_size_t(1 << 20)
+b = lib.sysctl(name, 3, data, ctypes.byref(size), None, 0)
+info = ctypes.create_string_buffer(1024)
+c = lib.proc_pidinfo(pid, 3, 0, info, 136)
+usage = (ctypes.c_uint64 * 64)()
+d = lib.proc_pid_rusage(pid, 0, ctypes.byref(usage))
+print("path", a > 0, "procargs", b == 0 and size.value > 4, "secret", b == 0 and b"KESTRAL_PROBE_SECRET" in data.raw[:size.value],
+      "bsdinfo", c > 0, "rusage", d == 0)
 '''
-new = "(version 1)(allow default)(deny process-info*)"
-old = "(version 1)(allow default)"
-python = __import__("os").path.realpath(sys._base_executable)
-for fixture in sorted(pathlib.Path(sys.argv[1]).iterdir()):
-    for name, profile in (("old", old), ("new", new)):
-        for watch in (True, False):
-            text = source if watch else source.replace("        threading.Thread(target=watch_memory, daemon=True).start()", "        pass")
-            script = here / "probe.py"
-            script.write_text(report + text)
-            run = subprocess.run(["/usr/bin/sandbox-exec", "-p", profile, python, "-I", "-B", str(script),
-                                  fixture.suffix[1:], "5", "1200"], stdin=fixture.open("rb"), capture_output=True, timeout=90)
-            print(fixture.name, name, "watch" if watch else "nowatch", "exit", run.returncode, "out", len(run.stdout),
-                  run.stderr.decode()[-500:].replace("\n", " / "), flush=True)
+os.environ["KESTRAL_PROBE_SECRET"] = "x"
+victim = subprocess.Popen(["/bin/sleep", "600"])
+helper = subprocess.Popen([python, "-c", "import time; time.sleep(600)"])
+base = "(version 1)(allow default)"
+deny = base + "(deny process-info*)"
+rules = {"none": base, "deny": deny, "self-all": deny + "(allow process-info* (target self))"}
+for op in ("pidinfo", "rusage", "codesignature", "dirtycontrol", "setcontrol", "pidfdinfo", "pidfileportinfo", "listpids", "ledger"):
+    rules["self-" + op] = deny + f"(allow process-info-{op} (target self))"
+rules["same-sandbox"] = deny + "(allow process-info* (target same-sandbox))"
+clean = {"PATH": "/usr/bin:/bin"}
+for name, profile in rules.items():
+    box = ["/usr/bin/sandbox-exec", "-p", profile, python, "-I", "-B"]
+    pdf = []
+    for fixture in ("annual-report.pdf", "invoice-scan.pdf"):
+        run = subprocess.run([*box, str(here / "extract.py"), "pdf", "5", "1200"], stdin=(fixtures / fixture).open("rb"),
+                             capture_output=True, timeout=90, env=clean)
+        pdf.append((run.returncode, len(run.stdout), run.stderr.decode()[-150:]))
+    print("RULE", name, pdf, flush=True)
+    for who, pid in (("other", helper.pid), ("sleep", victim.pid)):
+        run = subprocess.run([*box, "-c", spy, str(pid)], capture_output=True, text=True, env=clean)
+        print("  ", who, run.returncode, run.stdout.strip(), run.stderr[-150:], flush=True)
+victim.kill(); helper.kill()
