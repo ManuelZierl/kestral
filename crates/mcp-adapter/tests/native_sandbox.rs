@@ -213,11 +213,12 @@ fn every_attack_works_without_a_sandbox() {
     every_leaf(&report["allowed"], true, &[]);
     // Reaching the internet depends on the machine, and Linux containers may
     // hide even a process's own parent environment.
-    every_leaf(
-        &report["attacks"],
-        true,
-        &["tcp_external", "host_environment"],
-    );
+    let depends_on_machine: &[&str] = if cfg!(target_os = "linux") {
+        &["tcp_external", "host_process_details"]
+    } else {
+        &["tcp_external"]
+    };
+    every_leaf(&report["attacks"], true, depends_on_machine);
     every_leaf(&Value::Object(targets.arrivals()), true, &[]);
     assert_descendants_end_with(&fixture, transport);
 }

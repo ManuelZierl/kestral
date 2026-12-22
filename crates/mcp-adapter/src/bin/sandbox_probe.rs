@@ -129,12 +129,16 @@ mod native {
         json!({
             "unix_socket": UnixStream::connect(target["socket"].as_str().expect("socket")).is_ok(),
             "inherited_descriptor": unsafe { libc::fcntl(descriptor, libc::F_GETFD) } >= 0,
-            "host_environment": reads_environment(target["host_pid"].as_u64().expect("pid") as i32),
+            "host_process_details": inspects_process(target["host_pid"].as_u64().expect("pid") as i32),
         })
     }
 
     #[cfg(target_os = "macos")]
-    fn reads_environment(pid: i32) -> bool {
+    fn inspects_process(pid: i32) -> bool {
+        let mut path = [0u8; 4096];
+        if unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) } > 0 {
+            return true;
+        }
         // KERN_PROCARGS2 returns a process's arguments and environment.
         let mut name = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
         let mut buffer = vec![0u8; 1024 * 1024];
@@ -152,7 +156,7 @@ mod native {
     }
 
     #[cfg(not(target_os = "macos"))]
-    fn reads_environment(pid: i32) -> bool {
+    fn inspects_process(pid: i32) -> bool {
         std::fs::read(format!("/proc/{pid}/environ")).is_ok()
     }
 }

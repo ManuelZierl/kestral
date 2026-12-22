@@ -44,12 +44,15 @@ const RUNTIME_DIRS: &[&str] = &[
 
 /// Everything not listed stays denied: all networking including Unix sockets,
 /// every Mach service lookup (Keychain, LaunchServices, pasteboard), other
-/// processes, and the sysctls that expose their arguments and environment.
+/// processes, and most sysctls. `process-info` needs its own rule: the default
+/// does not cover it, `sysctl-read` rules do not either, and it would let the
+/// backend read other processes' arguments and environment, API keys included.
+/// The rule names no target, because macOS ignored `(target others)` here.
 const BASE_PROFILE: &str = r#"(version 1)
 (deny default)
 (allow process-fork)
 (allow signal (target same-sandbox))
-(allow process-info* (target same-sandbox))
+(deny process-info*)
 (allow dynamic-code-generation)
 (allow file-read* (literal "/"))
 (allow file-read* (literal "/dev/random") (literal "/dev/urandom") (literal "/dev/zero"))
