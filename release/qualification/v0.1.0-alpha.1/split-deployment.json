@@ -2,13 +2,13 @@
   "format": "kestral-cross-machine-qualification",
   "format_version": 1,
   "outcome": "passed",
-  "started_at": "2026-12-22T16:43:33.707Z",
-  "finished_at": "2026-12-22T16:44:02.326Z",
+  "started_at": "2026-12-22T17:28:04.236Z",
+  "finished_at": "2026-12-22T17:28:33.760Z",
   "scenario": "split-deployment",
   "run": {
-    "url": "https://github.com/ManuelZierl/kestral/actions/runs/51110821807",
+    "url": "https://github.com/ManuelZierl/kestral/actions/runs/51120021822",
     "attempt": 1,
-    "harness_commit": "2476097aad6f8991f7f6773ee8700874b197ece3",
+    "harness_commit": "a4b9675b36eb38f2b57d9141ec668ee80db4952f",
     "runner_image": "ubuntu24 20261129.29.1"
   },
   "candidate": {
@@ -46,15 +46,15 @@
       "id": "separate-machines",
       "title": "The backend and the browser run on two separate machines",
       "status": "passed",
-      "duration_ms": 835,
+      "duration_ms": 803,
       "observed": {
         "backend": {
           "os": "Ubuntu 24.04.5 LTS",
           "kernel": "Linux 6.8.0-155-generic",
           "architecture": "x86_64",
           "hostname": "backend",
-          "machine_id": "70679bf39bf648018003e50dc030c5a5",
-          "boot_id": "e3c93517-a2b7-4e24-9095-ad0db725d0a2",
+          "machine_id": "b6f5a9a25472466496e4e0e5e3ef52b2",
+          "boot_id": "b2d32479-4645-4f97-8d23-82adc4b8b276",
           "virtualization": "kvm",
           "interface": "ens3",
           "mac": "52:54:00:4b:53:20",
@@ -65,8 +65,8 @@
           "kernel": "Linux 6.8.0-155-generic",
           "architecture": "x86_64",
           "hostname": "browser",
-          "machine_id": "b125af8153db4879ac5ff43b544e277b",
-          "boot_id": "e5164879-63f1-4916-b056-df26c65e521b",
+          "machine_id": "3fc5481a2cfd48dabf5b92ce353a1656",
+          "boot_id": "41a581db-9cf2-4e28-a544-12c51bfe60a8",
           "virtualization": "kvm",
           "interface": "ens3",
           "mac": "52:54:00:4b:53:50",
@@ -78,7 +78,7 @@
       "id": "local-dns",
       "title": "Machine B resolves the private name through the LAN resolver",
       "status": "passed",
-      "duration_ms": 286,
+      "duration_ms": 288,
       "observed": {
         "query": "kestral.home.arpa",
         "answer": "Server: 127.0.0.53 Address: 127.0.0.53#53 Non-authoritative answer: Name: kestral.home.arpa Address: 192.168.1.20"
@@ -88,7 +88,7 @@
       "id": "exact-backend",
       "title": "Machine A runs the exact host-server from the archive",
       "status": "passed",
-      "duration_ms": 293,
+      "duration_ms": 297,
       "observed": {
         "running_host_server_sha256": "750efb705047fcc724f79a5592183789b6b1abed5956ead6cafbbbfaa1f709ad"
       }
@@ -97,7 +97,7 @@
       "id": "backend-private",
       "title": "Only the HTTPS proxy listens on the LAN",
       "status": "passed",
-      "duration_ms": 11541,
+      "duration_ms": 12650,
       "observed": {
         "open_tcp_ports": [
           22,
@@ -112,7 +112,7 @@
       "id": "untrusted-certificate",
       "title": "Before the CA is trusted, machine B refuses the connection",
       "status": "passed",
-      "duration_ms": 692,
+      "duration_ms": 659,
       "observed": {
         "browser": "153.0.8010.12",
         "chromium": "ERR_CERT_AUTHORITY_INVALID",
@@ -123,16 +123,16 @@
       "id": "trust-ca",
       "title": "Machine B trusts only the CA whose fingerprint matches machine A",
       "status": "passed",
-      "duration_ms": 3019,
+      "duration_ms": 3222,
       "observed": {
-        "root_sha256_fingerprint": "68:3D:A5:18:61:42:D5:BE:98:85:D5:B7:0F:83:CD:A7:C8:06:ED:A5:3A:6A:EC:4C:76:7C:F3:C7:7C:1F:AC:6D"
+        "root_sha256_fingerprint": "9B:87:78:9C:6B:83:16:C1:7F:0D:AB:ED:2B:A5:27:3B:78:99:3D:96:7C:BA:02:E2:53:62:E0:97:88:94:F2:C8"
       }
     },
     {
       "id": "tls-transport",
       "title": "Machine B reaches Kestral only through verified TLS",
       "status": "passed",
-      "duration_ms": 827,
+      "duration_ms": 811,
       "observed": {
         "protocol_and_cipher": "TLSv1.3, Cipher is TLS_AES_128_GCM_SHA256",
         "proxy": "Caddy 2.6.2",
@@ -144,7 +144,7 @@
       "id": "exact-browser-client",
       "title": "Machine B receives the exact files of the browser-client archive",
       "status": "passed",
-      "duration_ms": 888,
+      "duration_ms": 785,
       "observed": {
         "files_compared": 20,
         "index_html_sha256": "e48ce5ca4d202a62031436201c3af38a098174eb1a7ffce8c5b5a98e78fa2911"
@@ -154,7 +154,7 @@
       "id": "pairing",
       "title": "A one-time SSH code pairs a passkey on machine B",
       "status": "passed",
-      "duration_ms": 1333,
+      "duration_ms": 997,
       "observed": {
         "paired": true,
         "authenticated": true,
@@ -166,7 +166,7 @@
       "id": "owner-views",
       "title": "Every host view loads for the signed-in owner",
       "status": "passed",
-      "duration_ms": 629,
+      "duration_ms": 559,
       "observed": {
         "views": [
           "Apps",
@@ -181,7 +181,7 @@
       "id": "model-provider",
       "title": "The owner configures a model server that runs on machine A",
       "status": "passed",
-      "duration_ms": 487,
+      "duration_ms": 1188,
       "observed": {
         "kind": "open-ai-compatible with a synthetic key in the Secret Service",
         "endpoint": "http://127.0.0.1:11434/v1 on machine A",
@@ -192,7 +192,7 @@
       "id": "custom-app-action",
       "title": "A custom app installed on machine A completes a model action",
       "status": "passed",
-      "duration_ms": 2676,
+      "duration_ms": 2467,
       "observed": {
         "app": "examples/daily-review",
         "capability": "llm-provider/llm.generate",
@@ -204,7 +204,7 @@
       "id": "chat-turn",
       "title": "Chat completes a scripted model turn",
       "status": "passed",
-      "duration_ms": 497,
+      "duration_ms": 356,
       "observed": {
         "reply": "Scripted reply to: Say hello across machines"
       }
@@ -213,7 +213,7 @@
       "id": "backend-file-authority",
       "title": "File Broker reads machine A and never machine B",
       "status": "passed",
-      "duration_ms": 2203,
+      "duration_ms": 2111,
       "observed": {
         "same_path_on_both_machines": "/srv/kestral-qualification/where-am-i.txt",
         "content_returned": "machine A's random marker",
@@ -225,7 +225,7 @@
       "id": "sign-out",
       "title": "Sign-out ends the session for the browser and for a copied cookie",
       "status": "passed",
-      "duration_ms": 2034,
+      "duration_ms": 2027,
       "observed": {
         "former_session_before": "HTTP 200",
         "former_session_after": {
