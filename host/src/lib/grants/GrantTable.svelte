@@ -2,7 +2,7 @@
   // Read-only audit view: every grant fact the kernel ever issued, newest
   // first. Managing permissions (edit/revoke/grant again) happens in the
   // grouped list in Settings → Permissions; this table exists so the raw
-  // immutable record stays inspectable.
+  // immutable record stays inspectable. Identities show their own part of it.
   import { grants, grantsLoaded } from "$lib/stores/grants";
   import { apps } from "$lib/stores/apps";
   import { dataScopeLabel } from "$lib/system/dataScopeLabel";
@@ -10,10 +10,16 @@
   import LoadingIndicator from "$lib/shell/LoadingIndicator.svelte";
   import type { GrantScope, GrantStatus } from "$lib/api";
 
+  let { holder, provider }: { holder?: string; provider?: string } = $props();
+  const rows = $derived(
+    $grants.filter((grant) =>
+      (!holder || grant.holder === holder)
+      && (!provider || (grant.scope.provider === provider && grant.holder !== provider))),
+  );
+
   function providerLabel(scope: GrantScope): string {
-    const provider = scope.provider;
-    const app = $apps.find((candidate) => candidate.manifest.app_id === provider);
-    return app ? `${app.manifest.display_name} (${provider})` : provider;
+    const app = $apps.find((candidate) => candidate.manifest.app_id === scope.provider);
+    return app ? `${app.manifest.display_name} (${scope.provider})` : scope.provider;
   }
 
   function statusClass(status: GrantStatus): string {
@@ -29,7 +35,7 @@
   <thead>
     <tr>
       <th>Issued</th>
-      <th>App</th>
+      {#if !holder}<th>App</th>{/if}
       <th>Allowed action</th>
       <th>Data scope</th>
       <th>Approval</th>
@@ -38,13 +44,15 @@
     </tr>
   </thead>
   <tbody>
-    {#each $grants as grant (grant.grant_id)}
+    {#each rows as grant (grant.grant_id)}
       <tr>
         <td>{new Date(grant.issued_at).toLocaleString()}</td>
-        <td>
-          <strong>{grant.holder_display_name}</strong><br />
-          <code>{grant.holder}</code>
-        </td>
+        {#if !holder}
+          <td>
+            <strong>{grant.holder_display_name}</strong><br />
+            <code>{grant.holder}</code>
+          </td>
+        {/if}
         <td>
           <strong>{providerLabel(grant.scope)}</strong><br />
           <code>{scopeLabel(grant.scope)}</code>
@@ -58,7 +66,7 @@
       </tr>
     {:else}
       <tr>
-        <td colspan="7" class="empty">No permissions have been issued.</td>
+        <td colspan={holder ? 6 : 7} class="empty">No permissions have been issued.</td>
       </tr>
     {/each}
   </tbody>

@@ -446,7 +446,10 @@ async fn dispatch(
             )
         }
         "create_chat_thread" => done!(crate::create_chat_thread(state!()).await),
-        "list_identities" => done!(crate::list_identities(state!())),
+        "list_identities" => done!(crate::list_identities(state!()).await),
+        "get_thread_identity" => {
+            done!(crate::get_thread_identity(state!(), argument(&arguments, "threadId")?).await)
+        }
         "create_identity" => {
             done!(crate::create_identity(state!(), argument(&arguments, "request")?).await)
         }
@@ -982,7 +985,7 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "set_chat_agent_engine"
         | "remove_chat_contribution" => Some(&["chat"]),
         "create_identity" | "delete_identity" | "bind_thread_identity" => {
-            Some(&["chat", "config", "grants", "records"])
+            Some(&["apps", "chat", "config", "grants", "records"])
         }
         "send_chat_message" | "cancel_chat_message" => Some(&["artifacts", "chat", "records"]),
         // An event-triggered routine installs its host subscription app.
@@ -1045,6 +1048,7 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "get_portable_recovery_status"
         | "get_surface_state"
         | "get_surface_ui"
+        | "get_thread_identity"
         | "has_mcp_export_token"
         | "has_mcp_http_auth_secret"
         | "has_secret"

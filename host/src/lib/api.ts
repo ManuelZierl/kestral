@@ -1397,9 +1397,23 @@ export interface IdentitySpec {
   skills: string[];
 }
 
+/** Where a principal's model requests can go, derived by the host from live grants. */
+export type ModelAccess = "local-only" | "cloud-enabled" | "none";
+
 export interface Identity extends IdentitySpec {
   id: string;
+  /** Zone of the pinned model when the owner approved the identity. */
   zone: "local" | "cloud";
+  model_access: ModelAccess;
+}
+
+/** The principal that the next message in a thread runs as. */
+export interface ThreadIdentity {
+  /** Null while the thread runs as Chat. */
+  identity_id: string | null;
+  /** Null when the bound identity was deleted. */
+  display_name: string | null;
+  model_access: ModelAccess;
 }
 
 export interface ChatThreadRef {
@@ -1610,6 +1624,8 @@ export const getPortableRecoveryStatus = () =>
   invoke<PortableRecoveryStatus | null>("get_portable_recovery_status");
 export const listChatThreads = () => invoke<ChatThreadSummary[]>("list_chat_threads");
 export const listIdentities = () => invoke<Identity[]>("list_identities");
+export const getThreadIdentity = (threadId: string) =>
+  invoke<ThreadIdentity>("get_thread_identity", { threadId });
 export const createIdentity = (request: IdentitySpec) =>
   invoke<void>("create_identity", { request });
 export const deleteIdentity = (id: string) => invoke<void>("delete_identity", { id });

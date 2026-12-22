@@ -3018,7 +3018,7 @@ fn agent_run_receives_requested_max_turns() {
 fn prompt_preview_includes_selected_profile_layers_and_custom_text() {
     let (mut kernel, _) = make_kernel();
     install_chat_app(&mut kernel).unwrap();
-    let prompt = current_prompt_preview_with_model_profile(
+    let prompt = current_prompt_preview_for(
         &kernel,
         &serde_json::json!({
             "use_default_instructions": true,
@@ -3043,6 +3043,7 @@ fn prompt_preview_includes_selected_profile_layers_and_custom_text() {
             layer_ids: vec!["assistant-instructions".into()],
             custom_texts: vec!["Extra prompt text".into()],
         }),
+        None,
     )
     .unwrap();
     assert!(prompt.layers.iter().any(|layer| layer.id == "protocol"));

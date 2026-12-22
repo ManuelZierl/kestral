@@ -1057,6 +1057,15 @@ fn derive_run_status(records: &[LedgerRecord], run_id: Option<&str>) -> ChatMess
 
 pub(crate) fn tool_feedback(records: &[LedgerRecord], root_run_id: &str) -> Vec<ChatMessage> {
     let run_ids = descendant_run_ids(records, root_run_id);
+    let holder = records
+        .iter()
+        .find_map(|record| match &record.event {
+            LedgerEvent::RunStarted {
+                run_id, initiator, ..
+            } if run_id.as_str() == root_run_id => Some(initiator.app_id().clone()),
+            _ => None,
+        })
+        .unwrap_or_else(chat_app::chat_app_id);
     let mut artifact_counts = std::collections::BTreeMap::<String, usize>::new();
     for record in records {
         if !run_ids.contains(record.event.run_id().as_str()) {
@@ -1107,6 +1116,7 @@ pub(crate) fn tool_feedback(records: &[LedgerRecord], root_run_id: &str) -> Vec<
                 reasoning: None,
                 status: Some(ChatMessageStatus::Failed),
                 text: tool_refusal_message(
+                    &holder,
                     capability,
                     match reason {
                         DenialReason::NoGrant => RefusalReason::NoGrant,
@@ -1131,7 +1141,12 @@ pub(crate) fn tool_feedback(records: &[LedgerRecord], root_run_id: &str) -> Vec<
                 role: ChatMessageRole::ToolStatus,
                 reasoning: None,
                 status: Some(ChatMessageStatus::Failed),
-                text: tool_refusal_message(capability, RefusalReason::ApprovalDenied, data_scope),
+                text: tool_refusal_message(
+                    &holder,
+                    capability,
+                    RefusalReason::ApprovalDenied,
+                    data_scope,
+                ),
                 run_id: Some(record.event.run_id().as_str().to_string()),
                 artifact_ids: vec![],
                 client_request_id: None,
@@ -1166,6 +1181,7 @@ fn is_model_visible_tool(
 }
 
 pub(crate) fn tool_refusal_message(
+    holder: &AppId,
     capability: &app_host_kernel::primitives::capability::CapabilityRef,
     reason: RefusalReason,
     data_scope: &DataScope,
@@ -1175,25 +1191,32 @@ pub(crate) fn tool_refusal_message(
         capability.provider.as_str(),
         capability.capability.as_str()
     );
+    // Name the principal that lacks the grant: granting it to Chat instead
+    // would not help a named identity and would widen Chat's authority.
+    let (subject, object) = if holder == &chat_app::chat_app_id() {
+        ("Chat", "Chat")
+    } else {
+        ("This identity", "this identity")
+    };
     match (reason, data_scope) {
         (RefusalReason::DataEgressBlocked, _) => format!("Local-only data cannot be shared through {capability_name}."),
         (
             RefusalReason::NoGrant | RefusalReason::GrantRevoked,
             DataScope::Resources { .. },
         ) if capability.provider == crate::file_resources::file_broker_app_id() => format!(
-            "Chat cannot access the requested file resource with {capability_name}. Add or review the resource in Settings -> File resources, then grant Chat this operation."
+            "{subject} cannot access the requested file resource with {capability_name}. Add or review the resource in Settings -> File resources, then grant {object} this operation."
         ),
         (
             RefusalReason::NoGrant | RefusalReason::GrantRevoked,
             DataScope::Resources { .. },
         ) => format!(
-            "No active Chat permission covers {capability_name} for the requested resource. Review Chat's resource access in Settings -> Permissions."
+            "{subject} has no active permission that covers {capability_name} for the requested resource. Review its resource access in Settings -> Permissions."
         ),
         (RefusalReason::NoGrant, _) => format!(
-            "Chat has no active permission for {capability_name}. Open Settings -> Permissions to review grants."
+            "{subject} has no active permission for {capability_name}. Open Settings -> Permissions to review grants."
         ),
         (RefusalReason::GrantRevoked, _) => format!(
-            "Chat's permission for {capability_name} was revoked. Open Settings -> Permissions to grant it again."
+            "{subject}'s permission for {capability_name} was revoked. Open Settings -> Permissions to grant it again."
         ),
         (RefusalReason::GrantExpired, _) => format!(
             "{capability_name} is no longer permitted because its grant expired. Open Settings -> Permissions to review grants."

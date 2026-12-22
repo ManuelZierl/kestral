@@ -354,10 +354,12 @@ host config and secret schema before support is enabled.
 The first interactive Chat send without a covering permission asks for a
 grant to the selected profile. Legacy unscoped grants do not authorize a
 configured endpoint. Revoke exact profile grants before changing an endpoint.
-An identity's grants are distinct from Chat's and from the engine's. A local
-summary release requires review of the entire bounded text, source and
+An identity's grants are distinct from Chat's and from the engine's. The
+**Local-only** and **Cloud-enabled** labels come from active LLM Provider grants.
+They do not limit what other granted apps, tool servers or native backends send.
+A local summary release requires review of the entire bounded text, source and
 recipient. Review is a human declassification decision, not a guarantee
-that a model removed sensitive details. Labels apply to mediated artifact
+that a model removed sensitive details. Artifact labels apply to mediated artifact
 references, not arbitrary pasted text or direct native backend access.
 
 Routine definitions and parked requests include plaintext inputs in the

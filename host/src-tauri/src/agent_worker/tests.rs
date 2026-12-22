@@ -11,6 +11,8 @@ use app_host_kernel::services::chrome::{
 };
 use serde_json::json;
 
+mod identity_isolation;
+
 fn obj(value: Value) -> JsonObject {
     value
         .as_object()

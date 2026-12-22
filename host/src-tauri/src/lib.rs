@@ -864,27 +864,7 @@ async fn issue_grant_phased_result(
     holder: AppId,
     request: GrantRequest,
 ) -> Result<IssueResult, String> {
-    if identities::valid_id(holder.as_str())
-        && request.scope.provider() == &llm_provider::llm_provider_app_id()
-    {
-        let identity = identities::get(&host, holder.as_str())?;
-        let pinned = DataScope::Resources {
-            resource_ids: vec![llm_provider::llm_profile_resource_id(
-                &identity.spec.profile_id,
-            )],
-        };
-        if request.data_scope != pinned {
-            return Err("Named identities can only use their pinned model profile".into());
-        }
-    }
-    if identities::valid_id(request.scope.provider().as_str())
-        && (!matches!(request.scope, GrantScope::ExactCapability { .. })
-            || request.condition != GrantCondition::RequiresApproval)
-    {
-        return Err(
-            "Identity handoffs require an exact capability and approval on each use".into(),
-        );
-    }
+    identities::validate_grant(&host, &holder, &request)?;
     let prepared = with_kernel_blocking(host.clone(), move |kernel| {
         kernel
             .prepare_grant(&holder, request)
@@ -1655,26 +1635,21 @@ async fn require_secret_owner(host: &Arc<Host>, owner: &AppId) -> Result<(), Str
     }
 }
 
-#[tauri::command]
-async fn get_chat_prompt_preview(
-    host: HostState<'_>,
-    candidate_config: Option<app_host_kernel::JsonObject>,
-    thread_id: Option<String>,
-) -> Result<ChatPromptPreview, String> {
-    let model_profile_receipt = thread_id
-        .as_deref()
-        .map(|thread_id| {
-            host.chat_store
-                .lock()
-                .map_err(|_| "chat store lock poisoned".to_string())?
-                .get_thread(thread_id)
-                .map(|thread| thread.model_profile_receipt)
-        })
-        .transpose()?
-        .flatten();
+type ThreadModelSelection = (
+    Option<config::LlmProfileRuntime>,
+    String,
+    Option<chat_model_profiles::ChatModelProfilePrompt>,
+);
+
+/// The model an unbound thread uses next: its model profile while that is
+/// still current, otherwise the default provider.
+pub(crate) async fn thread_model_selection(
+    host: &Arc<Host>,
+    model_profile_receipt: Option<chat_model_profiles::ChatModelProfileReceipt>,
+) -> Result<ThreadModelSelection, String> {
     let source_app_version = if let Some(receipt) = &model_profile_receipt {
         let source_app_id = receipt.source_app_id.clone();
-        with_kernel_blocking(host.inner().clone(), move |kernel| {
+        with_kernel_blocking(host.clone(), move |kernel| {
             Ok(
                 crate::chat_model_profiles::model_profile_source(kernel, &source_app_id)
                     .ok()
@@ -1685,37 +1660,68 @@ async fn get_chat_prompt_preview(
     } else {
         None
     };
-    let (llm_profile, model_id, selected_prompt) = {
-        let config = host
+    let config = host
+        .config
+        .lock()
+        .map_err(|_| "config lock poisoned".to_string())?;
+    let selected = match (&model_profile_receipt, source_app_version.as_deref()) {
+        (Some(receipt), Some(version))
+            if crate::chat_model_profiles::profile_is_current(
+                &config.get_app_config(&receipt.source_app_id),
+                &receipt.source_app_id,
+                version,
+                receipt,
+            )? =>
+        {
+            config
+                .selectable_chat_llm_profile(&receipt.connector_id)
+                .ok()
+                .map(|profile| (Some(profile), receipt.model.clone(), receipt.prompt.clone()))
+        }
+        _ => None,
+    };
+    if let Some(selected) = selected {
+        return Ok(selected);
+    }
+    let profile = config.current_llm_profile()?;
+    let model = profile
+        .as_ref()
+        .map(|profile| profile.default_model.clone())
+        .unwrap_or_default();
+    Ok((profile, model, None))
+}
+
+#[tauri::command]
+async fn get_chat_prompt_preview(
+    host: HostState<'_>,
+    candidate_config: Option<app_host_kernel::JsonObject>,
+    thread_id: Option<String>,
+) -> Result<ChatPromptPreview, String> {
+    let (model_profile_receipt, identity_id) = match thread_id {
+        Some(thread_id) => {
+            let thread = host
+                .chat_store
+                .lock()
+                .map_err(|_| "chat store lock poisoned".to_string())?
+                .get_thread(&thread_id)?;
+            (thread.model_profile_receipt, thread.identity_id)
+        }
+        None => (None, None),
+    };
+    // A bound thread sends its identity's pinned model and instructions.
+    let identity = identity_id
+        .map(|id| identities::get(host.inner(), &id))
+        .transpose()?;
+    let (llm_profile, model_id, selected_prompt) = if let Some(identity) = &identity {
+        let profile = host
             .config
             .lock()
-            .map_err(|_| "config lock poisoned".to_string())?;
-        let selected = match (&model_profile_receipt, source_app_version.as_deref()) {
-            (Some(receipt), Some(version))
-                if crate::chat_model_profiles::profile_is_current(
-                    &config.get_app_config(&receipt.source_app_id),
-                    &receipt.source_app_id,
-                    version,
-                    receipt,
-                )? =>
-            {
-                config
-                    .selectable_chat_llm_profile(&receipt.connector_id)
-                    .ok()
-                    .map(|profile| (Some(profile), receipt.model.clone(), receipt.prompt.clone()))
-            }
-            _ => None,
-        };
-        if let Some(selected) = selected {
-            selected
-        } else {
-            let profile = config.current_llm_profile()?;
-            let model = profile
-                .as_ref()
-                .map(|profile| profile.default_model.clone())
-                .unwrap_or_default();
-            (profile, model, None)
-        }
+            .map_err(|_| "config lock poisoned".to_string())?
+            .llm_profile(&identity.spec.profile_id)?;
+        let model = profile.default_model.clone();
+        (Some(profile), model, None)
+    } else {
+        thread_model_selection(host.inner(), model_profile_receipt).await?
     };
     let config = if let Some(candidate_config) = candidate_config {
         let manifest = with_kernel_blocking(host.inner().clone(), |kernel| {
@@ -1770,11 +1776,12 @@ async fn get_chat_prompt_preview(
             .unwrap_or_default(),
     };
     with_kernel_blocking(host.inner().clone(), move |kernel| {
-        chat_app::current_prompt_preview_with_model_profile(
+        chat_app::current_prompt_preview_for(
             kernel,
             &config,
             &runtime,
             selected_prompt.as_ref(),
+            identity.as_ref(),
         )
     })
     .await
@@ -2833,6 +2840,8 @@ async fn replace_grant(
         .map_err(|_| "file resource registry lock poisoned".to_string())?
         .validate_grant_data_scope(&request.scope, &request.data_scope)?;
     let grant_request = request.grant_request()?;
+    // A request that can never be granted must not cost the existing grant.
+    identities::validate_grant(host.inner(), &request.holder, &grant_request)?;
     let validated_request = grant_request.clone();
     let holder = request.holder.clone();
     with_kernel_blocking(host.inner().clone(), move |kernel| {
@@ -3493,8 +3502,16 @@ async fn create_chat_thread(host: HostState<'_>) -> Result<ChatThread, String> {
 }
 
 #[tauri::command]
-fn list_identities(host: HostState<'_>) -> Result<Vec<identities::Identity>, String> {
-    identities::list(host.inner())
+async fn list_identities(host: HostState<'_>) -> Result<Vec<identities::IdentityView>, String> {
+    identities::list_views(host.inner()).await
+}
+
+#[tauri::command]
+async fn get_thread_identity(
+    host: HostState<'_>,
+    thread_id: String,
+) -> Result<identities::ThreadIdentityView, String> {
+    identities::thread_view(host.inner(), &thread_id).await
 }
 
 #[tauri::command]
@@ -3523,11 +3540,15 @@ fn bind_thread_identity(
     } else {
         Some(identities::get(host.inner(), &identity_id)?.id)
     };
-    host.chat_store
-        .lock()
-        .map_err(|_| "chat store lock poisoned".to_string())?
-        .bind_identity(&thread_id, identity)
-        .map(|_| ())
+    // A running send already chose its principal, but may still wait for an
+    // approval with no message stored.
+    host.chat_operations.without_send(&thread_id, || {
+        host.chat_store
+            .lock()
+            .map_err(|_| "chat store lock poisoned".to_string())?
+            .bind_identity(&thread_id, identity)
+            .map(|_| ())
+    })
 }
 
 #[tauri::command]
@@ -4527,6 +4548,7 @@ pub fn run() {
             connect_mcp_server,
             create_chat_thread,
             list_identities,
+            get_thread_identity,
             create_identity,
             delete_identity,
             bind_thread_identity,

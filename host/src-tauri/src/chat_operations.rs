@@ -134,6 +134,19 @@ impl ChatOperations {
         Ok(send.run_ids.clone())
     }
 
+    /// Change something the running send of this thread already read.
+    pub fn without_send<T>(
+        &self,
+        thread_id: &str,
+        update: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let active = self.lock()?;
+        if active.contains_key(thread_id) {
+            return Err("cancel or finish the running message before changing this chat".into());
+        }
+        update()
+    }
+
     /// Caller already holds the kernel lock. Exclude new sends until the
     /// synchronous provider/credential update finishes.
     pub fn without_sends<T>(

@@ -219,7 +219,7 @@
   <section class="group">
     <header class="group-header">
       <h2>Identities</h2>
-      <p>Create reusable assistant configurations and inspect the grants held by their agent apps.</p>
+      <p>Create named assistants. Each one has its own model, instructions and permissions.</p>
     </header>
     <article class="card">
       <IdentitySettings />

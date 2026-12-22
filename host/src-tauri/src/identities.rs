@@ -1,13 +1,18 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use app_host_kernel::ids::AppId;
+use app_host_kernel::ids::{AppId, CapabilityName};
+use app_host_kernel::manifest::GrantRequest;
+use app_host_kernel::primitives::capability::CapabilityRef;
+use app_host_kernel::primitives::grant::{DataScope, GrantCondition, GrantScope};
+use app_host_kernel::Kernel;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::atomic_json::{
     load_json_document, persist_json_document, standard_writer, AtomicFileWriter,
 };
+use crate::config::LlmEgressZone;
 use crate::{install_kernel_app_phased, with_kernel_blocking, Host};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -27,6 +32,32 @@ pub struct Identity {
     #[serde(flatten)]
     pub spec: IdentitySpec,
     pub zone: String,
+}
+
+/// Where a principal's model requests can go. Read from live grants with the
+/// same rule that gates local-only artifacts, never from a stored label.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum ModelAccess {
+    LocalOnly,
+    CloudEnabled,
+    None,
+}
+
+#[derive(Debug, Serialize)]
+pub struct IdentityView {
+    #[serde(flatten)]
+    pub identity: Identity,
+    pub model_access: ModelAccess,
+}
+
+/// The principal the next message in a Chat thread runs as.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct ThreadIdentityView {
+    pub identity_id: Option<String>,
+    /// `None` when the bound identity was deleted.
+    pub display_name: Option<String>,
+    pub model_access: ModelAccess,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -244,6 +275,124 @@ pub(crate) async fn delete(host: Arc<Host>, id: String) -> Result<(), String> {
             .insert(identity)
             .map_err(|restore| format!("{error}; failed to restore identity record: {restore}"))?;
         return Err(error);
+    }
+    Ok(())
+}
+
+pub(crate) fn model_access(kernel: &Kernel, holder: &AppId) -> ModelAccess {
+    if kernel.has_external_access(holder) {
+        return ModelAccess::CloudEnabled;
+    }
+    let generate = CapabilityRef {
+        provider: crate::llm_provider::llm_provider_app_id(),
+        capability: CapabilityName::new("llm.generate"),
+    };
+    let granted = kernel
+        .grants_for(holder)
+        .iter()
+        .any(|grant| grant.scope.covers(&generate) && grant.data_scope != DataScope::None);
+    if granted {
+        ModelAccess::LocalOnly
+    } else {
+        ModelAccess::None
+    }
+}
+
+pub(crate) async fn list_views(host: &Arc<Host>) -> Result<Vec<IdentityView>, String> {
+    let identities = list(host)?;
+    with_kernel_blocking(host.clone(), move |kernel| {
+        Ok(identities
+            .into_iter()
+            .map(|identity| IdentityView {
+                model_access: model_access(kernel, &identity_app_id(&identity.id)),
+                identity,
+            })
+            .collect())
+    })
+    .await
+}
+
+pub(crate) async fn thread_view(
+    host: &Arc<Host>,
+    thread_id: &str,
+) -> Result<ThreadIdentityView, String> {
+    let thread = host
+        .chat_store
+        .lock()
+        .map_err(|_| "chat store lock poisoned".to_string())?
+        .get_thread(thread_id)?;
+    if let Some(id) = thread.identity_id {
+        let display_name = host
+            .identities
+            .lock()
+            .map_err(|_| "identity store lock poisoned".to_string())?
+            .get(&id)
+            .map(|identity| identity.spec.display_name);
+        let holder = identity_app_id(&id);
+        let model_access = with_kernel_blocking(host.clone(), move |kernel| {
+            Ok(model_access(kernel, &holder))
+        })
+        .await?;
+        return Ok(ThreadIdentityView {
+            identity_id: Some(id),
+            display_name,
+            model_access,
+        });
+    }
+    // Chat asks for a missing profile permission while sending, so its zone
+    // also covers the model this thread would use next.
+    let (profile, _, _) = crate::thread_model_selection(host, thread.model_profile_receipt).await?;
+    let next = profile.map(|profile| profile.egress_zone);
+    let (display_name, granted) = with_kernel_blocking(host.clone(), |kernel| {
+        let chat = crate::chat_app::chat_app_id();
+        let name = kernel
+            .installed_app(&chat)
+            .map(|app| app.manifest.display_name.clone())
+            .unwrap_or_else(|_| "Chat".into());
+        Ok((name, model_access(kernel, &chat)))
+    })
+    .await?;
+    Ok(ThreadIdentityView {
+        identity_id: None,
+        display_name: Some(display_name),
+        model_access: match (granted, next) {
+            (ModelAccess::CloudEnabled, _) | (_, Some(LlmEgressZone::Cloud)) => {
+                ModelAccess::CloudEnabled
+            }
+            (_, Some(LlmEgressZone::Local)) => ModelAccess::LocalOnly,
+            // Without a usable profile a leftover grant reaches no model.
+            (_, None) => ModelAccess::None,
+        },
+    })
+}
+
+/// Named identities may only hold their pinned model profile, and may only be
+/// asked for a summary with approval on each use.
+pub(crate) fn validate_grant(
+    host: &Arc<Host>,
+    holder: &AppId,
+    request: &GrantRequest,
+) -> Result<(), String> {
+    if valid_id(holder.as_str())
+        && request.scope.provider() == &crate::llm_provider::llm_provider_app_id()
+    {
+        let identity = get(host, holder.as_str())?;
+        let pinned = DataScope::Resources {
+            resource_ids: vec![crate::llm_provider::llm_profile_resource_id(
+                &identity.spec.profile_id,
+            )],
+        };
+        if request.data_scope != pinned {
+            return Err("Named identities can only use their pinned model profile".into());
+        }
+    }
+    if valid_id(request.scope.provider().as_str())
+        && (!matches!(request.scope, GrantScope::ExactCapability { .. })
+            || request.condition != GrantCondition::RequiresApproval)
+    {
+        return Err(
+            "Identity handoffs require an exact capability and approval on each use".into(),
+        );
     }
     Ok(())
 }

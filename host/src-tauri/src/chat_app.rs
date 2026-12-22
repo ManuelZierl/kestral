@@ -18,10 +18,9 @@ mod prompt;
 mod selection;
 pub use history::conversation_history;
 use prompt::compose_prompt;
+pub(crate) use prompt::current_prompt_preview_for;
 pub(crate) use prompt::hash_skill;
-pub use prompt::{
-    current_prompt_preview, current_prompt_preview_with_model_profile, system_prompt,
-};
+pub use prompt::{current_prompt_preview, system_prompt};
 use selection::compatible_granted_agent_engines;
 pub use selection::{
     list_available_profiles, list_chat_agent_engines, resolve_chat_agent_engine_selection,
@@ -284,6 +283,8 @@ impl ChatPromptConfig {
             ));
         }
         if !content.is_empty() {
+            // Chat's own Kestral-default setting must not hide them.
+            self.use_default_instructions = false;
             self.custom_instructions = content;
         }
         Ok(self)
@@ -1403,9 +1404,12 @@ impl ChatSession {
                         let _ = kernel.end_run(&child_run_id, terminal_state);
                         self.failed = true;
                         let text = match result {
-                            InvocationResult::Refused { reason } => {
-                                tool_refusal_message(capability, reason, &DataScope::None)
-                            }
+                            InvocationResult::Refused { reason } => tool_refusal_message(
+                                &self.consumer_app_id,
+                                capability,
+                                reason,
+                                &DataScope::None,
+                            ),
                             InvocationResult::Failed { error } => {
                                 format!("Agent Engine failed before execution: {error}")
                             }
@@ -1488,6 +1492,7 @@ impl ChatSession {
                                     }));
                                 }
                                 InvocationResult::Refused { reason } => tool_refusal_message(
+                                    &self.consumer_app_id,
                                     &tool_call.capability,
                                     reason,
                                     &tool_call.data_scope,
@@ -1581,9 +1586,12 @@ impl ChatSession {
                         let _ = kernel.end_run(&child_run_id, terminal_state);
                         self.failed = true;
                         let text = match result {
-                            InvocationResult::Refused { reason } => {
-                                tool_refusal_message(&capability, reason, &DataScope::None)
-                            }
+                            InvocationResult::Refused { reason } => tool_refusal_message(
+                                &self.consumer_app_id,
+                                &capability,
+                                reason,
+                                &DataScope::None,
+                            ),
                             InvocationResult::Failed { error } => {
                                 format!("Model provider failed before execution: {error}")
                             }
@@ -1772,7 +1780,12 @@ impl ChatSession {
                     let capability = &pending.capability;
                     state.transcript.push(LlmChatMessage {
                         role: "tool".into(),
-                        content: tool_refusal_message(capability, reason, &pending.data_scope),
+                        content: tool_refusal_message(
+                            &self.consumer_app_id,
+                            capability,
+                            reason,
+                            &pending.data_scope,
+                        ),
                         tool_calls: None,
                         tool_call_id: Some(pending.tool_call_id),
                         name: Some(pending.tool_name),

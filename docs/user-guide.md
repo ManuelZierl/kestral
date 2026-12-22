@@ -194,6 +194,14 @@ sent to the model. An empty profile tool list means no tools. Revoking a Chat
 grant takes effect on the next turn even when the selected profile still names
 that tool.
 
+To keep a conversation's model and permissions apart from Chat's, choose a
+[named identity]({{ internal_link_prefix }}{% link permissions-and-files.md %}#named-identities)
+under **Identity** before the first message. Chat's header shows who runs the
+next message, and whether it is **Local-only**, **Cloud-enabled** or has **No
+model access**. The label follows the active permissions. In a thread with a
+named identity, Chat hides **Model profile** and **Agent engine**, because the
+identity uses its own.
+
 Per thread, Chat also stores the selected assistant profile and optional agent
 engine. The engine selector lists only installed providers that exactly match
 the supported `agent.run` contract and have an active grant to Chat; **Plain
