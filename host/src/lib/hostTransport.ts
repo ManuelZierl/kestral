@@ -137,6 +137,7 @@ export async function invokeHost<T>(command: string, args: Record<string, unknow
   // backend refuses with 429 before it dispatches anything, so repeating the
   // request cannot run a command twice.
   for (let retry = 0; response.status === 429 && retry < BUSY_RETRIES; retry += 1) {
+    await response.arrayBuffer(); // An unread response keeps its connection occupied.
     await new Promise((resolve) => setTimeout(resolve, BUSY_RETRY_MS));
     requireCurrentConnection(generation);
     response = await send();
