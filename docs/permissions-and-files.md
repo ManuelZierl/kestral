@@ -5,6 +5,8 @@ parent: Using Kestral
 nav_order: 4
 ---
 
+{% assign internal_link_prefix = "" %}{% assign jekyll_major = jekyll.version | split: "." | first %}{% if jekyll_major == "3" %}{% assign internal_link_prefix = site.baseurl %}{% endif %}
+
 # Permissions, artifacts, and file resources
 {: .no_toc }
 
