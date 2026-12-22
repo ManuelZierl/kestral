@@ -327,7 +327,7 @@ impl DispatchGate {
 
     fn settle(&self, state: u8, from: &[u8]) -> bool {
         self.0
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |now| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |now| {
                 from.contains(&now).then_some(state)
             })
             .is_ok()
