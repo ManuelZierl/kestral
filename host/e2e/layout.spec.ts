@@ -176,6 +176,8 @@ test("everything needed to chat works from a keyboard", async ({ chat }) => {
   ));
 
   await chat.keyboard.type("typed by hand");
+  // Tab skips the button until the reloaded chat is open.
+  await expect(chat.getByRole("button", { name: "send message" })).toBeEnabled();
   await chat.keyboard.press("Tab");
   expect((await focused()).name).toBe("send message");
   await chat.keyboard.press("Enter");
