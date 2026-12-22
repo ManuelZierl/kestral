@@ -193,6 +193,21 @@ memory. These are release limits, not observed results. Review the sample
 provenance and hashes manually: the checker validates the supplied records
 and limits but cannot attest how a desktop was measured.
 
+### Cross-machine qualification
+
+`qualify-cross-machine.yml` qualifies the split deployment on demand and for
+pull requests that change it. It starts two KVM virtual machines on a private
+network, configures the first from
+[Secure LAN access]({{ internal_link_prefix }}{% link lan-access.md %}) and
+drives the browser client in Chromium on the second. It runs once with the
+published release archives and once with archives built from the change.
+
+The scripts are in `scripts/qualification/cross-machine/`. They read the
+Caddyfile and the service unit out of the guide, so changing either changes
+what is tested. Each run uploads JSON records with the archive hashes and every
+observation. Commit a record under `release/qualification/<version>/` only
+unchanged from the run it names.
+
 ### Promoted app lifecycle evidence
 
 Create one evidence document per promoted app from the exact clean external

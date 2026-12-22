@@ -106,6 +106,7 @@ await evidence.check("tls-transport", "Machine B reaches Kestral only through ve
   assert.equal(await deployment.status(`${origin}/api/auth/status`), "200");
   return {
     protocol_and_cipher: session.match(/^(?:New, )?(TLSv[\d.]+, Cipher is \S+)/m)?.[1],
+    proxy: `Caddy ${await backend.run("caddy version")}`,
     issuer: session.match(/^issuer=(.+)$/m)?.[1],
     verification: "ok",
   };
