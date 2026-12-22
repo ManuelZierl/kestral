@@ -1,7 +1,8 @@
 // Memory operations behind every capability. The service owns policy:
 // processing consent, namespace isolation, per-conversation exclusion,
 // idempotent imports, provenance, and retention. Hindsight owns extraction
-// and retrieval.
+// and retrieval. Kestral's grants decide which principal may reach which
+// namespace through the scoped memory tools.
 
 import { createHash, randomUUID } from "node:crypto";
 
@@ -19,17 +20,11 @@ const STATED_ORIGINS = new Set(["explicit-note", "imported-memory", "imported-in
 const MAX_CONTEXT_CHARS = 12000;
 const MAX_TRANSCRIPT_CHARS = 600000;
 const MAX_IMPORT_CONTENT_CHARS = 2000000;
+const MAX_ARTIFACT_CHARS = 200000;
+const CHAT = "chat";
 
 function sha256(value) {
   return createHash("sha256").update(value).digest("hex");
-}
-
-// Deterministic UUID so a retried retain of identical content is a no-op on
-// the Hindsight side (its operation_id contract).
-function operationId(...parts) {
-  const hex = sha256(parts.join("\u0000"));
-  const variant = ((parseInt(hex[16], 16) & 0x3) | 0x8).toString(16);
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
 function documentId(prefix, value) {
@@ -103,6 +98,10 @@ export function normalizeServerUrl(value) {
   return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
 }
 
+function principalOf(config) {
+  return config.principal ?? CHAT;
+}
+
 function describeBasis(origin) {
   return STATED_ORIGINS.has(origin) ? "stated-by-user" : origin ? "conversation-evidence" : "unknown";
 }
@@ -135,12 +134,28 @@ export function createService({ store, connect, now = () => new Date() }) {
     return { excluded: policy.excluded === true, namespace };
   }
 
-  function chatNamespace(threadId) {
-    const policy = threadPolicy(threadId);
-    if (policy.excluded) throw new UserError("Memory is turned off for this conversation.");
-    const config = namespaceConfig(policy.namespace);
+  // Automatic memory runs under this app's own Chat permissions, which cannot
+  // tell which identity a conversation belongs to. It therefore only ever
+  // uses namespaces that belong to ordinary Chat.
+  function requireChatNamespace(namespace) {
+    const config = namespaceConfig(namespace);
+    if (principalOf(config) !== CHAT) throw new UserError(`The '${config.title}' memory namespace belongs to a named identity, so automatic memory and the default cannot use it.`);
+    return config;
+  }
+
+  // Kestral has already matched the call to an exact `memory-ns:<namespace>`
+  // grant held by `_kestral.caller`. The namespace's own principal is a second
+  // guard, so a grant issued to the wrong principal still recalls nothing.
+  function scopedNamespace({ namespace, thread_id, _kestral }) {
+    if (typeof _kestral?.caller !== "string" || typeof _kestral.run_id !== "string") {
+      throw new UserError("Memory tools accept only calls that Kestral bound to a memory namespace.");
+    }
+    const config = namespaceConfig(namespace);
+    if (principalOf(config) !== _kestral.caller) throw new UserError(`The '${config.title}' memory namespace belongs to another principal.`);
     if (!config.chat_access) throw new UserError(`The '${config.title}' memory namespace is not available to Chat.`);
-    return policy.namespace;
+    if (thread_id !== undefined && threadPolicy(thread_id).excluded) throw new UserError("Memory is turned off for this conversation.");
+    requireConsent();
+    return config;
   }
 
   function provenance(metadata, namespace) {
@@ -202,11 +217,15 @@ export function createService({ store, connect, now = () => new Date() }) {
     const contentHash = sha256(content);
     const key = sourceKey(namespace, docId);
     const existing = own(store.state.sources, key);
-    if (existing && existing.status === "retained" && existing.content_hash === contentHash) {
+    const attempt = existing?.attempt;
+    if (existing && !attempt && existing.status === "retained" && existing.content_hash === contentHash) {
       return { status: "unchanged", document_id: docId };
     }
     const storedAt = now().toISOString();
-    const opId = operationId(config.bank_id, docId, contentHash);
+    // Hindsight ignores an operation_id it has already seen. Only a retry of
+    // the same failed write reuses one; storing content again after it was
+    // forgotten or replaced is a new write.
+    const opId = attempt?.content_hash === contentHash ? attempt.operation_id : randomUUID();
     const item = {
       content,
       context,
@@ -220,7 +239,7 @@ export function createService({ store, connect, now = () => new Date() }) {
       await client().retain(config.bank_id, [item], { operationId: opId });
     } catch (error) {
       store.update((state) => {
-        state.sources[key] = { ...(existing ?? {}), ...ledger, key, namespace, origin, document_id: docId, status: existing?.status === "retained" ? "retained" : "failed", error: error.message, attempted_at: storedAt };
+        state.sources[key] = { ...(existing ?? {}), ...ledger, key, namespace, origin, document_id: docId, status: existing?.status === "retained" ? "retained" : "failed", error: error.message, attempted_at: storedAt, attempt: { operation_id: opId, content_hash: contentHash } };
       });
       throw error;
     }
@@ -228,6 +247,22 @@ export function createService({ store, connect, now = () => new Date() }) {
       state.sources[key] = { ...ledger, key, namespace, origin, document_id: docId, content_hash: contentHash, operation_id: opId, stored_at: storedAt, status: "retained", error: null };
     });
     return { status: existing?.status === "retained" ? "updated" : "retained", document_id: docId, operation_id: opId };
+  }
+
+  // Only the ledger knows who stored what, and deleting a namespace forgets
+  // its ledger while its bank may stay. A namespace therefore never starts on
+  // a bank that already holds memories, which could be another principal's.
+  async function requireEmptyBank(bankId) {
+    let listed;
+    try {
+      listed = await client().listMemories(bankId, { limit: 1 });
+    } catch (error) {
+      if (error instanceof HindsightError && error.status === 404) return;
+      throw error;
+    }
+    if (listed?.items?.length > 0) {
+      throw new UserError(`Bank '${bankId}' already holds memories. Choose a new bank ID for this namespace, or delete that bank in Hindsight first.`);
+    }
   }
 
   async function health() {
@@ -251,6 +286,8 @@ export function createService({ store, connect, now = () => new Date() }) {
     return {
       namespace,
       ...config,
+      principal: principalOf(config),
+      resource_id: `memory-ns:${namespace}`,
       sources: sources.length,
       failed_sources: sources.filter((source) => source.status === "failed").length,
       by_origin: byOrigin,
@@ -288,7 +325,7 @@ export function createService({ store, connect, now = () => new Date() }) {
     },
 
     async configure(input) {
-      if (input.default_namespace !== undefined) namespaceConfig(input.default_namespace);
+      if (input.default_namespace !== undefined) requireChatNamespace(input.default_namespace);
       return store.update((state) => {
         const current = state.settings;
         const serverUrl = input.server_url === undefined ? undefined : normalizeServerUrl(input.server_url);
@@ -313,18 +350,28 @@ export function createService({ store, connect, now = () => new Date() }) {
       });
     },
 
-    async configure_namespace({ namespace, title, bank_id, chat_access, retention_days, bank_config }) {
+    async configure_namespace({ namespace, title, bank_id, principal, chat_access, retention_days, bank_config }) {
       requireConsent();
       const existing = own(settings().namespaces, namespace);
-      if (existing && existing.bank_id !== bank_id && Object.values(store.state.sources).some((source) => source.namespace === namespace)) {
+      const stored = Object.values(store.state.sources).some((source) => source.namespace === namespace);
+      if (existing && existing.bank_id !== bank_id && stored) {
         throw new UserError("This namespace already has stored sources. Delete them or create a new namespace instead of moving it to another bank.");
+      }
+      // Moving stored memories to another principal would hand one identity's
+      // history to another; a new namespace makes that an explicit copy.
+      if (existing && principalOf(existing) !== principal && stored) {
+        throw new UserError("This namespace already has stored sources. Create a new namespace instead of moving them to another principal.");
+      }
+      if (principal !== CHAT && (namespace === settings().default_namespace || Object.values(store.state.threads).some((policy) => policy.namespace === namespace))) {
+        throw new UserError("The default namespace and namespaces bound to Chat conversations belong to Chat; choose another namespace for a named identity.");
       }
       const owner = Object.entries(settings().namespaces).find(([name, config]) => name !== namespace && config.bank_id === bank_id);
       if (owner) throw new UserError(`Bank '${bank_id}' already belongs to namespace '${owner[0]}'. Each namespace needs its own bank.`);
+      if (!existing || existing.bank_id !== bank_id || principalOf(existing) !== principal) await requireEmptyBank(bank_id);
       await client().upsertBank(bank_id, { name: title });
       if (Object.keys(bank_config).length > 0) await client().updateBankConfig(bank_id, bank_config);
       store.update((state) => {
-        setOwn(state.settings.namespaces, namespace, { title, bank_id, chat_access, retention_days, bank_config });
+        setOwn(state.settings.namespaces, namespace, { title, bank_id, principal, chat_access, retention_days, bank_config });
       });
       return namespaceSummary(namespace, own(settings().namespaces, namespace));
     },
@@ -551,7 +598,7 @@ export function createService({ store, connect, now = () => new Date() }) {
       }
       if (!capture && !recall) return withRetraction();
       requireConsent();
-      const config = namespaceConfig(policy.namespace);
+      const config = requireChatNamespace(policy.namespace);
       const ordered = [...messages].sort((a, b) => a.sequence - b.sequence);
 
       if (capture) {
@@ -605,7 +652,7 @@ export function createService({ store, connect, now = () => new Date() }) {
     },
 
     async set_thread_policy({ thread_id, excluded, namespace }) {
-      if (namespace !== undefined && namespace !== null) namespaceConfig(namespace);
+      if (namespace !== undefined && namespace !== null) requireChatNamespace(namespace);
       return store.update((state) => {
         const policy = { ...(own(state.threads, thread_id) ?? {}) };
         if (excluded !== undefined) policy.excluded = excluded;
@@ -616,37 +663,50 @@ export function createService({ store, connect, now = () => new Date() }) {
       });
     },
 
-    async recall({ thread_id, query, max_results }) {
-      requireConsent();
-      const namespace = chatNamespace(thread_id);
-      return recallFrom(namespace, query, max_results ?? settings().recall_max_results);
+    async "memory.query"(input) {
+      scopedNamespace(input);
+      return recallFrom(input.namespace, input.query, input.max_results ?? settings().recall_max_results);
     },
 
-    async remember({ thread_id, text }) {
-      requireConsent();
-      const namespace = chatNamespace(thread_id);
-      const noteId = randomUUID();
+    async "memory.summarize"(input) {
+      const config = scopedNamespace(input);
+      const response = await client().reflect(config.bank_id, { query: input.query, budget: "mid", include: { facts: {} } });
+      const facts = response?.based_on?.memories;
+      const { memories, rejected } = mapResults(Array.isArray(facts) ? facts : [], input.namespace);
+      return { namespace: input.namespace, answer: response?.text ?? "", based_on: memories, rejected_foreign: rejected };
+    },
+
+    // Kestral supplies the approved artifact snapshot in `_kestral.source`;
+    // the put grant names that exact artifact.
+    async "memory.put"(input) {
+      scopedNamespace(input);
+      const { namespace, thread_id, artifact_id, _kestral } = input;
+      const source = _kestral.source;
+      if (source?.artifact_id !== artifact_id || typeof source.provenance?.run_id !== "string") throw new UserError("Kestral did not supply the approved artifact.");
+      const title = String(source.title || artifact_id).slice(0, 200);
+      if ((source.data_class ?? "local-only") === "local-only" && settings().processing.location === "external") {
+        throw new UserError(`Artifact "${title}" is local-only, and your Hindsight server sends content to external models.`);
+      }
+      const body = typeof source.content === "string" ? source.content : JSON.stringify(source.content, null, 2);
+      if (body.length > MAX_ARTIFACT_CHARS) throw new UserError("The artifact is larger than this app's 200,000-character limit.");
+      const recordedAt = source.provenance.recorded_at ?? null;
       const outcome = await retainRecord({
         namespace,
         origin: "explicit-note",
-        docId: documentId("kestral-note", noteId),
-        content: text,
-        context: "A fact the user explicitly asked Kestral to remember.",
-        timestamp: now().toISOString(),
-        metadata: { kestral_thread_id: thread_id, kestral_source: "kestral", kestral_source_id: noteId, kestral_title: text.slice(0, 80) },
-        ledger: { source: "kestral", source_id: noteId, kind: "memory", title: text.slice(0, 80), thread_id, message_count: 0, attachment_count: 0 },
+        docId: documentId("kestral-artifact", artifact_id),
+        content: `Kestral artifact: ${title}\n\n${body}`,
+        context: `The Kestral artifact "${title}", which the user approved remembering.`,
+        timestamp: recordedAt,
+        metadata: { kestral_thread_id: thread_id, kestral_source: "kestral", kestral_source_id: artifact_id, kestral_title: title, kestral_source_time: recordedAt, kestral_source_run: source.provenance.run_id, kestral_writer: _kestral.caller },
+        ledger: { source: "kestral", source_id: artifact_id, kind: "artifact", title, thread_id, source_run: source.provenance.run_id, writer: _kestral.caller, indexed_run: _kestral.run_id, source_created_at: recordedAt, message_count: 0, attachment_count: 0 },
       });
-      return { namespace, document_id: outcome.document_id, status: "queued-for-extraction" };
+      return { namespace, artifact_id, document_id: outcome.document_id, status: outcome.status, source_run: source.provenance.run_id, indexed_run: _kestral.run_id };
     },
 
-    async reflect({ thread_id, question }) {
-      requireConsent();
-      const namespace = chatNamespace(thread_id);
-      const config = namespaceConfig(namespace);
-      const response = await client().reflect(config.bank_id, { query: question, budget: "mid", include: { facts: {} } });
-      const facts = response?.based_on?.memories;
-      const { memories, rejected } = mapResults(Array.isArray(facts) ? facts : [], namespace);
-      return { namespace, answer: response?.text ?? "", based_on: memories, rejected_foreign: rejected };
+    async "memory.delete"(input) {
+      scopedNamespace(input);
+      const removed = await handlers.forget_source({ namespace: input.namespace, document_id: documentId("kestral-artifact", input.artifact_id) });
+      return { namespace: input.namespace, artifact_id: input.artifact_id, deleted: removed.ledger_entry_removed ? 1 : 0, memories_deleted: removed.memories_deleted };
     },
   };
 

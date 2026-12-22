@@ -1,7 +1,7 @@
 {
   "format_version": 1,
   "id": "com.ma-zierl.hindsight-memory",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "display_name": "Hindsight Memory",
   "description": "Durable, provider-independent memory backed by your own Hindsight server. Import ChatGPT, Claude, and Gemini history, optionally capture Kestral chats, and recall relevant context in any conversation.",
   "icon": {
@@ -432,13 +432,16 @@
         "scope": {
           "kind": "exact-capability",
           "provider": "com.ma-zierl.hindsight-memory",
-          "capability": "recall"
+          "capability": "memory.query"
         },
         "data_scope": {
-          "kind": "none"
+          "kind": "resources",
+          "resource_ids": [
+            "memory-ns:personal"
+          ]
         },
         "condition": "notify",
-        "reason": "Let Chat recall memories from the namespace bound to the current conversation. Recalled text is sent to Chat's model provider.",
+        "reason": "Let Chat recall memories from the Personal namespace. Recalled text is sent to Chat's model provider. Other namespaces and named identities need their own permission.",
         "duration": {
           "kind": "non-expiring"
         }
@@ -450,31 +453,16 @@
         "scope": {
           "kind": "exact-capability",
           "provider": "com.ma-zierl.hindsight-memory",
-          "capability": "reflect"
+          "capability": "memory.summarize"
         },
         "data_scope": {
-          "kind": "none"
+          "kind": "resources",
+          "resource_ids": [
+            "memory-ns:personal"
+          ]
         },
         "condition": "notify",
-        "reason": "Let Chat ask your Hindsight server to reason over the current conversation's memory namespace. The answer is sent to Chat's model provider.",
-        "duration": {
-          "kind": "non-expiring"
-        }
-      }
-    },
-    {
-      "holder": "chat",
-      "request": {
-        "scope": {
-          "kind": "exact-capability",
-          "provider": "com.ma-zierl.hindsight-memory",
-          "capability": "remember"
-        },
-        "data_scope": {
-          "kind": "none"
-        },
-        "condition": "requires-approval",
-        "reason": "Let Chat store a fact you explicitly ask it to remember. You approve each one.",
+        "reason": "Let Chat ask your Hindsight server to reason over the Personal namespace. The answer is sent to Chat's model provider.",
         "duration": {
           "kind": "non-expiring"
         }

@@ -184,7 +184,7 @@ $("#namespace").addEventListener("click", async () => {
   try {
     const status = await own("status", {}, "List memory namespaces");
     const select = $("#namespace-select");
-    select.replaceChildren(...status.namespaces.filter((ns) => ns.chat_access).map((ns) => Object.assign(document.createElement("option"), { value: ns.namespace, textContent: ns.title })));
+    select.replaceChildren(...status.namespaces.filter((ns) => ns.chat_access && ns.principal === "chat").map((ns) => Object.assign(document.createElement("option"), { value: ns.namespace, textContent: ns.title })));
     select.hidden = false;
     select.focus();
   } catch (error) {

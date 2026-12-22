@@ -90,15 +90,19 @@ hidden fallback behavior.
   text a model writes into a capability input with data scope `none`, so a
   query such as Web Search's `web.search` can carry anything the model saw.
   Only the per-use `requires-approval` review of each query protects it.
-- The Hindsight Memory example (`examples/hindsight-memory`) isolates memory
-  namespaces with separate Hindsight banks inside the app. Named identities
-  are kernel principals (`identity.<uuid>`) with independent grants and
-  `DelegatedRun` attribution, but Hindsight does not bind its namespaces to
-  them: one grant to the app or its Chat tools still covers every namespace
-  available to Chat. It cannot use
-  Hindsight API keys, because packaged backends receive no broker secrets.
-  Automatic recall applies to the next Chat turn, and retention runs only on
-  request.
+- The Hindsight Memory example (`examples/hindsight-memory`) binds each
+  namespace to Chat or one named identity, and its memory tools require an
+  exact `memory-ns:<namespace>` grant held by that principal. Its dashboard
+  tools, such as `search` and `apply_retention`, are not namespace-scoped: a
+  holder granted one can use it on every namespace. Its automatic
+  capture and recall still run under the app's own all-conversation Chat
+  grants, which cannot tell which identity a conversation belongs to: they use
+  only Chat's namespaces but also run in identity conversations unless the
+  owner turns memory off there. It cannot use Hindsight API keys, because
+  packaged backends receive no broker secrets. Automatic recall applies to the
+  next Chat turn. Scheduled retention needs an owner-created routine and runs
+  only while Kestral runs. It has not been qualified against a real
+  Hindsight 1.3 deployment with real provider exports.
 
 ## Document retrieval
 

@@ -39,6 +39,20 @@ async function harness(t, { now } = {}) {
   return { fake, dataDir, call, clock, restart, handle: (request) => server.handle(request) };
 }
 
+// Kestral binds every scoped memory call to its calling principal and Run.
+const IDENTITY_A = "identity.6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b";
+const IDENTITY_B = "identity.0a1b2c3d-4e5f-4a6b-8c7d-8e9f0a1b2c3d";
+const bound = (caller, args, extra = {}) => ({ ...args, _kestral: { caller, run_id: "run-index", ...extra } });
+const asChat = (args, extra) => bound("chat", args, extra);
+const artifact = (id, content, extra = {}) => ({
+  artifact_id: id,
+  artifact_type: "note",
+  title: `Note ${id}`,
+  content,
+  provenance: { run_id: `run-${id}`, produced_by: "chat", recorded_at: "2026-01-09T10:00:00Z" },
+  ...extra,
+});
+
 async function setUp(h) {
   await h.call("configure", { server_url: h.fake.url, processing: { acknowledged: true, location: "local", description: "Hindsight with Ollama on this desktop." } });
 }
@@ -55,7 +69,7 @@ test("nothing reaches the server before the owner confirms processing", async (t
   const h = await harness(t);
   await h.call("configure", { server_url: h.fake.url });
   await assert.rejects(importFixtures(h), /not set up yet/);
-  await assert.rejects(h.call("recall", { thread_id: "t1", query: "hiking" }), /not set up yet/);
+  await assert.rejects(h.call("memory.query", asChat({ namespace: "personal", thread_id: "t1", query: "hiking" })), /not set up yet/);
   await assert.rejects(
     h.call("configure", { processing: { acknowledged: true, location: "external", description: "  " } }),
     /Describe where/,
@@ -104,7 +118,7 @@ test("inherited object names are never namespaces, and an import cannot switch n
   h.restart();
   assert.equal((await h.call("status")).threads.excluded, 1, "an unusual thread ID is stored as an ordinary key");
 
-  await h.call("configure_namespace", { namespace: "work", title: "Work", bank_id: "kestral-work", chat_access: true, retention_days: null, bank_config: {} });
+  await h.call("configure_namespace", { namespace: "work", title: "Work", bank_id: "kestral-work", principal: "chat", chat_access: true, retention_days: null, bank_config: {} });
   const items = readTextExport("first fact", "memory-text", "manual").items;
   await h.call("import_items", { import_id: "import-switch", namespace: "personal", format: "memory-text", total_items: 2, items });
   const before = h.fake.retainCalls().length;
@@ -134,9 +148,9 @@ test("imports synthetic ChatGPT and Claude history and recalls it with provenanc
   assert.deepEqual(first.results.map((result) => result.status), ["retained", "retained", "retained", "retained"]);
   assert.equal(first.job.status, "complete");
 
-  // A brand-new Chat thread, whatever model provider it uses, recalls through
-  // the namespace bound to the thread; the memory is held by this app.
-  const recalled = await h.call("recall", { thread_id: "new-thread-on-another-provider", query: "Where do I want to go hiking, and what do I eat?" });
+  // A brand-new Chat thread, whatever model provider it uses, recalls from a
+  // namespace Chat holds a grant for; the memory is held by this app.
+  const recalled = await h.call("memory.query", asChat({ namespace: "personal", thread_id: "new-thread-on-another-provider", query: "Where do I want to go hiking, and what do I eat?" }));
   const hike = recalled.memories.find((memory) => memory.text.includes("Yosemite"));
   assert.ok(hike, "imported ChatGPT context is recalled");
   assert.equal(hike.provenance.origin, "imported-conversation");
@@ -146,13 +160,13 @@ test("imports synthetic ChatGPT and Claude history and recalls it with provenanc
   assert.equal(hike.provenance.source_id, "conv-hike");
   assert.ok(hike.provenance.stored_at);
 
-  const garden = await h.call("recall", { thread_id: "another", query: "which herbs tolerate shade on my balcony" });
+  const garden = await h.call("memory.query", asChat({ namespace: "personal", thread_id: "another", query: "which herbs tolerate shade on my balcony" }));
   assert.equal(garden.memories[0].provenance.source, "claude");
 
-  const stated = await h.call("recall", { thread_id: "another", query: "metric units" });
+  const stated = await h.call("memory.query", asChat({ namespace: "personal", thread_id: "another", query: "metric units" }));
   assert.equal(stated.memories[0].provenance.basis, "stated-by-user", "saved memories are distinguished from conversation evidence");
 
-  const reflection = await h.call("reflect", { thread_id: "another", question: "What herbs tolerate shade?" });
+  const reflection = await h.call("memory.summarize", asChat({ namespace: "personal", thread_id: "another", query: "What herbs tolerate shade?" }));
   assert.match(reflection.answer, /shade/);
   assert.equal(reflection.based_on[0].provenance.source, "claude", "reflect evidence resolves provenance from the ledger");
 
@@ -191,38 +205,146 @@ test("reimport is idempotent and malformed records never block valid ones", asyn
   assert.equal([...docs.keys()].filter((id) => id.includes("c-garden")).length, 1, "a changed source replaces its document");
 });
 
-test("namespaces isolate identities and Chat access is enforced per namespace", async (t) => {
+test("namespaces belong to one principal and scoped memory calls are bound to it", async (t) => {
   const h = await harness(t);
   await setUp(h);
   await importFixtures(h);
-  await h.call("configure_namespace", { namespace: "work", title: "Work", bank_id: "kestral-work", chat_access: true, retention_days: null, bank_config: { retain_extraction_mode: "concise" } });
+  await h.call("configure_namespace", { namespace: "work", title: "Work", bank_id: "kestral-work", principal: IDENTITY_A, chat_access: true, retention_days: null, bank_config: { retain_extraction_mode: "concise" } });
   assert.equal(h.fake.banks.get("kestral-work").config.retain_extraction_mode, "concise");
   await assert.rejects(
-    h.call("configure_namespace", { namespace: "other", title: "Other", bank_id: "kestral-work", chat_access: true, retention_days: null, bank_config: {} }),
+    h.call("configure_namespace", { namespace: "other", title: "Other", bank_id: "kestral-work", principal: "chat", chat_access: true, retention_days: null, bank_config: {} }),
     /already belongs/,
   );
+  const status = await h.call("status");
+  assert.deepEqual(status.namespaces.map(({ namespace, principal, resource_id }) => [namespace, principal, resource_id]), [
+    ["personal", "chat", "memory-ns:personal"],
+    ["work", IDENTITY_A, "memory-ns:work"],
+  ]);
 
-  await h.call("set_thread_policy", { thread_id: "work-thread", namespace: "work" });
-  const work = await h.call("recall", { thread_id: "work-thread", query: "Yosemite hiking vegetarian" });
+  const work = await h.call("memory.query", bound(IDENTITY_A, { namespace: "work", thread_id: "a-thread", query: "Yosemite hiking vegetarian" }));
   assert.equal(work.namespace, "work");
-  assert.equal(work.memories.length, 0, "a work conversation cannot see personal memories");
+  assert.equal(work.memories.length, 0, "an identity's namespace cannot see Chat's personal memories");
 
-  await h.call("remember", { thread_id: "work-thread", text: "Quarterly report is due on Fridays" });
-  const personal = await h.call("recall", { thread_id: "personal-thread", query: "quarterly report fridays" });
-  assert.equal(personal.memories.length, 0, "and personal conversations cannot see work memories");
+  // Even a grant issued to the wrong principal recalls nothing.
+  const misdirected = [
+    bound(IDENTITY_A, { namespace: "personal", thread_id: "a-thread", query: "Yosemite" }),
+    bound(IDENTITY_B, { namespace: "work", thread_id: "b-thread", query: "quarterly" }),
+    asChat({ namespace: "work", thread_id: "c-thread", query: "quarterly" }),
+  ];
+  const requests = h.fake.requests.length;
+  for (const call of misdirected) {
+    await assert.rejects(h.call("memory.query", call), /belongs to another principal/);
+    await assert.rejects(h.call("memory.summarize", call), /belongs to another principal/);
+  }
+  await assert.rejects(h.call("memory.query", { namespace: "personal", thread_id: "c-thread", query: "Yosemite" }), /bound to a memory namespace/, "a call Kestral did not bind is refused");
+  assert.equal(h.fake.requests.length, requests, "refused calls send nothing to the server");
+
+  await h.call("memory.put", bound(IDENTITY_A, { namespace: "work", thread_id: "a-thread", artifact_id: "art-report" }, { source: artifact("art-report", "Quarterly report is due on Fridays") }));
+  await assert.rejects(
+    h.call("memory.put", bound(IDENTITY_B, { namespace: "work", thread_id: "b-thread", artifact_id: "art-b" }, { source: artifact("art-b", "Planted by another identity") })),
+    /belongs to another principal/,
+  );
+  const personal = await h.call("memory.query", asChat({ namespace: "personal", thread_id: "c-thread", query: "quarterly report fridays" }));
+  assert.equal(personal.memories.length, 0, "and Chat cannot see the identity's memories");
+  const report = await h.call("memory.query", bound(IDENTITY_A, { namespace: "work", thread_id: "a-thread", query: "quarterly report fridays" }));
+  assert.equal(report.memories[0].provenance.source_id, "art-report");
 
   h.fake.plantMemory("kestral-work", { id: "mem-foreign", text: "Quarterly secret from another namespace", document_id: "x", metadata: { kestral_namespace: "personal" } });
-  const guarded = await h.call("recall", { thread_id: "work-thread", query: "quarterly" });
+  const guarded = await h.call("memory.query", bound(IDENTITY_A, { namespace: "work", thread_id: "a-thread", query: "quarterly" }));
   assert.ok(guarded.memories.every((memory) => memory.id !== "mem-foreign"));
   assert.equal(guarded.rejected_foreign, 1, "a misfiled memory is dropped and counted");
   h.fake.plantMemory("kestral-work", { id: "mem-untagged", text: "Quarterly figures typed into the bank by hand", document_id: "manual-doc", metadata: {} });
-  const untagged = await h.call("recall", { thread_id: "work-thread", query: "quarterly figures" });
+  const untagged = await h.call("memory.query", bound(IDENTITY_A, { namespace: "work", thread_id: "a-thread", query: "quarterly figures" }));
   assert.ok(untagged.memories.every((memory) => memory.id !== "mem-untagged"), "a result without namespace evidence is rejected");
   assert.equal(untagged.rejected_foreign, 2);
 
-  await h.call("configure_namespace", { namespace: "work", title: "Work", bank_id: "kestral-work", chat_access: false, retention_days: null, bank_config: {} });
-  await assert.rejects(h.call("recall", { thread_id: "work-thread", query: "quarterly" }), /not available to Chat/);
-  await assert.rejects(h.call("remember", { thread_id: "work-thread", text: "x" }), /not available to Chat/);
+  // Stored memories never move to another principal, and automatic memory,
+  // which cannot tell identities apart, stays with Chat's namespaces.
+  await assert.rejects(
+    h.call("configure_namespace", { namespace: "work", title: "Work", bank_id: "kestral-work", principal: IDENTITY_B, chat_access: true, retention_days: null, bank_config: {} }),
+    /another principal/,
+  );
+  await assert.rejects(h.call("set_thread_policy", { thread_id: "c-thread", namespace: "work" }), /named identity/);
+  await assert.rejects(h.call("configure", { default_namespace: "work" }), /named identity/);
+  await h.call("configure_namespace", { namespace: "drafts", title: "Drafts", bank_id: "kestral-drafts", principal: "chat", chat_access: true, retention_days: null, bank_config: {} });
+  await h.call("set_thread_policy", { thread_id: "c-thread", namespace: "drafts" });
+  await assert.rejects(
+    h.call("configure_namespace", { namespace: "drafts", title: "Drafts", bank_id: "kestral-drafts", principal: IDENTITY_A, chat_access: true, retention_days: null, bank_config: {} }),
+    /belong to Chat/,
+  );
+
+  await h.call("configure_namespace", { namespace: "work", title: "Work", bank_id: "kestral-work", principal: IDENTITY_A, chat_access: false, retention_days: null, bank_config: {} });
+  await assert.rejects(h.call("memory.query", bound(IDENTITY_A, { namespace: "work", thread_id: "a-thread", query: "quarterly" })), /not available to Chat/);
+});
+
+test("memory.put remembers an approved artifact and memory.delete removes it", async (t) => {
+  const h = await harness(t);
+  await setUp(h);
+  const put = asChat({ namespace: "personal", thread_id: "t", artifact_id: "art-tea" });
+  await assert.rejects(h.call("memory.put", put), /did not supply the approved artifact/);
+  await assert.rejects(h.call("memory.put", asChat({ ...put }, { source: artifact("art-other", "x") })), /did not supply the approved artifact/);
+
+  put._kestral.source = artifact("art-tea", "Prefers green tea in the afternoon");
+  const stored = await h.call("memory.put", put);
+  assert.deepEqual([stored.status, stored.source_run, stored.indexed_run], ["retained", "run-art-tea", "run-index"]);
+  assert.equal((await h.call("memory.put", put)).status, "unchanged", "putting the same artifact again is idempotent");
+  const [source] = (await h.call("list_sources", { namespace: "personal", origin: "explicit-note" })).sources;
+  assert.deepEqual([source.source_id, source.source_run, source.writer, source.indexed_run], ["art-tea", "run-art-tea", "chat", "run-index"]);
+
+  const recalled = await h.call("memory.query", asChat({ namespace: "personal", thread_id: "t", query: "green tea afternoon" }));
+  assert.equal(recalled.memories[0].provenance.basis, "stated-by-user");
+  assert.match((await h.call("memory.summarize", asChat({ namespace: "personal", thread_id: "t", query: "green tea" }))).answer, /green tea/);
+
+  // A local-only artifact never goes to a server that uses external models.
+  await h.call("configure", { processing: { acknowledged: true, location: "external", description: "Hindsight with a hosted model." } });
+  const before = h.fake.retainCalls().length;
+  await assert.rejects(h.call("memory.put", asChat({ namespace: "personal", thread_id: "t", artifact_id: "art-private" }, { source: artifact("art-private", "Private") })), /local-only/);
+  assert.equal(h.fake.retainCalls().length, before);
+  const shared = await h.call("memory.put", asChat({ namespace: "personal", thread_id: "t", artifact_id: "art-public" }, { source: artifact("art-public", "Public", { data_class: "standard" }) }));
+  assert.equal(shared.status, "retained");
+
+  const removed = await h.call("memory.delete", asChat({ namespace: "personal", thread_id: "t", artifact_id: "art-tea" }));
+  assert.equal(removed.deleted, 1);
+  assert.ok(removed.memories_deleted > 0);
+  assert.equal((await h.call("memory.query", asChat({ namespace: "personal", thread_id: "t", query: "green tea afternoon" }))).memories.length, 0);
+
+  // Hindsight ignores a repeated operation ID, so remembering the same content
+  // again after a delete must be a new write, not a silent no-op.
+  assert.equal((await h.call("memory.put", asChat({ namespace: "personal", thread_id: "t", artifact_id: "art-tea" }, { source: artifact("art-tea", "Prefers green tea in the afternoon", { data_class: "standard" }) }))).status, "retained");
+  assert.ok((await h.call("memory.query", asChat({ namespace: "personal", thread_id: "t", query: "green tea afternoon" }))).memories.some((memory) => memory.text === "Prefers green tea in the afternoon"));
+});
+
+test("changing a source and changing it back stores both changes, and a failed write retries as the same operation", async (t) => {
+  const h = await harness(t);
+  await setUp(h);
+  const put = (text) => h.call("memory.put", asChat({ namespace: "personal", thread_id: "t", artifact_id: "art-tea" }, { source: artifact("art-tea", text) }));
+  await put("Prefers green tea");
+  await put("Prefers black coffee");
+  assert.equal((await put("Prefers green tea")).status, "updated");
+  assert.ok((await h.call("memory.query", asChat({ namespace: "personal", thread_id: "t", query: "green tea" }))).memories.some((memory) => memory.text === "Prefers green tea"));
+
+  h.fake.setDown(true);
+  await assert.rejects(put("Prefers mint tea"), /HTTP 503/);
+  await assert.rejects(put("Prefers mint tea"), /HTTP 503/);
+  h.fake.setDown(false);
+  h.restart();
+  assert.equal((await put("Prefers mint tea")).status, "updated");
+  const ids = h.fake.retainCalls().slice(-3).map((call) => call.body.operation_id);
+  assert.equal(new Set(ids).size, 1, "every retry of one failed write carries its operation ID");
+});
+
+test("a namespace never starts on a bank that already holds memories", async (t) => {
+  const h = await harness(t);
+  await setUp(h);
+  const work = { namespace: "work", title: "Work", bank_id: "kestral-work", principal: "chat", chat_access: true, retention_days: null, bank_config: {} };
+  await h.call("configure_namespace", work);
+  await h.call("memory.put", asChat({ namespace: "work", thread_id: "t", artifact_id: "art-rent" }, { source: artifact("art-rent", "Rent is due on Friday") }));
+  await h.call("delete_namespace", { namespace: "work", delete_bank: false });
+  for (const namespace of ["work", "finance"]) {
+    await assert.rejects(h.call("configure_namespace", { ...work, namespace, principal: IDENTITY_A }), /already holds memories/);
+  }
+  assert.deepEqual((await h.call("status")).namespaces.map((entry) => entry.namespace), ["personal"]);
+  await h.call("configure_namespace", { ...work, bank_id: "kestral-finance", principal: IDENTITY_A });
 });
 
 test("owners can inspect, correct, forget, and delete sources", async (t) => {
@@ -252,7 +374,7 @@ test("owners can inspect, correct, forget, and delete sources", async (t) => {
   await h.call("reindex_source", { namespace: "personal", document_id: "import:claude:conversation:c-garden" });
   await assert.rejects(h.call("reindex_source", { namespace: "personal", document_id: "unknown" }), /not in this namespace/);
 
-  await h.call("configure_namespace", { namespace: "archive", title: "Archive", bank_id: "kestral-archive", chat_access: false, retention_days: null, bank_config: {} });
+  await h.call("configure_namespace", { namespace: "archive", title: "Archive", bank_id: "kestral-archive", principal: "chat", chat_access: false, retention_days: null, bank_config: {} });
   await assert.rejects(h.call("delete_namespace", { namespace: "personal", delete_bank: true }), /default namespace/);
   await h.call("delete_namespace", { namespace: "archive", delete_bank: true });
   assert.equal(h.fake.banks.has("kestral-archive"), false);
@@ -285,8 +407,9 @@ test("automatic capture respects opt-in switches, exclusion, and recall context"
   const excluded = await h.call("sync_thread", { thread_id: "t-temp", title: "Temporary", capture: true, recall: true, messages });
   assert.equal(excluded.capture.status, "excluded");
   assert.equal(h.fake.requests.length, calls, "an excluded conversation sends nothing at all");
-  await assert.rejects(h.call("recall", { thread_id: "t-temp", query: "hiking" }), /turned off for this conversation/);
-  await assert.rejects(h.call("remember", { thread_id: "t-temp", text: "x" }), /turned off/);
+  await assert.rejects(h.call("memory.query", asChat({ namespace: "personal", thread_id: "t-temp", query: "hiking" })), /turned off for this conversation/);
+  await assert.rejects(h.call("memory.put", asChat({ namespace: "personal", thread_id: "t-temp", artifact_id: "a" }, { source: artifact("a", "x") })), /turned off/);
+  await assert.rejects(h.call("memory.delete", asChat({ namespace: "personal", thread_id: "t-temp", artifact_id: "a" })), /turned off/);
 
   const retracted = await h.call("sync_thread", { thread_id: "t-live", title: "Packing", capture: true, recall: false, messages, retract_context: true });
   assert.equal(retracted.recall.status, "off");
@@ -339,16 +462,16 @@ test("a server outage is reported, preserves progress, and the import resumes", 
   const status = await h.call("status");
   assert.equal(status.server.reachable, false);
   assert.match(status.server.error, /unreachable/);
-  await assert.rejects(h.call("recall", { thread_id: "t", query: "hello" }), /unreachable/);
+  await assert.rejects(h.call("memory.query", asChat({ namespace: "personal", thread_id: "t", query: "hello" })), /unreachable/);
 });
 
 test("retention deletes only sources stored before the cutoff", async (t) => {
   const h = await harness(t);
   await setUp(h);
-  await h.call("configure_namespace", { namespace: "personal", title: "Personal", bank_id: "kestral-personal", chat_access: true, retention_days: 30, bank_config: {} });
+  await h.call("configure_namespace", { namespace: "personal", title: "Personal", bank_id: "kestral-personal", principal: "chat", chat_access: true, retention_days: 30, bank_config: {} });
   await importFixtures(h);
   h.clock.value = new Date("2026-02-01T12:00:00Z");
-  await h.call("remember", { thread_id: "t", text: "Fresh note about tea" });
+  await h.call("memory.put", asChat({ namespace: "personal", thread_id: "t", artifact_id: "art-fresh" }, { source: artifact("art-fresh", "Fresh note about tea") }));
   h.clock.value = new Date("2026-02-15T12:00:00Z");
   assert.equal((await h.call("status")).namespaces[0].retention_due, 4);
   const applied = await h.call("apply_retention", { namespace: "personal" });

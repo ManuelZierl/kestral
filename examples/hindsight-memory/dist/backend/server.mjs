@@ -9,7 +9,7 @@ import { createService, UserError } from "./service.mjs";
 import { openStore, StateError } from "./store.mjs";
 import { mcpTools } from "./tools.mjs";
 
-const SERVER_INFO = { name: "hindsight-memory", version: "0.1.0" };
+const SERVER_INFO = { name: "hindsight-memory", version: "0.2.0" };
 const PROTOCOL_VERSION = "2025-06-18";
 
 export function createServer({ dataDir, connect = (url) => createHindsightClient(url), now } = {}) {

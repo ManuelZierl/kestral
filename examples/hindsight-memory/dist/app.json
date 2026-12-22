@@ -1,7 +1,7 @@
 {
   "format_version": 1,
   "id": "com.ma-zierl.hindsight-memory",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "display_name": "Hindsight Memory",
   "description": "Durable, provider-independent memory backed by your own Hindsight server. Import ChatGPT, Claude, and Gemini history, optionally capture Kestral chats, and recall relevant context in any conversation.",
   "icon": {
@@ -93,7 +93,7 @@
       },
       {
         "name": "configure_namespace",
-        "description": "Create or update one memory namespace: its title, Hindsight bank, whether Chat may use it, retention, and per-bank Hindsight processing overrides.",
+        "description": "Create or update one memory namespace: its title, Hindsight bank, the principal (Chat or one named identity) it belongs to, whether Chat may use it, retention, and per-bank Hindsight processing overrides.",
         "effect": "external-write",
         "input_schema": {
           "type": "object",
@@ -102,6 +102,7 @@
             "namespace",
             "title",
             "bank_id",
+            "principal",
             "chat_access",
             "retention_days",
             "bank_config"
@@ -119,6 +120,10 @@
             "bank_id": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+            },
+            "principal": {
+              "type": "string",
+              "pattern": "^(chat|identity\\.[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
             },
             "chat_access": {
               "type": "boolean"
@@ -551,17 +556,22 @@
         }
       },
       {
-        "name": "recall",
-        "description": "Recall long-term memories relevant to a query from the namespace bound to the current conversation. Results include where each memory came from.",
+        "name": "memory.query",
+        "description": "Recall long-term memories relevant to a query from one memory namespace. Results include where each memory came from.",
         "effect": "read-only",
         "input_schema": {
           "type": "object",
           "additionalProperties": false,
           "required": [
+            "namespace",
             "thread_id",
             "query"
           ],
           "properties": {
+            "namespace": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"
+            },
             "thread_id": {
               "type": "string",
               "minLength": 1,
@@ -578,59 +588,104 @@
               "minimum": 1,
               "maximum": 25
             }
-          }
+          },
+          "x-kestral-memory-v1": true
         }
       },
       {
-        "name": "remember",
-        "description": "Store a fact the user explicitly asked to remember in the namespace bound to the current conversation.",
-        "effect": "external-write",
-        "input_schema": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "thread_id",
-            "text"
-          ],
-          "properties": {
-            "thread_id": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 256,
-              "x-kestral-host-input": "current-chat-thread-id"
-            },
-            "text": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 4000
-            }
-          }
-        }
-      },
-      {
-        "name": "reflect",
-        "description": "Ask Hindsight to reason over the current conversation's memory namespace and answer a question, with the memories it relied on.",
+        "name": "memory.summarize",
+        "description": "Ask Hindsight to reason over one memory namespace and answer a query, with the memories it relied on.",
         "effect": "read-only",
         "input_schema": {
           "type": "object",
           "additionalProperties": false,
           "required": [
+            "namespace",
             "thread_id",
-            "question"
+            "query"
           ],
           "properties": {
+            "namespace": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"
+            },
             "thread_id": {
               "type": "string",
               "minLength": 1,
               "maxLength": 256,
               "x-kestral-host-input": "current-chat-thread-id"
             },
-            "question": {
+            "query": {
               "type": "string",
               "minLength": 1,
               "maxLength": 2000
             }
-          }
+          },
+          "x-kestral-memory-v1": true
+        }
+      },
+      {
+        "name": "memory.put",
+        "description": "Remember the content of one approved Kestral artifact in a memory namespace. Putting the same artifact again replaces its copy.",
+        "effect": "external-write",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "namespace",
+            "thread_id",
+            "artifact_id"
+          ],
+          "properties": {
+            "namespace": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"
+            },
+            "thread_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "x-kestral-host-input": "current-chat-thread-id"
+            },
+            "artifact_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          },
+          "x-kestral-memory-v1": true
+        }
+      },
+      {
+        "name": "memory.delete",
+        "description": "Delete the remembered copy of one artifact, and every memory Hindsight extracted from it, from a memory namespace.",
+        "effect": "destructive",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "namespace",
+            "thread_id",
+            "artifact_id"
+          ],
+          "properties": {
+            "namespace": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"
+            },
+            "thread_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "x-kestral-host-input": "current-chat-thread-id"
+            },
+            "artifact_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          },
+          "x-kestral-memory-v1": true
         }
       }
     ],
@@ -1055,13 +1110,16 @@
         "scope": {
           "kind": "exact-capability",
           "provider": "com.ma-zierl.hindsight-memory",
-          "capability": "recall"
+          "capability": "memory.query"
         },
         "data_scope": {
-          "kind": "none"
+          "kind": "resources",
+          "resource_ids": [
+            "memory-ns:personal"
+          ]
         },
         "condition": "notify",
-        "reason": "Let Chat recall memories from the namespace bound to the current conversation. Recalled text is sent to Chat's model provider.",
+        "reason": "Let Chat recall memories from the Personal namespace. Recalled text is sent to Chat's model provider. Other namespaces and named identities need their own permission.",
         "duration": {
           "kind": "non-expiring"
         }
@@ -1073,31 +1131,16 @@
         "scope": {
           "kind": "exact-capability",
           "provider": "com.ma-zierl.hindsight-memory",
-          "capability": "reflect"
+          "capability": "memory.summarize"
         },
         "data_scope": {
-          "kind": "none"
+          "kind": "resources",
+          "resource_ids": [
+            "memory-ns:personal"
+          ]
         },
         "condition": "notify",
-        "reason": "Let Chat ask your Hindsight server to reason over the current conversation's memory namespace. The answer is sent to Chat's model provider.",
-        "duration": {
-          "kind": "non-expiring"
-        }
-      }
-    },
-    {
-      "holder": "chat",
-      "request": {
-        "scope": {
-          "kind": "exact-capability",
-          "provider": "com.ma-zierl.hindsight-memory",
-          "capability": "remember"
-        },
-        "data_scope": {
-          "kind": "none"
-        },
-        "condition": "requires-approval",
-        "reason": "Let Chat store a fact you explicitly ask it to remember. You approve each one.",
+        "reason": "Let Chat ask your Hindsight server to reason over the Personal namespace. The answer is sent to Chat's model provider.",
         "duration": {
           "kind": "non-expiring"
         }
@@ -1131,12 +1174,12 @@
       "backend/adapters.mjs": "sha256-878776cb71056a4c64079ffbaba4dec3528360d7034cd551359b7086e47e37b3",
       "backend/hindsight.mjs": "sha256-886d0115d0ab43a3bb6ff19cb73e331cb6e33ca5c79a4e15f6afd77a818e3658",
       "backend/migrate.mjs": "sha256-1499511fa40f4fc60f9144136f9175e646dfec7290743a755b83f76511d3982c",
-      "backend/server.mjs": "sha256-8cf4dc9e140bcbc885c1110ed6fdd2cfc02a59824ce4c42d91439e3daff84161",
-      "backend/service.mjs": "sha256-2f807a6cb30762cc3f53bac49a0267b47dcfed348e69435810989aa0ea9f3e90",
-      "backend/store.mjs": "sha256-7eb0104877c9c5529fbd13b581956bb4c867f0361fafe4d684de92cb10278ab2",
-      "backend/tools.mjs": "sha256-c7b6948d08222ed1185a0ae180f222c4d98e35863abf27ad9852ccd3b86ae294",
-      "ui/conversation.html": "sha256-0389812da4eb78fc4b9efa7f974607b7e87f0c867fd072268b9e5f0d7e95c0f1",
-      "ui/dashboard.html": "sha256-0ef4b45e5323c8de0060f8d3b26413395263894768c2bbb843f85dd4a759b175"
+      "backend/server.mjs": "sha256-810ae0d3b248fbbe669e6415ea2479126009178eff449adc6ba968b208f6a649",
+      "backend/service.mjs": "sha256-49a656d0bd20e97c74687d90c0c1fec059bd005e2e36063bff477c584d5d7e8d",
+      "backend/store.mjs": "sha256-b93e6bdf106a59bd8ce5481a112297d8990e42bcb6e1c948aa7ed987c57deb69",
+      "backend/tools.mjs": "sha256-79adbccfaf5a909a38c3bb3338cab0bc057249a70ea19e7b8dc66cc76142f79c",
+      "ui/conversation.html": "sha256-3daf2bf4bb499ed7474a4b806d8d199e9a17270d31f2f4eecb911cab59e97ed7",
+      "ui/dashboard.html": "sha256-d7d80b5c7c4242c66b579866d7a3726156837d396051390332482ac65966c41a"
     }
   }
 }

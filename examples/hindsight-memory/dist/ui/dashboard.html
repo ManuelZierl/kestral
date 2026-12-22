@@ -75,7 +75,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; }
 
 <section aria-labelledby="ns-title">
   <h2 id="ns-title">2. Namespaces</h2>
-  <p class="muted">Each namespace is a separate Hindsight bank. Recall never crosses banks. Chat uses the default namespace unless a conversation is bound to another one, and only namespaces marked “available to Chat”.</p>
+  <p class="muted">Each namespace is a separate Hindsight bank. Recall never crosses banks. Each namespace belongs to ordinary Chat or to one named identity, and Chat or that identity needs its own permission for the namespace's resource ID. Automatic memory uses the default namespace unless a conversation is bound to another Chat namespace, and only namespaces marked “available to Chat”.</p>
   <div id="namespaces" class="list"></div>
   <details id="ns-editor">
     <summary>Create or edit a namespace</summary>
@@ -84,6 +84,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; }
         <div><label for="ns-id">Namespace ID</label><input id="ns-id" type="text" required pattern="[a-z0-9][a-z0-9-]{0,47}" placeholder="work"></div>
         <div><label for="ns-title-input">Title</label><input id="ns-title-input" type="text" required maxlength="80" placeholder="Work"></div>
         <div><label for="ns-bank">Hindsight bank ID</label><input id="ns-bank" type="text" required pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,127}" placeholder="kestral-work"></div>
+        <div><label for="ns-principal">Belongs to (<code>chat</code> or a named identity's <code>identity.…</code> ID)</label><input id="ns-principal" type="text" required pattern="chat|identity\.[0-9a-fA-F\-]{36}" value="chat"></div>
         <div><label for="ns-retention">Keep sources for (days, empty = until deleted)</label><input id="ns-retention" type="number" min="1" max="36500"></div>
       </div>
       <label class="inline"><input id="ns-chat" type="checkbox" checked> Available to Chat</label>
@@ -640,7 +641,8 @@ function renderStatus() {
     element("span", { class: "pill", textContent: ns.namespace }),
     ns.namespace === settings.default_namespace ? element("span", { class: "pill", textContent: "default" }) : null,
     element("span", { class: "pill", textContent: ns.chat_access ? "available to Chat" : "not available to Chat" }),
-    element("div", { class: "meta", textContent: `Bank ${ns.bank_id} · ${ns.sources} sources${ns.failed_sources ? ` (${ns.failed_sources} failed)` : ""} · retention ${ns.retention_days === null ? "until deleted" : `${ns.retention_days} days`}${ns.retention_due ? ` · ${ns.retention_due} past retention` : ""}` }),
+    element("span", { class: "pill", textContent: ns.principal === "chat" ? "belongs to Chat" : `belongs to ${ns.principal}` }),
+    element("div", { class: "meta", textContent: `Resource ${ns.resource_id} · Bank ${ns.bank_id} · ${ns.sources} sources${ns.failed_sources ? ` (${ns.failed_sources} failed)` : ""} · retention ${ns.retention_days === null ? "until deleted" : `${ns.retention_days} days`}${ns.retention_due ? ` · ${ns.retention_due} past retention` : ""}` }),
     element("div", { class: "actions" }, element("button", { type: "button", class: "secondary", textContent: "Edit", onclick: () => editNamespace(ns) })),
   )));
   if (jobs.length > 0) {
@@ -663,6 +665,7 @@ function editNamespace(ns) {
   $("#ns-title-input").value = ns.title;
   $("#ns-bank").value = ns.bank_id;
   $("#ns-retention").value = ns.retention_days ?? "";
+  $("#ns-principal").value = ns.principal;
   $("#ns-chat").checked = ns.chat_access;
   $("#ns-config").value = JSON.stringify(ns.bank_config ?? {}, null, 2);
   $("#ns-editor").open = true;
@@ -725,6 +728,7 @@ $("#ns-form").addEventListener("submit", (event) => {
       namespace: $("#ns-id").value.trim(),
       title: $("#ns-title-input").value.trim(),
       bank_id: $("#ns-bank").value.trim(),
+      principal: $("#ns-principal").value.trim(),
       chat_access: $("#ns-chat").checked,
       retention_days: retention === "" ? null : Number(retention),
       bank_config: bankConfig,
