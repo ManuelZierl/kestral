@@ -59,8 +59,10 @@ async function profileFiles() {
 }
 // WebView2 helpers finish writing their profile shortly after the app exits.
 async function webviewStopped() {
-  await until(() => powershell("@(Get-Process msedgewebview2, kestral -ErrorAction SilentlyContinue).Count -eq 0 | ConvertTo-Json"),
-    "Kestral's processes to exit");
+  // Windows itself and other accounts run WebView2 processes too.
+  await until(() => powershell(`@(Get-CimInstance Win32_Process -Filter "Name = 'kestral.exe' OR Name = 'msedgewebview2.exe'" |
+    Where-Object { $_.Name -eq 'kestral.exe' -or $_.CommandLine -like '*com.ma-zierl.host*' }).Count -eq 0 | ConvertTo-Json`),
+  "Kestral's processes to exit");
 }
 
 /** A CreateProcess launch fails with ERROR_ELEVATION_REQUIRED instead of prompting. */
