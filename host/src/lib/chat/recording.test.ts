@@ -88,6 +88,33 @@ it("records WebKitGTK MP4 with Opus and a complete last fragment", async () => {
   }
 });
 
+it("drops the fragment header WebKitGTK repeats before the last fragment", async () => {
+  const box = (type: string, ...content: number[]) => [0, 0, 0, 8 + content.length, ...new TextEncoder().encode(type), ...content];
+  const start = [...box("ftyp", 1), ...box("moof", 2), ...box("mdat", 3)];
+  const end = [...box("moof", 5), ...box("mdat", 6)];
+  class WebKitRecorder extends Recorder {
+    static isTypeSupported(type: string): boolean { return type.startsWith("audio/mp4"); }
+    override stop() {
+      this.state = "inactive";
+      this.ondataavailable?.({ data: new Blob([Uint8Array.from([...start, ...box("moof", 4), ...end])]) });
+      this.onstop?.();
+    }
+  }
+  vi.stubGlobal("MediaRecorder", WebKitRecorder);
+  vi.stubGlobal("navigator", { mediaDevices: {
+    getUserMedia: async () => ({ getTracks: () => [{ stop: vi.fn() }] }),
+  } });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const result = record(new AbortController().signal, finish => finish());
+    await vi.advanceTimersByTimeAsync(1_500);
+    const { audio_base64 } = await result;
+    expect([...atob(audio_base64)].map(char => char.charCodeAt(0))).toEqual([...start, ...end]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("asks the shell for access after the format check and before opening the microphone", async () => {
   const order: string[] = [];
   vi.stubGlobal("MediaRecorder", Recorder);

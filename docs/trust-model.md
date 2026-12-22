@@ -131,10 +131,11 @@ authority. A sandboxed app surface does not sandbox its backend.
   surface bridge.
 - **Microphone access:** only the Kestral shell can open the microphone, for
   Chat dictation. In the desktop app the host answers the webview's permission
-  request itself: it allows one audio-only request from the shell document
-  within ten seconds of a **Dictate** press, refuses every other microphone
-  request, and stores no permission. No second dialog appears, so the press is
-  the consent; the shell is trusted to report it. WebKitGTK remembers an allowed
+  request itself on Windows and Linux: it allows one audio-only request from
+  the shell document within ten seconds of a **Dictate** press, refuses every
+  other microphone request, and stores no permission. No second dialog appears,
+  so the press is the consent; the shell is trusted to report it. A macOS build,
+  which Kestral does not ship, has no such check. WebKitGTK remembers an allowed
   request until the page reloads, so on Linux the shell document could record
   again before then without another press. App frames have an opaque origin and
   an empty `allow` attribute, and the webviews refused them even while the

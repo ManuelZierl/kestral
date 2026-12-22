@@ -231,8 +231,8 @@ These limits apply to the optional Documents example (`examples/documents`).
   Chromium, WebView2 and WebKitGTK, but only with synthetic microphones and a
   fake speech server: no physical microphone, no iOS Safari or Android Chrome,
   and no Firefox or macOS. WebKitGTK also offers AAC in MP4 but recorded empty
-  files with it, so Kestral asks for Opus; and it can drop the last second of a
-  clip, so on Linux the microphone stays open for 1.2 seconds after **Stop**.
+  files with it, so Kestral asks for Opus. It repeats the last fragment header
+  of a clip, which Kestral removes, and it can drop the last second, so the microphone stays open for 1.2 seconds after **Stop** for that format.
   Sandboxed app
   surfaces have no microphone authority. A future device contract must preserve
   visible activation, cancellation, attribution, bounded retention, and

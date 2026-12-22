@@ -323,7 +323,7 @@ trusted HTTPS origin for browser access. A reverse proxy that sends a
 | Where Kestral runs | Recording format used | Checked with |
 |---|---|---|
 | Chromium browser | WebM, Opus | A fake microphone, the browser client and `host-server` |
-| Windows desktop app (WebView2) | @@WIN@@ | A fake microphone and the real desktop app |
+| Windows desktop app (WebView2) | WebM, Opus | A fake microphone and the real desktop app |
 | Linux desktop app (WebKitGTK) | MP4, Opus | A virtual microphone, the `.deb` and the AppImage |
 | Safari on iOS, Chrome on Android, Firefox, desktop Safari | Chosen from what the browser offers | Not checked |
 
@@ -360,14 +360,15 @@ The endpoint becomes a visible backend argument in the package. Only `http`
 or `https` URLs on `127.0.0.1` or `[::1]` are accepted; the build and the
 backend refuse any other host, credentials or fragments. To change it later,
 uninstall the app and install the rebuilt package. Choose a server that
-accepts WebM, MP4 or Ogg audio with the Opus codec, as listed above. Install the example's `dist`
+accepts WebM, MP4 or Ogg audio, as listed above. Install the example's `dist`
 directory under **Apps → Install an app**.
 It requires the unsafe native backend opt-in. Review its unsandboxed authority
 and grant Chat the requested approval-required transcription permission.
 
-Choose **Dictate**, allow microphone access, then **Stop**. The Linux desktop
-app shows **Finishing recording…** for about a second more, with the microphone
-still open, so the last words are kept. Recording ends
+Choose **Dictate**, allow microphone access, then **Stop**. Where Kestral
+records MP4 with Opus, as in the Linux desktop app, it shows **Finishing
+recording…** for about a second more, with the microphone still open, so the
+last words are kept. Recording ends
 after two minutes and clips over 720 KB are rejected. Choose a language or
 automatic detection. **Transcribe** sends audio to the host and the selected
 app for processing. Review the provider before approving; a different app

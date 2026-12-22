@@ -112,7 +112,7 @@ const speechPort = await listen(async (request, response) => {
   }).formData();
   const file = form.get("file");
   const bytes = Buffer.from(await file.arrayBuffer());
-  speech.clips.push({ type: file.type, name: file.name, size: bytes.length, container: container(bytes) });
+  speech.clips.push({ type: file.type, name: file.name, size: bytes.length, container: container(bytes), bytes });
   if (speech.mode === "hang") {
     speech.waiting += 1;
     response.once("close", () => { speech.aborted += 1; });
@@ -125,6 +125,21 @@ const speechPort = await listen(async (request, response) => {
     response.end(JSON.stringify({ text: ` ${TRANSCRIPT} ` }));
   }
 });
+
+// Every MP4 fragment header must be followed by its data. WebKitGTK repeats the
+// last header, which decoders turn into noise.
+function assertWholeFragments(bytes) {
+  let previous;
+  for (let at = 0; at < bytes.length;) {
+    const size = bytes.readUInt32BE(at);
+    const type = bytes.toString("latin1", at + 4, at + 8);
+    assert.ok(size >= 8 && at + size <= bytes.length, `broken MP4 box ${type} at ${at}`);
+    if (previous === "moof") assert.equal(type, "mdat", "an MP4 fragment header without its data");
+    previous = type;
+    at += size;
+  }
+  assert.notEqual(previous, "moof", "the MP4 clip ends with a fragment header");
+}
 
 function container(bytes) {
   if (bytes.subarray(0, 4).toString("hex") === "1a45dfa3") return "audio/webm";
@@ -519,8 +534,9 @@ async function dictates() {
   await click(button("Transcribe"));
   await click(button("Allow once"));
   await until("transcript", async () => await draft() === `start ${TRANSCRIPT} end`);
-  const [clip] = speech.clips.splice(0);
+  const [{ bytes, ...clip }] = speech.clips.splice(0);
   assert.equal(clip.container, clip.type, "the clip must be the container it is labelled as");
+  if (clip.container === "audio/mp4") assertWholeFragments(bytes);
   assert.ok(clip.size > 1_000, `clip holds only ${clip.size} bytes`);
   assert.equal(await run(`return document.querySelectorAll("article.entry").length`), 0);
   pass("records, transcribes after approval and inserts at the cursor without sending", clip);
