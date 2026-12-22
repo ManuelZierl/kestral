@@ -541,6 +541,16 @@ was consumed also requires restart. The previous durable snapshot remains
 authoritative, but Kestral cannot safely replay the external effect or user
 decision merely to recreate its missing terminal record.
 
+Chat, agent tool calls, surface actions, dictation, and the MCP gateway run
+invocations through one host executor and report recording failures the same
+way. A failure before dispatch is an ordinary error: provider code did not run.
+A failure after dispatch, including a failure to close the Run, says the action
+may have executed and that its effects must be verified before retrying. Kestral
+never retries it automatically. Agent engines receive that message as the tool
+error, and surface actions and dictation return it to their caller. Chat shows a
+failed reply that asks the owner to restart and check **System**; the gateway
+uses error `-32004`.
+
 Recovery validates the entire projection and fails startup rather than silently
 starting empty. Active Runs are durably ended once as `interrupted` before state
 is exposed; any prepared or executing invocation first receives a cancellation

@@ -36,10 +36,14 @@ hidden fallback behavior.
   and a Node runtime. External apps are independently built, tested, and
   released. CI now enforces release-artifact size ceilings for the Linux
   AppImage, Debian package, backend archive, browser client, Windows portable
-  archive, and NSIS installer. Cold and warm startup, idle CPU and memory,
-  per-worker resources, app startup, and time to first useful result still lack
-  published baselines and regression ceilings. "Lean" is therefore partly
-  release-gated, not yet a complete runtime performance contract.
+  archive, and NSIS installer. Complete release validation after
+  `0.1.0-alpha.1` also enforces p95 ceilings for fresh and retained desktop
+  startup to Chat input and for settled idle CPU and memory on Windows and
+  Linux, but no release has yet published those measured desktop baselines, so
+  the provisional ceilings are unchecked against real observations. Per-worker
+  resources, app startup, and time to first useful result still lack published
+  baselines and regression ceilings. "Lean" is therefore partly release-gated,
+  not yet a complete runtime performance contract.
 
 ## Isolation and app runtime
 
@@ -202,6 +206,10 @@ hidden fallback behavior.
   its own surface binding and context validation. There is no virtualization
   or shared frame yet, so long threads cost proportionally more memory and
   startup work.
+- Routine budgets apply to each routine separately. The only limit shared by
+  a holder's routines is a fixed cap of eight active routine Runs. Several
+  routines for one identity can together exceed any single routine's rolling,
+  child Run or failure budget.
 
 ## Intentionally absent
 

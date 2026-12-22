@@ -46,9 +46,16 @@ it does not read or insert file contents. Events are bounded, may coalesce,
 and are lost on restart. Missed schedule ticks are not replayed individually.
 
 Set limits for starts per rolling window, simultaneous Runs, child Runs and
-consecutive failures. **Pause** cancels active work cooperatively. **Resume**
-resets the failure counter, not the rolling charges. Review routine history
-and trusted notices before resuming after a budget stop or interrupted Run.
+consecutive failures. Each limit applies to one routine. The child Run limit
+counts every nested and delegated child below one routine Run. Reaching the
+start, child Run or failure limit pauses the routine and records a trusted
+notice with the reason. Across routines, one holder, the Routines app or a
+named identity, has at most eight active routine Runs. Further starts are
+skipped, and **Test now** is refused. There is no shared start, child Run or
+failure budget per identity. **Pause** cancels active work cooperatively.
+**Resume** resets the failure counter, not the rolling charges. Review routine
+history and trusted notices before resuming after a budget stop or interrupted
+Run.
 
 An action requiring approval waits in the **Routine approval inbox** until
 you approve, deny or the deadline passes. **Review later** defers the decision.

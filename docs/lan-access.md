@@ -5,6 +5,8 @@ parent: Operations
 nav_order: 4
 ---
 
+{% assign internal_link_prefix = "" %}{% assign jekyll_major = jekyll.version | split: "." | first %}{% if jekyll_major == "3" %}{% assign internal_link_prefix = site.baseurl %}{% endif %}
+
 # Secure access from another device on your LAN
 
 This is a **single-owner** deployment for an Ubuntu `host-server` and trusted
@@ -93,7 +95,7 @@ guest Wi-Fi, and VPN peers are not inherently trusted.
 ## 3. Run the backend on loopback
 
 Extract the **server** release archive using the
-[split deployment instructions](deployment-modes.html#run-an-ubuntu-backend).
+[split deployment instructions]({{ internal_link_prefix }}{% link deployment-modes.md %}#run-an-ubuntu-backend).
 Start `host-server` as an unprivileged account, with a persistent data directory:
 
 ~~~sh

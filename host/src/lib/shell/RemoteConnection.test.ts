@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("$lib/hostTransport", () => ({
   pairRemoteConnection: vi.fn(),
@@ -49,5 +49,81 @@ describe("browser Host URL connection screen", () => {
     const error = await screen.findByRole("alert");
     expect(error.textContent).toContain("Could not connect to the Kestral backend");
     expect(error.textContent).toContain("HOST_REMOTE_ORIGIN");
+  });
+
+  describe("Check connection", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    function stubFetch(result: Response | Error) {
+      const request = vi.fn(async () => {
+        if (result instanceof Error) throw result;
+        return result;
+      });
+      vi.stubGlobal("fetch", request);
+      return request;
+    }
+
+    async function checkConnection(hostUrl?: string) {
+      render(RemoteConnection, { onConnected: vi.fn() });
+      if (hostUrl !== undefined) {
+        await fireEvent.input(screen.getByLabelText("Host URL"), { target: { value: hostUrl } });
+      }
+      await fireEvent.click(screen.getByRole("button", { name: "Check connection" }));
+      return screen.findByRole("status");
+    }
+
+    it("reports a reachable API and the next pairing step without signing in", async () => {
+      const request = stubFetch(Response.json({ paired: false, authenticated: false }));
+
+      const status = await checkConnection();
+
+      expect(request).toHaveBeenCalledWith("http://localhost:1420/api/auth/status", { credentials: "include" });
+      expect(status.textContent).toBe(
+        "Kestral API reachable. Create a pairing code on the host to register the first passkey.",
+      );
+      expect(status.classList.contains("check-error")).toBe(false);
+      expect(signInRemoteConnection).not.toHaveBeenCalled();
+    });
+
+    it("refuses plain HTTP on the LAN before contacting the host", async () => {
+      const request = stubFetch(Response.json({ paired: true, authenticated: false }));
+
+      const status = await checkConnection("http://kestral.home.arpa");
+
+      expect(request).not.toHaveBeenCalled();
+      expect(status.textContent).toContain("Remote passkeys require HTTPS");
+      expect(status.textContent).toContain("LAN HTTP is not a secure alternative");
+      expect(status.classList.contains("check-error")).toBe(true);
+    });
+
+    it("points at DNS, certificate trust and firewall when the host is unreachable", async () => {
+      stubFetch(new TypeError("Failed to fetch"));
+
+      const status = await checkConnection("https://kestral.home.arpa");
+
+      expect(status.textContent).toContain("The Kestral API could not be reached");
+      expect(status.textContent).toContain("DNS, HTTPS certificate trust, firewall");
+      expect(status.classList.contains("check-error")).toBe(true);
+    });
+
+    it("explains an origin mismatch when the backend rejects this browser", async () => {
+      stubFetch(new Response(null, { status: 403 }));
+
+      const status = await checkConnection("https://kestral.home.arpa");
+
+      expect(status.textContent).toContain("rejected this browser origin");
+      expect(status.textContent).toContain("HOST_REMOTE_ORIGIN must exactly match");
+      expect(status.classList.contains("check-error")).toBe(true);
+    });
+
+    it("clears a previous result when the Host URL changes", async () => {
+      stubFetch(new Response(null, { status: 404 }));
+
+      const status = await checkConnection("https://kestral.home.arpa");
+      expect(status.textContent).toContain("does not serve the Kestral API");
+
+      await fireEvent.input(screen.getByLabelText("Host URL"), { target: { value: "https://other.home.arpa" } });
+      expect(screen.queryByRole("status")).toBeNull();
+    });
   });
 });

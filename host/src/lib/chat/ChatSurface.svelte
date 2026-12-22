@@ -1,7 +1,7 @@
 <script lang="ts">
   import { isKernelBusy } from "$lib/commandError";
   import { onDestroy, onMount, tick } from "svelte";
-  import { latestRead } from "./latestRead";
+  import { latestRead, latestRequest } from "./latestRead";
   import {
     getChatPromptPreview,
     bindThreadIdentity,
@@ -80,7 +80,8 @@
   let lastMessageCount = 0;
   let lastContentVersion = "";
   let forceScrollToBottom = false;
-  let scrollRequestVersion = 0;
+  // Only the newest scroll request may move the log once the DOM settles.
+  const scrollRequest = latestRequest();
   // One observation controller for the whole log — not one per message and not
   // one per extension frame. It stays idle until a message asks for it.
   interface ReadingRegion {
@@ -116,7 +117,7 @@
   let promptPreview = $state<ChatPromptPreview | null>(null);
   let promptPreviewError = $state<string | null>(null);
   let promptPreviewStatus = $state<"idle" | "loading" | "error" | "ready">("idle");
-  let promptPreviewRequestVersion = 0;
+  const promptPreviewRequest = latestRequest();
   let promptPreviewThreadId: string | null | undefined = undefined;
   let availableProfiles = $state<import("$lib/api").ChatProfileView[]>([]);
   let availableModelProfiles = $state<import("$lib/api").ChatModelProfileView[]>([]);
@@ -126,13 +127,18 @@
   const tools = latestRead(readTools);
   const loadChatChoices = choices.load;
   const loadAvailableTools = tools.load;
-  let configurationVersion = 0;
+  // The tools step belongs to the newest configuration load only.
+  const configuration = latestRequest();
   function invalidateConfiguration() {
-    configurationVersion++;
+    configuration.invalidate();
     choices.invalidate();
     tools.invalidate();
   }
-  onDestroy(invalidateConfiguration);
+  onDestroy(() => {
+    invalidateConfiguration();
+    promptPreviewRequest.invalidate();
+    scrollRequest.invalidate();
+  });
   let identityError = $state<string | null>(null);
   let selectedAssistantProfile = $derived($activeChatThread?.assistant_profile_ref ?? "standard");
   const usableProfiles = $derived(availableProfiles.filter((profile) => profile.availability === "available"));
@@ -332,9 +338,9 @@
   });
 
   async function loadChatConfiguration() {
-    const version = ++configurationVersion;
+    const current = configuration.begin();
     await loadChatChoices();
-    if (version === configurationVersion) await loadAvailableTools();
+    if (current()) await loadAvailableTools();
   }
 
   const activeIdentity = $derived(
@@ -382,17 +388,17 @@
     const threadId = $activeChatThread?.id;
     if (promptPreviewThreadId === threadId && promptPreviewStatus === "loading") return;
     promptPreviewThreadId = threadId;
-    const requestVersion = ++promptPreviewRequestVersion;
+    const current = promptPreviewRequest.begin();
     promptPreviewStatus = "loading";
     promptPreviewError = null;
     promptPreview = null;
     try {
       const preview = await getChatPromptPreview(undefined, threadId);
-      if (requestVersion !== promptPreviewRequestVersion) return;
+      if (!current()) return;
       promptPreview = preview;
       promptPreviewStatus = "ready";
     } catch (error) {
-      if (requestVersion !== promptPreviewRequestVersion) return;
+      if (!current()) return;
       promptPreview = null;
       promptPreviewStatus = "error";
       promptPreviewError = String(error);
@@ -491,9 +497,9 @@
   }
 
   async function scrollToBottom({ smooth = false }: { smooth?: boolean } = {}) {
-    const requestVersion = ++scrollRequestVersion;
+    const current = scrollRequest.begin();
     await tick();
-    if (requestVersion !== scrollRequestVersion || !log) return;
+    if (!current() || !log) return;
     log.scrollTo({ top: log.scrollHeight, behavior: smooth ? "smooth" : "auto" });
     userPinnedToBottom = true;
     hasUnreadBelow = false;

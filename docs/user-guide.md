@@ -150,6 +150,8 @@ and lifecycle state before model work begins. If Kestral stops while a request
 is pending, the request remains visibly interrupted and is not replayed on
 restart; ambiguous work is never reported as completed. Retrying creates a new
 request rather than risking duplicate tool side effects.
+If a model or tool call may have run but Kestral could not record it, the
+reply says so. Restart Kestral and check **System** before sending again.
 
 When configured, the selected provider profile is pinned for the duration of a send. Kestral
 rejects provider-profile and credential changes while Chat is using them, so a
