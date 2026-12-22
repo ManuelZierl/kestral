@@ -45,14 +45,12 @@ jobs:
           sudo apparmor_parser -r /etc/apparmor.d/bwrap
       - name: Start the model
         env:
-          GH_TOKEN: ${{ github.token }}
-          LLAMA: ""
+          LLAMA: llama-b13611-bin-ubuntu-x64.tar.gz
         run: |
           mkdir "$RUNNER_TEMP/llama"
-          gh release view $LLAMA --repo ggml-org/llama.cpp --json assets,tagName --jq '.tagName,(.assets[]|select(.name|test("ubuntu-x64"))|.name+" "+.digest)'
-          gh release download $LLAMA --repo ggml-org/llama.cpp --pattern '*-bin-ubuntu-x64.tar.gz' --output "$RUNNER_TEMP/llama.tar.gz"
-          sha256sum "$RUNNER_TEMP/llama.tar.gz"
-          tar -xzf "$RUNNER_TEMP/llama.tar.gz" -C "$RUNNER_TEMP/llama" --strip-components 1
+          curl --fail --location --silent --retry 3 "https://github.com/ggml-org/llama.cpp/releases/download/b13611/$LLAMA" -o "$RUNNER_TEMP/$LLAMA"
+          (cd "$RUNNER_TEMP" && sha256sum "$LLAMA" && echo "d18b81c97bf4eeaee310359be2b2b7174789d5dad4806f1fcbe4c64200d41c49  $LLAMA" | sha256sum --check)
+          tar -xzf "$RUNNER_TEMP/$LLAMA" -C "$RUNNER_TEMP/llama" --strip-components 1
           curl --fail --location --silent --retry 3 "https://huggingface.co/${{ matrix.repository }}/resolve/${{ matrix.revision }}/${{ matrix.file }}" -o "$RUNNER_TEMP/model.gguf"
           echo "${{ matrix.sha256 }}  $RUNNER_TEMP/model.gguf" | sha256sum --check
           nohup "$RUNNER_TEMP/llama/llama-server" --model "$RUNNER_TEMP/model.gguf" --host 127.0.0.1 --port 8080 --ctx-size 16384 --parallel 1 --jinja --reasoning-budget 0 --temp 0 --seed 7 >"$RUNNER_TEMP/llama.log" 2>&1 &
