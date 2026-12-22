@@ -18,6 +18,7 @@ compile_error!("the dev-mcp feature must not be enabled in production builds");
 mod agent_worker;
 mod agent_worker_protocol;
 mod app_data;
+mod app_lifecycle;
 pub mod app_manager;
 mod artifacts_app;
 mod atomic_json;
@@ -117,8 +118,7 @@ use profiles::{ProfileIdentity, ProfileRecord, ProfileRegistryService, ProfileVi
 use surface_ui::{SurfaceUiRegistry, SurfaceUiView};
 
 use app_manager::{
-    AppManager, AppStatusView, ManagedAppOperation, ManagedAppTransitionPlan,
-    ManagedAppTransitionRequest, UpdateJournal, UpdatePhase,
+    AppManager, AppStatusView, ManagedAppTransitionPlan, ManagedAppTransitionRequest,
 };
 use package::PackageInspection;
 use publisher_trust::{RevokeKeyRequest, TrustKeyRequest, TrustRecord};
@@ -328,12 +328,6 @@ impl<'a, 'de: 'a, R: Runtime> CommandArg<'de, R> for HostState<'a> {
     }
 }
 
-/// Wall-clock timestamp for install records. The kernel's own clock is
-/// internal; host-side records use system time.
-fn now_rfc3339() -> String {
-    chrono::Utc::now().to_rfc3339()
-}
-
 // Admission and the synchronous update share the send registry lock. A new
 // Chat send either observes the completed change or prevents it altogether.
 async fn with_provider_change<T: Send + 'static>(
@@ -416,344 +410,6 @@ async fn install_bundled_apps_phased(
     .await
 }
 
-async fn activate_managed_app(
-    host: Arc<Host>,
-    app_id: String,
-    prepared: app_manager::PreparedActivation,
-) -> Result<(), String> {
-    let result = activate_managed_app_checked(host.clone(), app_id.clone(), prepared).await;
-    if let Err(reason) = result {
-        host.app_manager
-            .lock()
-            .map_err(|_| "app manager lock poisoned".to_string())?
-            .record_failure(&app_id, reason);
-    }
-    Ok(())
-}
-
-async fn activate_managed_app_checked(
-    host: Arc<Host>,
-    app_id: String,
-    prepared: app_manager::PreparedActivation,
-) -> Result<(), String> {
-    let prepared_client = prepared.client();
-    let manager = host.app_manager.clone();
-    let prepare_app_id = app_id.clone();
-    let activation = with_kernel_blocking(host.kernel.clone(), move |kernel| {
-        let manager = manager
-            .lock()
-            .map_err(|_| "app manager lock poisoned".to_string())?;
-        manager
-            .prepare_kernel_activation(kernel, &prepare_app_id, prepared)
-            .map_err(|error| error.reason)
-    })
-    .await;
-    let activation = match activation {
-        Ok(activation) => activation,
-        Err(error) => {
-            if let Some(client) = prepared_client {
-                client.shutdown();
-            }
-            return Err(error);
-        }
-    };
-
-    let approval =
-        tauri::async_runtime::spawn_blocking(move || activation.install.await_approval())
-            .await
-            .map_err(|error| format!("app approval task failed: {error}"))?;
-    let continuation = {
-        let manager = host.app_manager.clone();
-        let activation = activation.continuation;
-        let app_id = app_id.clone();
-        with_kernel_blocking(host.kernel.clone(), move |kernel| {
-            let mut manager = manager
-                .lock()
-                .map_err(|_| "app manager lock poisoned".to_string())?;
-            manager
-                .commit_kernel_activation(kernel, &app_id, approval, activation)
-                .map_err(|error| error.reason)
-        })
-        .await
-    };
-    let continuation = match continuation {
-        Ok(continuation) => continuation,
-        Err(error) => {
-            if let Some(client) = prepared_client.clone() {
-                client.shutdown();
-            }
-            return Err(error);
-        }
-    };
-
-    let activation_client = continuation.client.clone();
-    let prepared_grants = {
-        let manager = host.app_manager.clone();
-        let requests = continuation.consumer_grant_requests.clone();
-        with_kernel_blocking(host.kernel.clone(), move |kernel| {
-            manager
-                .lock()
-                .map_err(|_| "app manager lock poisoned".to_string())?
-                .prepare_consumer_grants(kernel, requests)
-        })
-        .await
-    };
-    let grant_plans = match prepared_grants {
-        Ok(grant_plans) => grant_plans,
-        Err(error) => {
-            let rollback = with_kernel_blocking(host.kernel.clone(), {
-                let app_id = continuation.app_id.clone();
-                move |kernel| {
-                    if kernel.installed_app(&app_id).is_ok() {
-                        kernel
-                            .uninstall(&app_id)
-                            .map_err(|value| value.to_string())?;
-                    }
-                    Ok(())
-                }
-            })
-            .await;
-            if let Some(client) = activation_client {
-                client.shutdown();
-            }
-            let reason = match rollback {
-                Ok(()) => error,
-                Err(rollback) => format!("{error}; activation rollback failed: {rollback}"),
-            };
-            return Err(reason);
-        }
-    };
-    let grant_approvals = tauri::async_runtime::spawn_blocking(move || {
-        grant_plans
-            .into_iter()
-            .map(|grant| grant.await_approval())
-            .collect::<Vec<_>>()
-    })
-    .await
-    .map_err(|error| format!("consumer grant approval task failed: {error}"))?;
-
-    let surface_ui = host.surface_ui.clone();
-    let manager = host.app_manager.clone();
-    let finish_app_id = app_id.clone();
-    let result = with_kernel_blocking(host.kernel.clone(), move |kernel| {
-        let mut manager = manager
-            .lock()
-            .map_err(|_| "app manager lock poisoned".to_string())?;
-        let mut surface_ui = surface_ui
-            .lock()
-            .map_err(|_| "surface UI registry lock poisoned".to_string())?;
-        manager
-            .finish_kernel_activation(
-                kernel,
-                &mut surface_ui,
-                &finish_app_id,
-                continuation,
-                grant_approvals,
-            )
-            .map_err(|error| error.reason)
-    })
-    .await;
-    if let Err(error) = result {
-        if let Some(client) = activation_client {
-            client.shutdown();
-        }
-        return Err(error);
-    }
-    Ok(())
-}
-
-async fn prepare_journaled_activation(
-    host: &Arc<Host>,
-    journal: &UpdateJournal,
-    revision_id: &str,
-) -> Result<app_manager::PreparedActivation, String> {
-    let preparation = host
-        .app_manager
-        .lock()
-        .map_err(|_| "app manager lock poisoned".to_string())?
-        .transition_activation_preparation(journal, revision_id, host.kernel_invoker.clone())?;
-    tauri::async_runtime::spawn_blocking(move || preparation.prepare())
-        .await
-        .map_err(|error| format!("app activation preparation failed: {error}"))?
-}
-
-async fn rollback_journaled_transition(
-    host: &Arc<Host>,
-    journal: &mut UpdateJournal,
-    activation_error: String,
-) -> Result<(), String> {
-    let previous_revision_id = if journal.phase == UpdatePhase::DataRollbackCommitted {
-        journal
-            .current_revision_id
-            .clone()
-            .ok_or_else(|| "rollback journal is missing the previous revision".to_string())?
-    } else {
-        host.app_manager
-            .lock()
-            .map_err(|_| "app manager lock poisoned".to_string())?
-            .begin_journaled_rollback(journal)?
-    };
-    if !journal.enabled {
-        host.app_manager
-            .lock()
-            .map_err(|_| "app manager lock poisoned".to_string())?
-            .finish_journaled_rollback(journal, &previous_revision_id)?;
-        return Err(format!(
-            "update preparation failed and was rolled back to the previous revision: {activation_error}"
-        ));
-    }
-    let rollback_result =
-        match prepare_journaled_activation(host, journal, &previous_revision_id).await {
-            Ok(prepared) => {
-                activate_managed_app_checked(host.clone(), journal.app_id.clone(), prepared).await
-            }
-            Err(error) => Err(error),
-        };
-    match rollback_result {
-        Ok(()) => {
-            host.app_manager
-                .lock()
-                .map_err(|_| "app manager lock poisoned".to_string())?
-                .finish_journaled_rollback(journal, &previous_revision_id)?;
-            Err(format!(
-                "update activation failed and was rolled back to the previous revision: {activation_error}"
-            ))
-        }
-        Err(rollback_error) => Err(format!(
-            "update activation failed ({activation_error}); rollback also failed ({rollback_error})"
-        )),
-    }
-}
-
-async fn continue_journaled_transition(
-    host: &Arc<Host>,
-    mut journal: UpdateJournal,
-    deactivate: bool,
-) -> Result<(), String> {
-    if deactivate && journal.phase == UpdatePhase::Prepared {
-        let manager = host.app_manager.clone();
-        let surface_ui = host.surface_ui.clone();
-        let (client, next_journal) = with_kernel_blocking(host.kernel.clone(), move |kernel| {
-            let mut manager = manager
-                .lock()
-                .map_err(|_| "app manager lock poisoned".to_string())?;
-            let mut surface_ui = surface_ui
-                .lock()
-                .map_err(|_| "surface UI registry lock poisoned".to_string())?;
-            let client =
-                manager.deactivate_journaled_transition(kernel, &mut surface_ui, &mut journal)?;
-            Ok((client, journal))
-        })
-        .await?;
-        journal = next_journal;
-        if let Some(client) = client {
-            client.shutdown();
-        }
-    }
-
-    if journal.phase == UpdatePhase::Deactivated && journal.data_transition.is_some() {
-        let preparation = host
-            .app_manager
-            .lock()
-            .map_err(|_| "app manager lock poisoned".to_string())?
-            .data_migration_preparation(&journal)?
-            .ok_or_else(|| "app-data migration preparation is missing".to_string())?;
-        let migration = tauri::async_runtime::spawn_blocking(move || preparation.execute())
-            .await
-            .map_err(|error| format!("app-data migration task failed: {error}"))?;
-        let (source_digest, candidate_digest) = match migration {
-            Ok(digests) => digests,
-            Err(error) => return rollback_journaled_transition(host, &mut journal, error).await,
-        };
-        host.app_manager
-            .lock()
-            .map_err(|_| "app manager lock poisoned".to_string())?
-            .mark_data_candidate_validated(&mut journal, source_digest, candidate_digest)?;
-    }
-    if journal.phase == UpdatePhase::DataCandidateValidated {
-        host.app_manager
-            .lock()
-            .map_err(|_| "app manager lock poisoned".to_string())?
-            .commit_data_candidate(&mut journal)?;
-    }
-
-    let backup_retention = host
-        .config
-        .lock()
-        .map_err(|_| "config lock poisoned".to_string())?
-        .get_host_config()
-        .host
-        .app_data_backup_retention;
-    if !journal.enabled {
-        return host
-            .app_manager
-            .lock()
-            .map_err(|_| "app manager lock poisoned".to_string())?
-            .commit_journaled_transition(&mut journal, backup_retention);
-    }
-
-    let target_revision_id = journal.target_revision.revision_id.clone();
-    let target_result =
-        match prepare_journaled_activation(host, &journal, &target_revision_id).await {
-            Ok(prepared) => {
-                activate_managed_app_checked(host.clone(), journal.app_id.clone(), prepared).await
-            }
-            Err(error) => Err(error),
-        };
-    match target_result {
-        Ok(()) => host
-            .app_manager
-            .lock()
-            .map_err(|_| "app manager lock poisoned".to_string())?
-            .commit_journaled_transition(&mut journal, backup_retention),
-        Err(error) => rollback_journaled_transition(host, &mut journal, error).await,
-    }
-}
-
-async fn recover_managed_app_transition_phased(host: &Arc<Host>) -> Result<(), String> {
-    let Some(mut journal) = host
-        .app_manager
-        .lock()
-        .map_err(|_| "app manager lock poisoned".to_string())?
-        .pending_update_journal()
-    else {
-        return Ok(());
-    };
-    match journal.phase {
-        UpdatePhase::Prepared => continue_journaled_transition(host, journal, true).await,
-        UpdatePhase::Deactivated => continue_journaled_transition(host, journal, false).await,
-        UpdatePhase::DataCandidateValidated | UpdatePhase::DataCommitted => {
-            continue_journaled_transition(host, journal, false).await
-        }
-        UpdatePhase::Activated => {
-            let backup_retention = host
-                .config
-                .lock()
-                .map_err(|_| "config lock poisoned".to_string())?
-                .get_host_config()
-                .host
-                .app_data_backup_retention;
-            host.app_manager
-                .lock()
-                .map_err(|_| "app manager lock poisoned".to_string())?
-                .commit_journaled_transition(&mut journal, backup_retention)
-        }
-        UpdatePhase::RollingBack | UpdatePhase::DataRollbackCommitted => {
-            rollback_journaled_transition(
-                host,
-                &mut journal,
-                "interrupted target activation".into(),
-            )
-            .await
-        }
-        UpdatePhase::RolledBack | UpdatePhase::Committed => host
-            .app_manager
-            .lock()
-            .map_err(|_| "app manager lock poisoned".to_string())?
-            .clear_completed_journal(&journal),
-    }
-}
-
 async fn issue_grant_phased(
     host: Arc<Host>,
     holder: AppId,
@@ -821,7 +477,7 @@ async fn bootstrap_startup_apps(host: HostState<'_>) -> Result<(), String> {
 
 async fn initialize_startup_apps(host: HostState<'_>) -> Result<(), String> {
     let _transition_guard = host.managed_app_transition.lock().await;
-    if let Err(error) = recover_managed_app_transition_phased(host.inner()).await {
+    if let Err(error) = app_lifecycle::recover_transition(host.inner()).await {
         return Err(format!("managed app transition recovery failed: {error}"));
     }
     let config_state = host.config.clone();
@@ -932,7 +588,7 @@ async fn initialize_startup_apps(host: HostState<'_>) -> Result<(), String> {
             .map_err(|_| "app manager lock poisoned".to_string())?
             .pending_uninstall_ids();
         for id in pending_uninstalls {
-            remove_agent_identities(&bootstrap_host, &id).await?;
+            app_lifecycle::remove_agent_identities(&bootstrap_host, &id).await?;
             let secret_names = manager_state
                 .lock()
                 .map_err(|_| "app manager lock poisoned".to_string())?
@@ -961,7 +617,12 @@ async fn initialize_startup_apps(host: HostState<'_>) -> Result<(), String> {
         for (id, prepared) in prepared_activations {
             match prepared {
                 Ok(prepared) => {
-                    activate_managed_app(bootstrap_host.clone(), id.clone(), prepared).await?;
+                    app_lifecycle::activate_managed_app(
+                        bootstrap_host.clone(),
+                        id.clone(),
+                        prepared,
+                    )
+                    .await?;
                 }
                 Err(reason) => {
                     manager_state
@@ -1538,28 +1199,6 @@ async fn compare_and_update_app_config(
         .compare_and_update_app_config(app_id.as_str(), &manifest, expected_config, config)
 }
 
-async fn require_secret_owner(host: &Arc<Host>, owner: &AppId) -> Result<(), String> {
-    let owner_for_kernel = owner.clone();
-    let installed = with_kernel_blocking(host.kernel.clone(), move |kernel| {
-        Ok(kernel.installed_app(&owner_for_kernel).is_ok())
-    })
-    .await?;
-    if installed {
-        return Ok(());
-    }
-    let managed = host
-        .app_manager
-        .lock()
-        .map_err(|_| "app manager lock poisoned".to_string())?
-        .records()
-        .any(|record| record.id == owner.as_str() && !record.uninstalling);
-    if managed {
-        Ok(())
-    } else {
-        Err(format!("unknown app: {owner}"))
-    }
-}
-
 #[tauri::command]
 async fn get_chat_prompt_preview(
     host: HostState<'_>,
@@ -2076,7 +1715,7 @@ async fn put_secret(
     value: String,
 ) -> Result<(), String> {
     let _transition_guard = host.managed_app_transition.lock().await;
-    require_secret_owner(host.inner(), &owner).await?;
+    app_lifecycle::require_secret_owner(host.inner(), &owner).await?;
     let config = host.config.clone();
     with_provider_change(
         host.inner().clone(),
@@ -2277,7 +1916,7 @@ async fn clear_secret(
     secret_name: String,
 ) -> Result<(), String> {
     let _transition_guard = host.managed_app_transition.lock().await;
-    require_secret_owner(host.inner(), &owner).await?;
+    app_lifecycle::require_secret_owner(host.inner(), &owner).await?;
     let config = host.config.clone();
     with_provider_change(
         host.inner().clone(),
@@ -3071,26 +2710,10 @@ async fn close_surface(host: HostState<'_>, binding: SurfaceBinding) -> Result<(
 
 // -- App manager (install / inspect / lifecycle) ------------------------------
 
-fn app_status_views_now(host: &Arc<Host>) -> Result<Vec<AppStatusView>, CommandError> {
-    // Read presentation state first, then try the kernel. The reverse order can
-    // hold the entire kernel unavailable while backend startup owns the manager.
-    let manager = host
-        .app_manager
-        .lock()
-        .map_err(|_| "app manager lock poisoned".to_string())?;
-    let surface_ui = host
-        .surface_ui
-        .lock()
-        .map_err(|_| "surface UI registry lock poisoned".to_string())?;
-    with_kernel_now(&host.kernel, |kernel| {
-        Ok(manager.status_views(kernel, &surface_ui))
-    })
-}
-
 /// The full manager list: bundled apps (read-only) plus every managed app.
 #[tauri::command]
 fn list_installed_apps(host: HostState<'_>) -> Result<Vec<AppStatusView>, CommandError> {
-    app_status_views_now(host.inner())
+    app_lifecycle::status_views_now(host.inner())
 }
 
 /// Inspect a package directory before install. Runs no package code.
@@ -3135,43 +2758,7 @@ async fn install_app(
     staged_id: String,
     package_digest: String,
 ) -> Result<Vec<AppStatusView>, String> {
-    let _transition_guard = host.managed_app_transition.lock().await;
-    let manager = host.app_manager.clone();
-    let installed_at = now_rfc3339();
-    let record = tauri::async_runtime::spawn_blocking({
-        let manager = manager.clone();
-        move || {
-            let mut manager = manager
-                .lock()
-                .map_err(|_| "app manager lock poisoned".to_string())?;
-            manager.install_record(&staged_id, &package_digest, &installed_at)
-        }
-    })
-    .await
-    .map_err(|error| format!("app install task failed: {error}"))??;
-
-    let preparation = manager
-        .lock()
-        .map_err(|_| "app manager lock poisoned".to_string())?
-        .activation_preparation_with_invoker(&record.id, host.kernel_invoker.clone())?;
-    let prepared = tauri::async_runtime::spawn_blocking(move || preparation.prepare())
-        .await
-        .map_err(|error| format!("app activation preparation failed: {error}"))?;
-
-    let prepared = match prepared {
-        Ok(prepared) => prepared,
-        Err(reason) => {
-            manager
-                .lock()
-                .map_err(|_| "app manager lock poisoned".to_string())?
-                .record_failure(&record.id, reason);
-            return app_status_views_now(host.inner()).map_err(|error| error.message);
-        }
-    };
-
-    let record_id = record.id.clone();
-    activate_managed_app(host.inner().clone(), record_id, prepared).await?;
-    app_status_views_now(host.inner()).map_err(|error| error.message)
+    app_lifecycle::install_app(host.inner(), staged_id, package_digest).await
 }
 
 /// Enable or disable a managed app. Enabling may prompt for grants.
@@ -3181,76 +2768,10 @@ async fn set_app_enabled(
     app_id: String,
     enabled: bool,
 ) -> Result<Vec<AppStatusView>, String> {
-    let _transition_guard = host.managed_app_transition.lock().await;
-    let manager = host.app_manager.clone();
-    let surface_ui = host.surface_ui.clone();
-    if enabled {
-        manager
-            .lock()
-            .map_err(|_| "app manager lock poisoned".to_string())?
-            .set_enabled_state(&app_id, true)?;
-        let installed_app_id = AppId::new(&app_id);
-        if with_kernel_blocking(host.kernel.clone(), move |kernel| {
-            Ok(kernel.installed_app(&installed_app_id).is_ok())
-        })
-        .await?
-        {
-            return app_status_views_now(host.inner()).map_err(|error| error.message);
-        }
-        let preparation = manager
-            .lock()
-            .map_err(|_| "app manager lock poisoned".to_string())?
-            .activation_preparation_with_invoker(&app_id, host.kernel_invoker.clone())?;
-        let prepared = tauri::async_runtime::spawn_blocking(move || preparation.prepare())
-            .await
-            .map_err(|error| format!("app activation preparation failed: {error}"))?;
-        match prepared {
-            Err(reason) => {
-                manager
-                    .lock()
-                    .map_err(|_| "app manager lock poisoned".to_string())?
-                    .record_failure(&app_id, reason);
-            }
-            Ok(prepared) => {
-                activate_managed_app(host.inner().clone(), app_id.clone(), prepared).await?;
-            }
-        }
-    } else {
-        let removal_manager = manager.clone();
-        let removal_surface_ui = surface_ui.clone();
-        let removal_app_id = app_id.clone();
-        let client = with_kernel_blocking(host.kernel.clone(), move |kernel| {
-            let mut manager = removal_manager
-                .lock()
-                .map_err(|_| "app manager lock poisoned".to_string())?;
-            let mut surface_ui = removal_surface_ui
-                .lock()
-                .map_err(|_| "surface UI registry lock poisoned".to_string())?;
-            manager.remove_runtime(kernel, &mut surface_ui, &removal_app_id)
-        })
-        .await?;
-        if let Some(client) = client {
-            client.shutdown();
-        }
-        manager
-            .lock()
-            .map_err(|_| "app manager lock poisoned".to_string())?
-            .set_enabled_state(&app_id, false)?;
-    }
-
-    app_status_views_now(host.inner()).map_err(|error| error.message)
+    app_lifecycle::set_app_enabled(host.inner(), app_id, enabled).await
 }
 
 /// Uninstall a managed app, purging secrets / app data per the user's choice.
-async fn remove_agent_identities(host: &Arc<Host>, app_id: &str) -> Result<(), String> {
-    for identity in identities::list(host)? {
-        if identity.spec.agent_app_id == app_id {
-            identities::delete(host.clone(), identity.id).await?;
-        }
-    }
-    Ok(())
-}
-
 #[tauri::command]
 async fn uninstall_app(
     host: HostState<'_>,
@@ -3258,39 +2779,7 @@ async fn uninstall_app(
     purge_secrets: bool,
     purge_data: bool,
 ) -> Result<Vec<AppStatusView>, String> {
-    let _transition_guard = host.managed_app_transition.lock().await;
-    let manager = host.app_manager.clone();
-    let surface_ui = host.surface_ui.clone();
-    let config = host.config.clone();
-    manager
-        .lock()
-        .map_err(|_| "app manager lock poisoned".to_string())?
-        .begin_uninstall(&app_id, purge_secrets, purge_data)?;
-    remove_agent_identities(host.inner(), &app_id).await?;
-    let runtime_app_id = app_id.clone();
-    let runtime_manager = manager.clone();
-    let runtime_surface_ui = surface_ui.clone();
-    let client = with_kernel_blocking(host.kernel.clone(), move |kernel| {
-        let mut manager = runtime_manager
-            .lock()
-            .map_err(|_| "app manager lock poisoned".to_string())?;
-        let mut surface_ui = runtime_surface_ui
-            .lock()
-            .map_err(|_| "surface UI registry lock poisoned".to_string())?;
-        manager.remove_runtime(kernel, &mut surface_ui, &runtime_app_id)
-    })
-    .await?;
-    if let Some(client) = client {
-        client.shutdown();
-    }
-    let mut config = config
-        .lock()
-        .map_err(|_| "config lock poisoned".to_string())?;
-    manager
-        .lock()
-        .map_err(|_| "app manager lock poisoned".to_string())?
-        .finish_uninstall(&mut config, &app_id)?;
-    app_status_views_now(host.inner()).map_err(|error| error.message)
+    app_lifecycle::uninstall_app(host.inner(), app_id, purge_secrets, purge_data).await
 }
 
 #[tauri::command]
@@ -3298,17 +2787,7 @@ fn plan_managed_app_transition(
     host: HostState<'_>,
     request: ManagedAppTransitionRequest,
 ) -> Result<ManagedAppTransitionPlan, CommandError> {
-    let mut manager = host
-        .app_manager
-        .lock()
-        .map_err(|_| "app manager lock poisoned".to_string())?;
-    with_kernel_now(&host.kernel, |kernel| {
-        let manifests = kernel
-            .installed_apps()
-            .map(|app| app.manifest.clone())
-            .collect::<Vec<_>>();
-        manager.plan_managed_app_transition_with_manifests(request, &manifests)
-    })
+    app_lifecycle::plan_transition(host.inner(), request)
 }
 
 #[tauri::command]
@@ -3316,33 +2795,7 @@ async fn apply_managed_app_transition(
     host: HostState<'_>,
     transition_id: String,
 ) -> Result<Vec<AppStatusView>, String> {
-    let plan = {
-        let _transition_guard = host.managed_app_transition.lock().await;
-        host.app_manager
-            .lock()
-            .map_err(|_| "app manager lock poisoned".to_string())?
-            .take_managed_app_transition_plan(&transition_id)?
-    };
-    if matches!(plan.operation, ManagedAppOperation::Install) {
-        let staged_id = plan
-            .staged_id
-            .ok_or_else(|| "install plan is missing staged_id".to_string())?;
-        let package_digest = plan
-            .package_digest
-            .ok_or_else(|| "install plan is missing package_digest".to_string())?;
-        return install_app(host, staged_id, package_digest).await;
-    }
-    let _transition_guard = host.managed_app_transition.lock().await;
-    let journal = host
-        .app_manager
-        .lock()
-        .map_err(|_| "app manager lock poisoned".to_string())?
-        .begin_journaled_transition(plan)?;
-    let Some(journal) = journal else {
-        return app_status_views_now(host.inner()).map_err(|error| error.message);
-    };
-    continue_journaled_transition(host.inner(), journal, true).await?;
-    app_status_views_now(host.inner()).map_err(|error| error.message)
+    app_lifecycle::apply_transition(host.inner(), transition_id).await
 }
 
 /// One chat message → one run through the public action path. May block on
