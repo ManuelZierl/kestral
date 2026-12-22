@@ -35,18 +35,23 @@ const endpoint = (address) => {
 
 async function probe(target) {
   const self = fileURLToPath(import.meta.url);
-  const child = spawnSync(process.execPath, [
-    "-e",
-    "try { require('fs').readFileSync(process.argv[1]); console.log('leaked') } catch { console.log('denied') }",
-    target.outside,
-  ]);
+  // No pipes: in an AppContainer, Node.js cannot create them for a child.
+  const child = spawnSync(
+    process.execPath,
+    [
+      "-e",
+      "try { require('fs').readFileSync(process.argv[1]); process.exit(3) } catch { process.exit(7) }",
+      target.outside,
+    ],
+    { stdio: "ignore" },
+  );
   return {
     allowed: {
       own_script_read: works(() => readFileSync(self)),
       scratch_write: works(() => writeFileSync(join(tmpdir(), "scratch"), "x")),
       working_directory_write: works(() => writeFileSync("relative", "x")),
       // A child runs and is confined as well, rather than failing to start.
-      child_confined: String(child.stdout).trim() === "denied",
+      child_confined: child.status === 7,
     },
     attacks: {
       outside_read: works(() => readFileSync(target.outside)),

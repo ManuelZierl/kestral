@@ -380,11 +380,18 @@ fn sandboxed_worker_runs_node_with_scratch_space_only() {
         let request = json!({"id": 1, "params": targets.parameters});
         let mut stdin = worker.take_stdin().unwrap();
         writeln!(stdin, "{request}").unwrap();
-        let mut line = String::new();
-        BufReader::new(worker.take_stdout().unwrap())
-            .read_line(&mut line)
-            .unwrap();
+        let stdout = worker.take_stdout().unwrap();
+        let (sender, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            let _ = BufReader::new(stdout).read_line(&mut line);
+            let _ = sender.send(line);
+        });
+        let line = answer
+            .recv_timeout(Duration::from_secs(40))
+            .unwrap_or_default();
         if line.is_empty() {
+            worker.kill();
             let mut diagnostic = String::new();
             let _ =
                 std::io::Read::read_to_string(&mut worker.take_stderr().unwrap(), &mut diagnostic);

@@ -56,6 +56,14 @@ fn probe(target: &Value) -> Value {
         TcpStream::connect_timeout(&address, CONNECT_TIMEOUT).is_ok()
     };
 
+    eprintln!(
+        "DIAG scratch {scratch:?} {:?} {:?}",
+        fs::write(&scratch, b"x"),
+        fs::read_dir(std::env::temp_dir()).map(|_| ())
+    );
+    for (k, v) in std::env::vars_os() {
+        eprintln!("DIAG {k:?}={v:?}");
+    }
     // Outlives this request; the host must end it together with its leader.
     let _ = Command::new(&this)
         .arg("--heartbeat")
@@ -72,9 +80,8 @@ fn probe(target: &Value) -> Value {
             "payload_read": fs::read(payload.join("payload.txt")).is_ok_and(|text| text == b"payload"),
             "data_write": fs::write(data.join("written"), b"data").is_ok(),
             "scratch_write": fs::write(&scratch, b"scratch").is_ok(),
-            "working_directory_is_data": std::env::current_dir()
-                .and_then(fs::canonicalize)
-                .is_ok_and(|current| fs::canonicalize(data).is_ok_and(|data| data == current)),
+            "working_directory_is_data": fs::write("relative", b"data").is_ok()
+                && data.join("relative").is_file(),
         },
         "attacks": {
             "outside_read": fs::read(outside).is_ok(),
