@@ -137,7 +137,7 @@ const before = snapshot();
 const packagesBefore = installedPackages();
 const refused = asUser("apt", ["install", "-y", userDeb], { allowFailure: true });
 require(refused.status !== 0 && !existsSync("/usr/bin/kestral"), "apt installed the package without root");
-record("install without sudo is refused", { command: `apt install ./${basename(deb)}`, exit: refused.status, message: lines(refused.output).filter((line) => /^E:/.test(line)) });
+record("install without sudo is refused", { command: `apt install ./${basename(deb)}`, exit: refused.status, message: lines(refused.output).filter((line) => /^(E|Error):/.test(line)) });
 
 const install = `sudo apt install -y ${userDeb}`.split(" ");
 const installLog = asUser(install[0], install.slice(1)).output;
@@ -149,13 +149,16 @@ const owned = new Set(lines(exec("sh", ["-c", "cat /var/lib/dpkg/info/*.list"]).
 // usrmerge: dpkg lists some files under /lib or /bin that resolve below /usr.
 const isOwned = (path) => owned.has(path) || owned.has(path.replace(/^\/usr/, ""));
 const newSetuid = newPaths.filter((path) => (afterInstall.get(path) & 0o6000) !== 0 && !lstatSync(path).isDirectory());
+const generated = newPaths.filter((path) => !isOwned(path) && !packageManagerState.test(path));
 record("install with sudo", {
   command: `sudo apt install ./${basename(deb)}`,
   kestral_files: files.length,
-  dependency_packages: addedPackages.filter((name) => name !== "kestral"),
-  generated_outside_any_package: newPaths.filter((path) => !isOwned(path) && !packageManagerState.test(path)),
+  dependency_packages: addedPackages.length - 1,
+  // Caches that dependencies' own scripts generate; Kestral ships no scripts.
+  generated_files: generated.length,
+  generated_files_mentioning_kestral: generated.filter((path) => lstatSync(path).isFile() && /kestral/i.test(path + readFileSync(path, "latin1"))),
   setuid_files_from_dependencies: newSetuid.map((path) => ({ path, package: exec("dpkg", ["-S", path], { allowFailure: true }).stdout.split(":")[0] })),
-  apt_notices: lines(installLog).filter((line) => /^(N|W):/.test(line)),
+  apt_notices: lines(installLog).filter((line) => /^(N|W|Notice|Warning):/.test(line)),
 });
 const missing = binaries.flatMap((path) => lines(exec("ldd", [path]).stdout).filter((line) => line.includes("not found")).map((line) => `${path}: ${line.trim()}`));
 require(missing.length === 0, `declared dependencies are incomplete: ${missing}`);
