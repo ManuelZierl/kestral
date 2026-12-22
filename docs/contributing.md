@@ -243,8 +243,8 @@ The **Qualify Windows standard account** workflow automates most of this pass.
 It creates a non-administrator local account on a new hosted machine and, as
 that account, installs, uses, restarts and uninstalls the exact NSIS installer,
 then repeats the use with the exact portable archive. It fails if a step needs
-elevation, if anything outside the account changes, or if removal alters the
-profile. Start it with `tag` for a published release, or with `run_id` for the
+elevation, if a Kestral service, program directory or installed-program entry
+appears machine-wide, or if removal alters the profile. Start it with `tag` for a published release, or with `run_id` for the
 assembled candidate of a manual **Release** run. Cite the workflow run, artifact
 hashes and result in the release evidence before tagging. After the tested core
 commit only the two release metadata files may change, so commit the JSON
