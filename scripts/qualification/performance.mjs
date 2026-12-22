@@ -16,7 +16,8 @@ import { runContext, testedArtifact, writeEvidence } from "./evidence.mjs";
 
 const LAUNCHES = 10;
 const SETTLE_SECONDS = 30;
-const IDLE_SAMPLES = 30;
+// Kestral refreshes its views every 30 s, so cover several whole cycles.
+const IDLE_SAMPLES = 120;
 
 const [binary, artifactPath, expectedSha256, source, output] = process.argv.slice(2);
 if (!output) throw new Error("usage: performance.mjs <kestral binary> <artifact> <sha256> <source> <output.json>");
@@ -111,19 +112,23 @@ if (existing.length) throw new Error(`refusing to delete an existing Kestral pro
 const artifact = await testedArtifact(artifactPath, expectedSha256, source);
 
 const round = (values, digits) => values.map((value) => Number(value.toFixed(digits)));
-const freshMs = [];
-const retainedMs = [];
-let idle;
-for (let index = 0; index < LAUNCHES; index += 1) {
+async function freshLaunch(label) {
   await deleteProfile();
   await dropFileCache();
   const app = await launchDesktop(binary);
   const { ms, permissionReviews } = await app.chatInputReady();
   if (permissionReviews === 0) throw new Error("a fresh profile did not ask for its first permissions");
-  freshMs.push(ms);
   await app.close();
-  console.log(`fresh ${index + 1}: ${ms.toFixed(0)} ms`);
+  console.log(`${label}: ${ms.toFixed(0)} ms`);
+  return ms;
 }
+
+// Nothing on this machine has run Kestral or its web view before this launch.
+const firstLaunchMs = await freshLaunch("first launch");
+const freshMs = [];
+const retainedMs = [];
+let idle;
+for (let index = 0; index < LAUNCHES; index += 1) freshMs.push(await freshLaunch(`fresh ${index + 1}`));
 for (let index = 0; index < LAUNCHES; index += 1) {
   const app = await launchDesktop(binary);
   const { ms, permissionReviews } = await app.chatInputReady();
@@ -142,7 +147,8 @@ await deleteProfile();
 
 const method = [
   `Time from process start to an enabled Send button after typing into the Chat composer, polled every 25 ms through ${windows ? "WebView2 DevTools" : "WebKitWebDriver, including its session start"}.`,
-  "Fresh launches use a new profile and new web-view data with the operating-system file cache dropped; the first permission review is approved automatically as soon as it appears, so no reading time is included.",
+  "The first launch is the first one on a new machine and account, right after installation.",
+  "It and the fresh launches use a new profile and new web-view data with the operating-system file cache dropped; the first permission review is approved automatically as soon as it appears, so no reading time is included.",
   "Retained launches reopen the last profile with a warm file cache.",
   `Idle samples cover the Kestral process and all descendants once per second after ${SETTLE_SECONDS} s without input: CPU from ${windows ? "Win32_Process kernel and user time" : "/proc/<pid>/stat"}, memory as summed ${windows ? "working sets" : "resident pages"}, so shared pages count more than once.`,
 ].join(" ");
@@ -158,6 +164,7 @@ await writeEvidence(output, "desktop-performance", {
     method,
     endpoint: "chat-input-ready",
     settleSeconds: SETTLE_SECONDS,
+    firstLaunchMs: Math.round(firstLaunchMs),
     freshMs: round(freshMs, 0),
     retainedMs: round(retainedMs, 0),
     idleCpuPercent: round(idle.map(({ cpuPercent }) => cpuPercent), 2),

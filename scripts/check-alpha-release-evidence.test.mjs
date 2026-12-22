@@ -33,7 +33,7 @@ test("future qualification rejects missing, invalid and over-budget desktop meas
   assert.throws(() => check(report), /desktop-performance-v1/);
   const observations = {
     machine: "fixture", os: "test", method: "test fixture", sha256: "a".repeat(64),
-    endpoint: "chat-input-ready", settleSeconds: 30,
+    endpoint: "chat-input-ready", settleSeconds: 30, firstLaunchMs: 200,
     freshMs: [40, 20, 10, 30, 50, 80, 60, 70, 90, 100],
     retainedMs: Array(10).fill(10), idleCpuPercent: Array(10).fill(0), idleRssMiB: Array(10).fill(100),
   };
@@ -44,6 +44,9 @@ test("future qualification rejects missing, invalid and over-budget desktop meas
     }), "```", "", "## Final Decision",
   ].join("\n")));
   assert.deepEqual(measure({}).desktop.windows.freshMs, { count: 10, p50: 50, p95: 100, ceiling: 10000 });
+  assert.deepEqual(measure({}).desktop.linux.firstLaunchMs, { value: 200, ceiling: 20000 });
+  assert.throws(() => measure({ firstLaunchMs: undefined }), /missing firstLaunchMs/);
+  assert.throws(() => measure({ firstLaunchMs: 20001 }), /firstLaunchMs: 20001 exceeds/);
   assert.throws(() => measure({ endpoint: "api-status" }), /readiness/);
   assert.throws(() => measure({ artifact: "kestral-0.1.0-alpha.1-linux-x86_64.deb" }), /desktop artifact/);
   assert.throws(() => measure({ idleRssMiB: [1] }), /ten valid/);

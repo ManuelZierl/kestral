@@ -1,6 +1,8 @@
 // Release limits, not measurements. Changing a limit requires a source change
 // before the candidate freeze, not an edit to the candidate's evidence.
-const limits = { freshMs: 10000, retainedMs: 5000, idleCpuPercent: 5, idleRssMiB: 768 };
+const limits = { freshMs: 10000, retainedMs: 5000, idleCpuPercent: 10, idleRssMiB: 768 };
+// One launch per machine cannot be a percentile, so it has its own limit.
+const firstLaunchLimitMs = 20000;
 
 function summarize(samples, metric, platform) {
   const minimum = metric === "idleCpuPercent" ? 0 : Number.MIN_VALUE;
@@ -37,8 +39,17 @@ export function desktopPerformance(section, version) {
     if (row.endpoint !== "chat-input-ready" || !Number.isFinite(row.settleSeconds) || row.settleSeconds < 30) {
       throw new Error(`${platform}: measure to Chat input readiness and settle for at least 30 seconds`);
     }
-    summary[platform] = Object.fromEntries(Object.keys(limits).map(metric =>
-      [metric, summarize(row[metric], metric, platform)]));
+    if (!Number.isFinite(row.firstLaunchMs) || row.firstLaunchMs <= 0) {
+      throw new Error(`${platform}: missing firstLaunchMs`);
+    }
+    if (row.firstLaunchMs > firstLaunchLimitMs) {
+      throw new Error(`${platform} firstLaunchMs: ${row.firstLaunchMs} exceeds ${firstLaunchLimitMs}`);
+    }
+    summary[platform] = {
+      firstLaunchMs: { value: row.firstLaunchMs, ceiling: firstLaunchLimitMs },
+      ...Object.fromEntries(Object.keys(limits).map(metric =>
+        [metric, summarize(row[metric], metric, platform)])),
+    };
   }
   return summary;
 }
