@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use app_host_kernel::ids::{AppId, CapabilityName, ResourceId};
 use app_host_kernel::invocation::{CapabilityHandler, CapabilityOutcome, HandlerFailure};
@@ -30,6 +30,9 @@ use crate::atomic_json::{
 const STORE_VERSION: u32 = 1;
 const FILE_BROKER_APP_ID: &str = "com.ma-zierl.host.file-broker";
 const MAX_READ_BYTES: usize = 1024 * 1024;
+/// Coarsest modification-time resolution of a supported filesystem (FAT). Two
+/// writes closer together than this can leave the same timestamp.
+const TIMESTAMP_RESOLUTION: Duration = Duration::from_secs(2);
 const MAX_WRITE_BYTES: usize = 1024 * 1024;
 const MAX_WRITE_BASE64_CHARS: usize = 4 * MAX_WRITE_BYTES.div_ceil(3);
 const MAX_DIRECTORY_ENTRIES: usize = 1024;
@@ -236,6 +239,20 @@ pub struct FileReadView {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct FileRangeView {
+    pub resource_id: ResourceId,
+    pub path: String,
+    pub offset_bytes: u64,
+    pub bytes_read: usize,
+    pub total_bytes: u64,
+    pub end_of_file: bool,
+    pub file_version: String,
+    pub sha256: String,
+    pub content_base64: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FileWriteView {
     pub resource_id: ResourceId,
     pub path: String,
@@ -268,6 +285,19 @@ pub struct FileResourceReadRequest {
     pub relative_path: Option<String>,
     #[serde(default)]
     pub limit_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileResourceRangeRequest {
+    pub resource_id: ResourceId,
+    #[serde(default)]
+    pub relative_path: Option<String>,
+    pub offset_bytes: u64,
+    #[serde(default)]
+    pub limit_bytes: Option<u64>,
+    #[serde(default)]
+    pub file_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -708,19 +738,8 @@ impl FileResourceRegistryService {
         limit_bytes: Option<u64>,
     ) -> Result<FileReadView, String> {
         let resource = self.active_resource(resource_id)?;
-        let root = PathBuf::from(&resource.canonical_path);
-        let target = resolve_target(&root, resource.kind, relative_path, false)?;
-        let mut file = File::open(&target)
-            .map_err(|error| format!("open file '{}' failed: {error}", target.display()))?;
-        let metadata = fs::symlink_metadata(&target)
-            .map_err(|error| format!("inspect file '{}' failed: {error}", target.display()))?;
-        if !metadata.is_file() {
-            return Err(format!(
-                "resource target '{}' is not a regular file",
-                target.display()
-            ));
-        }
-        ensure_same_file(&file, &metadata, &target)?;
+        let (mut file, metadata, target) =
+            open_regular_file(resource, relative_path, OpenOptions::new().read(true))?;
         let limit = limit_bytes
             .map(|value| value.min(MAX_READ_BYTES as u64) as usize)
             .unwrap_or(MAX_READ_BYTES);
@@ -739,6 +758,86 @@ impl FileResourceRegistryService {
             bytes_read: buffer.len(),
             total_bytes: metadata.len(),
             truncated,
+            sha256: format!("{:x}", Sha256::digest(&buffer)),
+            content_base64: STANDARD.encode(&buffer),
+        })
+    }
+
+    /// Read one bounded range of a file, starting anywhere.
+    ///
+    /// The first range returns a `file_version`. Later ranges must send it
+    /// back, and a range is returned only while the file still has it, so
+    /// ranges with one version are parts of one unchanged file.
+    pub fn read_range(&self, request: &FileResourceRangeRequest) -> Result<FileRangeView, String> {
+        if request.offset_bytes > 0 && request.file_version.is_none() {
+            return Err("reading past the start of a file requires its file_version".into());
+        }
+        let resource = self.active_resource(&request.resource_id)?;
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ};
+            // Windows can postpone a timestamp until the writer closes, so a
+            // range is never read while another process may write the file.
+            options.share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE);
+        }
+        let (mut file, _, target) =
+            open_regular_file(resource, request.relative_path.as_deref(), &options)?;
+        let changed = || {
+            format!(
+                "file '{}' changed while it was read in parts; start again from the beginning",
+                target.display()
+            )
+        };
+        let state = file_state(&file, &target)?;
+        let version = state.version(&resource.resource_id);
+        if request
+            .file_version
+            .as_ref()
+            .is_some_and(|expected| *expected != version)
+        {
+            return Err(changed());
+        }
+        if state.changed_within(TIMESTAMP_RESOLUTION, SystemTime::now()) {
+            return Err(format!(
+                "file '{}' was modified less than {} seconds ago; try again shortly",
+                target.display(),
+                TIMESTAMP_RESOLUTION.as_secs()
+            ));
+        }
+        if request.offset_bytes > state.size {
+            return Err(format!(
+                "offset {} is past the end of the {}-byte file '{}'",
+                request.offset_bytes,
+                state.size,
+                target.display()
+            ));
+        }
+        let limit = request
+            .limit_bytes
+            .unwrap_or(MAX_READ_BYTES as u64)
+            .min(MAX_READ_BYTES as u64);
+        let mut buffer = Vec::new();
+        file.seek(SeekFrom::Start(request.offset_bytes))
+            .and_then(|_| Read::by_ref(&mut file).take(limit).read_to_end(&mut buffer))
+            .map_err(|error| format!("read file '{}' failed: {error}", target.display()))?;
+        let end = request.offset_bytes + buffer.len() as u64;
+        // A write that overlapped this read changed the state or cut it short.
+        if file_state(&file, &target)? != state
+            || end != state.size.min(request.offset_bytes + limit)
+        {
+            return Err(changed());
+        }
+        Ok(FileRangeView {
+            resource_id: resource.resource_id.clone(),
+            path: request.relative_path.clone().unwrap_or_default(),
+            offset_bytes: request.offset_bytes,
+            bytes_read: buffer.len(),
+            total_bytes: state.size,
+            end_of_file: end == state.size,
+            file_version: version,
             sha256: format!("{:x}", Sha256::digest(&buffer)),
             content_base64: STANDARD.encode(&buffer),
         })
@@ -901,6 +1000,7 @@ pub enum FileResourceGrantOperation {
     Read,
     CreateOrReplace,
     Delete,
+    ReadRange,
 }
 
 impl FileResourceGrantOperation {
@@ -910,6 +1010,7 @@ impl FileResourceGrantOperation {
             Self::Read => "file.read",
             Self::CreateOrReplace => "file.create-or-replace",
             Self::Delete => "file.delete",
+            Self::ReadRange => "file.read-range",
         }
     }
 }
@@ -962,10 +1063,12 @@ pub fn file_broker_app_id() -> AppId {
     AppId::new(FILE_BROKER_APP_ID)
 }
 
+/// Existing profiles upgrade in place and keep their file grants only while
+/// new capabilities are appended and the ones before them stay unchanged.
 pub fn file_broker_manifest() -> AppManifest {
     AppManifest {
         app_id: file_broker_app_id(),
-        version: "0.1.0".into(),
+        version: "0.2.0".into(),
         display_name: "File Broker".into(),
         description: "Host-owned brokered file access for trusted resources.".into(),
         capabilities: vec![
@@ -988,6 +1091,11 @@ pub fn file_broker_manifest() -> AppManifest {
                 "file.delete",
                 "Delete a file inside a registered resource",
                 CapabilityEffect::Destructive,
+            ),
+            capability(
+                "file.read-range",
+                "Read one part of a registered file resource. Start at offset 0, then send the returned file_version with each later offset. Fails if the file changed in between.",
+                CapabilityEffect::ReadOnly,
             ),
         ],
         surfaces: vec![],
@@ -1036,6 +1144,18 @@ fn capability_input_schema(name: &str) -> JsonObject {
                 "limit_bytes": {"type": ["integer", "null"], "minimum": 1}
             },
             "required": ["resource_id"],
+            "additionalProperties": false
+        }),
+        "file.read-range" => json!({
+            "type": "object",
+            "properties": {
+                "resource_id": {"type": "string"},
+                "relative_path": {"type": ["string", "null"]},
+                "offset_bytes": {"type": "integer", "minimum": 0},
+                "limit_bytes": {"type": ["integer", "null"], "minimum": 1},
+                "file_version": {"type": ["string", "null"], "maxLength": 64}
+            },
+            "required": ["resource_id", "offset_bytes"],
             "additionalProperties": false
         }),
         "file.create-or-replace" => json!({
@@ -1104,6 +1224,22 @@ fn capability_output_schema(name: &str) -> JsonObject {
             "required": ["resource_id", "path", "bytes_read", "total_bytes", "truncated", "sha256", "content_base64"],
             "additionalProperties": false
         }),
+        "file.read-range" => json!({
+            "type": "object",
+            "properties": {
+                "resource_id": {"type": "string"},
+                "path": {"type": "string"},
+                "offset_bytes": {"type": "integer"},
+                "bytes_read": {"type": "integer"},
+                "total_bytes": {"type": "integer"},
+                "end_of_file": {"type": "boolean"},
+                "file_version": {"type": "string"},
+                "sha256": {"type": "string"},
+                "content_base64": {"type": "string"}
+            },
+            "required": ["resource_id", "path", "offset_bytes", "bytes_read", "total_bytes", "end_of_file", "file_version", "sha256", "content_base64"],
+            "additionalProperties": false
+        }),
         "file.create-or-replace" => json!({
             "type": "object",
             "properties": {
@@ -1148,7 +1284,11 @@ pub fn file_broker_handlers(
     );
     handlers.insert(
         CapabilityName::new("file.delete"),
-        boxed_handler(registry, FileOperation::Delete),
+        boxed_handler(registry.clone(), FileOperation::Delete),
+    );
+    handlers.insert(
+        CapabilityName::new("file.read-range"),
+        boxed_handler(registry, FileOperation::ReadRange),
     );
     handlers
 }
@@ -1158,6 +1298,7 @@ enum FileOperation {
     Read,
     Write,
     Delete,
+    ReadRange,
 }
 
 fn boxed_handler(
@@ -1169,6 +1310,7 @@ fn boxed_handler(
         FileOperation::Read => handle_read(&registry, input, context),
         FileOperation::Write => handle_write(&registry, input, context),
         FileOperation::Delete => handle_delete(&registry, input, context),
+        FileOperation::ReadRange => handle_read_range(&registry, input, context),
     })
 }
 
@@ -1202,6 +1344,21 @@ fn handle_read(
             request.relative_path.as_deref(),
             request.limit_bytes,
         )
+        .map_err(HandlerFailure)?;
+    result(view)
+}
+
+fn handle_read_range(
+    registry: &Arc<Mutex<FileResourceRegistryService>>,
+    input: &JsonObject,
+    context: &app_host_kernel::invocation::InvocationContext,
+) -> Result<CapabilityOutcome, HandlerFailure> {
+    let request = parse_request::<FileResourceRangeRequest>(input)?;
+    ensure_authorized_resource(context, &request.resource_id)?;
+    let view = registry
+        .lock()
+        .map_err(|_| HandlerFailure("file resource registry lock poisoned".into()))?
+        .read_range(&request)
         .map_err(HandlerFailure)?;
     result(view)
 }
@@ -1387,6 +1544,89 @@ fn resolve_parent_within_root(root: &Path, target: &Path) -> Result<PathBuf, Str
     ))
 }
 
+/// Open a file inside the resource and prove that the handle is the regular
+/// file its path names, not a symlink or a file swapped in meanwhile.
+fn open_regular_file(
+    resource: &FileResourceRecord,
+    relative_path: Option<&str>,
+    options: &OpenOptions,
+) -> Result<(File, fs::Metadata, PathBuf), String> {
+    let root = PathBuf::from(&resource.canonical_path);
+    let target = resolve_target(&root, resource.kind, relative_path, false)?;
+    let file = options
+        .open(&target)
+        .map_err(|error| format!("open file '{}' failed: {error}", target.display()))?;
+    let metadata = fs::symlink_metadata(&target)
+        .map_err(|error| format!("inspect file '{}' failed: {error}", target.display()))?;
+    if !metadata.is_file() {
+        return Err(format!(
+            "resource target '{}' is not a regular file",
+            target.display()
+        ));
+    }
+    ensure_same_file(&file, &metadata, &target)?;
+    Ok((file, metadata, target))
+}
+
+/// Identity, size, and change times of an open file. `changed` is the
+/// filesystem's own change time where it has one: unlike `modified`, programs
+/// cannot set it back.
+#[derive(Debug, PartialEq, Eq)]
+struct FileState {
+    identity: (u64, u64),
+    size: u64,
+    modified: Option<SystemTime>,
+    changed: Option<SystemTime>,
+}
+
+impl FileState {
+    /// Opaque to apps; scoped to the resource so that it cannot be used to
+    /// recognize the same file behind another resource.
+    fn version(&self, resource_id: &ResourceId) -> String {
+        format!(
+            "{:x}",
+            Sha256::digest(format!("file-version-1\n{resource_id}\n{self:?}"))
+        )
+    }
+
+    fn changed_within(&self, resolution: Duration, now: SystemTime) -> bool {
+        [self.modified, self.changed]
+            .into_iter()
+            .flatten()
+            .any(|time| match now.duration_since(time) {
+                Ok(age) => age < resolution,
+                Err(ahead) => ahead.duration() < resolution,
+            })
+    }
+}
+
+fn file_state(file: &File, path: &Path) -> Result<FileState, String> {
+    let metadata = file
+        .metadata()
+        .map_err(|error| format!("inspect file '{}' failed: {error}", path.display()))?;
+    #[cfg(unix)]
+    let (identity, changed) = {
+        use std::os::unix::fs::MetadataExt;
+        let changed = u64::try_from(metadata.ctime()).ok().map(|seconds| {
+            SystemTime::UNIX_EPOCH + Duration::new(seconds, metadata.ctime_nsec() as u32)
+        });
+        ((metadata.dev(), metadata.ino()), changed)
+    };
+    #[cfg(windows)]
+    let (identity, changed) = {
+        let (volume, index) = windows_file_identity(file, path)?;
+        ((u64::from(volume), index), windows_change_time(file, path)?)
+    };
+    #[cfg(not(any(unix, windows)))]
+    let (identity, changed) = ((0, 0), None);
+    Ok(FileState {
+        identity,
+        size: metadata.len(),
+        modified: metadata.modified().ok(),
+        changed,
+    })
+}
+
 /// Confirm an opened handle still names the file inspected after it was opened.
 ///
 /// `resolve_target` proves a *path* resolves inside the resource root, but a
@@ -1448,6 +1688,43 @@ fn windows_file_identity(file: &File, path: &Path) -> Result<(u32, u64), String>
     let file_index =
         (u64::from(information.nFileIndexHigh) << 32) | u64::from(information.nFileIndexLow);
     Ok((information.dwVolumeSerialNumber, file_index))
+}
+
+/// `None` on filesystems such as FAT that keep no change time.
+#[cfg(windows)]
+fn windows_change_time(file: &File, path: &Path) -> Result<Option<SystemTime>, String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileBasicInfo, GetFileInformationByHandleEx, FILE_BASIC_INFO,
+    };
+
+    /// 100 ns intervals between 1601-01-01 and the Unix epoch.
+    const UNIX_EPOCH_TICKS: u64 = 116_444_736_000_000_000;
+
+    let mut information = unsafe { std::mem::zeroed::<FILE_BASIC_INFO>() };
+    // SAFETY: the handle is open and the buffer matches the requested class.
+    let succeeded = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle().cast(),
+            FileBasicInfo,
+            (&mut information as *mut FILE_BASIC_INFO).cast(),
+            std::mem::size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    };
+    if succeeded == 0 {
+        return Err(format!(
+            "inspect file change time '{}' failed: {}",
+            path.display(),
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(u64::try_from(information.ChangeTime)
+        .ok()
+        .and_then(|ticks| ticks.checked_sub(UNIX_EPOCH_TICKS))
+        .map(|ticks| {
+            SystemTime::UNIX_EPOCH
+                + Duration::new(ticks / 10_000_000, (ticks % 10_000_000) as u32 * 100)
+        }))
 }
 
 fn ensure_within_root(root: &Path, target: &Path) -> Result<(), String> {

@@ -216,7 +216,8 @@ Do not grant an app an arbitrary path. Instead:
 2. Choose **Add file** or **Add folder** and select the resource in the trusted
    file picker.
 3. Select an installed app.
-4. Grant only the operation it needs: list, read, create or replace, or delete.
+4. Grant only the operation it needs: list, read, read in parts, create or
+   replace, or delete.
 5. Review the resulting entry under **Settings → Permissions**.
 
 For a registered folder, **Start watching** is an explicit opt-in. Kestral
@@ -232,7 +233,10 @@ bounded resource view and must call the broker with the resource ID. Different
 files and folders can be granted to different apps independently.
 One list call accepts at most 1,024 directory entries. Reads and create-or-replace
 writes accept at most 1 MiB per call; register a narrower folder or split larger
-work instead of sending an unbounded broker request.
+work instead of sending an unbounded broker request. **Read in parts** lets an
+app read a larger file in ranges. The first range returns a file version, and
+Kestral refuses every further range once the file has changed, so an app never
+joins parts of two versions. **Read** does not include it.
 The broker syncs a temporary file in the same directory and renames it over
 the target in one step. A failed rename leaves the original in place. If
 the write succeeds but directory sync fails, check the file before retrying:

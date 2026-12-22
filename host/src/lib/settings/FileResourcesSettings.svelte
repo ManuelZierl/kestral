@@ -19,12 +19,14 @@
   const OPERATION_LABELS: Record<FileResourceGrantOperation, string> = {
     "list": "List",
     "read": "Read",
+    "read-range": "Read in parts",
     "create-or-replace": "Create or replace",
     "delete": "Delete",
   };
   const CAPABILITY_LABELS: Record<string, string> = {
     "file.list": "List",
     "file.read": "Read",
+    "file.read-range": "Read in parts",
     "file.create-or-replace": "Create or replace",
     "file.delete": "Delete",
   };

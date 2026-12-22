@@ -15,12 +15,12 @@ use chrono::Duration;
 
 use crate::clock::Clock;
 use crate::errors::{KernelError, KernelResult};
-use crate::ids::{new_grant_id, AppId, GrantId, ResourceId, SecretName, SecretRef};
+use crate::ids::{new_grant_id, AppId, CapabilityName, GrantId, ResourceId, SecretName, SecretRef};
 use crate::manifest::GrantRequest;
 use crate::primitives::capability::CapabilityRef;
 use crate::primitives::grant::{
-    DataScope, DenialReason, Grant, GrantCondition, GrantDuration, GrantOrigin, GrantStatus,
-    GrantStatusView,
+    DataScope, DenialReason, Grant, GrantCondition, GrantDuration, GrantOrigin, GrantScope,
+    GrantStatus, GrantStatusView,
 };
 use crate::services::chrome::{ApprovalDecision, GrantIssuancePrompt, TrustedChrome};
 
@@ -228,6 +228,44 @@ impl PermissionBroker {
         for (grant_id, grant) in &self.grants {
             if grant.scope.provider() == provider {
                 self.revoked.insert(grant_id.clone());
+            }
+        }
+    }
+
+    /// Keep provider-wide grants at the capabilities they covered so far.
+    ///
+    /// An in-place upgrade may append capabilities to `provider`. A live
+    /// provider-wide grant was consented to before they existed, so it is
+    /// revoked and reissued as one exact grant per previous capability, with
+    /// the same holder, data scope, condition, origin, issuance, and expiry.
+    pub fn pin_provider_wide_grants(
+        &mut self,
+        provider: &AppId,
+        previous_capabilities: &[CapabilityName],
+    ) {
+        let now = self.clock.now();
+        let wide: Vec<Grant> = self
+            .grants
+            .values()
+            .filter(|grant| {
+                matches!(&grant.scope, GrantScope::AllProviderCapabilities { provider: over } if over == provider)
+                    && !self.revoked.contains(&grant.grant_id)
+                    && !grant.is_expired(now)
+            })
+            .cloned()
+            .collect();
+        for grant in wide {
+            self.revoked.insert(grant.grant_id.clone());
+            for capability in previous_capabilities {
+                let exact = Grant {
+                    grant_id: new_grant_id(),
+                    scope: GrantScope::ExactCapability {
+                        provider: provider.clone(),
+                        capability: capability.clone(),
+                    },
+                    ..grant.clone()
+                };
+                self.grants.insert(exact.grant_id.clone(), exact);
             }
         }
     }

@@ -1032,9 +1032,7 @@ impl Kernel {
 
                 // Stage the declaration swap and the rebind-style grant
                 // reconciliation together, then commit both exactly once.
-                let mut registry = self.registry.clone();
-                registry.upgrade(sealed_manifest)?;
-                let mut broker = self.broker.clone();
+                let (registry, mut broker) = self.stage_declaration_upgrade(sealed_manifest)?;
                 let (results, _) = Self::reconcile_manifest_grants(
                     &mut broker,
                     &app_id,
@@ -1108,10 +1106,12 @@ impl Kernel {
 
     /// Atomically replace a live app's sealed declaration and handlers when its
     /// authority and behavioral contract are unchanged, except for append-only
-    /// declarations of new extension points. Version and top-level
-    /// presentation text may also change. No capability, grant, or existing
-    /// extension contract may change. Grants, history, runs, artifacts,
-    /// surfaces, and subscriptions are preserved.
+    /// declarations of new extension points and capabilities. Version and
+    /// top-level presentation text may also change. No existing capability,
+    /// grant request, or extension contract may change. Grants, history, runs,
+    /// artifacts, surfaces, and subscriptions are preserved. An appended
+    /// capability starts without any grant: a provider-wide grant is narrowed
+    /// to the capabilities it covered before.
     ///
     /// This does not reconcile manifest grants. A dormant app restored from
     /// durable state must go through [`Kernel::prepare_install`] instead: a
@@ -1140,9 +1140,8 @@ impl Kernel {
             });
         }
 
-        let mut registry = self.registry.clone();
         self.validate_grant_requests(manifest, AbsentProvider::Tolerate)?;
-        registry.upgrade(sealed_manifest)?;
+        let (registry, broker) = self.stage_declaration_upgrade(sealed_manifest)?;
 
         let mut bound_handlers = self.handlers.clone();
         bound_handlers.insert(
@@ -1153,10 +1152,37 @@ impl Kernel {
                 .collect(),
         );
 
-        self.commit_parts(&registry, &self.ledger, &self.broker, &self.artifacts)?;
+        self.commit_parts(&registry, &self.ledger, &broker, &self.artifacts)?;
         self.registry = registry;
+        self.broker = broker;
         self.handlers = bound_handlers;
         Ok(())
+    }
+
+    /// Stage a compatible declaration change together with the grant facts
+    /// that keep it from widening authority. Appended capabilities start
+    /// without any grant, including for holders of provider-wide access.
+    fn stage_declaration_upgrade(
+        &self,
+        sealed_manifest: SealedManifest,
+    ) -> KernelResult<(Registry, PermissionBroker)> {
+        let provider = sealed_manifest.manifest.app_id.clone();
+        let declared = sealed_manifest.manifest.capabilities.len();
+        let previous: Vec<CapabilityName> = self
+            .registry
+            .app(&provider)?
+            .manifest
+            .capabilities
+            .iter()
+            .map(|capability| capability.name.clone())
+            .collect();
+        let mut registry = self.registry.clone();
+        registry.upgrade(sealed_manifest)?;
+        let mut broker = self.broker.clone();
+        if declared > previous.len() {
+            broker.pin_provider_wide_grants(&provider, &previous);
+        }
+        Ok((registry, broker))
     }
 
     /// Replace an app recovered from durable state whose code (manifest) has

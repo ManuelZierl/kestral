@@ -535,9 +535,9 @@ No format transitions are declared.
 
 The optional Documents example owns `documents.sqlite` in its versioned
 app-data revision (format 1, SQLite `user_version` 1). On open, version 0.2.0
-adds unread-region and search-setting tables beside the FTS5 chunk index in one
+or later adds unread-region and search-setting tables beside the FTS5 chunk index in one
 transaction. Version 0.1.0 ignores them, so reverting the app keeps the index
-usable. Any other `user_version` is refused. No package format transitions are
+usable. Version 0.3.0 changes no table. Any other `user_version` is refused. No package format transitions are
 declared.
 
 Managed app updates retain verified code revisions and can revert to a prior
@@ -612,9 +612,22 @@ new, uniquely named extension-point declarations to the **end** of its existing
 extension-point list, provided every previously offered point retains its exact
 name, version, schema, and position. This is additive UI integration, not a new
 capability or permission. Removing, reordering, or changing an existing point
-still requires a versioned migration. Capability and data schemas, effects,
-surfaces, grants, connectors, config, artifacts, contributions, subscriptions,
-and all other behavioral declarations must remain identical.
+still requires a versioned migration.
+
+New capabilities may be appended to the end of the capability list under the
+same condition: every existing capability keeps its exact name, description,
+effect, schemas, and position. An added capability starts without any grant. A
+grant that covered every capability of the provider would silently widen, so the
+same atomic step revokes it and issues one grant for each capability it covered,
+with the same holder, resources, condition, origin, and expiry. The revoked
+grant stays in the history. Surfaces, grant requests, connectors, config,
+artifacts, contributions, subscriptions, and all other behavioral declarations
+must remain identical.
+
+File Broker 0.2.0 uses this rule to add `file.read-range`. Profiles written by
+0.1.0-alpha.1 keep their file permissions, and reading in parts needs a new one.
+An older Kestral that opens such a profile again does not know the added
+capability and replaces File Broker, which revokes every file permission.
 
 An added point may activate a previously installed dormant contribution whose
 exact contract matches. That contribution was separately reviewed at install
