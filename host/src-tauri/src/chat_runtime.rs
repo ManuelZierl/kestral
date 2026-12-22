@@ -484,11 +484,11 @@ pub(crate) async fn send_chat_message_with_progress(
                     &identities,
                 )?
             };
-            crate::publish_chat_thread_change(
+            crate::chat_threads::publish_chat_thread_change(
                 &host,
                 thread.resource_id.clone(),
                 thread.revision,
-                crate::AppDataChangeKind::Completed,
+                app_host_kernel::services::router::AppDataChangeKind::Completed,
             )
             .await;
             Ok(SendChatMessageResult { thread })
@@ -521,11 +521,11 @@ pub(crate) async fn send_chat_message_with_progress(
                     }],
                 )?
             };
-            crate::publish_chat_thread_change(
+            crate::chat_threads::publish_chat_thread_change(
                 &host,
                 thread.resource_id.clone(),
                 thread.revision,
-                crate::AppDataChangeKind::Completed,
+                app_host_kernel::services::router::AppDataChangeKind::Completed,
             )
             .await;
             Ok(SendChatMessageResult { thread })

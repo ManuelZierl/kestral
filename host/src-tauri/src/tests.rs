@@ -16,6 +16,7 @@ use app_host_kernel::services::chrome::{
     EventSubscriptionPrompt, GrantIssuancePrompt, TrustedChrome,
 };
 use app_host_kernel::services::ledger::{LedgerEvent, LedgerRecord};
+use app_host_kernel::services::router::AppDataChangeKind;
 use chrono::Utc;
 use std::path::PathBuf;
 use uuid::Uuid;
