@@ -5,6 +5,7 @@ vi.mock("$lib/remotePasskeys", () => ({
   getPasskey: vi.fn().mockResolvedValue({ id: "authenticated" }),
 }));
 
+import { hasErrorCode } from "$lib/commandError";
 import {
   clearRemoteConnection,
   invokeHost,
@@ -95,6 +96,33 @@ describe("remote owner session", () => {
       expect(remoteUrlDefault()).toBe("https://new.example");
     },
   );
+
+  it.each(["desktop", "remote"] as const)("keeps the host's error code over %s transport", async (transport) => {
+    const failure = { code: "mcp_sandbox_unavailable", message: "No sandbox here", retryable: false };
+    if (transport === "desktop") {
+      vi.stubGlobal("__TAURI_INTERNALS__", { invoke: vi.fn().mockRejectedValue(failure) });
+    } else {
+      sessionStorage.setItem("host.remote.url", "https://kestral.example");
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(
+        Response.json({ ...failure, error: failure.message }, { status: 400 }),
+      ));
+    }
+
+    const error = await invokeHost<void>("connect_mcp_server", { serverId: "x", allowUnsafeStdio: false })
+      .catch((reason: unknown) => reason);
+
+    expect(hasErrorCode(error, "mcp_sandbox_unavailable")).toBe(true);
+    expect(error).toHaveProperty("message", "No sandbox here");
+  });
+
+  it("marks a backend that cannot be reached, whatever the browser calls it", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("A server could not be found")));
+
+    const error = await signInRemoteConnection("https://kestral.example").catch((reason: unknown) => reason);
+
+    expect(hasErrorCode(error, "host_unreachable")).toBe(true);
+    expect(error).toHaveProperty("message", "A server could not be found");
+  });
 
   it("clears the host URL", () => {
     sessionStorage.setItem("host.remote.url", "https://kestral.example");
@@ -481,7 +509,7 @@ describe("remote owner session", () => {
     await signInRemoteConnection("https://kestral.example");
     const onProgress = vi.fn();
 
-    await expect(invokeHostWithProgress(
+    await expect(invokeHostWithProgress<unknown, unknown>(
       "submit_action_with_progress",
       { binding: {}, intent: {} },
       onProgress,
@@ -533,9 +561,9 @@ describe("remote owner session", () => {
     vi.stubGlobal("fetch", fetch);
     await signInRemoteConnection("https://kestral.example");
     const approvals: Array<{ prompt: { app_id: string } }> = [];
-    const unlisten = await listenHostEvent<typeof approvals[number]>(
+    const unlisten = await listenHostEvent<unknown>(
       "trusted-chrome:request",
-      (approval) => approvals.push(approval),
+      (approval) => approvals.push(approval as typeof approvals[number]),
     );
 
     try {

@@ -207,6 +207,15 @@ struct StoreDocument {
     apps: Vec<InstallRecord>,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum AppStatus {
+    Active,
+    Disabled,
+    Failed,
+    NeedsPermissions,
+}
+
 /// One row of the manager list, combining bundled + third-party apps.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -217,8 +226,7 @@ pub struct AppStatusView {
     pub description: String,
     pub bundled: bool,
     pub enabled: bool,
-    /// active | disabled | failed | needs-permissions
-    pub status: String,
+    pub status: AppStatus,
     pub status_detail: Option<String>,
     pub backend_kind: String,
     /// bundled | unsigned | valid-unknown-key | trusted | invalid | revoked
@@ -1049,7 +1057,7 @@ impl AppManager {
                     description: app.manifest.description.clone(),
                     bundled: true,
                     enabled: true,
-                    status: "active".into(),
+                    status: AppStatus::Active,
                     status_detail: Some("Bundled app".into()),
                     backend_kind: "bundled".into(),
                     signature: "bundled".into(),
@@ -1086,7 +1094,7 @@ impl AppManager {
                 .unwrap_or_default();
             let (status, detail, missing, surfaces) = if !record.enabled {
                 (
-                    "disabled".to_string(),
+                    AppStatus::Disabled,
                     None,
                     0,
                     self.record_surfaces(record, surface_ui),
@@ -1098,12 +1106,12 @@ impl AppManager {
                     .unwrap_or(0);
                 let missing = missing_permissions(kernel, &app_id, app) + incoming_missing;
                 let status = if missing > 0 {
-                    "needs-permissions"
+                    AppStatus::NeedsPermissions
                 } else {
-                    "active"
+                    AppStatus::Active
                 };
                 (
-                    status.to_string(),
+                    status,
                     None,
                     missing,
                     surface_infos(surface_ui, &app.manifest),
@@ -1115,7 +1123,7 @@ impl AppManager {
                     .cloned()
                     .unwrap_or_else(|| "not running".into());
                 (
-                    "failed".to_string(),
+                    AppStatus::Failed,
                     Some(reason),
                     0,
                     self.record_surfaces(record, surface_ui),

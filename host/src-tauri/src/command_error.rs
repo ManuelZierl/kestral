@@ -1,19 +1,39 @@
 use serde::Serialize;
 
+/// The stable reasons the frontend may branch on. Messages are for people and
+/// can change; give a new case a code here instead of matching its text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandErrorCode {
+    CommandFailed,
+    KernelBusy,
+    McpAuthenticationFailed,
+    McpSandboxUnavailable,
+}
+
 /// Only admission failures can be retried automatically. Never infer this
 /// from the text returned by a provider or a post-commit refresh.
 #[derive(Debug, Serialize)]
-pub(crate) struct CommandError {
-    code: &'static str,
+pub struct CommandError {
+    code: CommandErrorCode,
     pub message: String,
     retryable: bool,
 }
 
 impl CommandError {
+    /// A failure the frontend can recognize but must not retry by itself.
+    pub fn new(code: CommandErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            retryable: false,
+        }
+    }
+
     pub fn lock<T>(error: std::sync::TryLockError<T>) -> Self {
         match error {
             std::sync::TryLockError::WouldBlock => Self {
-                code: "kernel_busy",
+                code: CommandErrorCode::KernelBusy,
                 message: "Another host operation owns the kernel.".into(),
                 retryable: true,
             },
@@ -24,10 +44,6 @@ impl CommandError {
 
 impl From<String> for CommandError {
     fn from(message: String) -> Self {
-        Self {
-            code: "command_failed",
-            message,
-            retryable: false,
-        }
+        Self::new(CommandErrorCode::CommandFailed, message)
     }
 }

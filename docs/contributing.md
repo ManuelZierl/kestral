@@ -62,6 +62,24 @@ npm run check
 npm test
 ```
 
+### Change a host command or wire type
+
+`host/src/lib/hostContract.ts` lists every host command, its arguments and
+result, the views it refreshes, and every type that crosses to the frontend. It
+is generated from the Rust source. After you change any of these in Rust, run:
+
+```sh
+cargo test -p host --lib write_typescript_contract -- --ignored
+cd host && npm run check
+```
+
+The first command rewrites the file. The second one reports each place in the
+frontend that no longer matches. CI fails if the file is out of date. If two
+branches both changed it, keep either version and run the first command again.
+
+The frontend decides on an error's `code`, not on its message. The host codes
+are the variants of `CommandErrorCode` in `host/src-tauri/src/command_error.rs`.
+
 Build the documentation locally from `docs/` with Ruby and Bundler:
 
 ```sh

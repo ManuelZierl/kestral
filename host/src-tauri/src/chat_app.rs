@@ -119,7 +119,7 @@ pub enum ChatPromptLayerKind {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct ChatPromptLayerView {
     pub id: String,
     pub kind: ChatPromptLayerKind,
@@ -139,7 +139,7 @@ pub enum ChatPromptSkillStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct ChatPromptSkillView {
     pub app_id: String,
     pub app_display_name: String,
@@ -153,7 +153,7 @@ pub struct ChatPromptSkillView {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct ChatPromptRuntimeView {
     pub host_version: String,
     pub mode: String,
@@ -164,7 +164,7 @@ pub struct ChatPromptRuntimeView {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct ChatPromptAppInventoryView {
     pub app_id: String,
     pub display_name: String,
@@ -172,7 +172,7 @@ pub struct ChatPromptAppInventoryView {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct ChatPromptConnectionDetailsView {
     pub connector_id: String,
     pub profile_id: String,
@@ -357,7 +357,7 @@ pub struct ChatPromptRuntimeInput {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct ChatPromptPreview {
     pub system_prompt: String,
     pub digest: String,

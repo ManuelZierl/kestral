@@ -19,10 +19,11 @@ use serde::Serialize;
 use app_host_kernel::ids::AppId;
 use app_host_kernel::kernel::Kernel;
 use mcp_adapter::{
-    handlers_for_mcp_server, manifest_for_mcp_server, McpClient, McpToolDefinition, McpTransport,
-    StdioTransport, StreamableHttpTransport,
+    handlers_for_mcp_server, manifest_for_mcp_server, McpClient, McpError, McpToolDefinition,
+    McpTransport, StdioTransport, StreamableHttpTransport,
 };
 
+use crate::command_error::{CommandError, CommandErrorCode};
 use crate::config::{McpServerConfig, McpTransportConfig};
 
 /// Live MCP sessions, keyed by configured server id. Holding the client
@@ -304,7 +305,7 @@ pub fn dial_server(
     config: &McpServerConfig,
     http_auth_header: Option<(String, String)>,
     allow_unsafe_stdio: bool,
-) -> Result<(Arc<McpClient>, Vec<McpToolDefinition>), String> {
+) -> Result<(Arc<McpClient>, Vec<McpToolDefinition>), CommandError> {
     let transport: Box<dyn McpTransport> = match &config.transport {
         McpTransportConfig::Stdio { command, args } => {
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -314,26 +315,43 @@ pub fn dial_server(
             if allow_unsafe_stdio {
                 Box::new(
                     StdioTransport::spawn_in_isolated(command, &args, data_dir, &[])
-                        .map_err(|error| error.to_string())?,
+                        .map_err(dial_failure)?,
                 )
             } else {
                 Box::new(
-                    StdioTransport::spawn_sandboxed_stdio(command, &args, data_dir)
-                        .map_err(|error| format!("MCP stdio sandbox unavailable: {error}"))?,
+                    StdioTransport::spawn_sandboxed_stdio(command, &args, data_dir).map_err(
+                        |error| {
+                            CommandError::new(
+                                CommandErrorCode::McpSandboxUnavailable,
+                                format!("MCP stdio sandbox unavailable: {error}"),
+                            )
+                        },
+                    )?,
                 )
             }
         }
         McpTransportConfig::StreamableHttp { url, .. } => {
             let headers = http_auth_header.into_iter().collect();
-            Box::new(
-                StreamableHttpTransport::with_headers(url, headers)
-                    .map_err(|error| error.to_string())?,
-            )
+            Box::new(StreamableHttpTransport::with_headers(url, headers).map_err(dial_failure)?)
         }
     };
-    let client = Arc::new(McpClient::connect(transport).map_err(|error| error.to_string())?);
-    let tools = client.list_tools().map_err(|error| error.to_string())?;
+    let client = Arc::new(McpClient::connect(transport).map_err(dial_failure)?);
+    let tools = client.list_tools().map_err(dial_failure)?;
     Ok((client, tools))
+}
+
+fn dial_failure(error: McpError) -> CommandError {
+    match error {
+        McpError::HttpStatus(status) if status == reqwest::StatusCode::UNAUTHORIZED => {
+            CommandError::new(
+                CommandErrorCode::McpAuthenticationFailed,
+                format!(
+                    "MCP HTTP authentication failed (401 Unauthorized). Add or update this server's authentication credential, then retry. Technical detail: {error}"
+                ),
+            )
+        }
+        error => error.to_string().into(),
+    }
 }
 
 pub fn dialed_server_install_parts(

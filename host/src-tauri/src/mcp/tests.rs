@@ -4,7 +4,8 @@ use std::sync::Arc;
 use mcp_adapter::{McpClient, McpError, McpTransport, RequestOptions};
 use serde_json::{json, Value};
 
-use super::{McpConnections, Slot};
+use super::{dial_server, McpConnections, Slot};
+use crate::config::{McpHttpAuthentication, McpServerConfig, McpTransportConfig};
 
 struct TestTransport;
 
@@ -153,4 +154,57 @@ fn stdio_data_dirs_stay_inside_the_profile_and_never_collide() {
             .components()
             .all(|part| part != std::path::Component::ParentDir));
     }
+}
+
+fn dial_failure_of(transport: McpTransportConfig) -> Value {
+    let config = McpServerConfig {
+        display_name: "Test".into(),
+        transport,
+    };
+    let data_dir = std::env::temp_dir().join(format!("kestral-mcp-dial-{}", uuid::Uuid::new_v4()));
+    let failure = dial_server(&data_dir, &config, None, false)
+        .err()
+        .expect("the server must not connect");
+    let _ = std::fs::remove_dir_all(data_dir);
+    json!(failure)
+}
+
+#[test]
+fn a_rejected_http_credential_has_a_stable_code() {
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/mcp", server.server_addr().to_ip().unwrap());
+    let respond = std::thread::spawn(move || {
+        let request = server.recv().unwrap();
+        request.respond(tiny_http::Response::empty(401)).unwrap();
+    });
+    let failure = dial_failure_of(McpTransportConfig::StreamableHttp {
+        url,
+        authentication: McpHttpAuthentication::None,
+    });
+    respond.join().unwrap();
+
+    assert_eq!(failure["code"], "mcp_authentication_failed");
+    assert_eq!(failure["retryable"], false);
+    assert_eq!(
+        failure["message"],
+        "MCP HTTP authentication failed (401 Unauthorized). Add or update this server's \
+         authentication credential, then retry. Technical detail: MCP transport failure: \
+         MCP endpoint answered HTTP 401 Unauthorized"
+    );
+}
+
+#[test]
+fn a_refused_sandbox_has_a_stable_code() {
+    // Every platform refuses this: either it has no sandbox, or the sandbox
+    // cannot mount a program that does not exist.
+    let missing = std::env::temp_dir().join("kestral-no-such-mcp-server");
+    let failure = dial_failure_of(McpTransportConfig::Stdio {
+        command: missing.to_str().unwrap().into(),
+        args: Vec::new(),
+    });
+
+    assert_eq!(failure["code"], "mcp_sandbox_unavailable");
+    assert_eq!(failure["retryable"], false);
+    let message = failure["message"].as_str().unwrap();
+    assert!(message.starts_with("MCP stdio sandbox unavailable: "));
 }

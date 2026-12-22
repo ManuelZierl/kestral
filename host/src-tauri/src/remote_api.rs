@@ -794,7 +794,7 @@ async fn dispatch(
             crate::set_artifact_retention(
                 state!(),
                 argument(&arguments, "kind")?,
-                argument(&arguments, "days")?
+                optional_argument(&arguments, "days")?
             )
             .await
         ),

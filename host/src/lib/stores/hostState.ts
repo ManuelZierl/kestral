@@ -1,4 +1,5 @@
 import { isKernelBusy } from "$lib/commandError";
+import type { HostStateChanged } from "$lib/hostContract";
 import { get, writable } from "svelte/store";
 import { bootstrapStartupApps, getActiveKestralProfile, ledgerRecords, type LedgerRecord } from "$lib/api";
 import { isRemoteTransport, listenHostEvent, remoteUrlDefault } from "$lib/hostTransport";
@@ -195,7 +196,7 @@ export function startPolling() {
   if (poller || stateUnlisten) return;
   const session = workspaceSession();
   stateUnlisten = Promise.all([
-    listenHostEvent<{ scopes?: unknown }>("host-state:changed", (payload) => {
+    listenHostEvent<HostStateChanged>("host-state:changed", (payload) => {
       if (session === workspaceSession()) stateChanged(payload);
     }),
     listenHostEvent("host-remote:event-gap", () => {

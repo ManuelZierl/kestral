@@ -23,7 +23,7 @@ use app_host_kernel::services::chrome::{
 };
 use app_host_kernel::JsonObject;
 
-use host_lib::app_manager::AppManager;
+use host_lib::app_manager::{AppManager, AppStatus};
 use host_lib::config::HostConfigService;
 use host_lib::publisher_trust::SignatureState;
 use host_lib::surface_ui::SurfaceUiRegistry;
@@ -262,7 +262,12 @@ fn packaged_mcp_app_full_lifecycle() {
             .into_iter()
             .find(|v| v.id == LIFECYCLE_FIXTURE_ID)
             .expect("fixture app listed");
-        assert_eq!(view.status, "active", "detail: {:?}", view.status_detail);
+        assert_eq!(
+            view.status,
+            AppStatus::Active,
+            "detail: {:?}",
+            view.status_detail
+        );
         assert!(view.surfaces.iter().any(|s| s.has_custom_ui));
 
         // Invoke a backend capability → completes and produces an artifact.

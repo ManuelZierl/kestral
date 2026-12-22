@@ -1,6 +1,8 @@
 import { Channel, invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { CommandError, decodeCommandError } from "./commandError";
 import { listen as tauriListen } from "@tauri-apps/api/event";
+import type { HostCall, HostEventName, HostProgressArgs } from "./hostCall";
+import type { HostStateScope } from "./hostContract";
 import { openUrl as tauriOpenUrl } from "@tauri-apps/plugin-opener";
 import { createPasskey, getPasskey } from "$lib/remotePasskeys";
 import { writable } from "svelte/store";
@@ -90,6 +92,9 @@ async function authFetch(baseUrl: string, path: string, init?: RequestInit): Pro
       ...(init?.body ? { "Content-Type": "application/json" } : {}),
       ...init?.headers,
     },
+  }).catch((error: unknown) => {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new CommandError("host_unreachable", message, false);
   });
 }
 
@@ -117,7 +122,11 @@ async function responseValue<T>(response: Response): Promise<T> {
   return body as T;
 }
 
-export async function invokeHost<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
+export function invokeHost<T>(...[command, args]: HostCall<T>): Promise<T> {
+  return invokeCommand<T>(command, args);
+}
+
+async function invokeCommand<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
   if (!isRemoteTransport()) {
     try {
       return await tauriInvoke<T>(command, args);
@@ -365,7 +374,11 @@ function stopEventStreamIfIdle(): void {
   stopEventStream();
 }
 
-export async function listenHostEvent<T>(event: string, handler: EventHandler<T>): Promise<Unlisten> {
+export function listenHostEvent<T>(event: HostEventName<T>, handler: EventHandler<T>): Promise<Unlisten> {
+  return listenEvent(event, handler);
+}
+
+async function listenEvent<T>(event: string, handler: EventHandler<T>): Promise<Unlisten> {
   if (!isRemoteTransport()) {
     return tauriListen<T>(event, ({ payload }) => handler(payload));
   }
@@ -380,16 +393,16 @@ export async function listenHostEvent<T>(event: string, handler: EventHandler<T>
   };
 }
 
-export function listenHostStateScope(scope: string, handler: () => void): Promise<Unlisten> {
+export function listenHostStateScope(scope: HostStateScope, handler: () => void): Promise<Unlisten> {
   if (!isRemoteTransport()) return Promise.resolve(() => {});
-  return listenHostEvent<{ scopes?: unknown }>("host-state:changed", (payload) => {
+  return listenEvent<{ scopes?: unknown }>("host-state:changed", (payload) => {
     if (Array.isArray(payload?.scopes) && payload.scopes.includes(scope)) handler();
   });
 }
 
 export async function invokeChatWithProgress<T, TEvent>(
   requestId: string,
-  args: Record<string, unknown>,
+  args: HostProgressArgs<"send_chat_message", T, TEvent> & object,
   onStream: (event: TEvent) => void,
 ): Promise<T> {
   if (!isRemoteTransport()) {
@@ -399,12 +412,12 @@ export async function invokeChatWithProgress<T, TEvent>(
   }
   const eventName = `chat-stream:${requestId}`;
   const generation = eventGeneration;
-  const unlisten = await listenHostEvent<TEvent>(eventName, (event) => {
+  const unlisten = await listenEvent<TEvent>(eventName, (event) => {
     if (generation === eventGeneration) onStream(event);
   });
   try {
     requireCurrentConnection(generation);
-    return await invokeHost<T>("send_chat_message", { ...args, requestId });
+    return await invokeCommand<T>("send_chat_message", { ...args, requestId });
   } finally {
     try {
       if (generation === eventGeneration) await flushRemoteEvents();
@@ -415,20 +428,20 @@ export async function invokeChatWithProgress<T, TEvent>(
 }
 
 export async function invokeHostWithProgress<T, TEvent>(
-  command: string,
-  args: Record<string, unknown>,
+  command: "submit_action_with_progress",
+  args: HostProgressArgs<"submit_action_with_progress", T, TEvent> & object,
   onProgress: ((event: TEvent) => void) | undefined,
 ): Promise<T> {
-  if (!onProgress) return invokeHost<T>(command, args);
+  if (!onProgress) return invokeCommand<T>(command, { ...args });
   if (isRemoteTransport()) {
     const requestId = crypto.randomUUID();
     const generation = eventGeneration;
-    const unlisten = await listenHostEvent<TEvent>(`host-progress:${command}:${requestId}`, (event) => {
+    const unlisten = await listenEvent<TEvent>(`host-progress:${command}:${requestId}`, (event) => {
       if (generation === eventGeneration) onProgress(event);
     });
     try {
       requireCurrentConnection(generation);
-      return await invokeHost<T>(command, { ...args, requestId });
+      return await invokeCommand<T>(command, { ...args, requestId });
     } finally {
       try {
         if (generation === eventGeneration) await flushRemoteEvents();

@@ -221,10 +221,17 @@ struct AttachChatArtifactResult {
     contribution: crate::chat_store::ChatContribution,
 }
 
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum ChatStreamEventKind {
+    LlmStreamStart,
+    LlmStreamDelta,
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ChatStreamEvent {
-    kind: String,
+    kind: ChatStreamEventKind,
     content: String,
     reasoning: String,
 }
@@ -236,7 +243,6 @@ struct GrantView {
     grant: Grant,
     holder_display_name: String,
     status: GrantStatus,
-    origin: GrantOrigin,
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -2557,17 +2563,13 @@ fn list_grants(host: HostState<'_>) -> Result<Vec<GrantView>, CommandError> {
         let mut grants = holders
             .iter()
             .flat_map(|holder| kernel.grant_statuses_for(holder))
-            .map(|GrantStatusView { grant, status }| {
-                let origin = grant.origin;
-                GrantView {
-                    holder_display_name: display_names
-                        .get(&grant.holder)
-                        .cloned()
-                        .unwrap_or_else(|| grant.holder.as_str().to_string()),
-                    grant,
-                    status,
-                    origin,
-                }
+            .map(|GrantStatusView { grant, status }| GrantView {
+                holder_display_name: display_names
+                    .get(&grant.holder)
+                    .cloned()
+                    .unwrap_or_else(|| grant.holder.as_str().to_string()),
+                grant,
+                status,
             })
             .collect::<Vec<_>>();
         grants.sort_by(|left, right| {
@@ -3031,7 +3033,7 @@ async fn connect_mcp_server(
     host: HostState<'_>,
     server_id: String,
     allow_unsafe_stdio: bool,
-) -> Result<(), String> {
+) -> Result<(), CommandError> {
     connect_mcp_server_for_host(host.inner().clone(), server_id, allow_unsafe_stdio).await
 }
 
@@ -3039,7 +3041,7 @@ async fn connect_mcp_server_for_host(
     host: Arc<Host>,
     server_id: String,
     allow_unsafe_stdio: bool,
-) -> Result<(), String> {
+) -> Result<(), CommandError> {
     let reservation = host.mcp_connections.reserve(&server_id)?;
     let (server_config, http_auth_header) = {
         let config = host
@@ -3055,7 +3057,7 @@ async fn connect_mcp_server_for_host(
     }?;
 
     // Dial + handshake + tool discovery with no host lock held.
-    let dialed = {
+    let (client, tools) = {
         let server_config = server_config.clone();
         let stdio_data_dir = mcp::stdio_data_dir(host.paths.root(), &server_id);
         tauri::async_runtime::spawn_blocking(move || {
@@ -3067,18 +3069,7 @@ async fn connect_mcp_server_for_host(
             )
         })
         .await
-        .map_err(|error| format!("MCP dial task failed: {error}"))
-    };
-    let (client, tools) = match dialed {
-        Ok(Ok(dialed)) => dialed,
-        Ok(Err(error)) | Err(error) => {
-            if error.contains("HTTP 401") {
-                return Err(format!(
-                    "MCP HTTP authentication failed (401 Unauthorized). Add or update this server's authentication credential, then retry. Technical detail: {error}"
-                ));
-            }
-            return Err(error);
-        }
+        .map_err(|error| format!("MCP dial task failed: {error}"))??
     };
 
     // Prepare, prompt, and commit in separate phases so the kernel mutex is
@@ -3100,6 +3091,7 @@ async fn connect_mcp_server_for_host(
         reservation.install(kernel, approval, client)
     })
     .await
+    .map_err(CommandError::from)
 }
 
 #[tauri::command]

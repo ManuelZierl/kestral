@@ -216,6 +216,8 @@ kernel/
 │   │   │   ├── grants/     # GrantTable (embedded in Settings → Permissions)
 │   │   │   ├── provenance/ # session-reference helpers linking chat to artifacts
 │   │   │   ├── design/     # colors.ts: the single source of truth for all frontend colors
+│   │   │   ├── hostContract.ts   # generated from Rust: commands, events, wire types
+│   │   │   ├── hostCall.ts       # checks every host call against hostContract.ts
 │   │   │   ├── hostTransport.ts  # Tauri-vs-remote transport switch behind api.ts
 │   │   │   └── stores/     # Svelte stores: config, chatThreads, apps, grants, etc.
 │   │   └── routes/+page.svelte  # thin: renders HostShell
@@ -570,8 +572,12 @@ tests (@testing-library/svelte) cover `ChatSurface` and `ChatMessage`; they mock
 
 ### Frontend (TypeScript/Svelte)
 
-- **Typed wire shapes**: `api.ts` mirrors the Rust serde shapes as
-  TypeScript interfaces. The frontend never reconstructs types from raw JSON.
+- **Typed wire shapes**: `hostContract.ts` is generated from the Rust commands
+  and serde types. `npm run check` compares every call and type in `api.ts`
+  with it. Re-export a new type from `hostContract.ts` instead of copying it.
+  The frontend never reconstructs types from raw JSON.
+- **Errors are codes**: branch with `hasErrorCode`, never on message text. A new
+  case needs a variant in `CommandErrorCode` (`command_error.rs`).
 - **Secrets are status-only on the frontend**: use `put_secret`,
   `clear_secret`, `has_secret`. Never read secret values into UI state.
 - **No direct execution**: surfaces emit `ActionIntent`s; the kernel drives
@@ -764,9 +770,15 @@ settings, trusted chrome, and shell behavior.
 - **Adding a Tauri command**: register it in `tauri::generate_handler!` in
   `lib.rs:run()`, **and** add a matching arm in `remote_api.rs::dispatch` so
   the command also works in backend-only mode (the
-  `dispatch_covers_every_tauri_command` test fails if you forget). Follow the
+  `dispatch_covers_every_tauri_command` test fails if you forget). Name the
+  views it changes in `remote_api.rs::state_change_scopes`. Follow the
   lock discipline: `with_kernel_now` for sync reads (try_lock),
   `with_kernel_blocking` for operations that may block on chrome.
+- **Changing a command or a type it carries**: run
+  `cargo test -p host --lib write_typescript_contract -- --ignored`, then
+  `npm run check` in `host/`. `typescript_contract_matches_rust` fails until
+  `hostContract.ts` is regenerated. After a merge conflict in that file, take
+  either side and regenerate; never merge it by hand.
 - **Adding a host-side store**: use the atomic write-then-rename pattern
   (`write` to `*.json.tmp`, then `rename`). See `config.rs::persist()`.
 - **Changing config schema**: `validate_host_config` must catch invalid

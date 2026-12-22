@@ -11,6 +11,7 @@
     upsertMcpServer,
     type McpServerStatusView,
   } from "$lib/api";
+  import { CommandError, hasErrorCode } from "$lib/commandError";
   import {
     draftFromServer,
     draftToServer,
@@ -113,8 +114,7 @@
       unsafeConfirmId = null;
       await refreshHost();
     } catch (failure) {
-      const message = connectionErrorMessage(failure);
-      if (message.includes("MCP stdio sandbox unavailable")) {
+      if (hasErrorCode(failure, "mcp_sandbox_unavailable")) {
         unsafeConfirmId = server.id;
         connectionErrors = {
           ...connectionErrors,
@@ -122,7 +122,7 @@
             "OS isolation is unavailable on this platform or host. Connecting without filesystem and network isolation requires an explicit owner confirmation.",
         };
       } else {
-        connectionErrors = { ...connectionErrors, [server.id]: message };
+        connectionErrors = { ...connectionErrors, [server.id]: connectionErrorMessage(failure) };
       }
     } finally {
       busyServerId = null;
@@ -159,8 +159,8 @@
   }
 
   function connectionErrorMessage(failure: unknown): string {
-    const detail = String(failure);
-    return detail.includes("401")
+    const detail = failure instanceof CommandError ? failure.message : String(failure);
+    return hasErrorCode(failure, "mcp_authentication_failed")
       ? `Authentication failed. Update the stored HTTP credential, then retry. ${detail}`
       : detail;
   }

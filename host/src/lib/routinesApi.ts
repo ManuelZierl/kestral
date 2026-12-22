@@ -1,5 +1,5 @@
 import { invoke } from "$lib/api";
-import type { AppDataChangeKind, CapabilityEffect, CapabilityRef, DataScope, JsonObject } from "$lib/api";
+import type { Identity, AppDataChangeKind, CapabilityEffect, CapabilityRef, DataScope, JsonObject } from "$lib/api";
 
 /** Event topics a routine can wait for: every Run ledger event kind plus
  * host app-data changes. A host test keeps this list equal to the kernel's
@@ -63,7 +63,7 @@ export interface RoutineSpec {
 export interface RoutineIdentity {
   id: string;
   display_name: string;
-  zone: "local" | "cloud";
+  zone: string;
 }
 
 export interface RoutineHistoryEntry {
@@ -78,6 +78,10 @@ export interface Routine {
   paused: boolean;
   pause_reason: string | null;
   history: RoutineHistoryEntry[];
+  next_at?: string | null;
+  active?: string[];
+  starts?: string[];
+  failures?: number;
 }
 
 export interface PendingRoutineApproval {
@@ -93,7 +97,7 @@ export interface PendingRoutineApproval {
 }
 
 export const listRoutines = () => invoke<Routine[]>("list_routines", {});
-export const listIdentities = () => invoke<RoutineIdentity[]>("list_identities", {});
+export const listIdentities = () => invoke<Identity[]>("list_identities", {});
 export const createRoutine = (request: RoutineSpec) =>
   invoke<void>("create_routine", { request });
 export const setRoutinePaused = (id: string, paused: boolean) =>

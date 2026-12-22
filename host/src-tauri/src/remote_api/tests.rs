@@ -10,6 +10,8 @@ use app_host_kernel::primitives::grant::{
 use futures_util::StreamExt;
 use uuid::Uuid;
 
+mod contract;
+
 /// Command names registered with `tauri::generate_handler!` in `lib.rs`.
 fn tauri_command_handlers() -> Vec<String> {
     let source = include_str!("../lib.rs");
@@ -116,7 +118,8 @@ fn desktop_and_remote_argument_keys_match() {
         }
         fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
             if let Expr::Path(path) = call.func.as_ref() {
-                if path.path.is_ident("optional_argument")
+                let optional = path.path.is_ident("optional_argument");
+                if optional
                     || path
                         .path
                         .segments
@@ -129,7 +132,8 @@ fn desktop_and_remote_argument_keys_match() {
                     let Lit::Str(name) = &key.lit else {
                         panic!("non-string command argument")
                     };
-                    self.0.push(name.value());
+                    let optional = if optional { "?" } else { "" };
+                    self.0.push(name.value() + optional);
                 }
             }
             syn::visit::visit_expr_call(self, call);
@@ -179,7 +183,12 @@ fn desktop_and_remote_argument_keys_match() {
             let Pat::Ident(name) = arg.pat.as_ref() else {
                 panic!("unexpected argument")
             };
+            // Tauri reads a missing `Option` as `None`; HTTP must do the same.
+            let mut optional = "";
             if let syn::Type::Path(ty) = arg.ty.as_ref() {
+                if ty.path.segments.last().is_some_and(|s| s.ident == "Option") {
+                    optional = "?";
+                }
                 // Tauri injects state and handles; streams use SSE over HTTP.
                 if ty.path.segments.last().is_some_and(|s| {
                     matches!(
@@ -193,7 +202,7 @@ fn desktop_and_remote_argument_keys_match() {
             match name.ident.to_string().as_str() {
                 // HTTP always selects authenticated surface routes itself.
                 "remote" if command == "get_surface_ui" => (),
-                key => expected.push(key.to_lower_camel_case()),
+                key => expected.push(key.to_lower_camel_case() + optional),
             }
         }
         // HTTP correlates progress over the event stream instead of IPC Channels.
@@ -555,6 +564,51 @@ fn state_change_notifications_exclude_read_commands() {
         state_change_scopes("create_kestral_profile"),
         Some(&["profiles"][..])
     );
+}
+
+/// A forgotten refresh leaves every other browser on stale data, so a command
+/// without scopes must either read, by name, or be listed here on purpose.
+#[test]
+fn commands_without_refresh_scopes_are_reads_or_deliberate_exceptions() {
+    const READS: &[&str] = &["list_", "get_", "has_", "inspect_"];
+    const EXCEPTIONS: &[&str] = &[
+        // Reads whose names do not say so.
+        "app_surface_events",
+        "artifact_retention",
+        "available_capabilities_for",
+        "discover_connector_models_draft",
+        "event_inbox_status",
+        "ledger_records",
+        "mcp_export_recent_activity",
+        "mcp_gateway_status",
+        "plan_managed_app_transition",
+        "test_connector_config",
+        "validate_extension_context",
+        // Private to one surface or caller.
+        "close_surface",
+        "drain_event_inbox",
+        "export_portable_profile",
+        "managed_data_request",
+        "open_surface",
+        "put_surface_state",
+        "request_system_reset",
+        // Changes routine state, which no scope covers yet.
+        "set_routine_paused",
+        // Reported on their own event channel.
+        "cancel_llm_oauth",
+        "resolve_approval",
+        "resolve_install_approval",
+        "resolve_llm_oauth_prompt",
+        "start_llm_oauth",
+    ];
+    for command in tauri_command_handlers() {
+        let reads = READS.iter().any(|prefix| command.starts_with(prefix));
+        let excepted = EXCEPTIONS.contains(&command.as_str());
+        assert!(
+            state_change_scopes(&command).is_some() != (reads || excepted),
+            "{command}: give it scopes in `state_change_scopes`, or list it here if no other view can go stale"
+        );
+    }
 }
 
 #[test]

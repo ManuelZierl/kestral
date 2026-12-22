@@ -9,10 +9,25 @@ import {
   isRemoteTransport,
   resolveHostResourceUrl,
 } from "$lib/hostTransport";
+import type { GrantEditorRequest, ManagedAppTransitionRequest, ManagedDataCommand, ManagedDataV2Request } from "./hostContract";
 
 // Bundled app adapters may use the same typed host transport without
 // duplicating the invoke boundary.
 export { invoke };
+
+// The compiler compares the types below with `hostContract.ts`, which is
+// generated from Rust. New types need no copy here; re-export them like these.
+export type {
+  GrantEditorRequest,
+  ManagedAppTransitionRequest,
+  ManagedDataCommand,
+  ManagedDataMutation,
+  ManagedDataQuery,
+  ManagedDataRequest,
+  ManagedDataV2DocumentOperation as ManagedDocumentOperation,
+  ManagedDataV2Read,
+  ManagedDataV2Request,
+} from "./hostContract";
 
 export type JsonValue =
   | null
@@ -52,7 +67,11 @@ export interface CapabilityDeclaration {
   input_schema: JsonObject;
   output_schema?: JsonObject;
   effect: CapabilityEffect;
+  output_data_class?: ArtifactDataClass;
+  projection?: boolean;
 }
+
+export type ArtifactDataClass = "local-only" | "standard";
 
 export interface SurfaceDeclaration {
   name: string;
@@ -113,17 +132,6 @@ export interface GrantRequest {
   condition: GrantCondition;
   reason: string;
   duration: GrantDuration;
-}
-
-export interface GrantEditorRequest {
-  holder: string;
-  scope: GrantScope;
-  data_scope: DataScope;
-  condition: GrantCondition;
-  duration: GrantDuration;
-  reason: string;
-  allow_all_provider_scope: boolean;
-  acknowledge_less_interactive_mcp: boolean;
 }
 
 export type PermissionProposalSubmission =
@@ -573,6 +581,8 @@ export interface Provenance {
 
 export interface Artifact {
   purge?: { version: "1"; at: string; content_sha256: string };
+  data_class?: ArtifactDataClass;
+  derived_from?: string[];
   artifact_id: string;
   artifact_type: string;
   title: string;
@@ -686,88 +696,6 @@ export interface ManagedDataRecord {
   value: JsonObject;
 }
 
-export interface ManagedDataQuery {
-  index?: string;
-  equals?: JsonValue;
-  after?: string;
-  limit?: number;
-}
-
-export type ManagedDataMutation =
-  | { kind: "create"; collection: string; value: JsonObject }
-  | {
-      kind: "replace";
-      collection: string;
-      id: string;
-      expectedRevision: number;
-      value: JsonObject;
-    }
-  | {
-      kind: "delete";
-      collection: string;
-      id: string;
-      expectedRevision: number;
-    };
-
-export type ManagedDataRequest =
-  | { kind: "get"; collection: string; id: string }
-  | { kind: "list"; collection: string; query?: ManagedDataQuery }
-  | { kind: "create"; collection: string; value: JsonObject }
-  | {
-      kind: "replace";
-      collection: string;
-      id: string;
-      expectedRevision: number;
-      value: JsonObject;
-    }
-  | {
-      kind: "delete";
-      collection: string;
-      id: string;
-      expectedRevision: number;
-    }
-  | { kind: "transaction"; operations: ManagedDataMutation[] };
-
-export type ManagedDocumentOperation =
-  | {
-      kind: "create";
-      stageId: string;
-      collection: string;
-      metadata: JsonObject;
-      contentLength: number;
-      contentSha256: string;
-    }
-  | {
-      kind: "replace";
-      stageId: string;
-      collection: string;
-      id: string;
-      expectedRevision: number;
-      metadata: JsonObject;
-      contentLength: number;
-      contentSha256: string;
-    }
-  | {
-      kind: "update-metadata";
-      collection: string;
-      id: string;
-      expectedRevision: number;
-      metadata: JsonObject;
-    }
-  | {
-      kind: "delete";
-      collection: string;
-      id: string;
-      expectedRevision: number;
-    };
-
-export type ManagedDataV2Read =
-  | { kind: "record-get"; collection: string; id: string }
-  | { kind: "record-list"; collection: string; query?: ManagedDataQuery }
-  | { kind: "document-get"; collection: string; id: string }
-  | { kind: "document-list"; collection: string; after?: string; limit?: number }
-  | { kind: "document-content"; collection: string; id: string; offset: number; length: number };
-
 export type ManagedDataV2ReadResult =
   | { kind: "record-get"; record: ManagedDataV2Record | null }
   | { kind: "record-list"; records: ManagedDataV2Record[]; nextAfter: string | null }
@@ -804,91 +732,11 @@ export interface ManagedDataV2ReadSnapshotResult {
   results: ManagedDataV2ReadResult[];
 }
 
-export type ManagedDataV2Request =
-  | {
-      kind: "read-snapshot";
-      expectedGeneration?: number;
-      reads: ManagedDataV2Read[];
-    }
-  | { kind: "get"; collection: string; id: string; expectedGeneration?: number }
-  | {
-      kind: "list";
-      collection: string;
-      query?: ManagedDataQuery;
-      expectedGeneration?: number;
-    }
-  | {
-      kind: "get-document";
-      collection: string;
-      id: string;
-      offset: number;
-      length: number;
-      expectedGeneration?: number;
-    }
-  | {
-      kind: "list-documents";
-      collection: string;
-      after?: string;
-      limit?: number;
-      expectedGeneration?: number;
-    }
-  | {
-      kind: "create";
-      mutationId: string;
-      expectedGeneration: number;
-      collection: string;
-      value: JsonObject;
-    }
-  | {
-      kind: "replace";
-      mutationId: string;
-      expectedGeneration: number;
-      collection: string;
-      id: string;
-      expectedRevision: number;
-      value: JsonObject;
-    }
-  | {
-      kind: "delete";
-      mutationId: string;
-      expectedGeneration: number;
-      collection: string;
-      id: string;
-      expectedRevision: number;
-    }
-  | {
-      kind: "begin-batch";
-      mutationId: string;
-      expectedGeneration: number;
-      operations: ManagedDataMutation[];
-      documents: ManagedDocumentOperation[];
-    }
-  | {
-      kind: "append-batch-operations";
-      mutationId: string;
-      batchId: string;
-      operations: ManagedDataMutation[];
-    }
-  | {
-      kind: "append-document-chunk";
-      mutationId: string;
-      batchId: string;
-      documentId: string;
-      chunkIndex: number;
-      contentBase64: string;
-    }
-  | { kind: "commit-batch"; mutationId: string; batchId: string }
-  | { kind: "abort-batch"; mutationId: string; batchId: string };
-
 export interface ManagedDataV2BatchBeginResult {
   batchId: string;
   generation: number;
   documents: Array<{ stageId: string; documentId: string }>;
 }
-
-export type ManagedDataCommand =
-  | ManagedDataRequest
-  | { contractVersion: 2; request: ManagedDataV2Request };
 
 export interface EventInboxStatus {
   queued_events: number;
@@ -1084,7 +932,7 @@ export interface AppStatusView {
   status: "active" | "disabled" | "failed" | "needs-permissions";
   status_detail: string | null;
   backend_kind: string;
-  signature: "bundled" | "unsigned" | "valid-unknown-key" | "trusted" | "invalid" | "revoked";
+  signature: string;
   publisher: string | null;
   missing_permissions: number;
   surfaces: AppSurfaceInfo[];
@@ -1154,16 +1002,6 @@ export interface ManagedAppExtensionWarning {
   contribution_contract_version: number;
   current_target_contract_version: number;
   target_contract_version: number | null;
-}
-
-export interface ManagedAppTransitionRequest {
-  operation: ManagedAppOperation;
-  staged_id: string | null;
-  package_digest: string | null;
-  app_id: string | null;
-  revision_id: string | null;
-  acknowledge_downgrade: boolean;
-  acknowledge_revert_data_caveat: boolean;
 }
 
 export interface ManagedAppTransitionPlan {
@@ -1309,7 +1147,7 @@ export interface AppDataSummary {
 
 export interface ManagedDataCollectionSummary {
   name: string;
-  schema: Record<string, unknown>;
+  schema: JsonObject;
   operations: ("get" | "list" | "create" | "replace" | "delete" | "transaction")[];
   records: number;
   record_bytes: number;
@@ -1320,7 +1158,7 @@ export interface ManagedDataCollectionSummary {
 
 export interface ManagedDocumentCollectionSummary {
   name: string;
-  metadata_schema: Record<string, unknown>;
+  metadata_schema: JsonObject;
   operations: ("get" | "list" | "create" | "replace" | "update-metadata" | "delete")[];
   documents: number;
   metadata_bytes: number;
@@ -1335,7 +1173,7 @@ export interface ManagedDataProposalSummary {
   target_kind: "collection" | "record" | "document";
   collection: string;
   max_payload_bytes: number;
-  payload_schema: Record<string, unknown>;
+  payload_schema: JsonObject;
 }
 
 export interface ExtensionContributionSummary {
@@ -1358,7 +1196,7 @@ export interface ChatMessageView {
   artifact_ids: string[];
   status: ChatMessageStatus | null;
   /** Client idempotency key; present on user messages sent by this UI. */
-  client_request_id?: string;
+  client_request_id?: string | null;
   /** Host-stamped RFC 3339 creation time. */
   created_at: string;
   /**
@@ -1379,6 +1217,7 @@ export interface ChatThread {
   prompt_receipts?: Record<string, ChatCompositionReceipt>;
   contributions?: ChatContribution[];
   injected_contexts: ChatInjectedContext[];
+  injected_context_tombstones?: { source_app_id: string; item_id: string; revision: number }[];
   assistant_profile_ref?: string | null;
   assistant_profile_receipt?: ChatProfileReceipt | null;
   model_profile_ref?: string | null;
@@ -1399,7 +1238,7 @@ export interface IdentitySpec {
 
 export interface Identity extends IdentitySpec {
   id: string;
-  zone: "local" | "cloud";
+  zone: string;
 }
 
 export interface ChatThreadRef {
@@ -1453,7 +1292,7 @@ export interface ChatCompositionReceipt {
   assistant_capability_refs: string[];
   created_at: string;
   system_prompt: string;
-  layers: { id: string; kind: ChatPromptLayerView["kind"]; title: string; source: string | null; content: string }[];
+  layers: { id: string; kind: string; title: string; source: string | null; content: string }[];
   injected_context: ChatInjectedContextReceipt | null;
 }
 
@@ -1539,7 +1378,7 @@ export interface ChatModelProfileReceipt {
   title: string;
   connector_id: string;
   model: string;
-  reasoning: "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | null;
+  reasoning: string | null;
   temperature: number | null;
   max_output_tokens: number | null;
   tool_refs: string[];
@@ -1768,8 +1607,9 @@ export const hasMcpExportToken = (profileId: string) =>
 export const startMcpGateway = () => invoke<McpGatewayStatus>("start_mcp_gateway");
 export const stopMcpGateway = () => invoke<void>("stop_mcp_gateway");
 export const mcpGatewayStatus = () => invoke<McpGatewayStatus>("mcp_gateway_status");
+// Rust declares these audit lines as open JSON, so the contract cannot check them.
 export const mcpExportRecentActivity = () =>
-  invoke<McpExportActivity[]>("mcp_export_recent_activity");
+  invoke<JsonValue[]>("mcp_export_recent_activity") as Promise<unknown> as Promise<McpExportActivity[]>;
 export const discoverConnectorModelsDraft = (
   kind: ConnectorConfigView["kind"],
   baseUrl: string,

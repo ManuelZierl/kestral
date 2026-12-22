@@ -18,7 +18,8 @@ use crate::chat_store::{
     ContributionIdentity,
 };
 use crate::{
-    chat_operations::Admission, with_kernel_blocking, ChatStreamEvent, Host, SendChatMessageResult,
+    chat_operations::Admission, with_kernel_blocking, ChatStreamEvent, ChatStreamEventKind, Host,
+    SendChatMessageResult,
 };
 
 pub(crate) async fn send_chat_message_with_progress(
@@ -735,15 +736,14 @@ async fn execute_chat_session(
                     .expect("chat invocation token is present");
                 let on_event = Arc::clone(&on_event);
                 let progress = app_host_kernel::ProgressReporter::new(move |value| {
-                    let kind = value
+                    let Some(Ok(kind)) = value
                         .get("kind")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or("");
-                    if !kind.starts_with("llm-stream-") {
+                        .map(<ChatStreamEventKind as serde::Deserialize>::deserialize)
+                    else {
                         return;
-                    }
+                    };
                     on_event(ChatStreamEvent {
-                        kind: kind.to_string(),
+                        kind,
                         content: value
                             .get("content")
                             .and_then(serde_json::Value::as_str)

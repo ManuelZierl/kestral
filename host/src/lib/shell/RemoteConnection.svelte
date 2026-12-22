@@ -1,5 +1,6 @@
 <script lang="ts">
   import "$lib/stores/theme";
+  import { hasErrorCode } from "$lib/commandError";
   import { pairRemoteConnection, remoteUrlDefault, signInRemoteConnection } from "$lib/hostTransport";
   import { passkeysAvailable } from "$lib/remotePasskeys";
   import { checkRemoteSetup, type RemoteSetupCheck } from "$lib/remoteSetupCheck";
@@ -49,15 +50,14 @@
     }
   }
 
-  // A failed `fetch` to an unreachable host throws a bare "TypeError: Failed to
-  // fetch", which tells the user nothing actionable. Validation and auth
-  // failures already carry human-readable messages, so pass those through.
+  // A failed `fetch` to an unreachable host carries a bare browser message such
+  // as "Failed to fetch", which tells the user nothing actionable. Validation and
+  // auth failures already carry human-readable messages, so pass those through.
   function connectionErrorMessage(failure: unknown): string {
-    const message = failure instanceof Error ? failure.message : String(failure);
-    if (/failed to fetch|networkerror|load failed/i.test(message)) {
+    if (hasErrorCode(failure, "host_unreachable")) {
       return `Could not connect to the Kestral backend at ${url}. Check the Host URL, backend, and tunnel. If the origins differ, verify HOST_REMOTE_ORIGIN matches this page.`;
     }
-    return message;
+    return failure instanceof Error ? failure.message : String(failure);
   }
 </script>
 
