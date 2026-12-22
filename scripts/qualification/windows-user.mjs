@@ -1,4 +1,4 @@
-// Runs as a standard Windows account, started by windows-standard-account.ps1:
+// Runs as a standard Windows account, started by as-standard-user.ps1:
 //
 //   node windows-user.mjs <artifact directory> <output directory>
 //

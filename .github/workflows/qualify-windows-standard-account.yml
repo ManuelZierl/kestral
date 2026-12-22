@@ -8,6 +8,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/qualify-windows-standard-account.yml
+      - scripts/qualification/as-standard-user.ps1
       - scripts/qualification/desktop.mjs
       - scripts/qualification/download.sh
       - scripts/qualification/evidence.mjs
@@ -49,9 +50,7 @@ jobs:
           TAG: ${{ inputs.tag || 'v0.1.0-alpha.1' }}
           RUN_ID: ${{ inputs.run_id }}
         run: |
-          bash scripts/qualification/download.sh '*-windows-x86_64-nsis.exe'
-          rm -rf candidate
-          bash scripts/qualification/download.sh '*-windows-x86_64-portable.zip'
+          bash scripts/qualification/download.sh '*-windows-x86_64-nsis.exe' '*-windows-x86_64-portable.zip'
           mv candidate/SHA256SUMS.txt artifact/
       - name: Qualify as a standard account
         shell: pwsh
