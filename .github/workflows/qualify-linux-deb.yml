@@ -1,0 +1,68 @@
+name: Qualify Linux deb
+
+# Installs one exact release .deb on clean Ubuntu images, uses it as an
+# ordinary user, removes it, and retains the observations as JSON evidence.
+# It never publishes anything.
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/qualify-linux-deb.yml
+      - scripts/qualification/desktop.mjs
+      - scripts/qualification/evidence.mjs
+      - scripts/qualification/journey.mjs
+      - scripts/qualification/linux-deb.mjs
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published release to test, for example v0.1.0-alpha.1
+        type: string
+      run_id:
+        description: Or a Release workflow run whose assembled candidate to test
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  deb:
+    name: Ubuntu ${{ matrix.ubuntu }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ["22.04", "24.04", "26.04"]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Download the exact package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || 'v0.1.0-alpha.1' }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: bash scripts/qualification/download.sh '*-linux-x86_64.deb'
+      - name: Install, use, remove and purge
+        env:
+          QUALIFICATION_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          mkdir evidence
+          node="$(dirname "$(dirname "$(command -v node)")")"
+          docker run --rm --init --shm-size=1g \
+            -e GITHUB_RUN_ID -e GITHUB_RUN_ATTEMPT -e GITHUB_SERVER_URL -e GITHUB_REPOSITORY \
+            -e QUALIFICATION_COMMIT -e ImageOS -e ImageVersion -e RUNNER_ARCH \
+            -v "$node:/qualification/node:ro" \
+            -v "$PWD/scripts/qualification:/qualification/scripts:ro" \
+            -v "$PWD/artifact:/qualification/artifact:ro" \
+            -v "$PWD/evidence:/qualification/evidence" \
+            "ubuntu:${{ matrix.ubuntu }}" /qualification/node/bin/node /qualification/scripts/linux-deb.mjs \
+            "/qualification/artifact/$ARTIFACT" "$ARTIFACT_SHA256" "$ARTIFACT_SOURCE" /qualification/evidence
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: linux-deb-ubuntu-${{ matrix.ubuntu }}
+          path: evidence
+          if-no-files-found: ignore
