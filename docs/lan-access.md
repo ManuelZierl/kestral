@@ -78,8 +78,8 @@ nslookup kestral.home.arpa
 It must resolve to your intended **private** address without any error. If it
 does not, fix DNS before doing anything involving passkeys. The local resolver
 must own the whole zone, or IPv6 lookups of the name go to the Internet or are
-refused; dnsmasq needs `local=/home.arpa/` next to the address record. Name resolution on the server says
-nothing about the browser device.
+refused; dnsmasq needs `local=/home.arpa/` next to the address record. Name
+resolution on the server says nothing about the browser device.
 
 Allow inbound TCP **443 only from the intended LAN/VLAN or VPN clients**.
 Deny WAN port forwarding, UPnP exposure, and untrusted guest-network access.
