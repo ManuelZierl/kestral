@@ -646,15 +646,45 @@ fn seed_stale_mcp_app(path: &std::path::Path) -> Vec<u8> {
     std::fs::read(state_path).unwrap()
 }
 
+/// Startup approvals that, like the production chrome, persist every notice
+/// in the host's trusted-notice store.
+struct NoticeRecordingChrome(Arc<Mutex<TrustedNoticeStore>>);
+
+impl TrustedChrome for NoticeRecordingChrome {
+    fn confirm_grant(&self, prompt: GrantIssuancePrompt) -> ApprovalDecision {
+        StartupTestChrome.confirm_grant(prompt)
+    }
+
+    fn approve_capability(&self, prompt: CapabilityApprovalPrompt) -> ApprovalDecision {
+        StartupTestChrome.approve_capability(prompt)
+    }
+
+    fn confirm_event_subscriptions(&self, prompt: EventSubscriptionPrompt) -> ApprovalDecision {
+        StartupTestChrome.confirm_event_subscriptions(prompt)
+    }
+
+    fn show_notice(&self, notice: ChromeNotice) -> Result<(), ChromeNoticeError> {
+        self.0
+            .lock()
+            .unwrap()
+            .record(notice)
+            .map(|_| ())
+            .map_err(|error| ChromeNoticeError::Persistence {
+                message: error.to_string(),
+            })
+    }
+}
+
 pub(super) fn build_test_host(path: PathBuf) -> Result<Arc<Host>, String> {
     let notices_path = path.join("trusted-notices.json");
     let paths =
         HostPaths::resolve_startup_from(path, std::iter::empty::<std::ffi::OsString>(), |_| None)?;
+    let notices = Arc::new(Mutex::new(TrustedNoticeStore::new(notices_path).unwrap()));
     build_host(
         paths,
-        Arc::new(StartupTestChrome),
+        Arc::new(NoticeRecordingChrome(notices.clone())),
         Arc::new(PendingApprovals::default()),
-        Arc::new(Mutex::new(TrustedNoticeStore::new(notices_path).unwrap())),
+        notices,
     )
 }
 
