@@ -26,6 +26,7 @@ export function proxyConfiguration(markdown, release) {
     config = config.replace(from, () => to);
   };
   replace("script-src 'self'", only("script-src exception", markdown.match(/script-src 'self' 'sha256-[A-Za-z0-9+/]+='/g) ?? []));
+  replace("auto_https disable_redirects", `auto_https disable_redirects\n${fencedBlock(markdown, "caddy-global").trim()}`);
   replace("reverse_proxy 127.0.0.1:4310", fencedBlock(markdown, "caddy").trim());
   return config;
 }

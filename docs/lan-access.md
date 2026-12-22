@@ -245,6 +245,17 @@ Later builds need none of these. For that release only:
   }
   ~~~
 
+- Its browser client loses requests when more than six run at once, which
+  HTTP/2 allows. A chat message can then fail with "Couldn't send your message".
+  Limit the proxy to HTTP/1.1 by adding this to the global options block, next to
+  `auto_https`:
+
+  ~~~caddy-global
+  servers {
+      protocols h1
+  }
+  ~~~
+
 - When a session ended while a page was open, for example because the backend
   restarted, reload the page after signing in again. Otherwise the old error
   stays visible.
