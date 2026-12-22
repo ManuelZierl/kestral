@@ -166,8 +166,8 @@ CSP or `X-Frame-Options: DENY` to those responses will stop every custom app
 surface from starting.
 
 The published `v0.1.0-alpha.1` client starts from an inline script, so this
-policy leaves its page blank. For that release only, use the `script-src` hash
-from the [secure LAN access guide]({{ internal_link_prefix }}{% link lan-access.md %}#4-serve-the-same-origin-with-https).
+policy leaves its page blank. For that release only, use the
+[documented exceptions]({{ internal_link_prefix }}{% link lan-access.md %}#exceptions-for-the-published-v010-alpha1).
 Later clients contain no inline script.
 
 `microphone=(self)` lets the optional Chat dictation request the microphone on

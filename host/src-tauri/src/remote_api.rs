@@ -18,11 +18,12 @@ use app_host_kernel::services::chrome::{
     EventSubscriptionPrompt, GrantIssuancePrompt, InstallApprovalDecision, InstallApprovalPrompt,
     TrustedChrome,
 };
-use axum::body::{to_bytes, Body};
+use axum::body::{to_bytes, Body, HttpBody};
 use axum::extract::State;
 use axum::http::header::{
     ACCESS_CONTROL_ALLOW_CREDENTIALS, ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS,
-    ACCESS_CONTROL_ALLOW_ORIGIN, CACHE_CONTROL, CONTENT_TYPE, COOKIE, ORIGIN, SET_COOKIE, VARY,
+    ACCESS_CONTROL_ALLOW_ORIGIN, CACHE_CONTROL, CONNECTION, CONTENT_TYPE, COOKIE, ORIGIN,
+    SET_COOKIE, VARY,
 };
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -1139,8 +1140,8 @@ fn request_origin(state: &ServerState, headers: &HeaderMap) -> Result<Option<Str
     }
 }
 
-async fn read_json_body<T: DeserializeOwned>(body: Body) -> Result<T, AuthFailure> {
-    let body = to_bytes(body, MAX_REQUEST_BYTES as usize)
+async fn read_json_body<T: DeserializeOwned>(body: &mut Body) -> Result<T, AuthFailure> {
+    let body = to_bytes(std::mem::take(body), MAX_REQUEST_BYTES as usize)
         .await
         .map_err(|_| AuthFailure {
             status: 413,
@@ -1284,12 +1285,29 @@ fn sse_response(
     response
 }
 
+/// The server closes a connection whose request body was not read to its end.
+/// Unless the response says so, a reverse proxy reuses that connection and the
+/// owner's next command fails with HTTP 502.
 async fn handle_request(
     State(state): State<Arc<ServerState>>,
     request: Request<Body>,
 ) -> Response<Body> {
-    let (parts, body) = request.into_parts();
-    let origin = match request_origin(&state, &parts.headers) {
+    let (parts, mut body) = request.into_parts();
+    let mut response = route_request(&state, parts, &mut body).await;
+    if !body.is_end_stream() || response.status() == StatusCode::PAYLOAD_TOO_LARGE {
+        response
+            .headers_mut()
+            .insert(CONNECTION, HeaderValue::from_static("close"));
+    }
+    response
+}
+
+async fn route_request(
+    state: &Arc<ServerState>,
+    parts: axum::http::request::Parts,
+    body: &mut Body,
+) -> Response<Body> {
+    let origin = match request_origin(state, &parts.headers) {
         Ok(origin) => origin,
         Err(()) => {
             return json_response(403, json!({ "error": "origin not allowed" }), None);
@@ -1558,7 +1576,7 @@ async fn handle_request(
         };
     }
     if parts.method == Method::GET && path == "/api/events/stream" {
-        return sse_response(&state, &parts.headers, parts.uri.query(), origin.as_deref());
+        return sse_response(state, &parts.headers, parts.uri.query(), origin.as_deref());
     }
     let Some(command) = path.strip_prefix("/api/invoke/") else {
         return json_response(404, json!({ "error": "not found" }), origin.as_deref());

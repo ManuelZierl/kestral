@@ -28,12 +28,10 @@ cp "$server_archive" "$backend/server.tar.gz"
 cp "$client_archive" "$backend/client.zip"
 cp -r "$candidate/app" "$backend/app"
 cp "$here/fake-model.mjs" "$here/provision-backend.sh" "$backend/"
-node "$here/runbook.mjs" "$guide" caddyfile > "$backend/Caddyfile"
-node "$here/runbook.mjs" "$guide" ini > "$backend/kestral.service"
+node "$here/runbook.mjs" "$guide" proxy "$release" > "$backend/Caddyfile"
+node "$here/runbook.mjs" "$guide" service > "$backend/kestral.service"
 if [ "$release" = "v0.1.0-alpha.1" ]; then
-  # The guide names one exception for the published client's inline script.
-  hash="$(grep -o "'sha256-[A-Za-z0-9+/]*='" "$guide" | sort -u)"
-  sed -i "s#script-src 'self'#script-src 'self' $hash#" "$backend/Caddyfile"
+  # This release needs an API key, and so a Secret Service to keep it in.
   touch "$backend/secret-service"
 fi
 
@@ -61,7 +59,7 @@ ssh -F "$ssh_config" -N -L 9333:127.0.0.1:9333 browser &
 forward=$!
 trap 'kill "$forward" 2>/dev/null || true' EXIT
 status=0
-node "$here/split-deployment.mjs" "$work/config.json" "$evidence/split-deployment.json" || status=$?
+timeout --kill-after=10 900 node "$here/split-deployment.mjs" "$work/config.json" "$evidence/split-deployment.json" || status=$?
 if [ "$status" -ne 0 ]; then
   ssh -F "$ssh_config" backend 'sudo journalctl --no-pager -u kestral -u caddy -u qualification-model' > "$evidence/backend.log" || true
   ssh -F "$ssh_config" browser 'sudo journalctl --no-pager -u qualification-browser' > "$evidence/browser.log" || true
