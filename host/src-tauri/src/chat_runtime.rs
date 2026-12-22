@@ -5,23 +5,38 @@ use std::time::Duration;
 
 use app_host_kernel::ids::{AppId, CapabilityName, ResourceId, RunId};
 use app_host_kernel::invocation::RefusalReason;
+use app_host_kernel::kernel::Kernel;
 use app_host_kernel::primitives::capability::CapabilityRef;
 use app_host_kernel::primitives::grant::{DataScope, DenialReason, GrantStatus};
 use app_host_kernel::primitives::run::{InvocationRecord, RunTerminalState};
 use app_host_kernel::services::ledger::{LedgerEvent, LedgerRecord};
 use sha2::Digest;
 
+use crate::agent_worker::KernelInvokerClient;
 use crate::chat_app;
+use crate::chat_operations::{Admission, ChatOperations};
+use crate::chat_store::ChatStore;
 use crate::chat_store::{
     AuthorizedChatInjectedContext, ChatAgentEngineState, ChatCompositionReceipt, ChatContribution,
     ChatInjectedContext, ChatMessage, ChatMessageRole, ChatMessageStatus, ChatPromptReceiptLayer,
     ContributionIdentity,
 };
+use crate::config::HostConfigService;
 use crate::kernel_access::with_kernel_blocking;
-use crate::{chat_operations::Admission, ChatStreamEvent, Host, SendChatMessageResult};
+use crate::{identities, ChatStreamEvent, SendChatMessageResult};
+
+/// What Chat may touch: sending, its threads and the settings a send reads.
+pub(crate) struct ChatHost {
+    pub(crate) kernel: Arc<Mutex<Kernel>>,
+    pub(crate) kernel_invoker: KernelInvokerClient,
+    pub(crate) config: Arc<Mutex<HostConfigService>>,
+    pub(crate) chat_store: Arc<Mutex<ChatStore>>,
+    pub(crate) chat_operations: Arc<ChatOperations>,
+    pub(crate) identities: Arc<Mutex<identities::Store>>,
+}
 
 pub(crate) async fn send_chat_message_with_progress(
-    host: Arc<Host>,
+    host: Arc<ChatHost>,
     thread_id: String,
     message: String,
     request_id: String,
@@ -64,10 +79,10 @@ pub(crate) async fn send_chat_message_with_progress(
     };
     let identity = identity_id
         .as_deref()
-        .map(|id| crate::identities::get(&host, id))
+        .map(|id| identities::get(&host.identities, id))
         .transpose()?;
     let consumer_app_id = match identity_id {
-        Some(id) => crate::identities::identity_app_id(&id),
+        Some(id) => identities::identity_app_id(&id),
         None => chat_app::chat_app_id(),
     };
     let model_profile_source_version = if let Some(receipt) = &pinned_model_profile {
@@ -609,7 +624,7 @@ pub(crate) fn authorize_injected_contexts(
 }
 
 async fn execute_chat_session(
-    host: Arc<Host>,
+    host: Arc<ChatHost>,
     on_event: Arc<dyn Fn(ChatStreamEvent) + Send + Sync>,
     cancelled: Arc<AtomicBool>,
     thread_id: String,
@@ -891,7 +906,7 @@ fn receipt_for_contributions(
 // can end Failed while still returning a reply (e.g. an internal build error
 // that produced an apology). `failure: Some(_)` means no reply is returned.
 async fn finish_chat_session(
-    host: Arc<Host>,
+    host: Arc<ChatHost>,
     parent_run_id: app_host_kernel::ids::RunId,
     cancelled: Arc<AtomicBool>,
     failed: bool,
@@ -927,7 +942,7 @@ async fn finish_chat_session(
 }
 
 async fn fail_child_run(
-    host: Arc<Host>,
+    host: Arc<ChatHost>,
     run_id: app_host_kernel::ids::RunId,
     error: String,
 ) -> String {

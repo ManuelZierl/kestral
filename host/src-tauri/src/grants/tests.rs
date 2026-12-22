@@ -77,7 +77,13 @@ fn editor_rejects_an_equivalent_active_non_expiring_permission() {
         acknowledge_less_interactive_mcp: false,
     };
 
-    let error = tauri::async_runtime::block_on(issue_editor_grant(&host, request)).unwrap_err();
+    let error = tauri::async_runtime::block_on(issue_editor_grant(
+        &host.kernel,
+        &host.identities.store,
+        &host.file_resources,
+        request,
+    ))
+    .unwrap_err();
 
     assert_eq!(error, "an equivalent active permission already exists");
     let matching = host
@@ -123,7 +129,13 @@ fn editor_rejects_artifact_capabilities_without_artifact_access() {
         acknowledge_less_interactive_mcp: false,
     };
 
-    let error = tauri::async_runtime::block_on(issue_editor_grant(&host, request)).unwrap_err();
+    let error = tauri::async_runtime::block_on(issue_editor_grant(
+        &host.kernel,
+        &host.identities.store,
+        &host.file_resources,
+        request,
+    ))
+    .unwrap_err();
 
     assert_eq!(
         error,
@@ -145,7 +157,7 @@ fn artifact_access_command_groups_exact_query_and_read_permissions() {
     .unwrap();
 
     tauri::async_runtime::block_on(grant_artifact_access(
-        &host,
+        &host.kernel,
         AppId::new("chat"),
         artifacts_app::ArtifactAccessTarget::AllArtifacts,
     ))
@@ -455,9 +467,12 @@ fn submitted_permission_proposal_issues_an_exact_approval_required_grant() {
         }
     };
 
-    let submission =
-        tauri::async_runtime::block_on(submit_permission_proposal(&host, artifact_id.clone()))
-            .unwrap();
+    let submission = tauri::async_runtime::block_on(submit_permission_proposal(
+        &host.kernel,
+        &host.identities.store,
+        artifact_id.clone(),
+    ))
+    .unwrap();
     let PermissionProposalSubmission::Issued {
         effective_condition,
         ..
@@ -523,9 +538,12 @@ fn submitted_permission_proposal_issues_an_exact_approval_required_grant() {
     }));
     drop(kernel);
 
-    let repeated =
-        tauri::async_runtime::block_on(submit_permission_proposal(&host, artifact_id.clone()))
-            .unwrap();
+    let repeated = tauri::async_runtime::block_on(submit_permission_proposal(
+        &host.kernel,
+        &host.identities.store,
+        artifact_id.clone(),
+    ))
+    .unwrap();
     assert!(matches!(
         repeated,
         PermissionProposalSubmission::AlreadyActive {
@@ -551,8 +569,12 @@ fn submitted_permission_proposal_issues_an_exact_approval_required_grant() {
             },
         )
         .unwrap();
-    let less_interactive =
-        tauri::async_runtime::block_on(submit_permission_proposal(&host, artifact_id)).unwrap();
+    let less_interactive = tauri::async_runtime::block_on(submit_permission_proposal(
+        &host.kernel,
+        &host.identities.store,
+        artifact_id,
+    ))
+    .unwrap();
     assert!(matches!(
         less_interactive,
         PermissionProposalSubmission::AlreadyActive {

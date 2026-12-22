@@ -1,6 +1,6 @@
 use crate::chat_store::{ChatContributionKind, ChatContributionLifecycle, ChatThread};
 use crate::config::{HostConfigService, LlmEgressZone, LlmProfileRuntime};
-use crate::{llm_provider, Host};
+use crate::{chat_runtime::ChatHost, llm_provider};
 use app_host_kernel::ids::{AppId, ArtifactId};
 use app_host_kernel::primitives::artifact::ArtifactDataClass;
 use app_host_kernel::Kernel;
@@ -19,7 +19,7 @@ pub fn refresh(kernel: &mut Kernel, config: &HostConfigService) {
     kernel.set_egress_provider(llm_provider::llm_provider_app_id(), local);
 }
 
-fn thread(host: &Host, id: &str) -> Result<ChatThread, String> {
+fn thread(host: &ChatHost, id: &str) -> Result<ChatThread, String> {
     host.chat_store
         .lock()
         .map_err(|_| "chat store lock poisoned")?
@@ -38,7 +38,7 @@ const BLOCKED: &str =
 /// `profile` must be the profile the send will actually use, after any stale
 /// thread receipt has fallen back to the default.
 pub async fn request_chat_profile(
-    host: &Arc<Host>,
+    host: &Arc<ChatHost>,
     thread_id: &str,
     profile: &LlmProfileRuntime,
 ) -> Result<(), String> {
@@ -92,16 +92,22 @@ pub async fn request_chat_profile(
             profile.egress_zone.as_str()
         ),
     };
-    match crate::grants::issue_grant_phased_result(host.clone(), holder, request).await? {
+    match crate::grants::issue_grant_phased_result(&host.kernel, &host.identities, holder, request)
+        .await?
+    {
         IssueResult::Issued(_) => Ok(()),
         IssueResult::Refused => Err("Chat profile permission declined.".into()),
     }
 }
 
-pub async fn check_attachment(host: &Arc<Host>, id: &str) -> Result<(), String> {
+pub async fn check_attachment(host: &Arc<ChatHost>, id: &str) -> Result<(), String> {
     let thread = thread(host, id)?;
     let identity_profile = match &thread.identity_id {
-        Some(identity) => Some(crate::identities::get(host, identity)?.spec.profile_id),
+        Some(identity) => Some(
+            crate::identities::get(&host.identities, identity)?
+                .spec
+                .profile_id,
+        ),
         None => None,
     };
     let cloud = {
@@ -134,7 +140,11 @@ pub async fn check_attachment(host: &Arc<Host>, id: &str) -> Result<(), String> 
     .await
 }
 
-pub async fn check_thread(host: &Arc<Host>, thread_id: &str, cloud: bool) -> Result<(), String> {
+pub async fn check_thread(
+    host: &Arc<ChatHost>,
+    thread_id: &str,
+    cloud: bool,
+) -> Result<(), String> {
     let thread = thread(host, thread_id)?;
     crate::kernel_access::with_kernel_blocking(host.kernel.clone(), move |kernel| {
         check_thread_with(kernel, thread, cloud)

@@ -1,6 +1,11 @@
 //! A caller may ask a question, but cannot supply the target's grants or
 //! receive its private intermediate results, progress events or diagnostics.
-use crate::{artifacts_app, config::LlmEgressZone, identities::Identity, llm_provider, Host};
+use crate::{
+    artifacts_app,
+    config::LlmEgressZone,
+    identities::{Identity, IdentityHost},
+    llm_provider,
+};
 use app_host_kernel::{
     ids::{AppId, ArtifactTypeName, CapabilityName, ResourceId, RunId},
     invocation::{
@@ -62,7 +67,7 @@ fn object(value: Value) -> JsonObject {
 }
 
 pub(crate) fn install_parts(
-    host: &Arc<Host>,
+    host: &Arc<IdentityHost>,
     identity: &Identity,
 ) -> (SealedManifest, BTreeMap<CapabilityName, CapabilityHandler>) {
     let id = identity_app_id(&identity.id);
@@ -176,7 +181,7 @@ fn unavailable() -> HandlerFailure {
 }
 
 fn invoke(
-    host: &Host,
+    host: &IdentityHost,
     run: &RunId,
     provider: AppId,
     name: &str,
@@ -227,7 +232,7 @@ fn invoke(
 }
 
 fn ask_local(
-    host: &Host,
+    host: &IdentityHost,
     target: &Identity,
     input: &JsonObject,
     ctx: &InvocationContext,

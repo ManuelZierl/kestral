@@ -46,9 +46,10 @@ fn identity_creation_compensates_a_failed_write_and_reopens_a_committed_record()
             .unwrap();
         k.commit_install(token.await_approval()).unwrap();
     }
-    host.identities.lock().unwrap().writer =
+    host.identities.store.lock().unwrap().writer =
         Arc::new(FailingAtomicFileWriter::new(FailingFileOperation::Write));
-    let error = tauri::async_runtime::block_on(create(host.clone(), spec.clone())).unwrap_err();
+    let error =
+        tauri::async_runtime::block_on(create(host.identities.clone(), spec.clone())).unwrap_err();
     assert!(error.contains("injected write failure"), "{error}");
     assert!(!host
         .kernel
@@ -56,10 +57,10 @@ fn identity_creation_compensates_a_failed_write_and_reopens_a_committed_record()
         .unwrap()
         .installed_apps()
         .any(|a| valid_id(a.manifest.app_id.as_str())));
-    assert!(list(&host).unwrap().is_empty());
-    host.identities.lock().unwrap().writer = standard_writer();
-    let saved = tauri::async_runtime::block_on(create(host.clone(), spec)).unwrap();
-    let store = Store::open(host.identities.lock().unwrap().path.clone()).unwrap();
+    assert!(list(&host.identities.store).unwrap().is_empty());
+    host.identities.store.lock().unwrap().writer = standard_writer();
+    let saved = tauri::async_runtime::block_on(create(host.identities.clone(), spec)).unwrap();
+    let store = Store::open(host.identities.store.lock().unwrap().path.clone()).unwrap();
     assert_eq!(store.get(&saved.id), Some(saved.clone()));
     assert_eq!(
         serde_json::to_value(&saved).unwrap()["display_name"],
@@ -67,7 +68,7 @@ fn identity_creation_compensates_a_failed_write_and_reopens_a_committed_record()
     );
     let id = identity_app_id(&saved.id);
     assert!(!host.kernel.lock().unwrap().grants_for(&id).is_empty());
-    tauri::async_runtime::block_on(delete(host.clone(), saved.id)).unwrap();
+    tauri::async_runtime::block_on(delete(host.identities.clone(), saved.id)).unwrap();
     assert!(host.kernel.lock().unwrap().grants_for(&id).is_empty());
     drop(host);
     std::fs::remove_dir_all(path).unwrap();

@@ -68,8 +68,8 @@ fn local_handoff_reads_only_with_target_permission_and_releases_a_linked_summary
                 agent_worker::test_agent_sealed_manifest(),
                 BTreeMap::from([(CapabilityName::new("agent.run"), stub)]),
             ),
-            install_parts(&host, &target),
-            install_parts(&host, &caller),
+            install_parts(&host.identities, &target),
+            install_parts(&host.identities, &caller),
         ] {
             let token = kernel.prepare_install(app, handlers).unwrap();
             kernel.commit_install(token.await_approval()).unwrap();
@@ -109,7 +109,7 @@ fn local_handoff_reads_only_with_target_permission_and_releases_a_linked_summary
             .unwrap()
     };
     invoke(
-        &host,
+        &host.identities,
         &run,
         create.provider,
         "create",
@@ -134,7 +134,7 @@ fn local_handoff_reads_only_with_target_permission_and_releases_a_linked_summary
     };
     let question = json!({"artifact_id":source,"question":"What was the total?"});
     assert!(invoke(
-        &host,
+        &host.identities,
         &parent,
         local.clone(),
         IDENTITY_ASK,
@@ -161,7 +161,7 @@ fn local_handoff_reads_only_with_target_permission_and_releases_a_linked_summary
         )
         .unwrap();
     let answer = invoke(
-        &host,
+        &host.identities,
         &parent,
         local.clone(),
         IDENTITY_ASK,
@@ -171,7 +171,7 @@ fn local_handoff_reads_only_with_target_permission_and_releases_a_linked_summary
     .unwrap();
     assert_eq!(answer, json!({"summary":"Total: 42"}));
     assert!(invoke(
-        &host,
+        &host.identities,
         &parent,
         artifacts_app::artifacts_app_id(),
         "artifacts.read",
@@ -195,6 +195,10 @@ fn local_handoff_reads_only_with_target_permission_and_releases_a_linked_summary
         }
     );
     drop(k);
+    // The kernel owns the identity handlers, so a handler that kept the kernel
+    // alive would also keep the profile locked after the host is gone.
+    let kernel = Arc::downgrade(&host.kernel);
     drop(host);
+    assert!(kernel.upgrade().is_none());
     std::fs::remove_dir_all(path).unwrap();
 }

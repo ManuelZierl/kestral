@@ -1,6 +1,7 @@
 use super::*;
 use crate::startup::install_bundled_apps_phased;
 use crate::tests::{build_test_host, startup_test_dir};
+use crate::Host;
 use crate::{list_installed_apps, HostState};
 use app_host_kernel::ids::CapabilityName;
 use app_host_kernel::primitives::grant::GrantScope;
@@ -114,13 +115,13 @@ fn agent_worker_package_installs_and_grants_chat() {
         assert_eq!(record.revisions[0].signature_verdict, "unsigned");
         assert!(record.revisions[0].signature_key_id.is_none());
         let prepared = manager
-            .prepare_activation_with_invoker(&record.id, host.kernel_invoker.clone())
+            .prepare_activation_with_invoker(&record.id, host.lifecycle.kernel_invoker.clone())
             .unwrap();
         (record, prepared)
     };
 
     tauri::async_runtime::block_on(activate_managed_app(
-        host.clone(),
+        host.lifecycle.clone(),
         record.id.clone(),
         prepared,
     ))
@@ -173,7 +174,7 @@ fn host_with_planned_update(path: &std::path::Path) -> (Arc<Host>, ManagedAppTra
     write_package(&target, "1.1.0");
     let inspection = host.app_manager.lock().unwrap().inspect(&current).unwrap();
     tauri::async_runtime::block_on(install_app(
-        &host,
+        &host.lifecycle,
         inspection.staged_id,
         inspection.package_digest,
     ))
@@ -181,7 +182,7 @@ fn host_with_planned_update(path: &std::path::Path) -> (Arc<Host>, ManagedAppTra
     assert_eq!(live_version(&host), "1.0.0");
     let inspection = host.app_manager.lock().unwrap().inspect(&target).unwrap();
     let plan = plan_transition(
-        &host,
+        &host.lifecycle,
         ManagedAppTransitionRequest {
             operation: ManagedAppOperation::Update,
             staged_id: Some(inspection.staged_id),
@@ -244,7 +245,7 @@ fn applying_an_update_activates_and_records_the_target_revision() {
     let path = startup_test_dir("lifecycle-update");
     let (host, plan) = host_with_planned_update(&path);
 
-    tauri::async_runtime::block_on(apply_transition(&host, plan.transition_id)).unwrap();
+    tauri::async_runtime::block_on(apply_transition(&host.lifecycle, plan.transition_id)).unwrap();
 
     assert_eq!(live_version(&host), "1.1.0");
     assert_eq!(recorded_version(&host), "1.1.0");
@@ -262,7 +263,7 @@ fn startup_recovery_completes_an_update_that_was_only_journaled() {
 
     let host = build_test_host(path.clone()).unwrap();
     assert!(host.paths.update_journal_path().exists());
-    tauri::async_runtime::block_on(recover_transition(&host)).unwrap();
+    tauri::async_runtime::block_on(recover_transition(&host.lifecycle)).unwrap();
 
     assert_eq!(live_version(&host), "1.1.0");
     assert_eq!(recorded_version(&host), "1.1.0");
@@ -278,8 +279,12 @@ fn a_target_that_cannot_activate_is_rolled_back_to_the_previous_revision() {
     let journal = begin_update(&host, &plan);
     break_target(&journal);
 
-    let error = tauri::async_runtime::block_on(continue_journaled_transition(&host, journal, true))
-        .unwrap_err();
+    let error = tauri::async_runtime::block_on(continue_journaled_transition(
+        &host.lifecycle,
+        journal,
+        true,
+    ))
+    .unwrap_err();
 
     assert!(
         error.starts_with("update activation failed and was rolled back to the previous revision"),
@@ -306,7 +311,7 @@ fn startup_recovery_finishes_an_interrupted_rollback() {
     drop(host);
 
     let host = build_test_host(path.clone()).unwrap();
-    let error = tauri::async_runtime::block_on(recover_transition(&host)).unwrap_err();
+    let error = tauri::async_runtime::block_on(recover_transition(&host.lifecycle)).unwrap_err();
 
     assert!(error.contains("interrupted target activation"), "{error}");
     assert_eq!(live_version(&host), "1.0.0");

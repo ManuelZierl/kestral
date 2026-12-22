@@ -1616,7 +1616,7 @@ async fn handle_request(
 /// Routines must run before any browser connects. Bootstrapping startup apps
 /// is what starts the scheduler, so do it here when routines exist.
 pub(crate) async fn start_background_routines(host: Arc<crate::Host>) -> Result<(), String> {
-    if crate::routines::list(&host)?.is_empty() {
+    if crate::routines::list(&host.routines)?.is_empty() {
         return Ok(());
     }
     crate::bootstrap_startup_apps(crate::HostState::direct(&host)).await

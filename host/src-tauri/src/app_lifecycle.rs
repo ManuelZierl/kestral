@@ -4,19 +4,36 @@
 //! Every write runs under the managed-app transition guard. The kernel, app
 //! manager and surface registry are locked only for short prepare and commit
 //! steps, never while a backend starts or trusted chrome waits for the owner.
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use app_host_kernel::ids::AppId;
+use app_host_kernel::kernel::Kernel;
 
 use crate::app_manager::{
-    AppStatusView, ManagedAppOperation, ManagedAppTransitionPlan, ManagedAppTransitionRequest,
-    PreparedActivation, UpdateJournal, UpdatePhase,
+    AppManager, AppStatusView, ManagedAppOperation, ManagedAppTransitionPlan,
+    ManagedAppTransitionRequest, PreparedActivation, UpdateJournal, UpdatePhase,
 };
 use crate::command_error::CommandError;
+use crate::config::HostConfigService;
+use crate::identities::IdentityHost;
 use crate::kernel_access::{with_kernel_blocking, with_kernel_now};
-use crate::{identities, Host};
+use crate::surface_ui::SurfaceUiRegistry;
+use crate::{agent_worker, identities};
 
-pub(crate) fn status_views_now(host: &Arc<Host>) -> Result<Vec<AppStatusView>, CommandError> {
+/// What the managed-app lifecycle may touch.
+pub(crate) struct LifecycleHost {
+    pub(crate) kernel: Arc<Mutex<Kernel>>,
+    pub(crate) kernel_invoker: agent_worker::KernelInvokerClient,
+    pub(crate) config: Arc<Mutex<HostConfigService>>,
+    pub(crate) app_manager: Arc<Mutex<AppManager>>,
+    pub(crate) surface_ui: Arc<Mutex<SurfaceUiRegistry>>,
+    pub(crate) identities: Arc<IdentityHost>,
+    pub(crate) managed_app_transition: Arc<tokio::sync::Mutex<()>>,
+}
+
+pub(crate) fn status_views_now(
+    host: &Arc<LifecycleHost>,
+) -> Result<Vec<AppStatusView>, CommandError> {
     // Read presentation state first, then try the kernel. The reverse order can
     // hold the entire kernel unavailable while backend startup owns the manager.
     let manager = host
@@ -32,7 +49,10 @@ pub(crate) fn status_views_now(host: &Arc<Host>) -> Result<Vec<AppStatusView>, C
     })
 }
 
-pub(crate) async fn require_secret_owner(host: &Arc<Host>, owner: &AppId) -> Result<(), String> {
+pub(crate) async fn require_secret_owner(
+    host: &Arc<LifecycleHost>,
+    owner: &AppId,
+) -> Result<(), String> {
     let owner_for_kernel = owner.clone();
     let installed = with_kernel_blocking(host.kernel.clone(), move |kernel| {
         Ok(kernel.installed_app(&owner_for_kernel).is_ok())
@@ -55,7 +75,7 @@ pub(crate) async fn require_secret_owner(host: &Arc<Host>, owner: &AppId) -> Res
 }
 
 pub(crate) async fn activate_managed_app(
-    host: Arc<Host>,
+    host: Arc<LifecycleHost>,
     app_id: String,
     prepared: PreparedActivation,
 ) -> Result<(), String> {
@@ -70,7 +90,7 @@ pub(crate) async fn activate_managed_app(
 }
 
 async fn activate_managed_app_checked(
-    host: Arc<Host>,
+    host: Arc<LifecycleHost>,
     app_id: String,
     prepared: PreparedActivation,
 ) -> Result<(), String> {
@@ -201,7 +221,7 @@ async fn activate_managed_app_checked(
 }
 
 async fn prepare_journaled_activation(
-    host: &Arc<Host>,
+    host: &Arc<LifecycleHost>,
     journal: &UpdateJournal,
     revision_id: &str,
 ) -> Result<PreparedActivation, String> {
@@ -216,7 +236,7 @@ async fn prepare_journaled_activation(
 }
 
 async fn rollback_journaled_transition(
-    host: &Arc<Host>,
+    host: &Arc<LifecycleHost>,
     journal: &mut UpdateJournal,
     activation_error: String,
 ) -> Result<(), String> {
@@ -264,7 +284,7 @@ async fn rollback_journaled_transition(
 }
 
 async fn continue_journaled_transition(
-    host: &Arc<Host>,
+    host: &Arc<LifecycleHost>,
     mut journal: UpdateJournal,
     deactivate: bool,
 ) -> Result<(), String> {
@@ -348,7 +368,7 @@ async fn continue_journaled_transition(
     }
 }
 
-pub(crate) async fn recover_transition(host: &Arc<Host>) -> Result<(), String> {
+pub(crate) async fn recover_transition(host: &Arc<LifecycleHost>) -> Result<(), String> {
     let Some(mut journal) = host
         .app_manager
         .lock()
@@ -399,7 +419,7 @@ fn now_rfc3339() -> String {
 }
 
 pub(crate) async fn install_app(
-    host: &Arc<Host>,
+    host: &Arc<LifecycleHost>,
     staged_id: String,
     package_digest: String,
 ) -> Result<Vec<AppStatusView>, String> {
@@ -443,7 +463,7 @@ pub(crate) async fn install_app(
 }
 
 pub(crate) async fn set_app_enabled(
-    host: &Arc<Host>,
+    host: &Arc<LifecycleHost>,
     app_id: String,
     enabled: bool,
 ) -> Result<Vec<AppStatusView>, String> {
@@ -508,10 +528,13 @@ pub(crate) async fn set_app_enabled(
 }
 
 /// Remove every named identity that runs on the app being uninstalled.
-pub(crate) async fn remove_agent_identities(host: &Arc<Host>, app_id: &str) -> Result<(), String> {
-    for identity in identities::list(host)? {
+pub(crate) async fn remove_agent_identities(
+    host: &Arc<LifecycleHost>,
+    app_id: &str,
+) -> Result<(), String> {
+    for identity in identities::list(&host.identities.store)? {
         if identity.spec.agent_app_id == app_id {
-            identities::delete(host.clone(), identity.id).await?;
+            identities::delete(host.identities.clone(), identity.id).await?;
         }
     }
     Ok(())
@@ -519,7 +542,7 @@ pub(crate) async fn remove_agent_identities(host: &Arc<Host>, app_id: &str) -> R
 
 /// Uninstall a managed app, purging secrets / app data per the user's choice.
 pub(crate) async fn uninstall_app(
-    host: &Arc<Host>,
+    host: &Arc<LifecycleHost>,
     app_id: String,
     purge_secrets: bool,
     purge_data: bool,
@@ -560,7 +583,7 @@ pub(crate) async fn uninstall_app(
 }
 
 pub(crate) fn plan_transition(
-    host: &Host,
+    host: &LifecycleHost,
     request: ManagedAppTransitionRequest,
 ) -> Result<ManagedAppTransitionPlan, CommandError> {
     let mut manager = host
@@ -577,7 +600,7 @@ pub(crate) fn plan_transition(
 }
 
 pub(crate) async fn apply_transition(
-    host: &Arc<Host>,
+    host: &Arc<LifecycleHost>,
     transition_id: String,
 ) -> Result<Vec<AppStatusView>, String> {
     let plan = {

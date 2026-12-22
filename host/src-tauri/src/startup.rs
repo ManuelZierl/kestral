@@ -66,7 +66,7 @@ impl Startup {
 /// composition: it is the one operation that wires every service together.
 pub(super) async fn initialize(host: Arc<Host>) -> Result<(), String> {
     let _transition_guard = host.managed_app_transition.lock().await;
-    if let Err(error) = app_lifecycle::recover_transition(&host).await {
+    if let Err(error) = app_lifecycle::recover_transition(&host.lifecycle).await {
         return Err(format!("managed app transition recovery failed: {error}"));
     }
     let config_state = host.config.clone();
@@ -75,7 +75,7 @@ pub(super) async fn initialize(host: Arc<Host>) -> Result<(), String> {
     let activation_preparations = manager_state
         .lock()
         .map_err(|_| "app manager lock poisoned".to_string())?
-        .enabled_activation_preparations_with_invoker(&host.kernel_invoker);
+        .enabled_activation_preparations_with_invoker(&host.lifecycle.kernel_invoker);
     let prepared_activations = match tauri::async_runtime::spawn_blocking(move || {
         activation_preparations
             .into_iter()
@@ -177,7 +177,7 @@ pub(super) async fn initialize(host: Arc<Host>) -> Result<(), String> {
             .map_err(|_| "app manager lock poisoned".to_string())?
             .pending_uninstall_ids();
         for id in pending_uninstalls {
-            app_lifecycle::remove_agent_identities(&bootstrap_host, &id).await?;
+            app_lifecycle::remove_agent_identities(&bootstrap_host.lifecycle, &id).await?;
             let secret_names = manager_state
                 .lock()
                 .map_err(|_| "app manager lock poisoned".to_string())?
@@ -207,7 +207,7 @@ pub(super) async fn initialize(host: Arc<Host>) -> Result<(), String> {
             match prepared {
                 Ok(prepared) => {
                     app_lifecycle::activate_managed_app(
-                        bootstrap_host.clone(),
+                        bootstrap_host.lifecycle.clone(),
                         id.clone(),
                         prepared,
                     )
@@ -236,9 +236,9 @@ pub(super) async fn initialize(host: Arc<Host>) -> Result<(), String> {
         }
     }
     if result.is_ok() {
-        identities::rebind(host_state.clone()).await?;
+        identities::rebind(host_state.identities.clone()).await?;
         start_file_resource_watcher(&host_state)?;
-        routines::start(&host_state)?;
+        routines::start(&host_state.routines)?;
     }
     result
 }

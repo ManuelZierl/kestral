@@ -1,9 +1,9 @@
 //! Owner-initiated grant changes. Each request is prepared under the kernel
 //! lock, confirmed in trusted chrome without it, then committed.
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use app_host_kernel::ids::{AppId, ArtifactId, GrantId};
-use app_host_kernel::kernel::PreparedGrant;
+use app_host_kernel::kernel::{Kernel, PreparedGrant};
 use app_host_kernel::manifest::GrantRequest;
 use app_host_kernel::primitives::grant::{
     DataScope, GrantCondition, GrantDuration, GrantScope, GrantStatus,
@@ -11,8 +11,9 @@ use app_host_kernel::primitives::grant::{
 use app_host_kernel::services::broker::{GrantCheck, IssueResult};
 use serde::Serialize;
 
+use crate::file_resources::FileResourceRegistryService;
 use crate::kernel_access::with_kernel_blocking;
-use crate::{artifacts_app, identities, llm_provider, permissions_app, Host};
+use crate::{artifacts_app, identities, llm_provider, permissions_app};
 
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -73,24 +74,26 @@ pub(crate) enum PermissionProposalSubmission {
 }
 
 pub(crate) async fn issue_grant_phased(
-    host: Arc<Host>,
+    kernel: &Arc<Mutex<Kernel>>,
+    identities: &Mutex<identities::Store>,
     holder: AppId,
     request: GrantRequest,
 ) -> Result<(), String> {
-    issue_grant_phased_result(host, holder, request)
+    issue_grant_phased_result(kernel, identities, holder, request)
         .await
         .map(|_| ())
 }
 
 pub(crate) async fn issue_grant_phased_result(
-    host: Arc<Host>,
+    kernel: &Arc<Mutex<Kernel>>,
+    identities: &Mutex<identities::Store>,
     holder: AppId,
     request: GrantRequest,
 ) -> Result<IssueResult, String> {
     if identities::valid_id(holder.as_str())
         && request.scope.provider() == &llm_provider::llm_provider_app_id()
     {
-        let identity = identities::get(&host, holder.as_str())?;
+        let identity = identities::get(identities, holder.as_str())?;
         let pinned = DataScope::Resources {
             resource_ids: vec![llm_provider::llm_profile_resource_id(
                 &identity.spec.profile_id,
@@ -108,7 +111,7 @@ pub(crate) async fn issue_grant_phased_result(
             "Identity handoffs require an exact capability and approval on each use".into(),
         );
     }
-    let prepared = with_kernel_blocking(host.kernel.clone(), move |kernel| {
+    let prepared = with_kernel_blocking(kernel.clone(), move |kernel| {
         kernel
             .prepare_grant(&holder, request)
             .map_err(|error| error.to_string())
@@ -117,7 +120,7 @@ pub(crate) async fn issue_grant_phased_result(
     let approval = tauri::async_runtime::spawn_blocking(move || prepared.await_approval())
         .await
         .map_err(|error| format!("grant approval task failed: {error}"))?;
-    with_kernel_blocking(host.kernel.clone(), move |kernel| {
+    with_kernel_blocking(kernel.clone(), move |kernel| {
         kernel
             .commit_grant(approval)
             .map_err(|error| error.to_string())
@@ -126,13 +129,13 @@ pub(crate) async fn issue_grant_phased_result(
 }
 
 pub(crate) async fn grant_artifact_access(
-    host: &Arc<Host>,
+    kernel: &Arc<Mutex<Kernel>>,
     holder: AppId,
     target: artifacts_app::ArtifactAccessTarget,
 ) -> Result<(), String> {
     let target_for_prepare = target.clone();
     let holder_for_prepare = holder.clone();
-    let prepared = with_kernel_blocking(host.kernel.clone(), move |kernel| {
+    let prepared = with_kernel_blocking(kernel.clone(), move |kernel| {
         artifacts_app::validate_access_target(kernel, &target_for_prepare)?;
         artifacts_app::artifact_access_grant_requests(&holder_for_prepare, &target_for_prepare)
             .into_iter()
@@ -172,7 +175,7 @@ pub(crate) async fn grant_artifact_access(
     })
     .await
     .map_err(|error| format!("grant approval task failed: {error}"))??;
-    with_kernel_blocking(host.kernel.clone(), move |kernel| {
+    with_kernel_blocking(kernel.clone(), move |kernel| {
         // Approval may outlive the selected resource. Recheck before any grant
         // commits so a future artifact-removal path cannot leave stale access.
         artifacts_app::validate_access_target(kernel, &target)?;
@@ -186,9 +189,13 @@ pub(crate) async fn grant_artifact_access(
     .await
 }
 
-pub(crate) async fn request_app_grants(host: &Arc<Host>, app_id: AppId) -> Result<(), String> {
+pub(crate) async fn request_app_grants(
+    kernel: &Arc<Mutex<Kernel>>,
+    identities: &Mutex<identities::Store>,
+    app_id: AppId,
+) -> Result<(), String> {
     let lookup_app_id = app_id.clone();
-    let requests = with_kernel_blocking(host.kernel.clone(), move |kernel| {
+    let requests = with_kernel_blocking(kernel.clone(), move |kernel| {
         let manifest = kernel
             .installed_app(&lookup_app_id)
             .map_err(|error| error.to_string())?
@@ -198,19 +205,20 @@ pub(crate) async fn request_app_grants(host: &Arc<Host>, app_id: AppId) -> Resul
     })
     .await?;
     for request in requests {
-        issue_grant_phased(host.clone(), app_id.clone(), request).await?;
+        issue_grant_phased(kernel, identities, app_id.clone(), request).await?;
     }
     Ok(())
 }
 
 pub(crate) async fn request_manifest_grant(
-    host: &Arc<Host>,
+    kernel: &Arc<Mutex<Kernel>>,
+    identities: &Mutex<identities::Store>,
     app_id: AppId,
     request: GrantRequest,
 ) -> Result<(), String> {
     let lookup_app_id = app_id.clone();
     let expected_request = request.clone();
-    with_kernel_blocking(host.kernel.clone(), move |kernel| {
+    with_kernel_blocking(kernel.clone(), move |kernel| {
         let manifest = &kernel
             .installed_app(&lookup_app_id)
             .map_err(|error| error.to_string())?
@@ -221,21 +229,23 @@ pub(crate) async fn request_manifest_grant(
         Ok(())
     })
     .await?;
-    issue_grant_phased(host.clone(), app_id, request).await
+    issue_grant_phased(kernel, identities, app_id, request).await
 }
 
 pub(crate) async fn issue_editor_grant(
-    host: &Arc<Host>,
+    kernel: &Arc<Mutex<Kernel>>,
+    identities: &Mutex<identities::Store>,
+    file_resources: &Mutex<FileResourceRegistryService>,
     request: GrantEditorRequest,
 ) -> Result<(), String> {
-    host.file_resources
+    file_resources
         .lock()
         .map_err(|_| "file resource registry lock poisoned".to_string())?
         .validate_grant_data_scope(&request.scope, &request.data_scope)?;
     let grant_request = request.grant_request()?;
     let duplicate_request = grant_request.clone();
     let holder = request.holder.clone();
-    with_kernel_blocking(host.kernel.clone(), move |kernel| {
+    with_kernel_blocking(kernel.clone(), move |kernel| {
         artifacts_app::validate_grant_data_scope(
             kernel,
             &duplicate_request.scope,
@@ -255,22 +265,24 @@ pub(crate) async fn issue_editor_grant(
         Ok(())
     })
     .await?;
-    issue_grant_phased(host.clone(), request.holder, grant_request).await
+    issue_grant_phased(kernel, identities, request.holder, grant_request).await
 }
 
 pub(crate) async fn replace_grant(
-    host: &Arc<Host>,
+    kernel: &Arc<Mutex<Kernel>>,
+    identities: &Mutex<identities::Store>,
+    file_resources: &Mutex<FileResourceRegistryService>,
     grant_id: GrantId,
     request: GrantEditorRequest,
 ) -> Result<(), String> {
-    host.file_resources
+    file_resources
         .lock()
         .map_err(|_| "file resource registry lock poisoned".to_string())?
         .validate_grant_data_scope(&request.scope, &request.data_scope)?;
     let grant_request = request.grant_request()?;
     let validated_request = grant_request.clone();
     let holder = request.holder.clone();
-    with_kernel_blocking(host.kernel.clone(), move |kernel| {
+    with_kernel_blocking(kernel.clone(), move |kernel| {
         artifacts_app::validate_grant_data_scope(
             kernel,
             &validated_request.scope,
@@ -290,14 +302,15 @@ pub(crate) async fn replace_grant(
         Ok(())
     })
     .await?;
-    issue_grant_phased(host.clone(), request.holder, grant_request).await
+    issue_grant_phased(kernel, identities, request.holder, grant_request).await
 }
 
 pub(crate) async fn submit_permission_proposal(
-    host: &Arc<Host>,
+    kernel: &Arc<Mutex<Kernel>>,
+    identities: &Mutex<identities::Store>,
     artifact_id: ArtifactId,
 ) -> Result<PermissionProposalSubmission, String> {
-    let proposal = with_kernel_blocking(host.kernel.clone(), move |kernel| {
+    let proposal = with_kernel_blocking(kernel.clone(), move |kernel| {
         let artifact = kernel
             .artifact(&artifact_id)
             .map_err(|error| error.to_string())?;
@@ -340,7 +353,7 @@ pub(crate) async fn submit_permission_proposal(
         }
     };
     let holder = proposal.holder.clone();
-    let existing = with_kernel_blocking(host.kernel.clone(), {
+    let existing = with_kernel_blocking(kernel.clone(), {
         let holder = holder.clone();
         let capability = capability.clone();
         move |kernel| Ok(kernel.check_grant(&holder, &capability))
@@ -353,10 +366,12 @@ pub(crate) async fn submit_permission_proposal(
         });
     }
 
-    match issue_grant_phased_result(host.clone(), holder.clone(), proposal.grant_request()).await? {
+    match issue_grant_phased_result(kernel, identities, holder.clone(), proposal.grant_request())
+        .await?
+    {
         IssueResult::Refused => Ok(PermissionProposalSubmission::Refused),
         IssueResult::Issued(grant) => {
-            let effective_condition = with_kernel_blocking(host.kernel.clone(), move |kernel| {
+            let effective_condition = with_kernel_blocking(kernel.clone(), move |kernel| {
                 match kernel.check_grant(&holder, &capability) {
                     GrantCheck::Allowed(effective) | GrantCheck::ApprovalRequired(effective) => {
                         Ok(effective.condition)

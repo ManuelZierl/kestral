@@ -1,15 +1,16 @@
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use app_host_kernel::ids::AppId;
+use app_host_kernel::kernel::Kernel;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::atomic_json::{
     load_json_document, persist_json_document, standard_writer, AtomicFileWriter,
 };
+use crate::config::HostConfigService;
 use crate::kernel_access::{install_kernel_app_phased, with_kernel_blocking};
-use crate::Host;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -118,6 +119,15 @@ impl Store {
     }
 }
 
+/// What creating, rebinding and running named identities may touch. An
+/// identity's kernel handlers hold it weakly, so it never keeps the kernel alive.
+pub(crate) struct IdentityHost {
+    pub(crate) kernel: Arc<Mutex<Kernel>>,
+    pub(crate) config: Arc<Mutex<HostConfigService>>,
+    pub(crate) store: Arc<Mutex<Store>>,
+    pub(crate) managed_app_transition: Arc<tokio::sync::Mutex<()>>,
+}
+
 pub(crate) fn valid_id(id: &str) -> bool {
     id.strip_prefix("identity.")
         .is_some_and(|suffix| Uuid::parse_str(suffix).is_ok())
@@ -127,7 +137,10 @@ pub(crate) fn identity_app_id(id: &str) -> AppId {
     crate::identity::identity_app_id(id.strip_prefix("identity.").unwrap_or(id))
 }
 
-pub(crate) async fn create(host: Arc<Host>, spec: IdentitySpec) -> Result<Identity, String> {
+pub(crate) async fn create(
+    host: Arc<IdentityHost>,
+    spec: IdentitySpec,
+) -> Result<Identity, String> {
     let _guard = host.managed_app_transition.lock().await;
     let display_name = spec.display_name.trim();
     if display_name.is_empty()
@@ -178,7 +191,7 @@ pub(crate) async fn create(host: Arc<Host>, spec: IdentitySpec) -> Result<Identi
     )
     .await?;
     let persisted = host
-        .identities
+        .store
         .lock()
         .map_err(|_| "identity store lock poisoned".to_string())
         .and_then(|mut store| store.insert(identity.clone()));
@@ -196,9 +209,9 @@ pub(crate) async fn create(host: Arc<Host>, spec: IdentitySpec) -> Result<Identi
 
 /// Reinstall persisted identities after the kernel has been opened. Installation
 /// remains phased so every identity's declared grants go through trusted chrome.
-pub(crate) async fn rebind(host: Arc<Host>) -> Result<(), String> {
+pub(crate) async fn rebind(host: Arc<IdentityHost>) -> Result<(), String> {
     let identities = host
-        .identities
+        .store
         .lock()
         .map_err(|_| "identity store lock poisoned".to_string())?
         .list();
@@ -224,12 +237,12 @@ pub(crate) async fn rebind(host: Arc<Host>) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) async fn delete(host: Arc<Host>, id: String) -> Result<(), String> {
+pub(crate) async fn delete(host: Arc<IdentityHost>, id: String) -> Result<(), String> {
     if !id.starts_with("identity.") {
         return Err("invalid identity id".into());
     }
     let identity = host
-        .identities
+        .store
         .lock()
         .map_err(|_| "identity store lock poisoned".to_string())?
         .remove(&id)?;
@@ -239,7 +252,7 @@ pub(crate) async fn delete(host: Arc<Host>, id: String) -> Result<(), String> {
     })
     .await
     {
-        host.identities
+        host.store
             .lock()
             .map_err(|_| "identity store lock poisoned".to_string())?
             .insert(identity)
@@ -249,15 +262,15 @@ pub(crate) async fn delete(host: Arc<Host>, id: String) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn list(host: &Arc<Host>) -> Result<Vec<Identity>, String> {
-    host.identities
+pub(crate) fn list(store: &Mutex<Store>) -> Result<Vec<Identity>, String> {
+    store
         .lock()
         .map_err(|_| "identity store lock poisoned".to_string())
         .map(|store| store.list())
 }
 
-pub(crate) fn get(host: &Arc<Host>, id: &str) -> Result<Identity, String> {
-    host.identities
+pub(crate) fn get(store: &Mutex<Store>, id: &str) -> Result<Identity, String> {
+    store
         .lock()
         .map_err(|_| "identity store lock poisoned".to_string())?
         .get(id)

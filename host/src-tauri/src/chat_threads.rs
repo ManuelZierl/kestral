@@ -7,9 +7,10 @@ use app_host_kernel::services::router::AppDataChangeKind;
 use sha2::{Digest, Sha256};
 
 use crate::chat_app::{self, ChatPromptPreview};
+use crate::chat_runtime::ChatHost;
 use crate::chat_store::{self, ChatThread};
 use crate::kernel_access::with_kernel_blocking;
-use crate::{chat_model_profiles, egress, Host};
+use crate::{chat_model_profiles, egress};
 
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(deny_unknown_fields)]
@@ -19,7 +20,7 @@ pub(crate) struct AttachChatArtifactResult {
 }
 
 pub(crate) async fn publish_chat_thread_change(
-    host: &Arc<Host>,
+    host: &Arc<ChatHost>,
     resource_id: String,
     revision: u64,
     change_kind: AppDataChangeKind,
@@ -41,7 +42,7 @@ pub(crate) async fn publish_chat_thread_change(
 }
 
 pub(crate) async fn attach_artifact(
-    host: &Arc<Host>,
+    host: &Arc<ChatHost>,
     thread_id: String,
     artifact_id: ArtifactId,
     title: String,
@@ -109,7 +110,7 @@ pub(crate) async fn attach_artifact(
 }
 
 pub(crate) async fn prompt_preview(
-    host: &Arc<Host>,
+    host: &Arc<ChatHost>,
     candidate_config: Option<app_host_kernel::JsonObject>,
     thread_id: Option<String>,
 ) -> Result<ChatPromptPreview, String> {
@@ -233,7 +234,7 @@ pub(crate) async fn prompt_preview(
 }
 
 pub(crate) async fn list_model_profiles(
-    host: &Arc<Host>,
+    host: &Arc<ChatHost>,
 ) -> Result<Vec<chat_model_profiles::ChatModelProfileView>, String> {
     let (sources, granted_tools) = with_kernel_blocking(host.kernel.clone(), |kernel| {
         let sources = chat_model_profiles::model_profile_sources(kernel)
@@ -323,7 +324,7 @@ pub(crate) async fn list_model_profiles(
 }
 
 pub(crate) async fn set_agent_engine(
-    host: &Arc<Host>,
+    host: &Arc<ChatHost>,
     thread_id: String,
     app_id: Option<String>,
 ) -> Result<chat_store::ChatThread, String> {
@@ -361,7 +362,7 @@ pub(crate) async fn set_agent_engine(
 }
 
 pub(crate) async fn set_model_profile(
-    host: &Arc<Host>,
+    host: &Arc<ChatHost>,
     thread_id: String,
     profile_ref: Option<String>,
 ) -> Result<chat_store::ChatThread, String> {
@@ -410,7 +411,7 @@ pub(crate) async fn set_model_profile(
 }
 
 pub(crate) async fn set_assistant_profile(
-    host: &Arc<Host>,
+    host: &Arc<ChatHost>,
     thread_id: String,
     app_id: String,
     profile_name: String,
@@ -477,7 +478,7 @@ pub(crate) async fn set_assistant_profile(
 }
 
 pub(crate) async fn remove_contribution(
-    host: &Arc<Host>,
+    host: &Arc<ChatHost>,
     thread_id: String,
     source_app_id: String,
     kind: chat_store::ChatContributionKind,
@@ -507,7 +508,7 @@ pub(crate) async fn remove_contribution(
     Ok(thread)
 }
 
-pub(crate) async fn create_thread(host: &Arc<Host>) -> Result<ChatThread, String> {
+pub(crate) async fn create_thread(host: &Arc<ChatHost>) -> Result<ChatThread, String> {
     let selected_engine = with_kernel_blocking(host.kernel.clone(), |kernel| {
         let engines = chat_app::list_chat_agent_engines(kernel)?;
         if engines.len() == 1 && engines[0].available {
@@ -541,7 +542,7 @@ pub(crate) async fn create_thread(host: &Arc<Host>) -> Result<ChatThread, String
     Ok(thread)
 }
 
-pub(crate) async fn delete_thread(host: &Arc<Host>, thread_id: String) -> Result<(), String> {
+pub(crate) async fn delete_thread(host: &Arc<ChatHost>, thread_id: String) -> Result<(), String> {
     let _reservation = host.chat_operations.reserve_delete(&thread_id)?;
     let (resource_id, revision) = {
         let store = host

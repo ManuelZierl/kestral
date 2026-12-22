@@ -117,7 +117,7 @@ fn post_dispatch_recording_failure_warns_against_blind_retry() {
     let thread = host.chat_store.lock().unwrap().create_thread().unwrap();
 
     let result = tauri::async_runtime::block_on(send_chat_message_with_progress(
-        host.clone(),
+        host.chat.clone(),
         thread.id,
         "hello".into(),
         "request-1".into(),

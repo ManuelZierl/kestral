@@ -1,6 +1,7 @@
 use super::*;
 use crate::test_app::{test_app_install_parts, test_capability_ref};
 use crate::tests::{build_test_host, startup_test_dir};
+use crate::Host;
 use app_host_kernel::ids::CapabilityName;
 use app_host_kernel::invocation::{CapabilityHandler, CapabilityOutcome};
 use app_host_kernel::manifest::GrantRequest;
@@ -58,7 +59,7 @@ fn open_with(
     if let Some(handler) = list(&host) {
         provider_handlers.insert(CapabilityName::new("list"), handler);
     }
-    let mut k = kernel(&host).unwrap();
+    let mut k = kernel(&host.routines).unwrap();
     for (app, handlers) in [
         (provider, provider_handlers),
         (seal(manifest(None)), BTreeMap::new()),
@@ -72,7 +73,7 @@ fn open_with(
 
 fn grant_target(host: &Host, condition: GrantCondition) {
     let target = spec().capability;
-    kernel(host)
+    kernel(&host.routines)
         .unwrap()
         .issue_grant(
             &app_id(),
@@ -92,14 +93,14 @@ fn grant_target(host: &Host, condition: GrantCondition) {
 
 fn create_routine(host: &Arc<Host>, trigger: Trigger) -> String {
     let request = RoutineSpec { trigger, ..spec() };
-    tauri::async_runtime::block_on(create(host.clone(), request)).unwrap();
-    list(host).unwrap().remove(0).id
+    tauri::async_runtime::block_on(create(host.routines.clone(), request)).unwrap();
+    list(&host.routines).unwrap().remove(0).id
 }
 
 /// Waits for scheduler-spawned work to record `message`.
 fn wait_for_history(host: &Host, id: &str, message: &str) -> Vec<String> {
     for _ in 0..200 {
-        let history: Vec<_> = store(host)
+        let history: Vec<_> = store(&host.routines)
             .unwrap()
             .get(id)
             .unwrap()
@@ -133,21 +134,21 @@ fn app_data_change_fires_only_a_matching_resource_filter() {
         },
     );
     let publish = |resource: &str| {
-        kernel(&host)
+        kernel(&host.routines)
             .unwrap()
             .publish_app_data_change(&provider(), resource, 1, AppDataChangeKind::Created)
             .unwrap();
     };
 
     publish("folder-b");
-    assert!(due(&host).unwrap().is_empty());
+    assert!(due(&host.routines).unwrap().is_empty());
     publish("folder-a");
-    tick(&host).unwrap();
+    tick(&host.routines).unwrap();
 
     let history = wait_for_history(&host, &id, "Completed · 0 artifacts");
     assert_eq!(history.iter().filter(|m| *m == "Triggered").count(), 1);
     // The matching event was consumed; nothing fires again without a new one.
-    assert!(due(&host).unwrap().is_empty());
+    assert!(due(&host.routines).unwrap().is_empty());
     drop(host);
     let _ = std::fs::remove_dir_all(path);
 }
@@ -165,7 +166,7 @@ fn run_event_fires_for_other_apps_but_not_the_holders_own_runs() {
         },
     );
     let run_as = |app_id: AppId| {
-        let mut k = kernel(&host).unwrap();
+        let mut k = kernel(&host.routines).unwrap();
         let run = k
             .start_run(
                 Initiator::App {
@@ -179,9 +180,9 @@ fn run_event_fires_for_other_apps_but_not_the_holders_own_runs() {
     };
 
     run_as(app_id());
-    assert!(due(&host).unwrap().is_empty());
+    assert!(due(&host.routines).unwrap().is_empty());
     run_as(provider());
-    assert_eq!(due(&host).unwrap(), BTreeSet::from([id]));
+    assert_eq!(due(&host.routines).unwrap(), BTreeSet::from([id]));
     drop(host);
     let _ = std::fs::remove_dir_all(path);
 }
@@ -195,7 +196,10 @@ fn backend_only_server_schedules_routines_without_a_client() {
     tauri::async_runtime::block_on(crate::remote_api::start_background_routines(idle.clone()))
         .unwrap();
     // Without routines the server waits for a client to bootstrap.
-    assert!(kernel(&idle).unwrap().installed_app(&app_id()).is_err());
+    assert!(kernel(&idle.routines)
+        .unwrap()
+        .installed_app(&app_id())
+        .is_err());
     drop(idle);
 
     let host = open(&path.join("scheduled"));
@@ -287,7 +291,7 @@ fn file_dropped_in_watched_folder_fires_routine_without_file_grant() {
     std::fs::create_dir_all(&folder).unwrap();
     let host = open(&path);
     {
-        let mut k = kernel(&host).unwrap();
+        let mut k = kernel(&host.routines).unwrap();
         let token = k
             .prepare_install(
                 seal(crate::file_resources::file_broker_manifest()),
@@ -311,8 +315,8 @@ fn file_dropped_in_watched_folder_fires_routine_without_file_grant() {
         trigger: folder_trigger(resource_id.as_str(), Some(vec![AppDataChangeKind::Created])),
         ..spec()
     };
-    tauri::async_runtime::block_on(create(host.clone(), request)).unwrap();
-    let grants_before = kernel(&host).unwrap().grants_for(&app_id()).len();
+    tauri::async_runtime::block_on(create(host.routines.clone(), request)).unwrap();
+    let grants_before = kernel(&host.routines).unwrap().grants_for(&app_id()).len();
     let watcher = crate::file_resources::FileResourceWatcher::start(
         host.kernel.clone(),
         host.file_resources.clone(),
@@ -323,7 +327,7 @@ fn file_dropped_in_watched_folder_fires_routine_without_file_grant() {
     let deadline = Instant::now() + Duration::from_secs(20);
     let mut drops = 0;
     loop {
-        let fired = list(&host).unwrap()[0]
+        let fired = list(&host.routines).unwrap()[0]
             .history
             .iter()
             .any(|e| e.message == "Completed · 0 artifacts");
@@ -334,10 +338,10 @@ fn file_dropped_in_watched_folder_fires_routine_without_file_grant() {
         std::fs::write(folder.join(format!("export-{drops}.csv")), "date,amount\n").unwrap();
         drops += 1;
         std::thread::sleep(Duration::from_millis(500));
-        tick(&host).unwrap();
+        tick(&host.routines).unwrap();
     }
 
-    let k = kernel(&host).unwrap();
+    let k = kernel(&host.routines).unwrap();
     assert_eq!(k.grants_for(&app_id()).len(), grants_before);
     assert!(k
         .grants_for(&app_id())
@@ -356,17 +360,17 @@ fn routine_approval_survives_restart_and_runs_once() {
     let path = startup_test_dir("routine-restart");
     let host = open(&path);
     grant_target(&host, GrantCondition::RequiresApproval);
-    tauri::async_runtime::block_on(create(host.clone(), spec())).unwrap();
-    let id = list(&host).unwrap().remove(0).id;
-    fire(&host, &id, true).unwrap();
-    let run = approvals(&host).unwrap().remove(0).run_id;
+    tauri::async_runtime::block_on(create(host.routines.clone(), spec())).unwrap();
+    let id = list(&host.routines).unwrap().remove(0).id;
+    fire(&host.routines, &id, true).unwrap();
+    let run = approvals(&host.routines).unwrap().remove(0).run_id;
     drop(host);
     let host = open(&path);
-    assert_eq!(approvals(&host).unwrap()[0].run_id, run);
-    resolve(&host, run.clone(), true).unwrap();
-    assert!(resolve(&host, run.clone(), true).is_err());
+    assert_eq!(approvals(&host.routines).unwrap()[0].run_id, run);
+    resolve(&host.routines, run.clone(), true).unwrap();
+    assert!(resolve(&host.routines, run.clone(), true).is_err());
     assert_eq!(
-        kernel(&host)
+        kernel(&host.routines)
             .unwrap()
             .run_view(&run)
             .unwrap()
@@ -381,17 +385,19 @@ fn routine_approval_survives_restart_and_runs_once() {
 fn routine_failure_breaker_persists_across_restart() {
     let path = startup_test_dir("routine-breaker");
     let host = open(&path);
-    tauri::async_runtime::block_on(create(host.clone(), spec())).unwrap();
-    let id = list(&host).unwrap().remove(0).id;
-    fire(&host, &id, true).unwrap();
+    tauri::async_runtime::block_on(create(host.routines.clone(), spec())).unwrap();
+    let id = list(&host.routines).unwrap().remove(0).id;
+    fire(&host.routines, &id, true).unwrap();
     drop(host);
     let host = open(&path);
-    fire(&host, &id, true).unwrap();
-    assert!(fire(&host, &id, true).is_err());
-    let r = list(&host).unwrap().remove(0);
+    fire(&host.routines, &id, true).unwrap();
+    assert!(fire(&host.routines, &id, true).is_err());
+    let r = list(&host.routines).unwrap().remove(0);
     assert!(r.paused && r.pause_reason.unwrap().contains("consecutive"));
-    pause(&host, &id, false).unwrap();
-    assert!(fire(&host, &id, true).unwrap_err().contains("rolling"));
+    pause(&host.routines, &id, false).unwrap();
+    assert!(fire(&host.routines, &id, true)
+        .unwrap_err()
+        .contains("rolling"));
     drop(host);
     let notices = routine_notices(&path);
     assert!(notices
@@ -460,12 +466,12 @@ fn exhausted_child_budget_pauses_routine_with_durable_notice() {
         }))
     });
     grant_target(&host, GrantCondition::Silent);
-    tauri::async_runtime::block_on(create(host.clone(), spec())).unwrap();
-    let id = list(&host).unwrap().remove(0).id;
+    tauri::async_runtime::block_on(create(host.routines.clone(), spec())).unwrap();
+    let id = list(&host.routines).unwrap().remove(0).id;
 
-    fire(&host, &id, true).unwrap();
+    fire(&host.routines, &id, true).unwrap();
 
-    let r = list(&host).unwrap().remove(0);
+    let r = list(&host.routines).unwrap().remove(0);
     assert!(r.paused);
     assert_eq!(
         r.pause_reason.as_deref(),
@@ -473,7 +479,7 @@ fn exhausted_child_budget_pauses_routine_with_durable_notice() {
     );
     let run = r.history.iter().find_map(|e| e.run_id.clone()).unwrap();
     assert_eq!(
-        kernel(&host)
+        kernel(&host.routines)
             .unwrap()
             .run_view(&run)
             .unwrap()

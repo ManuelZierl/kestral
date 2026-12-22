@@ -141,20 +141,23 @@ pub(crate) struct Host {
     // Lock ordering matters: the llm-provider handler may acquire the config
     // lock while the kernel lock is already held, so command paths must never
     // block on the kernel while holding the config lock.
+    /// Narrow handles over the shared state below: an operation receives one of
+    /// these, or the exact stores it needs. Only the command adapters in this file
+    /// and startup see the whole Host.
+    chat: Arc<chat_runtime::ChatHost>,
+    routines: Arc<routines::RoutineHost>,
+    dictation: Arc<dictation::DictationHost>,
+    pub(crate) identities: Arc<identities::IdentityHost>,
+    lifecycle: Arc<app_lifecycle::LifecycleHost>,
     kernel: Arc<Mutex<Kernel>>,
-    kernel_invoker: agent_worker::KernelInvokerClient,
     config: Arc<Mutex<HostConfigService>>,
     chat_store: Arc<Mutex<ChatStore>>,
-    pub(crate) identities: Arc<Mutex<identities::Store>>,
     chat_operations: Arc<chat_operations::ChatOperations>,
-    dictation: Mutex<dictation::Active>,
     pending: Arc<PendingApprovals>,
     oauth: Arc<PendingOAuthSessions>,
     notices: Arc<Mutex<TrustedNoticeStore>>,
     profiles: Arc<Mutex<ProfileRegistryService>>,
     startup: Startup,
-    routines: Mutex<routines::Store>,
-    routine_chrome: Arc<dyn app_host_kernel::services::chrome::TrustedChrome>,
     mcp_export_transition: tauri::async_runtime::Mutex<()>,
     mcp_connections: Arc<McpConnections>,
     mcp_gateway: Mutex<Option<RunningGateway>>,
@@ -179,7 +182,7 @@ pub(crate) struct Host {
     /// Third-party app lifecycle (install/enable/disable/uninstall). Bundled
     /// apps are not managed here.
     app_manager: Arc<Mutex<AppManager>>,
-    managed_app_transition: tauri::async_runtime::Mutex<()>,
+    managed_app_transition: Arc<tokio::sync::Mutex<()>>,
     paths: HostPaths,
 }
 
@@ -276,30 +279,30 @@ async fn bootstrap_startup_apps(host: HostState<'_>) -> Result<(), String> {
 
 #[tauri::command]
 async fn list_routines(host: HostState<'_>) -> Result<Vec<routines::Routine>, String> {
-    let host = host.inner().clone();
+    let host = host.routines.clone();
     routines::blocking(move || routines::list(&host)).await
 }
 
 #[tauri::command]
 async fn create_routine(host: HostState<'_>, request: routines::RoutineSpec) -> Result<(), String> {
-    routines::create(host.inner().clone(), request).await
+    routines::create(host.routines.clone(), request).await
 }
 
 #[tauri::command]
 async fn set_routine_paused(host: HostState<'_>, id: String, paused: bool) -> Result<(), String> {
-    let host = host.inner().clone();
+    let host = host.routines.clone();
     routines::blocking(move || routines::pause(&host, &id, paused)).await
 }
 
 #[tauri::command]
 async fn test_routine(host: HostState<'_>, id: String) -> Result<(), String> {
-    let host = host.inner().clone();
+    let host = host.routines.clone();
     routines::blocking(move || routines::fire(&host, &id, true)).await
 }
 
 #[tauri::command]
 async fn list_routine_approvals(host: HostState<'_>) -> Result<Vec<routines::Pending>, String> {
-    let host = host.inner().clone();
+    let host = host.routines.clone();
     routines::blocking(move || routines::approvals(&host)).await
 }
 
@@ -309,7 +312,7 @@ async fn resolve_routine_approval(
     run_id: RunId,
     approved: bool,
 ) -> Result<(), String> {
-    let host = host.inner().clone();
+    let host = host.routines.clone();
     routines::blocking(move || routines::resolve(&host, run_id, approved)).await
 }
 
@@ -320,7 +323,7 @@ async fn attach_chat_artifact(
     artifact_id: app_host_kernel::ids::ArtifactId,
     title: String,
 ) -> Result<AttachChatArtifactResult, String> {
-    chat_threads::attach_artifact(host.inner(), thread_id, artifact_id, title).await
+    chat_threads::attach_artifact(&host.chat, thread_id, artifact_id, title).await
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -382,7 +385,13 @@ async fn upsert_mcp_export_profile(
     host: HostState<'_>,
     profile: McpExportProfileView,
 ) -> Result<McpExportProfileView, String> {
-    mcp_export::lifecycle::upsert_profile(host.inner(), profile).await
+    mcp_export::lifecycle::upsert_profile(
+        &host.kernel,
+        &host.config,
+        &host.mcp_export_transition,
+        profile,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -391,12 +400,25 @@ async fn set_mcp_export_enabled(
     profile_id: String,
     enabled: bool,
 ) -> Result<(), String> {
-    mcp_export::lifecycle::set_enabled(host.inner(), profile_id, enabled).await
+    mcp_export::lifecycle::set_enabled(
+        &host.kernel,
+        &host.config,
+        &host.mcp_export_transition,
+        profile_id,
+        enabled,
+    )
+    .await
 }
 
 #[tauri::command]
 async fn delete_mcp_export_profile(host: HostState<'_>, profile_id: String) -> Result<(), String> {
-    mcp_export::lifecycle::delete_profile(host.inner(), profile_id).await
+    mcp_export::lifecycle::delete_profile(
+        &host.kernel,
+        &host.config,
+        &host.mcp_export_transition,
+        profile_id,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -612,7 +634,7 @@ async fn update_host_config(
     host: HostState<'_>,
     patch: app_host_kernel::JsonObject,
 ) -> Result<HostConfig, String> {
-    provider_settings::update_host_config(host.inner(), patch).await
+    provider_settings::update_host_config(&host.chat, patch).await
 }
 
 #[tauri::command]
@@ -677,7 +699,7 @@ async fn get_chat_prompt_preview(
     candidate_config: Option<app_host_kernel::JsonObject>,
     thread_id: Option<String>,
 ) -> Result<ChatPromptPreview, String> {
-    chat_threads::prompt_preview(host.inner(), candidate_config, thread_id).await
+    chat_threads::prompt_preview(&host.chat, candidate_config, thread_id).await
 }
 
 #[tauri::command]
@@ -694,7 +716,7 @@ async fn list_chat_profiles(
 async fn list_chat_model_profiles(
     host: HostState<'_>,
 ) -> Result<Vec<crate::chat_model_profiles::ChatModelProfileView>, String> {
-    chat_threads::list_model_profiles(host.inner()).await
+    chat_threads::list_model_profiles(&host.chat).await
 }
 
 #[tauri::command]
@@ -713,7 +735,7 @@ async fn set_chat_agent_engine(
     thread_id: String,
     app_id: Option<String>,
 ) -> Result<crate::chat_store::ChatThread, String> {
-    chat_threads::set_agent_engine(host.inner(), thread_id, app_id).await
+    chat_threads::set_agent_engine(&host.chat, thread_id, app_id).await
 }
 
 #[tauri::command]
@@ -722,7 +744,7 @@ async fn set_chat_model_profile(
     thread_id: String,
     profile_ref: Option<String>,
 ) -> Result<crate::chat_store::ChatThread, String> {
-    chat_threads::set_model_profile(host.inner(), thread_id, profile_ref).await
+    chat_threads::set_model_profile(&host.chat, thread_id, profile_ref).await
 }
 
 #[tauri::command]
@@ -732,7 +754,7 @@ async fn set_chat_thread_profile(
     app_id: String,
     profile_name: String,
 ) -> Result<crate::chat_store::ChatThread, String> {
-    chat_threads::set_assistant_profile(host.inner(), thread_id, app_id, profile_name).await
+    chat_threads::set_assistant_profile(&host.chat, thread_id, app_id, profile_name).await
 }
 
 #[tauri::command]
@@ -743,7 +765,7 @@ async fn remove_chat_contribution(
     kind: crate::chat_store::ChatContributionKind,
     item_id: String,
 ) -> Result<crate::chat_store::ChatThread, String> {
-    chat_threads::remove_contribution(host.inner(), thread_id, source_app_id, kind, item_id).await
+    chat_threads::remove_contribution(&host.chat, thread_id, source_app_id, kind, item_id).await
 }
 
 #[tauri::command]
@@ -760,12 +782,12 @@ async fn upsert_connector_config(
     connector: ConnectorConfigView,
     acknowledge_data_egress: bool,
 ) -> Result<ConnectorConfigView, String> {
-    provider_settings::upsert_connector(host.inner(), connector, acknowledge_data_egress).await
+    provider_settings::upsert_connector(&host.chat, connector, acknowledge_data_egress).await
 }
 
 #[tauri::command]
 async fn delete_connector_config(host: HostState<'_>, connector_id: String) -> Result<(), String> {
-    provider_settings::delete_connector(host.inner(), connector_id).await
+    provider_settings::delete_connector(&host.chat, connector_id).await
 }
 
 #[tauri::command]
@@ -776,10 +798,10 @@ async fn put_secret(
     value: String,
 ) -> Result<(), String> {
     let _transition_guard = host.managed_app_transition.lock().await;
-    app_lifecycle::require_secret_owner(host.inner(), &owner).await?;
+    app_lifecycle::require_secret_owner(&host.lifecycle, &owner).await?;
     let config = host.config.clone();
     provider_settings::with_provider_change(
-        host.inner().clone(),
+        host.chat.clone(),
         owner == AppId::new("llm-provider"),
         move |kernel| {
             config
@@ -887,7 +909,8 @@ async fn grant_file_resource_access(
     }
     for operation in operations {
         grants::issue_grant_phased(
-            host.inner().clone(),
+            &host.kernel,
+            &host.identities.store,
             holder.clone(),
             file_resource_grant_request(holder.clone(), resource_id.clone(), operation),
         )
@@ -902,7 +925,7 @@ async fn grant_artifact_access(
     holder: AppId,
     target: artifacts_app::ArtifactAccessTarget,
 ) -> Result<(), String> {
-    grants::grant_artifact_access(host.inner(), holder, target).await
+    grants::grant_artifact_access(&host.kernel, holder, target).await
 }
 
 #[tauri::command]
@@ -912,10 +935,10 @@ async fn clear_secret(
     secret_name: String,
 ) -> Result<(), String> {
     let _transition_guard = host.managed_app_transition.lock().await;
-    app_lifecycle::require_secret_owner(host.inner(), &owner).await?;
+    app_lifecycle::require_secret_owner(&host.lifecycle, &owner).await?;
     let config = host.config.clone();
     provider_settings::with_provider_change(
-        host.inner().clone(),
+        host.chat.clone(),
         owner == AppId::new("llm-provider"),
         move |kernel| {
             config
@@ -1289,7 +1312,7 @@ fn get_surface_ui(
 
 #[tauri::command]
 async fn request_app_grants(host: HostState<'_>, app_id: AppId) -> Result<(), String> {
-    grants::request_app_grants(host.inner(), app_id).await
+    grants::request_app_grants(&host.kernel, &host.identities.store, app_id).await
 }
 
 #[tauri::command]
@@ -1298,7 +1321,7 @@ async fn request_manifest_grant(
     app_id: AppId,
     request: GrantRequest,
 ) -> Result<(), String> {
-    grants::request_manifest_grant(host.inner(), app_id, request).await
+    grants::request_manifest_grant(&host.kernel, &host.identities.store, app_id, request).await
 }
 
 #[tauri::command]
@@ -1306,7 +1329,13 @@ async fn issue_editor_grant(
     host: HostState<'_>,
     request: GrantEditorRequest,
 ) -> Result<(), String> {
-    grants::issue_editor_grant(host.inner(), request).await
+    grants::issue_editor_grant(
+        &host.kernel,
+        &host.identities.store,
+        &host.file_resources,
+        request,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1315,7 +1344,14 @@ async fn replace_grant(
     grant_id: GrantId,
     request: GrantEditorRequest,
 ) -> Result<(), String> {
-    grants::replace_grant(host.inner(), grant_id, request).await
+    grants::replace_grant(
+        &host.kernel,
+        &host.identities.store,
+        &host.file_resources,
+        grant_id,
+        request,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1323,7 +1359,7 @@ async fn submit_permission_proposal(
     host: HostState<'_>,
     artifact_id: ArtifactId,
 ) -> Result<PermissionProposalSubmission, String> {
-    grants::submit_permission_proposal(host.inner(), artifact_id).await
+    grants::submit_permission_proposal(&host.kernel, &host.identities.store, artifact_id).await
 }
 
 // -- MCP servers ---------------------------------------------------------------
@@ -1411,12 +1447,26 @@ async fn connect_mcp_server(
     server_id: String,
     allow_unsafe_stdio: bool,
 ) -> Result<(), String> {
-    mcp::lifecycle::connect(host.inner().clone(), server_id, allow_unsafe_stdio).await
+    mcp::lifecycle::connect(
+        host.kernel.clone(),
+        host.config.clone(),
+        host.mcp_connections.clone(),
+        host.paths.root().to_path_buf(),
+        server_id,
+        allow_unsafe_stdio,
+    )
+    .await
 }
 
 #[tauri::command]
 async fn disconnect_mcp_server(host: HostState<'_>, server_id: String) -> Result<(), String> {
-    mcp::lifecycle::disconnect(host.inner(), server_id).await
+    mcp::lifecycle::disconnect(
+        host.kernel.clone(),
+        host.mcp_connections.clone(),
+        host.surface_ui.clone(),
+        server_id,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1449,7 +1499,7 @@ async fn close_surface(host: HostState<'_>, binding: SurfaceBinding) -> Result<(
 /// The full manager list: bundled apps (read-only) plus every managed app.
 #[tauri::command]
 fn list_installed_apps(host: HostState<'_>) -> Result<Vec<AppStatusView>, CommandError> {
-    app_lifecycle::status_views_now(host.inner())
+    app_lifecycle::status_views_now(&host.lifecycle)
 }
 
 /// Inspect a package directory before install. Runs no package code.
@@ -1494,7 +1544,7 @@ async fn install_app(
     staged_id: String,
     package_digest: String,
 ) -> Result<Vec<AppStatusView>, String> {
-    app_lifecycle::install_app(host.inner(), staged_id, package_digest).await
+    app_lifecycle::install_app(&host.lifecycle, staged_id, package_digest).await
 }
 
 /// Enable or disable a managed app. Enabling may prompt for grants.
@@ -1504,7 +1554,7 @@ async fn set_app_enabled(
     app_id: String,
     enabled: bool,
 ) -> Result<Vec<AppStatusView>, String> {
-    app_lifecycle::set_app_enabled(host.inner(), app_id, enabled).await
+    app_lifecycle::set_app_enabled(&host.lifecycle, app_id, enabled).await
 }
 
 /// Uninstall a managed app, purging secrets / app data per the user's choice.
@@ -1515,7 +1565,7 @@ async fn uninstall_app(
     purge_secrets: bool,
     purge_data: bool,
 ) -> Result<Vec<AppStatusView>, String> {
-    app_lifecycle::uninstall_app(host.inner(), app_id, purge_secrets, purge_data).await
+    app_lifecycle::uninstall_app(&host.lifecycle, app_id, purge_secrets, purge_data).await
 }
 
 #[tauri::command]
@@ -1523,7 +1573,7 @@ fn plan_managed_app_transition(
     host: HostState<'_>,
     request: ManagedAppTransitionRequest,
 ) -> Result<ManagedAppTransitionPlan, CommandError> {
-    app_lifecycle::plan_transition(host.inner(), request)
+    app_lifecycle::plan_transition(&host.lifecycle, request)
 }
 
 #[tauri::command]
@@ -1531,7 +1581,7 @@ async fn apply_managed_app_transition(
     host: HostState<'_>,
     transition_id: String,
 ) -> Result<Vec<AppStatusView>, String> {
-    app_lifecycle::apply_transition(host.inner(), transition_id).await
+    app_lifecycle::apply_transition(&host.lifecycle, transition_id).await
 }
 
 /// One chat message → one run through the public action path. May block on
@@ -1555,12 +1605,12 @@ fn get_chat_thread(host: HostState<'_>, thread_id: String) -> Result<ChatThread,
 
 #[tauri::command]
 async fn create_chat_thread(host: HostState<'_>) -> Result<ChatThread, String> {
-    chat_threads::create_thread(host.inner()).await
+    chat_threads::create_thread(&host.chat).await
 }
 
 #[tauri::command]
 fn list_identities(host: HostState<'_>) -> Result<Vec<identities::Identity>, String> {
-    identities::list(host.inner())
+    identities::list(&host.identities.store)
 }
 
 #[tauri::command]
@@ -1568,14 +1618,14 @@ async fn create_identity(
     host: HostState<'_>,
     request: identities::IdentitySpec,
 ) -> Result<(), String> {
-    identities::create(host.inner().clone(), request)
+    identities::create(host.identities.clone(), request)
         .await
         .map(|_| ())
 }
 
 #[tauri::command]
 async fn delete_identity(host: HostState<'_>, id: String) -> Result<(), String> {
-    identities::delete(host.inner().clone(), id).await
+    identities::delete(host.identities.clone(), id).await
 }
 
 #[tauri::command]
@@ -1587,7 +1637,7 @@ fn bind_thread_identity(
     let identity = if identity_id.is_empty() {
         None
     } else {
-        Some(identities::get(host.inner(), &identity_id)?.id)
+        Some(identities::get(&host.identities.store, &identity_id)?.id)
     };
     host.chat_store
         .lock()
@@ -1610,7 +1660,7 @@ fn rename_chat_thread(
 
 #[tauri::command]
 async fn delete_chat_thread(host: HostState<'_>, thread_id: String) -> Result<(), String> {
-    chat_threads::delete_thread(host.inner(), thread_id).await
+    chat_threads::delete_thread(&host.chat, thread_id).await
 }
 
 #[tauri::command]
@@ -1620,7 +1670,7 @@ async fn transcribe_chat_audio(
     request_id: String,
     recording: dictation::Recording,
 ) -> Result<String, String> {
-    let host = host.inner().clone();
+    let host = host.dictation.clone();
     tauri::async_runtime::spawn_blocking(move || {
         dictation::transcribe(host, provider, request_id, recording)
     })
@@ -1630,7 +1680,7 @@ async fn transcribe_chat_audio(
 
 #[tauri::command]
 async fn cancel_chat_audio(host: HostState<'_>, request_id: String) -> Result<(), String> {
-    let owner = host.inner().clone();
+    let owner = host.dictation.clone();
     with_kernel_blocking(host.kernel.clone(), move |kernel| {
         dictation::cancel(&owner, kernel, &request_id)
     })
@@ -1671,7 +1721,7 @@ async fn send_chat_message_with_progress(
     on_event: Arc<dyn Fn(ChatStreamEvent) + Send + Sync>,
 ) -> Result<SendChatMessageResult, String> {
     chat_runtime::send_chat_message_with_progress(
-        host.inner().clone(),
+        host.chat.clone(),
         thread_id,
         message,
         request_id,
@@ -1896,7 +1946,7 @@ fn resolve_install_approval(
 
 #[tauri::command]
 async fn start_llm_oauth(host: HostState<'_>, connector_id: String) -> Result<String, String> {
-    provider_settings::start_oauth_login(host.inner(), connector_id)
+    provider_settings::start_oauth_login(host.chat.clone(), host.oauth.clone(), connector_id)
 }
 
 #[tauri::command]
@@ -2060,16 +2110,51 @@ fn build_host_with_lock(
             .map_err(|_| "file resource registry lock poisoned".to_string())?
             .reconcile_with_kernel(&mut kernel_guard)?;
     }
+    let chat_store = Arc::new(Mutex::new(chat_store));
+    let identity_store = Arc::new(Mutex::new(identities));
+    let chat_operations = Arc::<chat_operations::ChatOperations>::default();
+    let app_manager = Arc::new(Mutex::new(app_manager));
+    let managed_app_transition = Arc::new(tokio::sync::Mutex::new(()));
+    let identities = Arc::new(identities::IdentityHost {
+        kernel: kernel.clone(),
+        config: config.clone(),
+        store: identity_store.clone(),
+        managed_app_transition: managed_app_transition.clone(),
+    });
     Ok(Arc::new(Host {
-        routines: Mutex::new(routines::Store::open(paths.root())?),
-        routine_chrome: chrome,
+        chat: Arc::new(chat_runtime::ChatHost {
+            kernel: kernel.clone(),
+            kernel_invoker: kernel_invoker.clone(),
+            config: config.clone(),
+            chat_store: chat_store.clone(),
+            chat_operations: chat_operations.clone(),
+            identities: identity_store.clone(),
+        }),
+        routines: Arc::new(routines::RoutineHost {
+            store: Mutex::new(routines::Store::open(paths.root())?),
+            chrome,
+            kernel: kernel.clone(),
+            config: config.clone(),
+            identities: identity_store,
+        }),
+        dictation: Arc::new(dictation::DictationHost {
+            kernel: kernel.clone(),
+            active: Mutex::new(None),
+        }),
+        lifecycle: Arc::new(app_lifecycle::LifecycleHost {
+            kernel: kernel.clone(),
+            kernel_invoker,
+            config: config.clone(),
+            app_manager: app_manager.clone(),
+            surface_ui: surface_ui.clone(),
+            identities: identities.clone(),
+            managed_app_transition: managed_app_transition.clone(),
+        }),
+        identities,
         kernel,
-        kernel_invoker,
         config,
-        chat_store: Arc::new(Mutex::new(chat_store)),
-        identities: Arc::new(Mutex::new(identities)),
-        chat_operations: Default::default(),
-        dictation: Mutex::new(None),
+        chat_store,
+        chat_operations,
         pending,
         oauth: Arc::new(PendingOAuthSessions::default()),
         notices,
@@ -2089,8 +2174,8 @@ fn build_host_with_lock(
         managed_data: Arc::new(Mutex::new(managed_data::ManagedDataStore::new(
             managed_data::data_root(paths.app_records_root()),
         ))),
-        app_manager: Arc::new(Mutex::new(app_manager)),
-        managed_app_transition: tauri::async_runtime::Mutex::new(()),
+        app_manager,
+        managed_app_transition,
         paths,
         file_resource_transition: tauri::async_runtime::Mutex::new(()),
     }))

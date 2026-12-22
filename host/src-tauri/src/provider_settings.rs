@@ -8,14 +8,15 @@ use app_host_kernel::kernel::Kernel;
 use app_host_kernel::primitives::grant::DataScope;
 use app_host_kernel::JsonObject;
 
-use crate::chrome::OAuthPublicEvent;
+use crate::chat_runtime::ChatHost;
+use crate::chrome::{OAuthPublicEvent, PendingOAuthSessions};
 use crate::config::{ConnectorConfigView, HostConfig, HostConfigService};
 use crate::kernel_access::with_kernel_blocking;
-use crate::{egress, llm_client, llm_provider, Host};
+use crate::{egress, llm_client, llm_provider};
 
 /// Run one synchronous provider or credential change.
 pub(crate) async fn with_provider_change<T: Send + 'static>(
-    host: Arc<Host>,
+    host: Arc<ChatHost>,
     provider: bool,
     operation: impl FnOnce(&mut Kernel) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
@@ -30,7 +31,7 @@ pub(crate) async fn with_provider_change<T: Send + 'static>(
 }
 
 pub(crate) async fn update_host_config(
-    host: &Arc<Host>,
+    host: &Arc<ChatHost>,
     patch: JsonObject,
 ) -> Result<HostConfig, String> {
     let config = host.config.clone();
@@ -46,7 +47,7 @@ pub(crate) async fn update_host_config(
 }
 
 pub(crate) async fn upsert_connector(
-    host: &Arc<Host>,
+    host: &Arc<ChatHost>,
     connector: ConnectorConfigView,
     acknowledge_data_egress: bool,
 ) -> Result<ConnectorConfigView, String> {
@@ -78,7 +79,10 @@ pub(crate) async fn upsert_connector(
     .await
 }
 
-pub(crate) async fn delete_connector(host: &Arc<Host>, connector_id: String) -> Result<(), String> {
+pub(crate) async fn delete_connector(
+    host: &Arc<ChatHost>,
+    connector_id: String,
+) -> Result<(), String> {
     let config = host.config.clone();
     with_provider_change(host.clone(), true, move |kernel| {
         let mut config = config
@@ -97,7 +101,11 @@ pub(crate) async fn delete_connector(host: &Arc<Host>, connector_id: String) -> 
 }
 
 /// Start an OAuth login on a worker thread and return its session id.
-pub(crate) fn start_oauth_login(host: &Arc<Host>, connector_id: String) -> Result<String, String> {
+pub(crate) fn start_oauth_login(
+    host: Arc<ChatHost>,
+    oauth: Arc<PendingOAuthSessions>,
+    connector_id: String,
+) -> Result<String, String> {
     let (profile, previous) = {
         let config = host
             .config
@@ -128,16 +136,14 @@ pub(crate) fn start_oauth_login(host: &Arc<Host>, connector_id: String) -> Resul
 
     let session_id = uuid::Uuid::new_v4().to_string();
     let (sender, controls) = std::sync::mpsc::channel();
-    host.oauth
-        .register(session_id.clone(), connector_id.clone(), sender)?;
-    let host = host.clone();
+    oauth.register(session_id.clone(), connector_id.clone(), sender)?;
     let task_session_id = session_id.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let result = llm_client::run_oauth_login(
             &task_session_id,
             profile.kind,
             profile.base_url.clone(),
-            &host.oauth,
+            &oauth,
             controls,
         );
         match result {
@@ -163,12 +169,12 @@ pub(crate) fn start_oauth_login(host: &Arc<Host>, connector_id: String) -> Resul
                 })();
                 match persist {
                     Ok(()) => {
-                        let _ = host.oauth.publish(OAuthPublicEvent::Completed {
+                        let _ = oauth.publish(OAuthPublicEvent::Completed {
                             session_id: task_session_id.clone(),
                         });
                     }
                     Err(error) => {
-                        let _ = host.oauth.publish(OAuthPublicEvent::Failed {
+                        let _ = oauth.publish(OAuthPublicEvent::Failed {
                             session_id: task_session_id.clone(),
                             message: bounded_public_error(error),
                         });
@@ -176,13 +182,13 @@ pub(crate) fn start_oauth_login(host: &Arc<Host>, connector_id: String) -> Resul
                 }
             }
             Err(error) => {
-                let _ = host.oauth.publish(OAuthPublicEvent::Failed {
+                let _ = oauth.publish(OAuthPublicEvent::Failed {
                     session_id: task_session_id.clone(),
                     message: bounded_public_error(error.to_string()),
                 });
             }
         }
-        host.oauth.finish(&task_session_id);
+        oauth.finish(&task_session_id);
     });
     Ok(session_id)
 }
