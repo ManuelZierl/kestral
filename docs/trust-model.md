@@ -331,7 +331,11 @@ configured destination: direct Settings probes reject redirects, and the
 provider worker refuses redirects for every HTTP request it makes, including
 generation and streaming, catalog discovery, and OAuth sign-in and refresh, so
 request content and credentials cannot be forwarded to another host. Amazon
-Bedrock's SDK uses Node's HTTP client, which does not follow redirects. Ollama and OpenAI-compatible endpoints at
+Bedrock's SDK uses Node's HTTP client, which does not follow redirects. Account
+sign-in and credential refresh go to the provider's fixed sign-in hosts, and
+GitHub Copilot requests go to the API host named by the account token; both are
+chosen by the pinned adapter, not by the profile's endpoint. Ollama and
+OpenAI-compatible endpoints at
 loopback, private or link-local IPv4 addresses, unique-local or link-local IPv6
 addresses, `localhost`, or `.local` hosts are treated as local. Other DNS
 hosts, including names that begin with private-address-looking labels such as

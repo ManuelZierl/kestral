@@ -20,9 +20,9 @@ export function clearAmbientEnvironment(
 }
 
 /**
- * Provider SDKs, OAuth refresh and model discovery all use the global fetch.
- * Refusing every redirect keeps request content and credentials on the
- * profile's configured destination, the one its egress consent names.
+ * Provider SDKs (except Bedrock's, whose HTTP client never follows redirects),
+ * OAuth refresh and model discovery use the global fetch. Refusing every
+ * redirect keeps request content and credentials on the host the adapter chose.
  */
 export function refuseRedirects(target: { fetch: typeof fetch } = globalThis): void {
   const destinationBoundFetch = target.fetch.bind(target);
