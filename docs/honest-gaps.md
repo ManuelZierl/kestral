@@ -183,12 +183,14 @@ hidden fallback behavior.
 - Kestral does not display remaining ChatGPT Codex subscription quota. OpenAI
   controls account eligibility, model access, quota limits, and revocation;
   exhausted or ineligible accounts fail as provider errors.
-- Kestral does not currently provide microphone capture, transcription, speech
-  synthesis, or playback. These belong in external apps, but sandboxed app
-  surfaces intentionally have no microphone authority today. A future device
-  contract must preserve visible activation, cancellation, attribution, bounded
-  retention, and explicit provider egress rather than restoring a privileged
-  Chat path.
+- Chat dictation records a bounded clip only after **Dictate** and sends it to
+  a granted `speech.transcribe` provider app; Kestral bundles no transcription
+  engine, speech synthesis, or playback. Microphone capture and recording
+  formats are not yet qualified in the native Windows WebView2 and Linux
+  WebKitGTK webviews or in iOS Safari and Android Chrome. Sandboxed app
+  surfaces have no microphone authority. A future device contract must preserve
+  visible activation, cancellation, attribution, bounded retention, and
+  explicit provider egress rather than widening Chat's path.
 - Reading-opportunity observation is a coarse upper bound and has real blind
   spots. It cannot observe a response reached through a screen reader, a
   reader-mode view, or any path that does not scroll it through Chat's own log,

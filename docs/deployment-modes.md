@@ -136,7 +136,7 @@ kestral.example {
     Strict-Transport-Security "max-age=31536000"
     X-Content-Type-Options "nosniff"
     Referrer-Policy "no-referrer"
-    Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()"
+    Permissions-Policy "camera=(), microphone=(self), geolocation=(), payment=()"
   }
   handle /api/* {
     reverse_proxy 127.0.0.1:4310
@@ -159,6 +159,13 @@ not on `/api/*`. Custom app documents are returned under
 must be frameable by that same trusted origin. A proxy that appends the shell
 CSP or `X-Frame-Options: DENY` to those responses will stop every custom app
 surface from starting.
+
+`microphone=(self)` lets the optional Chat dictation request the microphone on
+the Kestral origin only; the browser still asks before any capture. Custom app
+frames have an opaque sandboxed origin and an empty `allow` attribute, so they
+receive no microphone access. If you do not use dictation, `microphone=()`
+blocks capture for the whole origin, and **Dictate** reports that microphone
+permission was denied.
 
 The generic released browser-client ZIP has no hard-coded backend address.
 On first connection, **Host URL** defaults to the browser page origin. This

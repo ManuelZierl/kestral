@@ -133,7 +133,7 @@ https://kestral.home.arpa {
     header {
         X-Content-Type-Options "nosniff"
         Referrer-Policy "no-referrer"
-        Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()"
+        Permissions-Policy "camera=(), microphone=(self), geolocation=(), payment=()"
     }
 
     handle /api/* {
@@ -162,6 +162,10 @@ options block, merge the `auto_https` option into it.
 `X-Frame-Options: DENY` to `/api/*`: Kestral custom app frames require
 their own host-generated policy. The `/api/events/stream` endpoint also needs
 unbuffered streaming. Do not enable proxy response buffering.
+
+`microphone=(self)` allows the optional Chat dictation to request the
+microphone on this origin only; custom app frames still receive none. Use
+`microphone=()` instead if you want the browser to refuse capture entirely.
 
 The `tls internal` option issues certificates from Caddy's local CA. **Every
 browser device must trust that CA**, not merely dismiss a certificate warning.

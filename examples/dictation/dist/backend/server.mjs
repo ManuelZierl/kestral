@@ -1,9 +1,27 @@
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 
+export const DEFAULT_ENDPOINT = "http://127.0.0.1:8080/v1/audio/transcriptions";
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "[::1]"]);
+
+// The endpoint is a launch argument the owner sets when building the package,
+// so it is visible in the installed manifest. Only loopback IP literals are
+// accepted: audio never leaves this host and no name resolution is involved.
+export function speechEndpoint(args) {
+  const index = args.indexOf("--endpoint");
+  if (index === -1) return DEFAULT_ENDPOINT;
+  let url;
+  try { url = new URL(args[index + 1]); } catch { throw new Error("Invalid speech endpoint URL"); }
+  if (!["http:", "https:"].includes(url.protocol) || !LOOPBACK_HOSTS.has(url.hostname) ||
+      url.username || url.password || url.hash) {
+    throw new Error("Speech endpoint must be an http(s) URL on 127.0.0.1 or [::1] without credentials or fragment");
+  }
+  return url.href;
+}
+
 export const tool = {
   name: "speech.transcribe",
-  description: "Send a short microphone recording to the host's local Whisper-compatible server at 127.0.0.1:8080. Returns editable text.",
+  description: "Send a short microphone recording to a Whisper-compatible speech server on this host's loopback interface. Returns editable text.",
   inputSchema: {
     type: "object", additionalProperties: false, required: ["audio_base64", "mime_type", "language"],
     properties: {
@@ -14,7 +32,7 @@ export const tool = {
   },
 };
 
-export async function transcribe(input, signal, request = fetch) {
+export async function transcribe(input, signal, request = fetch, endpoint = DEFAULT_ENDPOINT) {
   const { audio_base64, mime_type, language } = input;
   if (!tool.inputSchema.properties.mime_type.enum.includes(mime_type) ||
       typeof audio_base64 !== "string" || !audio_base64 || audio_base64.length > 960000 ||
@@ -25,7 +43,7 @@ export async function transcribe(input, signal, request = fetch) {
   body.append("model", "whisper-1");
   if (language !== "auto") body.append("language", language);
   body.append("file", new Blob([bytes], { type: mime_type }), `recording.${mime_type.split("/")[1]}`);
-  const response = await request("http://127.0.0.1:8080/v1/audio/transcriptions", {
+  const response = await request(endpoint, {
     method: "POST", redirect: "error", body, signal,
   });
   if (!response.ok) {
@@ -45,6 +63,11 @@ export async function transcribe(input, signal, request = fetch) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  let endpoint;
+  try { endpoint = speechEndpoint(process.argv.slice(2)); } catch (error) {
+    process.stderr.write(`${error.message}\n`);
+    process.exit(1);
+  }
   const send = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\n");
   const lines = createInterface({ input: process.stdin });
   let active;
@@ -64,7 +87,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const controller = new AbortController();
     active = { id, controller };
     try {
-      const data = await transcribe(params.arguments, AbortSignal.any([controller.signal, AbortSignal.timeout(60000)]));
+      const data = await transcribe(params.arguments, AbortSignal.any([controller.signal, AbortSignal.timeout(60000)]), fetch, endpoint);
       send(id, { structuredContent: data, content: [{ type: "text", text: data.text }] });
     } catch {
       send(id, { isError: true, content: [{ type: "text", text: "Local transcription failed. Check the speech server and audio format." }] });

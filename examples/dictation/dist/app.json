@@ -3,14 +3,14 @@
   "id": "com.ma-zierl.dictation",
   "version": "0.1.0",
   "display_name": "Local Dictation",
-  "description": "Send a short microphone recording to the host's local Whisper-compatible server at 127.0.0.1:8080. Returns editable text.",
+  "description": "Send a short microphone recording to a Whisper-compatible speech server on this host's loopback interface. Returns editable text.",
   "license": "MIT",
   "min_host_version": "0.1.0-alpha.1",
   "manifest": {
     "capabilities": [
       {
         "name": "speech.transcribe",
-        "description": "Send a short microphone recording to the host's local Whisper-compatible server at 127.0.0.1:8080. Returns editable text.",
+        "description": "Send a short microphone recording to a Whisper-compatible speech server on this host's loopback interface. Returns editable text.",
         "input_schema": {
           "type": "object",
           "additionalProperties": false,
@@ -79,7 +79,7 @@
   "integrity": {
     "algorithm": "sha256",
     "assets": {
-      "backend/server.mjs": "sha256-4955bd345c9f1218af8315b398935269ee29a24cb019587a2d483a583cacc0b0"
+      "backend/server.mjs": "sha256-0d4e3a09103b8b8094246d18e94ff843d41a07a4cd1de35667142ec99d980cf0"
     }
   }
 }

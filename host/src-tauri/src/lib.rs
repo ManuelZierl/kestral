@@ -3596,16 +3596,7 @@ async fn transcribe_chat_audio(
 async fn cancel_chat_audio(host: HostState<'_>, request_id: String) -> Result<(), String> {
     let owner = host.inner().clone();
     with_kernel_blocking(host.inner().clone(), move |kernel| {
-        let active = owner
-            .dictation
-            .lock()
-            .map_err(|_| "dictation lock poisoned")?;
-        if let Some((id, run)) = active.as_ref() {
-            if id == &request_id {
-                kernel.cancel_pending_invocations_for_run(run);
-            }
-        }
-        Ok(())
+        dictation::cancel(&owner, kernel, &request_id)
     })
     .await
 }

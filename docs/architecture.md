@@ -380,11 +380,14 @@ interface and separately expose capabilities that Chat or other granted callers
 can use. Extension points add contextual presentation; they do not turn Chat
 into the host's product ontology.
 
-Media capture, transcription, and speech synthesis are external app concerns.
-Kestral does not bundle a Media app, expose Media-specific host commands, or put
-a microphone control in Chat. A future external Media app must own its capture
-and processing flow through explicit app contracts; it cannot inherit device
-authority from Chat or bypass the sandbox and capability boundaries.
+Transcription and speech synthesis are external app concerns. Chat's composer
+offers optional dictation: after an explicit **Dictate**, it records one bounded
+clip and sends it as ordinary capability input to a granted `speech.transcribe`
+provider through the action path, as a Chat-initiated Run. Kestral bundles no
+transcription or Media app, and app surfaces receive no microphone access. A
+future external Media app must own its capture and processing flow through
+explicit app contracts; it cannot inherit device authority from Chat or bypass
+the sandbox and capability boundaries.
 
 ## Package and protocol boundary
 
