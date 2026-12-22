@@ -1,0 +1,240 @@
+{
+  "format": "kestral-cross-machine-qualification",
+  "format_version": 1,
+  "outcome": "passed",
+  "started_at": "2026-12-22T16:43:33.707Z",
+  "finished_at": "2026-12-22T16:44:02.326Z",
+  "scenario": "split-deployment",
+  "run": {
+    "url": "https://github.com/ManuelZierl/kestral/actions/runs/51110821807",
+    "attempt": 1,
+    "harness_commit": "2476097aad6f8991f7f6773ee8700874b197ece3",
+    "runner_image": "ubuntu24 20261129.29.1"
+  },
+  "candidate": {
+    "label": "published v0.1.0-alpha.1",
+    "release": "v0.1.0-alpha.1",
+    "source_commit": "96d820d8dec186c850996e2027974af28caea486",
+    "artifacts": [
+      {
+        "name": "kestral-0.1.0-alpha.1-linux-x86_64-server.tar.gz",
+        "sha256": "58a1f530bfa81713d4bc51cb8388f5956b013ae6be177144549de722db8acf04"
+      },
+      {
+        "name": "kestral-browser-client-0.1.0-alpha.1.zip",
+        "sha256": "e94f407eb13cd53602489c9339f099f6b5b473850fb396e5a6d0529ae8f005d4"
+      }
+    ]
+  },
+  "topology": {
+    "kind": "two KVM virtual machines on one GitHub-hosted runner",
+    "machine_a": "backend: host-server on 127.0.0.1:4310 behind Caddy on 192.168.1.20:443",
+    "machine_b": "browser: Chromium with a virtual passkey authenticator on 192.168.1.50",
+    "network": "private bridge 192.168.1.0/24 without a physical port; the runner acts as the router with DHCP reservations and local DNS",
+    "image": "https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img",
+    "image_sha256": "8b30889c4dd7210ebb9a875fb57ea0a678064afcbeea2c73fc921352dacf8757"
+  },
+  "transport": "HTTPS with a certificate from Caddy's local CA (`tls internal`), trusted explicitly on machine B",
+  "not_covered": [
+    "a physical second device, a physical network or a consumer router",
+    "a hardware or platform passkey authenticator; Chromium's virtual one was used",
+    "browsers other than Chromium",
+    "a real language model; the scripted model only returns fixed replies"
+  ],
+  "checks": [
+    {
+      "id": "separate-machines",
+      "title": "The backend and the browser run on two separate machines",
+      "status": "passed",
+      "duration_ms": 835,
+      "observed": {
+        "backend": {
+          "os": "Ubuntu 24.04.5 LTS",
+          "kernel": "Linux 6.8.0-155-generic",
+          "architecture": "x86_64",
+          "hostname": "backend",
+          "machine_id": "70679bf39bf648018003e50dc030c5a5",
+          "boot_id": "e3c93517-a2b7-4e24-9095-ad0db725d0a2",
+          "virtualization": "kvm",
+          "interface": "ens3",
+          "mac": "52:54:00:4b:53:20",
+          "ipv4": "192.168.1.20/24"
+        },
+        "browser": {
+          "os": "Ubuntu 24.04.5 LTS",
+          "kernel": "Linux 6.8.0-155-generic",
+          "architecture": "x86_64",
+          "hostname": "browser",
+          "machine_id": "b125af8153db4879ac5ff43b544e277b",
+          "boot_id": "e5164879-63f1-4916-b056-df26c65e521b",
+          "virtualization": "kvm",
+          "interface": "ens3",
+          "mac": "52:54:00:4b:53:50",
+          "ipv4": "192.168.1.50/24"
+        }
+      }
+    },
+    {
+      "id": "local-dns",
+      "title": "Machine B resolves the private name through the LAN resolver",
+      "status": "passed",
+      "duration_ms": 286,
+      "observed": {
+        "query": "kestral.home.arpa",
+        "answer": "Server: 127.0.0.53 Address: 127.0.0.53#53 Non-authoritative answer: Name: kestral.home.arpa Address: 192.168.1.20"
+      }
+    },
+    {
+      "id": "exact-backend",
+      "title": "Machine A runs the exact host-server from the archive",
+      "status": "passed",
+      "duration_ms": 293,
+      "observed": {
+        "running_host_server_sha256": "750efb705047fcc724f79a5592183789b6b1abed5956ead6cafbbbfaa1f709ad"
+      }
+    },
+    {
+      "id": "backend-private",
+      "title": "Only the HTTPS proxy listens on the LAN",
+      "status": "passed",
+      "duration_ms": 11541,
+      "observed": {
+        "open_tcp_ports": [
+          22,
+          443
+        ],
+        "plain_http_port_80": "refused",
+        "plain_http_on_443": "HTTP 400",
+        "backend_listener": "127.0.0.1:4310"
+      }
+    },
+    {
+      "id": "untrusted-certificate",
+      "title": "Before the CA is trusted, machine B refuses the connection",
+      "status": "passed",
+      "duration_ms": 692,
+      "observed": {
+        "browser": "153.0.8010.12",
+        "chromium": "ERR_CERT_AUTHORITY_INVALID",
+        "curl_exit_code": 60
+      }
+    },
+    {
+      "id": "trust-ca",
+      "title": "Machine B trusts only the CA whose fingerprint matches machine A",
+      "status": "passed",
+      "duration_ms": 3019,
+      "observed": {
+        "root_sha256_fingerprint": "68:3D:A5:18:61:42:D5:BE:98:85:D5:B7:0F:83:CD:A7:C8:06:ED:A5:3A:6A:EC:4C:76:7C:F3:C7:7C:1F:AC:6D"
+      }
+    },
+    {
+      "id": "tls-transport",
+      "title": "Machine B reaches Kestral only through verified TLS",
+      "status": "passed",
+      "duration_ms": 827,
+      "observed": {
+        "protocol_and_cipher": "TLSv1.3, Cipher is TLS_AES_128_GCM_SHA256",
+        "proxy": "Caddy 2.6.2",
+        "issuer": "CN = Caddy Local Authority - ECC Intermediate",
+        "verification": "ok"
+      }
+    },
+    {
+      "id": "exact-browser-client",
+      "title": "Machine B receives the exact files of the browser-client archive",
+      "status": "passed",
+      "duration_ms": 888,
+      "observed": {
+        "files_compared": 20,
+        "index_html_sha256": "e48ce5ca4d202a62031436201c3af38a098174eb1a7ffce8c5b5a98e78fa2911"
+      }
+    },
+    {
+      "id": "pairing",
+      "title": "A one-time SSH code pairs a passkey on machine B",
+      "status": "passed",
+      "duration_ms": 1333,
+      "observed": {
+        "paired": true,
+        "authenticated": true,
+        "cookie": "Secure; HttpOnly; SameSite=Strict",
+        "authenticator": "Chromium virtual CTAP2 platform authenticator"
+      }
+    },
+    {
+      "id": "owner-views",
+      "title": "Every host view loads for the signed-in owner",
+      "status": "passed",
+      "duration_ms": 629,
+      "observed": {
+        "views": [
+          "Apps",
+          "Artifacts",
+          "Settings",
+          "System",
+          "Chat"
+        ]
+      }
+    },
+    {
+      "id": "model-provider",
+      "title": "The owner configures a model server that runs on machine A",
+      "status": "passed",
+      "duration_ms": 487,
+      "observed": {
+        "kind": "open-ai-compatible with a synthetic key in the Secret Service",
+        "endpoint": "http://127.0.0.1:11434/v1 on machine A",
+        "model": "scripted, not a real model"
+      }
+    },
+    {
+      "id": "custom-app-action",
+      "title": "A custom app installed on machine A completes a model action",
+      "status": "passed",
+      "duration_ms": 2676,
+      "observed": {
+        "app": "examples/daily-review",
+        "capability": "llm-provider/llm.generate",
+        "approval": "Allow once",
+        "result": "accepted into the app"
+      }
+    },
+    {
+      "id": "chat-turn",
+      "title": "Chat completes a scripted model turn",
+      "status": "passed",
+      "duration_ms": 497,
+      "observed": {
+        "reply": "Scripted reply to: Say hello across machines"
+      }
+    },
+    {
+      "id": "backend-file-authority",
+      "title": "File Broker reads machine A and never machine B",
+      "status": "passed",
+      "duration_ms": 2203,
+      "observed": {
+        "same_path_on_both_machines": "/srv/kestral-qualification/where-am-i.txt",
+        "content_returned": "machine A's random marker",
+        "path_only_on_browser_machine": "Error: inspect selected path '/srv/kestral-qualification-browser-only' failed: No such file or directory (os error 2)",
+        "browser_marker_in_backend_data": false
+      }
+    },
+    {
+      "id": "sign-out",
+      "title": "Sign-out ends the session for the browser and for a copied cookie",
+      "status": "passed",
+      "duration_ms": 2034,
+      "observed": {
+        "former_session_before": "HTTP 200",
+        "former_session_after": {
+          "list_apps": "401",
+          "events_stream": "401"
+        },
+        "passkey_sign_in_again": true
+      }
+    }
+  ],
+  "commands_refused_for_load": 0
+}

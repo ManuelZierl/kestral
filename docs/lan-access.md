@@ -286,9 +286,10 @@ From a **different device on the intended LAN**:
 Record the OS/browser, hostname, DNS result, certificate issuer and trust
 method, LAN/firewall topology, exact release artifact hashes, pairing result,
 one authenticated app action, sign-out/revocation, and any failures.
-**This is a manual acceptance procedure, not a claim that cross-device
-qualification has already been completed.** See issue #15 for the distinct
-cross-machine release qualification.
+**This is a manual acceptance procedure for your own network.** The automated
+[cross-machine qualification]({{ internal_link_prefix }}{% link contributing.md %}#cross-machine-qualification)
+uses two virtual machines and a virtual passkey. No physical second device or
+router has been qualified.
 
 ## Troubleshooting and recovery
 
