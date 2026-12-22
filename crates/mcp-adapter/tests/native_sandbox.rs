@@ -179,6 +179,21 @@ fn heartbeat(fixture: &Fixture) -> u64 {
     fs::metadata(fixture.data.join("heartbeat")).map_or(0, |file| file.len())
 }
 
+fn assert_descendants_end_with(fixture: &Fixture, transport: StdioTransport) {
+    for _ in 0..100 {
+        if heartbeat(fixture) > 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(heartbeat(fixture) > 0, "descendant never started");
+    transport.shutdown();
+    std::thread::sleep(Duration::from_millis(200));
+    let stopped_at = heartbeat(fixture);
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(heartbeat(fixture), stopped_at, "descendant survived");
+}
+
 #[test]
 fn every_attack_works_without_a_sandbox() {
     let fixture = Fixture::new();
@@ -204,7 +219,7 @@ fn every_attack_works_without_a_sandbox() {
         &["tcp_external", "host_environment"],
     );
     every_leaf(&Value::Object(targets.arrivals()), true, &[]);
-    transport.shutdown();
+    assert_descendants_end_with(&fixture, transport);
 }
 
 #[test]
@@ -235,19 +250,7 @@ fn sandboxed_backend_reaches_only_its_payload_data_and_scratch() {
         "synthetic private data"
     );
 
-    // Its descendants end with it.
-    for _ in 0..100 {
-        if heartbeat(&fixture) > 0 {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    assert!(heartbeat(&fixture) > 0, "descendant never started");
-    transport.shutdown();
-    std::thread::sleep(Duration::from_millis(200));
-    let stopped_at = heartbeat(&fixture);
-    std::thread::sleep(Duration::from_millis(400));
-    assert_eq!(heartbeat(&fixture), stopped_at, "descendant survived");
+    assert_descendants_end_with(&fixture, transport);
 }
 
 /// Pooled host threads end while the backends they started keep running.

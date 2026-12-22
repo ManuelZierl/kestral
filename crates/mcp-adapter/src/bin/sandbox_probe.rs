@@ -15,14 +15,18 @@ fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     match arguments.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["--read", path] => std::process::exit(i32::from(fs::read(path).is_err())),
-        ["--heartbeat", path] => loop {
-            let _ = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)
-                .and_then(|mut file| file.write_all(b"."));
-            std::thread::sleep(Duration::from_millis(50));
-        },
+        ["--heartbeat", path] => {
+            // Bounded, so a broken teardown fails a test instead of hanging it.
+            for _ in 0..400 {
+                let _ = OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                    .and_then(|mut file| file.write_all(b"."));
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            return;
+        }
         _ => {}
     }
     for line in io::stdin().lock().lines() {

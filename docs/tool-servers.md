@@ -5,6 +5,8 @@ parent: Using Kestral
 nav_order: 3
 ---
 
+{% assign internal_link_prefix = "" %}{% assign jekyll_major = jekyll.version | split: "." | first %}{% if jekyll_major == "3" %}{% assign internal_link_prefix = site.baseurl %}{% endif %}
+
 # Connecting MCP tool servers
 {: .no_toc }
 

@@ -118,6 +118,16 @@ fn launch_contained(launch: &SandboxLaunch<'_>) -> Result<SandboxedProcess, McpE
     let folder = container.folder()?;
     let scratch = folder.join("Temp");
     std::fs::create_dir_all(&scratch).map_err(|error| fail("create sandbox scratch", error))?;
+    // Windows gives the folder itself no writable entry for the container.
+    edit_acl(
+        &scratch,
+        &container.sid,
+        Some((
+            READ_WRITE_AND_EXECUTE,
+            OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE,
+        )),
+    )
+    .map_err(|code| acl_error(&scratch, code))?;
     let environment = environment_block(launch, &folder, &scratch);
 
     let (child_stdin, stdin) = pipe(PipeEnd::Read)?;
@@ -648,6 +658,23 @@ impl Drop for AttributeList {
     fn drop(&mut self) {
         unsafe { DeleteProcThreadAttributeList(self.as_raw()) };
     }
+}
+
+/// Tie an ordinary child and its later descendants to one job, so ending the
+/// job ends them all. Descendants started before the assignment are missed.
+pub(super) fn job_for(child: &std::process::Child) -> Result<OwnedHandle, McpError> {
+    let job = kill_on_close_job()?;
+    // SAFETY: both handles are live for the duration of the call.
+    if unsafe {
+        AssignProcessToJobObject(
+            job.as_raw_handle() as HANDLE,
+            child.as_raw_handle() as HANDLE,
+        )
+    } == 0
+    {
+        return Err(last_error("contain backend in Job Object"));
+    }
+    Ok(job)
 }
 
 fn kill_on_close_job() -> Result<OwnedHandle, McpError> {

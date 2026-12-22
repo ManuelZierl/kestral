@@ -330,6 +330,7 @@ impl StdioTransport {
         })?;
         let stdin: Box<dyn Write + Send> = Box::new(child.stdin.take().expect("stdin is piped"));
         let stdout: Box<dyn Read + Send> = Box::new(child.stdout.take().expect("stdout is piped"));
+        let process = BackendProcess::ordinary(child)?;
         let outgoing = spawn_writer_thread(stdin);
 
         // The reader thread owns stdout: responses go to the channel,
@@ -339,10 +340,7 @@ impl StdioTransport {
         spawn_reader_thread(stdout, outgoing.clone(), sender);
 
         Ok(Self {
-            process: Mutex::new(Some(BackendProcess::Child {
-                child,
-                scratch: None,
-            })),
+            process: Mutex::new(Some(process)),
             outgoing: Mutex::new(Some(outgoing)),
             incoming: Mutex::new(receiver),
             next_request_id: AtomicU64::new(1),

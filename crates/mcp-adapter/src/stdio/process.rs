@@ -144,6 +144,9 @@ pub(super) enum BackendProcess {
         child: Child,
         /// Removed after the process tree has been killed.
         scratch: Option<PrivateScratch>,
+        /// Closing the job ends the descendants of an ordinary child.
+        #[cfg(windows)]
+        job: std::os::windows::io::OwnedHandle,
     },
     #[cfg(windows)]
     AppContainer(platform::AppContainerProcess),
@@ -151,6 +154,21 @@ pub(super) enum BackendProcess {
 }
 
 impl BackendProcess {
+    /// Take ownership of an ordinary, unsandboxed child.
+    pub(super) fn ordinary(#[allow(unused_mut)] mut child: Child) -> Result<Self, McpError> {
+        #[cfg(windows)]
+        let job = platform::job_for(&child).inspect_err(|_| {
+            let _ = child.kill();
+            let _ = child.wait();
+        })?;
+        Ok(Self::Child {
+            child,
+            scratch: None,
+            #[cfg(windows)]
+            job,
+        })
+    }
+
     fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
         match self {
             Self::Child { child, .. } => child.try_wait(),
@@ -164,7 +182,14 @@ impl BackendProcess {
         // Taking the process makes a repeated shutdown a no-op, so a reaped
         // process ID is never signalled twice.
         match std::mem::replace(self, Self::Terminated) {
-            Self::Child { mut child, scratch } => {
+            Self::Child {
+                mut child,
+                scratch,
+                #[cfg(windows)]
+                job,
+            } => {
+                #[cfg(windows)]
+                drop(job);
                 #[cfg(unix)]
                 unsafe {
                     libc::kill(-(child.id() as i32), libc::SIGKILL);

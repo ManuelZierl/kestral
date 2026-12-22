@@ -5,6 +5,8 @@ parent: Extending Kestral
 nav_order: 2
 ---
 
+{% assign internal_link_prefix = "" %}{% assign jekyll_major = jekyll.version | split: "." | first %}{% if jekyll_major == "3" %}{% assign internal_link_prefix = site.baseurl %}{% endif %}
+
 # Agent worker protocol
 {: .no_toc }
 
