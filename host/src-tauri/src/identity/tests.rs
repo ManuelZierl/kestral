@@ -241,6 +241,15 @@ fn local_handoff_reads_only_with_target_permission_and_releases_a_linked_summary
     std::fs::remove_dir_all(path).unwrap();
 }
 
+impl Handoff {
+    /// Windows cannot delete the profile while the host holds its lock file.
+    fn remove(self) {
+        let Self { path, host, .. } = self;
+        drop(host);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+}
+
 /// Runs the already approved question unattended, as a routine does, and
 /// returns the release that waits for the owner.
 fn ask_unattended(
@@ -314,7 +323,7 @@ fn unattended_release_waits_for_the_owner_and_returns_only_the_approved_summary(
         panic!("the approved release did not complete");
     };
     assert_eq!(result, json!({"summary":"Total: 42"}));
-    std::fs::remove_dir_all(&fixture.path).unwrap();
+    fixture.remove();
 }
 
 #[test]
@@ -342,5 +351,5 @@ fn denied_unattended_release_shares_nothing() {
         .any(|a| a.data_class == ArtifactDataClass::Standard));
     assert!(!kernel.run_view(&waiting.prompt.run_id).unwrap().is_active());
     drop(kernel);
-    std::fs::remove_dir_all(&fixture.path).unwrap();
+    fixture.remove();
 }
