@@ -1308,8 +1308,9 @@ impl Kernel {
 
     // -- runs ----------------------------------------------------------------
 
-    /// Start a run on behalf of an installed app. Runs are the unit of
-    /// attribution; permissions are checked per capability, not here.
+    /// Cap the child Runs started anywhere below an active Run, including
+    /// nested and delegated descendants. Re-applying a limit never refills it;
+    /// the limit is process-local and ends with the Run.
     pub fn limit_children(&mut self, root: &RunId, limit: u32) -> KernelResult<()> {
         if !self.ledger.run_view(root)?.is_active() {
             return Err(KernelError::RunAlreadyEnded(root.clone()));
@@ -1324,6 +1325,8 @@ impl Kernel {
         self.child_limits.get(root).is_some_and(|(_, hit)| *hit)
     }
 
+    /// Start a run on behalf of an installed app. Runs are the unit of
+    /// attribution; permissions are checked per capability, not here.
     pub fn start_run(&mut self, initiator: Initiator, goal: &str) -> KernelResult<RunId> {
         self.registry.app(initiator.app_id())?;
         if let Initiator::Run {
@@ -1379,6 +1382,9 @@ impl Kernel {
         | Initiator::DelegatedRun { parent_run_id, .. } = &initiator
         {
             if !self.child_limits.is_empty() {
+                // Check every limited ancestor before charging any, so a
+                // refused child never spends a nearer ancestor's budget.
+                let mut limited = Vec::new();
                 let mut ancestor = self.ledger.run_view(parent_run_id)?;
                 loop {
                     if let Some((remaining, hit)) = self.child_limits.get_mut(&ancestor.run_id) {
@@ -1386,7 +1392,7 @@ impl Kernel {
                             *hit = true;
                             return Err(KernelError::ChildBudgetExhausted(ancestor.run_id));
                         }
-                        *remaining -= 1;
+                        limited.push(ancestor.run_id.clone());
                     }
                     let (Initiator::Run { parent_run_id, .. }
                     | Initiator::DelegatedRun { parent_run_id, .. }) = ancestor.initiator
@@ -1394,6 +1400,11 @@ impl Kernel {
                         break;
                     };
                     ancestor = self.ledger.run_view(&parent_run_id)?;
+                }
+                for run_id in limited {
+                    if let Some((remaining, _)) = self.child_limits.get_mut(&run_id) {
+                        *remaining -= 1;
+                    }
                 }
             }
         }
