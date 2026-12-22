@@ -63,7 +63,8 @@ async function startProvider(credential, port) {
     for await (const chunk of request) body += chunk;
     requests.authorized += 1;
     const base = { id: `reply-${requests.authorized}`, object: "chat.completion.chunk", created: 0, model: MODEL };
-    const content = `Synthetic reply ${requests.authorized} from the qualification provider.`;
+    // Naming the phase keeps an earlier reply from satisfying a later check.
+    const content = `Synthetic ${phase} reply ${requests.authorized} from the qualification provider.`;
     const usage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 };
     if (JSON.parse(body).stream) {
       response.writeHead(200, { "content-type": "text/event-stream" });
@@ -174,7 +175,7 @@ try {
     })()`, "Use as Chat default");
     await app.click("Save");
     await app.waitForText("Saved");
-    await chat(app, MESSAGE, "Synthetic reply 1 ");
+    await chat(app, MESSAGE, "Synthetic first reply 1 ");
     record("provider answers through Chat with the stored credential", { ...provider.requests });
 
     await app.close();
@@ -186,7 +187,7 @@ try {
     const restart = await app.chatInputReady();
     require(restart.permissionReviews === 0, "a restart must not ask for the same permissions again");
     await app.waitForText(MESSAGE);
-    await chat(app, "Qualification message two", "Synthetic reply 2 ");
+    await chat(app, "Qualification message two", "Synthetic first reply 2 ");
     require(provider.requests.refused === 0, "the provider saw a wrong credential");
     record("restart keeps permissions, conversation, provider and credential", restart);
     await writeFile(join(dirname(output), "after-restart.png"), await app.screenshot());
@@ -197,7 +198,7 @@ try {
     const returning = await app.chatInputReady();
     require(returning.permissionReviews === 0, "a retained profile must not ask for the same permissions again");
     await app.waitForText(MESSAGE);
-    await chat(app, "Qualification message three", "Synthetic reply 1 ");
+    await chat(app, "Qualification message three", "Synthetic returning reply 1 ");
     record("retained profile opens with its conversation, provider and credential", returning);
 
     await openProviders(app);

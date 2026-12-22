@@ -174,9 +174,9 @@ checks.push(...journey("first"));
 
 const menu = asUser("xvfb-run", ["-a", "dbus-run-session", "--", "sh", "-c",
   `gtk-launch Kestral && window=$(timeout 30 xdotool search --sync --onlyvisible --name '^Kestral$' | head -1) &&
-   pid=$(xdotool getwindowpid "$window") && readlink "/proc/$pid/exe" && ps -o user= -p "$pid" && kill "$pid"`]);
+   pid=$(xdotool getwindowpid "$window") && echo "opened $(readlink "/proc/$pid/exe") as $(stat -c %U "/proc/$pid")" && kill "$pid"`]);
 // xvfb-run mixes unrelated session messages into its output.
-require(menu.output.includes(`/usr/bin/kestral\n${user}\n`), `unexpected menu launch: ${menu.output}`);
+require(menu.output.includes(`opened /usr/bin/kestral as ${user}`), `unexpected menu launch: ${menu.output}`);
 record("desktop menu entry opens the Kestral window", { entry: "/usr/share/applications/Kestral.desktop", executable: "/usr/bin/kestral", process_user: user });
 
 // Removal and purge must leave the user's data alone.
