@@ -60,6 +60,7 @@ mod profile_migration;
 // Generic capability-provider fixture for in-crate and integration tests.
 pub mod package;
 pub(crate) mod profiles;
+mod provider_settings;
 pub mod publisher_trust;
 pub mod remote_api;
 mod remote_auth;
@@ -100,9 +101,7 @@ use app_host_kernel::ids::{
 use app_host_kernel::kernel::{CapabilityUseView, Kernel, SurfaceActionOutcome};
 use app_host_kernel::manifest::GrantRequest;
 use app_host_kernel::primitives::artifact::Artifact;
-use app_host_kernel::primitives::grant::{
-    DataScope, Grant, GrantOrigin, GrantStatus, GrantStatusView,
-};
+use app_host_kernel::primitives::grant::{Grant, GrantOrigin, GrantStatus, GrantStatusView};
 use app_host_kernel::primitives::surface::ActionIntent;
 use app_host_kernel::schema::{validate_against_schema, SchemaViolation};
 use app_host_kernel::services::ledger::{LedgerEvent, LedgerRecord};
@@ -134,8 +133,8 @@ struct InstalledAppView {
 
 use chat_app::ChatPromptPreview;
 use chrome::{
-    OAuthPublicEvent, PendingApprovals, PendingOAuthSessions, ShellChrome, TrustedNoticeRecord,
-    TrustedNoticeStore, CHROME_OAUTH_EVENT,
+    PendingApprovals, PendingOAuthSessions, ShellChrome, TrustedNoticeRecord, TrustedNoticeStore,
+    CHROME_OAUTH_EVENT,
 };
 
 pub(crate) struct Host {
@@ -261,23 +260,6 @@ impl<'a, 'de: 'a, R: Runtime> CommandArg<'de, R> for HostState<'a> {
     fn from_command(command: CommandItem<'de, R>) -> Result<Self, InvokeError> {
         State::<Arc<Host>>::from_command(command).map(Self::Tauri)
     }
-}
-
-// Admission and the synchronous update share the send registry lock. A new
-// Chat send either observes the completed change or prevents it altogether.
-async fn with_provider_change<T: Send + 'static>(
-    host: Arc<Host>,
-    provider: bool,
-    operation: impl FnOnce(&mut Kernel) -> Result<T, String> + Send + 'static,
-) -> Result<T, String> {
-    let active = host.chat_operations.clone();
-    with_kernel_blocking(host.kernel.clone(), move |kernel| {
-        if !provider {
-            return operation(kernel);
-        }
-        active.without_sends(|| operation(kernel))
-    })
-    .await
 }
 
 /// Install the bundled startup apps. Called by the frontend once its trusted
@@ -630,16 +612,7 @@ async fn update_host_config(
     host: HostState<'_>,
     patch: app_host_kernel::JsonObject,
 ) -> Result<HostConfig, String> {
-    let config = host.config.clone();
-    with_provider_change(host.inner().clone(), true, move |kernel| {
-        let mut config = config
-            .lock()
-            .map_err(|_| "config lock poisoned".to_string())?;
-        let updated = config.update_host_config(patch)?;
-        config.refresh_active_llm_secret(kernel);
-        Ok(updated)
-    })
-    .await
+    provider_settings::update_host_config(host.inner(), patch).await
 }
 
 #[tauri::command]
@@ -787,51 +760,12 @@ async fn upsert_connector_config(
     connector: ConnectorConfigView,
     acknowledge_data_egress: bool,
 ) -> Result<ConnectorConfigView, String> {
-    let config = host.config.clone();
-    with_provider_change(host.inner().clone(), true, move |kernel| {
-        let mut config = config
-            .lock()
-            .map_err(|_| "config lock poisoned".to_string())?;
-        // A previously local profile must never transfer its exact grants to
-        // a different endpoint. Require explicit removal and re-authorization.
-        if let Some(old) = config.list_connector_configs().iter().find(|c| c.id == connector.id) {
-            if (old.kind != connector.kind || old.base_url != connector.base_url)
-                && kernel.installed_apps().any(|app| kernel.grants_for(&app.manifest.app_id).iter().any(|grant|
-                    grant.scope.provider() == &llm_provider::llm_provider_app_id()
-                    && matches!(&grant.data_scope, DataScope::Resources { resource_ids }
-                        if resource_ids.contains(&llm_provider::llm_profile_resource_id(&connector.id))))) {
-                return Err("Revoke exact profile permissions before changing the provider endpoint.".into());
-            }
-        }
-        let connector = if acknowledge_data_egress {
-            config.upsert_connector_config_with_egress_acknowledgement(connector)?
-        } else {
-            config.upsert_connector_config(connector)?
-        };
-        config.refresh_active_llm_secret(kernel);
-        egress::refresh(kernel, &config);
-        Ok(connector)
-    })
-    .await
+    provider_settings::upsert_connector(host.inner(), connector, acknowledge_data_egress).await
 }
 
 #[tauri::command]
 async fn delete_connector_config(host: HostState<'_>, connector_id: String) -> Result<(), String> {
-    let config = host.config.clone();
-    with_provider_change(host.inner().clone(), true, move |kernel| {
-        let mut config = config
-            .lock()
-            .map_err(|_| "config lock poisoned".to_string())?;
-        kernel
-            .revoke_grants_for_resource(&llm_provider::llm_profile_resource_id(&connector_id))
-            .map_err(|error| error.to_string())?;
-        config.delete_connector_config(&connector_id)?;
-        HostConfigService::clear_llm_profile_secrets(kernel, &connector_id);
-        config.refresh_active_llm_secret(kernel);
-        egress::refresh(kernel, &config);
-        Ok(())
-    })
-    .await
+    provider_settings::delete_connector(host.inner(), connector_id).await
 }
 
 #[tauri::command]
@@ -844,7 +778,7 @@ async fn put_secret(
     let _transition_guard = host.managed_app_transition.lock().await;
     app_lifecycle::require_secret_owner(host.inner(), &owner).await?;
     let config = host.config.clone();
-    with_provider_change(
+    provider_settings::with_provider_change(
         host.inner().clone(),
         owner == AppId::new("llm-provider"),
         move |kernel| {
@@ -980,7 +914,7 @@ async fn clear_secret(
     let _transition_guard = host.managed_app_transition.lock().await;
     app_lifecycle::require_secret_owner(host.inner(), &owner).await?;
     let config = host.config.clone();
-    with_provider_change(
+    provider_settings::with_provider_change(
         host.inner().clone(),
         owner == AppId::new("llm-provider"),
         move |kernel| {
@@ -1962,105 +1896,7 @@ fn resolve_install_approval(
 
 #[tauri::command]
 async fn start_llm_oauth(host: HostState<'_>, connector_id: String) -> Result<String, String> {
-    let (profile, previous) = {
-        let config = host
-            .config
-            .lock()
-            .map_err(|_| "config lock poisoned".to_string())?;
-        let profile = config.llm_profile(&connector_id)?;
-        let previous = if profile.kind.defaults().oauth_credential_required {
-            config.read_llm_profile_oauth_credential(&connector_id)?
-        } else {
-            None
-        };
-        (profile, previous)
-    };
-    if !profile.kind.defaults().oauth_credential_required {
-        return Err(format!(
-            "LLM profile '{connector_id}' is not an OAuth profile"
-        ));
-    }
-    if profile
-        .oauth_secret_ref
-        .as_deref()
-        .is_none_or(|name| name.trim().is_empty())
-    {
-        return Err(format!(
-            "LLM profile '{connector_id}' has no OAuth secret reference"
-        ));
-    }
-
-    let session_id = uuid::Uuid::new_v4().to_string();
-    let (sender, controls) = std::sync::mpsc::channel();
-    host.oauth
-        .register(session_id.clone(), connector_id.clone(), sender)?;
-    let host = host.inner().clone();
-    let task_session_id = session_id.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let result = llm_client::run_oauth_login(
-            &task_session_id,
-            profile.kind,
-            profile.base_url.clone(),
-            &host.oauth,
-            controls,
-        );
-        match result {
-            Ok(credential) => {
-                let persist = (|| {
-                    let serialized = credential.serialize()?;
-                    let mut kernel = host
-                        .kernel
-                        .lock()
-                        .map_err(|_| "kernel lock poisoned".to_string())?;
-                    host.chat_operations.without_sends(|| {
-                        let mut config = host
-                            .config
-                            .lock()
-                            .map_err(|_| "config lock poisoned".to_string())?;
-                        config.require_current_credential(&profile, previous.as_deref())?;
-                        config.write_llm_profile_oauth_credential(
-                            &mut kernel,
-                            &connector_id,
-                            serialized,
-                        )
-                    })
-                })();
-                match persist {
-                    Ok(()) => {
-                        let _ = host.oauth.publish(OAuthPublicEvent::Completed {
-                            session_id: task_session_id.clone(),
-                        });
-                    }
-                    Err(error) => {
-                        let _ = host.oauth.publish(OAuthPublicEvent::Failed {
-                            session_id: task_session_id.clone(),
-                            message: bounded_public_error(error),
-                        });
-                    }
-                }
-            }
-            Err(error) => {
-                let _ = host.oauth.publish(OAuthPublicEvent::Failed {
-                    session_id: task_session_id.clone(),
-                    message: bounded_public_error(error.to_string()),
-                });
-            }
-        }
-        host.oauth.finish(&task_session_id);
-    });
-    Ok(session_id)
-}
-
-fn bounded_public_error(mut value: String) -> String {
-    const MAX_BYTES: usize = 16 * 1024;
-    if value.len() > MAX_BYTES {
-        let mut end = MAX_BYTES;
-        while !value.is_char_boundary(end) {
-            end -= 1;
-        }
-        value.truncate(end);
-    }
-    value
+    provider_settings::start_oauth_login(host.inner(), connector_id)
 }
 
 #[tauri::command]

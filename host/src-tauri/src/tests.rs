@@ -10,7 +10,7 @@ use app_host_kernel::manifest::{seal, AppManifest};
 use app_host_kernel::primitives::capability::{
     CapabilityDeclaration, CapabilityEffect, CapabilityRef,
 };
-use app_host_kernel::primitives::grant::{DenialReason, GrantScope};
+use app_host_kernel::primitives::grant::{DataScope, DenialReason, GrantScope};
 use app_host_kernel::primitives::run::{Initiator, RunTerminalState};
 use app_host_kernel::services::chrome::{
     ApprovalDecision, CapabilityApprovalPrompt, ChromeNotice, ChromeNoticeError,
