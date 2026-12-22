@@ -64,7 +64,7 @@ jobs:
       - name: Install Bubblewrap and host build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y bubblewrap python3-venv libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+          sudo apt-get install -y bubblewrap libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
       # ubuntu-24.04 sets kernel.apparmor_restrict_unprivileged_userns=1, so an
       # unconfined bwrap gets no capabilities in its new user namespace. Grant
       # userns to /usr/bin/bwrap the way an Ubuntu 24.04+ host must.
@@ -82,16 +82,6 @@ jobs:
           sysctl kernel.apparmor_restrict_unprivileged_userns
       - name: Verify sandbox enforcement
         run: cargo test --locked -p mcp-adapter --test linux_sandbox --test native_sandbox -- --nocapture
-      - name: Qualify offline document extraction and scoped retrieval
-        working-directory: examples/documents
-        run: |
-          envdir="$RUNNER_TEMP/document-parser"
-          /usr/bin/python3 -m venv "$envdir"
-          "$envdir/bin/python" -m pip install --only-binary=:all: -r requirements.txt python-docx==1.2.0 reportlab==5.1.3
-          curl --fail --location --retry 3 https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416418657359cb625c412a48b6e1d6d41c29bd/eng.traineddata -o "$envdir/eng.traineddata"
-          "$envdir/bin/python" build.py chat "$envdir/eng.traineddata"
-          "$envdir/bin/python" test.py
-          "$envdir/bin/python" fixtures.py "$RUNNER_TEMP/documents"
       # The host crate bundles notices and the provider worker as resources.
       - name: Prepare host build resources
         run: |
@@ -100,12 +90,8 @@ jobs:
           npm run --prefix host provider-worker:package
       - name: Verify agent-worker sandbox enforcement
         run: cargo test --locked -p host --lib agent_worker_protocol -- --nocapture
-      - name: Install and use the Documents package through its surface
-        env:
-          KESTRAL_DOCUMENTS_FIXTURES: ${{ runner.temp }}/documents
-        run: cargo test --locked -p host --test packaged_app_lifecycle -- --ignored --exact documents_preview_and_index_through_packaged_surface
 
-  # Each OS must prove its own backend sandbox, and Documents must parse in it.
+  # Adapter crate only: each OS must prove its own backend sandbox.
   native-backend-sandbox:
     name: Native backend isolation (${{ matrix.os }})
     strategy:
@@ -113,7 +99,7 @@ jobs:
       matrix:
         os: [windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 20
     env:
       KESTRAL_REQUIRE_SANDBOX_TEST: "1"
     steps:
@@ -125,30 +111,112 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+      - name: DIAG
+        if: runner.os == 'macOS'
+        continue-on-error: true
+        shell: bash
+        run: |
+          sw_vers; W=$(mktemp -d); cd "$W"
+          cat > q.c <<'C'
+          #include <sys/sysctl.h>
+          #include <libproc.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include <errno.h>
+          #include <unistd.h>
+          int main(int c, char **v) {
+            if (c == 2 && !strcmp(v[1], "ARGMARK")) { sleep(600); return 0; }
+            pid_t pid = atoi(v[1]); size_t n = 1 << 20; char *b = calloc(1, n);
+            int m[3] = {CTL_KERN, KERN_PROCARGS2, pid};
+            int r = sysctl(m, 3, b, &n, 0, 0); int e = errno;
+            printf(" args2 rc=%d errno=%d len=%zu arg=%d env=%d", r, r ? e : 0, n,
+              r ? 0 : memmem(b, n, "ARGMARK", 7) != 0, r ? 0 : memmem(b, n, "ENVMARK", 7) != 0);
+            n = 1 << 20; m[1] = KERN_PROCARGS; r = sysctl(m, 3, b, &n, 0, 0);
+            printf(" args1 rc=%d env=%d", r, r ? 0 : memmem(b, n, "ENVMARK", 7) != 0);
+            int all[4] = {CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0}; n = 0; r = sysctl(all, 4, 0, &n, 0, 0);
+            struct proc_bsdinfo i; int q = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &i, sizeof i);
+            char path[4096]; int k = proc_pidpath(pid, path, sizeof path);
+            printf(" procall rc=%d pidinfo=%d pidpath=%d\n", r, q, k); return 0; }
+          C
+          cc -o q q.c; ENVMARK=secret ./q ARGMARK & T=$!; sleep 1
+          python3 - "$GITHUB_WORKSPACE" <<'P'
+          import re,sys
+          base=re.search(r'r#"(.*?)"#',open(sys.argv[1]+'/crates/mcp-adapter/src/stdio/macos_sandbox.rs').read(),re.S).group(1)
+          base+='(allow file-read* file-map-executable process-exec (subpath "/"))\n'
+          nosys=re.sub(r'\(allow sysctl-read.*?"vm\.loadavg"\)\)','',base,flags=re.S)
+          v={'a_current':base,'b_no_processinfo':base.replace('(allow process-info* (target same-sandbox))',''),
+             'c_no_sysctl':nosys,'d_neither':nosys.replace('(allow process-info* (target same-sandbox))',''),
+             'e_deny_name':base+'(deny sysctl-read (sysctl-name "kern.procargs2"))',
+             'f_deny_prefix':base+'(deny sysctl-read (sysctl-name-prefix "kern.procargs"))',
+             'g_deny_others':base+'(deny process-info* (target others))',
+             'h_deny_pidinfo':base+'(deny process-info-pidinfo)(deny process-info-listpids)',
+             'i_deny_sysctl':base+'(deny sysctl-read)',
+             'j_deny_sysctl_star':base+'(deny sysctl*)',
+             'k_no_hw_prefix':base.replace('(sysctl-name-prefix "hw.")','(sysctl-name "hw.ncpu")'),
+             'l_deny_processinfo_all':base+'(deny process-info*)'}
+          for n,t in v.items(): open(n+'.sb','w').write(t)
+          P
+          echo "DIAG target: outside"; ./q $T
+          for f in *.sb; do echo "DIAG $f"; sandbox-exec -f $f ./q $T; echo " exit $?"; done
+          echo "DIAG self, current"; sandbox-exec -f a_current.sb ./q $$
+          strings /usr/lib/sandbox/*.sb 2>/dev/null | head -0; grep -rn "procargs" /System/Library/Sandbox/Profiles /usr/share/sandbox 2>/dev/null | head -20
+          log show --last 2m --predicate 'sender == "Sandbox"' --style compact 2>/dev/null | grep '(.*) q(\| q(' | grep -v "^$" | head -40
+          kill $T
       - name: Verify sandbox enforcement
         run: cargo test --locked -p mcp-adapter --lib --test native_sandbox --test conformance_stdio -- --nocapture
       - name: Rust lints
         run: cargo clippy --locked -p mcp-adapter --all-targets -- -D warnings
+
+  # Parse in the sandbox that each operating system really uses.
+  documents-package:
+    name: Documents package (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: host/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # The Linux parser can only use the system Python below /usr.
       - uses: actions/setup-python@v6
+        if: runner.os != 'Linux'
         with:
           python-version: "3.13"
-      - name: Qualify offline document extraction
+      - name: Install Bubblewrap and host build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap python3-venv libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+          printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/bwrap >/dev/null
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap
+      - name: Build the package and test extraction
         shell: bash
         working-directory: examples/documents
         run: |
-          python -m venv "$RUNNER_TEMP/document-parser"
-          python="$(ls "$RUNNER_TEMP"/document-parser/{bin/python,Scripts/python.exe} 2>/dev/null || true)"
+          envdir="$RUNNER_TEMP/document-parser"
+          if [ "$RUNNER_OS" = Linux ]; then /usr/bin/python3 -m venv "$envdir"; else python -m venv "$envdir"; fi
+          if [ "$RUNNER_OS" = Windows ]; then python="$envdir/Scripts/python.exe"; else python="$envdir/bin/python"; fi
           "$python" -m pip install --only-binary=:all: -r requirements.txt python-docx==1.2.0 reportlab==5.1.3
-          curl --fail --location --retry 3 https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416418657359cb625c412a48b6e1d6d41c29bd/eng.traineddata -o "$RUNNER_TEMP/eng.traineddata"
-          "$python" build.py chat "$RUNNER_TEMP/eng.traineddata"
+          curl --fail --location --retry 3 https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416418657359cb625c412a48b6e1d6d41c29bd/eng.traineddata -o "$envdir/eng.traineddata"
+          "$python" build.py chat "$envdir/eng.traineddata"
           "$python" test.py
           "$python" fixtures.py "$RUNNER_TEMP/documents"
+      # The host crate bundles notices and the provider worker as resources.
       - name: Prepare host build resources
         run: |
           npm ci --prefix host
           node scripts/generate-third-party-notices.mjs
           npm run --prefix host provider-worker:package
-      - name: Parse documents inside the backend sandbox
+      - name: Install and use the package through its surface
         env:
           KESTRAL_DOCUMENTS_FIXTURES: ${{ runner.temp }}/documents
         run: cargo test --locked -p host --test packaged_app_lifecycle -- --ignored --exact documents_preview_and_index_through_packaged_surface

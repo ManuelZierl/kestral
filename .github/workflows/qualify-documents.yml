@@ -4,9 +4,6 @@ name: Qualify Documents with a real model
 # through Kestral Chat. Slow and not a merge gate: a wrong answer is a result.
 on:
   workflow_dispatch:
-  pull_request:
-    branches: [develop]
-    paths: [examples/documents/**, .github/workflows/qualify-documents.yml]
 
 permissions:
   contents: read
