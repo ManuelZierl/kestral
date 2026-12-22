@@ -92,7 +92,7 @@ pub async fn request_chat_profile(
             profile.egress_zone.as_str()
         ),
     };
-    match crate::issue_grant_phased_result(host.clone(), holder, request).await? {
+    match crate::grants::issue_grant_phased_result(host.clone(), holder, request).await? {
         IssueResult::Issued(_) => Ok(()),
         IssueResult::Refused => Err("Chat profile permission declined.".into()),
     }
