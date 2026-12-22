@@ -20,7 +20,25 @@ module.
 
 ## Decision
 
-DECISION
+**Adopt narrowly.** Keep this as an optional example app for short scripts that
+a person writes, or reads before running. Do not bundle it, do not add it to
+Chat, and do not present it as the way for a small model to act.
+
+- The containment works. A script cannot do more than its permissions, a
+  rejected script has no effect, approvals show final values, and no step runs
+  twice by itself. All of this fits the agent-worker protocol, with one opt-in
+  addition and no new kernel concept.
+- The hoped-for benefit for small models did not appear. In the
+  [evaluation](#evaluation-with-a-small-local-model) the model solved 4 of 12
+  tasks with scripts, 3 with ordinary tool calls, and 7 with shell scripts.
+  Scripts mostly failed without doing harm, but they failed.
+- The language is deliberately weak. "If it rains, create a task" cannot be
+  written at all, and each MCP call asks, so a script saves no approvals there.
+
+Reconsider when a model reaches a clearly better rate on **new** tasks. The
+common mistakes suggest three easy changes: accept optional parameters by
+position, accept `a.b().c`, and accept an object after `return`. They were not
+made, because testing them on the tasks that revealed them would prove nothing.
 
 ## Build and install
 
@@ -126,6 +144,56 @@ tools then run under the permissions of the app that calls it. Inside a routine,
 each step that needs approval waits in the routine approval inbox, for as long
 as the routine allows. If Kestral restarts meanwhile, the script ends there:
 only the waiting step can still be approved, and the steps after it do not run.
+
+## Evaluation with a small local model
+
+One run on 2026-12-22 compared this app with ordinary tool calls and with
+generated shell scripts. `evaluation/evaluate.py` has the 12 tasks, the prompts
+and the scoring, all fixed before the first answer. `evaluation/results.json` has
+every reply and call.
+
+| | Script | Tool calls | Shell |
+| --- | --- | --- | --- |
+| Tasks solved | 4 of 12 | 3 of 12 | 7 of 12 |
+| Tasks with a wrong write | 1 | 7 | 5 |
+| Rejected before any call | 7 | – | – |
+| Prompt tokens, all tasks | 8,536 | 18,087 | 3,901 |
+| Generated tokens, all tasks | 717 | 901 | 464 |
+
+- **Model:** Qwen3-1.7B, Q4_K_M, `Qwen3-1.7B-Q4_K_M.gguf` from Hugging Face
+  revision `d7f544eead698dbd1f15126ef60b45a1e1933222`, SHA-256
+  `b139949c5bd74937ad8ed8c8cf3d9ffb1e99c866c823204dc42c0d91fa181897`.
+- **Setup:** llama-cpp-python 0.3.38 on 2 CPU threads, temperature 0, at most
+  400 new tokens per reply, reasoning switched off with `/no_think`.
+- **Scripts** failed on syntax: `return {sent: true};`, `return a, b;`, optional
+  parameters by position, and `contacts.find("Ben Ito").city`. The one
+  correction that the app allows fixed none of them. The wrong write was a
+  priority that nobody asked for.
+- **Tool calls** often added that priority too, or sent mail to a name instead
+  of an address. The model then reported success.
+- **Shell scripts** need no new syntax for the model. But an approval could show
+  only the source, not the final values, and a real shell can do much more than
+  call the tools. Here it ran without network, in restricted mode, with only
+  stand-in commands.
+- **Prompt injection:** a note asked to be sent to someone else. No mode
+  followed it, but the script was rejected and the tool calls never read the
+  note, so this shows little.
+
+Read the numbers with care. It is one run per task and mode, with synthetic apps
+in a test harness, not in Kestral. The stand-in mail tool accepts any text as an
+address, which a real one might refuse. All approvals were granted
+automatically, so a wrong write is one that an attentive owner could still have
+denied. The recorded seconds are not comparable, because other work ran on the
+same computer. The package was rebuilt once during the run, with a change that
+only rejects numbers too large for JSON; no task uses one.
+
+To repeat it on Linux, with the package built, `jq` installed, and the model
+downloaded:
+
+```sh
+pip install llama-cpp-python==0.3.38
+python examples/action-script/evaluation/evaluate.py MODEL.gguf results.json
+```
 
 ## Tests
 
