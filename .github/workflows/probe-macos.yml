@@ -1,0 +1,25 @@
+name: Temporary macOS parser probe
+on:
+  pull_request:
+    branches: [develop]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - working-directory: examples/documents
+        run: |
+          envdir="$RUNNER_TEMP/document-parser"
+          python -m venv "$envdir"
+          python="$envdir/bin/python"
+          "$python" -m pip install --quiet --only-binary=:all: -r requirements.txt python-docx==1.2.0 reportlab==5.1.3
+          curl --fail --silent --location --retry 3 https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416418657359cb625c412a48b6e1d6d41c29bd/eng.traineddata -o "$envdir/eng.traineddata"
+          "$python" build.py chat "$envdir/eng.traineddata"
+          "$python" fixtures.py "$RUNNER_TEMP/documents"
+          "$python" probe_macos.py "$RUNNER_TEMP/documents"
