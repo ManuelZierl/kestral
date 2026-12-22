@@ -123,7 +123,7 @@ async function freshLaunch(label) {
   return ms;
 }
 
-// Nothing on this machine has run Kestral or its web view before this launch.
+// Nothing on this machine has run Kestral before this launch.
 const firstLaunchMs = await freshLaunch("first launch");
 const freshMs = [];
 const retainedMs = [];

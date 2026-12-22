@@ -197,23 +197,24 @@ above these ceilings. The observed ranges cover the four published
 
 | Value | Ceiling | Windows | Linux |
 |---|---|---|---|
-| First launch | 20,000 ms | @first_w@ ms | @first_l@ ms |
-| Fresh profile, p95 | 10,000 ms | @fresh_w@ ms | @fresh_l@ ms |
-| Retained profile, p95 | 5,000 ms | @ret_w@ ms | @ret_l@ ms |
-| Idle CPU, p95 | 10% of one core | @cpu_w@% | @cpu_l@% |
-| Idle resident memory, p95 | 768 MiB | @rss_w@ MiB | @rss_l@ MiB |
+| First launch | 20,000 ms | 8,253–11,874 ms | 2,418–3,297 ms |
+| Fresh profile, p95 | 10,000 ms | 4,212–7,132 ms | 1,861–2,642 ms |
+| Retained profile, p95 | 5,000 ms | 1,012–1,045 ms | 1,108–1,434 ms |
+| Idle CPU, p95 | 10% of one core | 4.5–7.5% | 1.0–2.0% |
+| Idle resident memory, p95 | 768 MiB | 512–523 MiB | 739–746 MiB |
 
 Hosted virtual machines without a GPU produced these numbers, so they detect
 regressions but do not describe a representative desktop. The samples are in
 `release/qualification/v0.1.0-alpha.1/`. Two ceilings follow from measuring:
 
 - The first launch on Windows took between 7.8 and 14.8 seconds in the runs made
-  while choosing these limits, against about 4 seconds for later launches with a
+  while choosing these limits, against 4 to 7 seconds for later launches with a
   new profile. Its separate ceiling lets the fresh-profile ceiling stay at
   10,000 ms.
-- Idle CPU was provisionally limited to 5%. Kestral refreshes its views every
-  30 seconds, and on Windows that work spreads over several one-second samples.
-  The p95 of the same build moved between 3.0% and 7.5% from run to run while
+- Idle CPU was provisionally limited to 5%. The process tree is idle in most
+  samples, with short bursts about every 30 seconds, which matches the interval
+  at which Kestral refreshes its views. The cause was not profiled. On Windows
+  the p95 of the same build moved between 3.0% and 7.5% from run to run while
   the average stayed below 1.3%, so a 5% limit passed or failed by chance.
 
 The memory ceiling is unchanged and leaves little headroom on Linux.
