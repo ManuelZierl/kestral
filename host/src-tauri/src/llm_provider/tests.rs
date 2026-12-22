@@ -738,7 +738,7 @@ fn llm_zone_and_profile_grants_block_cloud_egress_for_local_only_apps() {
             data_scope,
             goal: "suggest".into(),
         };
-    let resolved = crate::surface_intent_with_llm_scope(
+    let resolved = crate::surface_actions::surface_intent_with_llm_scope(
         &kernel,
         &config,
         &local_app,
@@ -746,7 +746,7 @@ fn llm_zone_and_profile_grants_block_cloud_egress_for_local_only_apps() {
     )
     .unwrap();
     assert_eq!(resolved.data_scope, local_scope);
-    let resolved = crate::surface_intent_with_llm_scope(
+    let resolved = crate::surface_actions::surface_intent_with_llm_scope(
         &kernel,
         &config,
         &legacy_app,
@@ -760,8 +760,10 @@ fn llm_zone_and_profile_grants_block_cloud_egress_for_local_only_apps() {
         }
     );
     let explicit = intent("llm-provider/cloud-openai", local_scope.clone());
-    let resolved =
-        crate::surface_intent_with_llm_scope(&kernel, &config, &local_app, explicit).unwrap();
+    let resolved = crate::surface_actions::surface_intent_with_llm_scope(
+        &kernel, &config, &local_app, explicit,
+    )
+    .unwrap();
     assert_eq!(resolved.data_scope, local_scope);
 }
 
