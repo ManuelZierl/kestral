@@ -129,6 +129,16 @@ authority. A sandboxed app surface does not sandbox its backend.
   on replacement, disable, or uninstall. The iframe remains opaque-origin and
   communicates only through the source-, instance-, schema-, and binding-checked
   surface bridge.
+- **Microphone access:** only the Kestral shell can open the microphone, for
+  Chat dictation. In the desktop app the host answers the webview's permission
+  request itself: it allows one audio-only request from the shell document
+  within ten seconds of a **Dictate** press, refuses every other microphone
+  request, and stores no permission. No second dialog appears, so the press is
+  the consent; the shell is trusted to report it. WebKitGTK remembers an allowed
+  request until the page reloads, so on Linux the shell document could record
+  again before then without another press. App frames have an opaque origin and
+  an empty `allow` attribute, and the webviews refused them even while the
+  shell's permission was armed. In a browser, the browser owns the permission.
 - **Chat message presenters:** a `message-presentation` surface renders
   app-authored content *in place of* the assistant answer. Kestral does not
   check that this content faithfully represents the answer: a presenter can

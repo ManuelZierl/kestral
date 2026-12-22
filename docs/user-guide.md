@@ -318,9 +318,36 @@ Dictation needs a microphone, a browser or webview with `MediaRecorder`
 and microphone access, and a granted `speech.transcribe` provider. Use a
 trusted HTTPS origin for browser access. A reverse proxy that sends a
 `Permissions-Policy` header must allow `microphone=(self)`, as in the
-[browser deployment example]({{ internal_link_prefix }}{% link deployment-modes.md %}). Native webview
-permissions and mobile recording formats vary; these environments are not
-yet qualified.
+[browser deployment example]({{ internal_link_prefix }}{% link deployment-modes.md %}).
+
+| Where Kestral runs | Recording format used | Checked with |
+|---|---|---|
+| Chromium browser | WebM, Opus | A fake microphone, the browser client and `host-server` |
+| Windows desktop app (WebView2) | @@WIN@@ | A fake microphone and the real desktop app |
+| Linux desktop app (WebKitGTK) | MP4, Opus | A virtual microphone, the `.deb` and the AppImage |
+| Safari on iOS, Chrome on Android, Firefox, desktop Safari | Chosen from what the browser offers | Not checked |
+
+In the desktop app, pressing **Dictate** is the permission: Kestral opens the
+microphone for that recording and stores no permission. Operating-system
+microphone settings still apply. In a browser, the browser asks you and may
+remember the answer.
+
+On Linux, the AppImage contains the audio plugins that recording needs. The
+`.deb` recommends `gstreamer1.0-plugins-bad`, which `apt` normally installs with
+it. Without that package **Dictate** reports that no audio format is supported.
+
+To check a phone, open Kestral through its HTTPS address, then:
+
+1. Press **Dictate** and refuse the microphone. Kestral must report the denied
+   permission and keep your draft.
+2. Allow the microphone, record a sentence, press **Stop** and check that the
+   browser's microphone indicator goes out.
+3. Press **Transcribe**, approve it, and check that all words arrive at the
+   cursor and nothing is sent.
+4. Record again and press **Cancel**; then record once more, switch to
+   another app while recording, and return.
+5. Turn off the network before **Transcribe**. Kestral must report an error and
+   keep both the draft and the clip.
 
 The [Local Dictation example](https://github.com/ManuelZierl/kestral/tree/develop/examples/dictation)
 requires Node.js 22 on the host. Run a trusted Whisper-compatible server
@@ -333,19 +360,21 @@ The endpoint becomes a visible backend argument in the package. Only `http`
 or `https` URLs on `127.0.0.1` or `[::1]` are accepted; the build and the
 backend refuse any other host, credentials or fragments. To change it later,
 uninstall the app and install the rebuilt package. Choose a server that
-accepts your browser's WebM, MP4 or Ogg audio. Install the example's `dist`
+accepts WebM, MP4 or Ogg audio with the Opus codec, as listed above. Install the example's `dist`
 directory under **Apps → Install an app**.
 It requires the unsafe native backend opt-in. Review its unsandboxed authority
 and grant Chat the requested approval-required transcription permission.
 
-Choose **Dictate**, allow microphone access, then **Stop**. Recording ends
+Choose **Dictate**, allow microphone access, then **Stop**. The Linux desktop
+app shows **Finishing recording…** for about a second more, with the microphone
+still open, so the last words are kept. Recording ends
 after two minutes and clips over 720 KB are rejected. Choose a language or
 automatic detection. **Transcribe** sends audio to the host and the selected
 app for processing. Review the provider before approving; a different app
 may send audio off-device. The example uses host loopback only, keeps audio
 in memory and creates no recording artifact. Check the speech server's own
-retention policy. The transcript is inserted at the cursor for editing and is
-not sent as a Chat message until you send it.
+retention policy. The transcript is inserted at the cursor, separated from the
+words around it, and is not sent as a Chat message until you send it.
 
 On failure, retry the clip or choose **Cancel** to discard it. Switching
 threads discards the clip. Cancellation cannot undo already transmitted

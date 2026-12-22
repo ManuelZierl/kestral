@@ -227,9 +227,13 @@ These limits apply to the optional Documents example (`examples/documents`).
   exhausted or ineligible accounts fail as provider errors.
 - Chat dictation records a bounded clip only after **Dictate** and sends it to
   a granted `speech.transcribe` provider app; Kestral bundles no transcription
-  engine, speech synthesis, or playback. Microphone capture and recording
-  formats are not yet qualified in the native Windows WebView2 and Linux
-  WebKitGTK webviews or in iOS Safari and Android Chrome. Sandboxed app
+  engine, speech synthesis, or playback. Capture is checked automatically in
+  Chromium, WebView2 and WebKitGTK, but only with synthetic microphones and a
+  fake speech server: no physical microphone, no iOS Safari or Android Chrome,
+  and no Firefox or macOS. WebKitGTK also offers AAC in MP4 but recorded empty
+  files with it, so Kestral asks for Opus; and it can drop the last second of a
+  clip, so on Linux the microphone stays open for 1.2 seconds after **Stop**.
+  Sandboxed app
   surfaces have no microphone authority. A future device contract must preserve
   visible activation, cancellation, attribution, bounded retention, and
   explicit provider egress rather than widening Chat's path.

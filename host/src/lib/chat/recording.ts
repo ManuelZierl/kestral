@@ -4,14 +4,19 @@ const MAX_MS = 120_000;
 // Most preferred first. Opus is named explicitly because WebKitGTK advertises
 // plain audio/mp4, then records an empty AAC file; its Opus track works.
 // Safari releases without WebM record AAC through the plain audio/mp4 entry.
+const WEBKITGTK_FORMAT = "audio/mp4;codecs=opus";
 const FORMATS = [
   "audio/webm;codecs=opus",
   "audio/webm",
-  "audio/mp4;codecs=opus",
+  WEBKITGTK_FORMAT,
   "audio/mp4",
   "audio/ogg;codecs=opus",
   "audio/ogg",
 ];
+
+// WebKitGTK writes one-second fragments and often drops the unfinished last one,
+// and with it the final words. Recording on a little completes that fragment.
+const WEBKITGTK_TAIL_MS = 1_200;
 
 export interface Clip {
   audio_base64: string;
@@ -42,9 +47,14 @@ export async function record(
   }
   const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let tail: ReturnType<typeof setTimeout> | undefined;
   let recorder: MediaRecorder | undefined;
   const stop = () => {
     if (recorder?.state === "recording") recorder.stop();
+  };
+  const finish = () => {
+    if (format === WEBKITGTK_FORMAT) tail ??= setTimeout(stop, WEBKITGTK_TAIL_MS);
+    else stop();
   };
   try {
     signal.throwIfAborted();
@@ -65,7 +75,7 @@ export async function record(
       signal.addEventListener("abort", stop, { once: true });
       capture.start(1000);
       timer = setTimeout(stop, MAX_MS);
-      started(stop);
+      started(finish);
     });
     signal.throwIfAborted();
     if (!blob.size) throw new Error("The microphone returned an empty recording.");
@@ -77,6 +87,7 @@ export async function record(
     return { audio_base64: btoa(binary), mime_type: mimeType };
   } finally {
     clearTimeout(timer);
+    clearTimeout(tail);
     signal.removeEventListener("abort", stop);
     stream.getTracks().forEach(track => track.stop());
   }

@@ -12,7 +12,7 @@
   let selected = $state("");
   const provider = $derived(providers.find(item => item.provider_app_id === selected) ?? providers[0]);
   let language = $state("auto");
-  let phase = $state<"idle" | "permission" | "recording" | "ready" | "transcribing">("idle");
+  let phase = $state<"idle" | "permission" | "recording" | "finishing" | "ready" | "transcribing">("idle");
   let failure = $state("");
   let session: AbortController | undefined;
   let stop: (() => void) | undefined;
@@ -65,6 +65,11 @@
     }
   }
 
+  function finish() {
+    phase = "finishing";
+    stop?.();
+  }
+
   async function transcribe() {
     if (!clip || !session || phase !== "ready") return;
     const current = session;
@@ -94,7 +99,9 @@
     <span role="status">Waiting for microphone permission…</span>
   {:else if phase === "recording"}
     <span role="status">Recording · up to 2 minutes / 720 KB</span>
-    <button type="button" onclick={() => stop?.()}>Stop</button>
+    <button type="button" onclick={finish}>Stop</button>
+  {:else if phase === "finishing"}
+    <span role="status">Finishing recording…</span>
   {:else if phase === "ready"}
     <span role="status">Recording ready</span>
     <button type="button" onclick={transcribe}>Transcribe</button>

@@ -60,7 +60,7 @@ it("ends active capture and discards buffered data on cancellation", async () =>
   expect(stop).toHaveBeenCalledOnce();
 });
 
-it("names Opus for MP4 but hands providers the plain container type", async () => {
+it("records WebKitGTK MP4 with Opus and a complete last fragment", async () => {
   const requested: string[] = [];
   class WebKitRecorder extends Recorder {
     static isTypeSupported(type: string): boolean { return type.startsWith("audio/mp4"); }
@@ -73,9 +73,19 @@ it("names Opus for MP4 but hands providers the plain container type", async () =
   vi.stubGlobal("navigator", { mediaDevices: {
     getUserMedia: async () => ({ getTracks: () => [{ stop: vi.fn() }] }),
   } });
-  const clip = await record(new AbortController().signal, stop => stop());
-  expect(requested).toEqual(["audio/mp4;codecs=opus"]);
-  expect(clip.mime_type).toBe("audio/mp4");
+  vi.useFakeTimers();
+  try {
+    const stopped = vi.spyOn(WebKitRecorder.prototype, "stop");
+    const result = record(new AbortController().signal, finish => finish());
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(stopped, "the last fragment is not complete yet").not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(500);
+    const clip = await result;
+    expect(requested).toEqual(["audio/mp4;codecs=opus"]);
+    expect(clip.mime_type).toBe("audio/mp4");
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("asks the shell for access after the format check and before opening the microphone", async () => {

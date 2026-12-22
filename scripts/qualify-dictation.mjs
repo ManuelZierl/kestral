@@ -2,15 +2,15 @@
 // microphone, the Local Dictation example and a fake Whisper-compatible server.
 //
 //   node scripts/qualify-dictation.mjs --engine chromium   --binary target/debug/host-server
-//   node scripts/qualify-dictation.mjs --engine webkitgtk  --binary target/debug/host
-//   node scripts/qualify-dictation.mjs --engine webview2   --binary target\debug\host.exe
+//   node scripts/qualify-dictation.mjs --engine webkitgtk  --binary target/debug/kestral
+//   node scripts/qualify-dictation.mjs --engine webview2   --binary target\debug\kestral.exe
 //
 // Chromium is driven through WebDriver, the desktop webviews through their own
-// remote inspectors, so no test hook exists in the product. They need a debug
-// binary built with `--features tauri/custom-protocol` so it loads
-// the packaged frontend. WebKitGTK needs a display and a PulseAudio server, whose
-// default source is replaced during the run. Full setups are in
-// .github/workflows/dictation-qualification.yml.
+// remote inspectors, so the product contains no test hook. The desktop engines
+// need a debug `tauri build`, for WebView2 with tauri.dictation-test.conf.json.
+// WebKitGTK needs a display and a PulseAudio server, whose default source is
+// replaced during the run. .github/workflows/dictation-qualification.yml has
+// the full setups.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { closeSync, constants, createReadStream, openSync, writeSync } from "node:fs";
@@ -288,14 +288,16 @@ async function webKitInspector() {
   return inspectorControl(page.send);
 }
 
+// WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS had no effect on the app, which passes
+// its own arguments to WebView2. A test build adds the inspector port and the
+// fake device instead (tauri.dictation-test.conf.json). The device replaces the
+// microphone only: `--use-fake-ui-for-media-stream` would also replace the
+// permission decision under test.
+const WEBVIEW2_INSPECTOR_PORT = 9333;
 async function webView2Inspector() {
-  const port = await freePort();
   const socket = await desktopApp({
-    // The fake device replaces the microphone only; `--use-fake-ui-for-media-stream`
-    // would also replace the permission decision under test.
-    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --use-fake-device-for-media-stream`,
     WEBVIEW2_USER_DATA_FOLDER: path.join(work, "webview"),
-  }, port, async address => {
+  }, WEBVIEW2_INSPECTOR_PORT, async address => {
     const pages = await (await fetch(`http://${address}/json`)).json();
     return pages.find(page => page.type === "page" && page.url.startsWith("http://tauri.localhost"))?.webSocketDebuggerUrl;
   });
@@ -404,13 +406,14 @@ async function startEngine() {
 
 const setPermission = state => control.wd("POST", "/permissions", { descriptor: { name: "microphone" }, state });
 
-// Every stream the shell opens, so a check can prove capture really ended.
+// Every stream the shell opens, so a check can prove capture really ended. The
+// prototype is patched because WebKit may collect the `mediaDevices` wrapper.
 const watchTracks = () => run(`
-  const media = navigator.mediaDevices, open = media.getUserMedia.bind(media);
+  const media = MediaDevices.prototype, open = media.getUserMedia;
   window.__tracks = []; window.__opens = 0;
-  media.getUserMedia = async constraints => {
+  media.getUserMedia = async function (constraints) {
     window.__opens += 1;
-    const stream = await open(constraints);
+    const stream = await open.call(this, constraints);
     window.__tracks.push(...stream.getTracks());
     return stream;
   };`);
@@ -567,13 +570,13 @@ try {
   await ready();
   evidence.userAgent = await run("return navigator.userAgent");
   await see("Host connected");
-  // A host still busy with startup refuses instead of waiting. An inspection is
-  // spent by the attempt, so repeat both.
-  await until("the dictation package", async () => {
-    const inspection = await hostCall("inspect_package", { packageDir: path.join(packageDirectory, "dist") });
-    const installed = await hostCall("install_app", { stagedId: inspection.staged_id, packageDigest: inspection.package_digest });
-    return installed.length > 0;
-  }, 60_000);
+  const inspection = await hostCall("inspect_package", { packageDir: path.join(packageDirectory, "dist") });
+  await hostCall("install_app", { stagedId: inspection.staged_id, packageDigest: inspection.package_digest })
+    .catch(error => {
+      // The app is installed by then; only the refreshed app list was refused
+      // because another read held the kernel. `openChat` proves the result.
+      if (!/owns the kernel/.test(error.message)) throw error;
+    });
   await reload();
 
   if (native) {
