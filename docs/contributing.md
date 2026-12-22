@@ -245,10 +245,11 @@ that account, installs, uses, restarts and uninstalls the exact NSIS installer,
 then repeats the use with the exact portable archive. It fails if a step needs
 elevation, if anything outside the account changes, or if removal alters the
 profile. Start it with `tag` for a published release, or with `run_id` for the
-assembled candidate of a manual **Release** run. Commit the JSON records you
-rely on to `release/qualification/v<version>/` and cite the workflow run in the
-release evidence. The evidence report attached to a published release is never
-rewritten.
+assembled candidate of a manual **Release** run. Cite the workflow run, artifact
+hashes and result in the release evidence before tagging. After the tested core
+commit only the two release metadata files may change, so commit the JSON
+records to `release/qualification/v<version>/` once the release is published.
+The evidence report attached to a published release is never rewritten.
 
 The workflow installs silently and records SmartScreen and policy settings, not
 prompts. Do the following by hand for what it cannot see: the browser download
