@@ -54,12 +54,17 @@ jobs:
       KESTRAL_REQUIRE_LINUX_SANDBOX_TEST: "1"
     steps:
       - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: host/package-lock.json
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Install Bubblewrap
+      - name: Install Bubblewrap and host build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y bubblewrap python3-venv fonts-dejavu-core
+          sudo apt-get install -y bubblewrap python3-venv fonts-dejavu-core libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
       # ubuntu-24.04 sets kernel.apparmor_restrict_unprivileged_userns=1, so an
       # unconfined bwrap gets no capabilities in its new user namespace. Grant
       # userns to /usr/bin/bwrap the way an Ubuntu 24.04+ host must.
@@ -86,6 +91,14 @@ jobs:
           curl --fail --location --retry 3 https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416418657359cb625c412a48b6e1d6d41c29bd/eng.traineddata -o "$envdir/eng.traineddata"
           "$envdir/bin/python" build.py chat "$envdir/eng.traineddata"
           "$envdir/bin/python" test.py
+      # The host crate bundles notices and the provider worker as resources.
+      - name: Prepare host build resources
+        run: |
+          npm ci --prefix host
+          node scripts/generate-third-party-notices.mjs
+          npm run --prefix host provider-worker:package
+      - name: Install and use the Documents package through its surface
+        run: cargo test --locked -p host --test packaged_app_lifecycle -- --ignored --exact documents_preview_and_index_through_packaged_surface
 
   test-linux:
     name: Core tests + packages (Linux)

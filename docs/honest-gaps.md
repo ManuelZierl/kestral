@@ -100,6 +100,38 @@ hidden fallback behavior.
   Automatic recall applies to the next Chat turn, and retention runs only on
   request.
 
+## Document retrieval
+
+These limits apply to the optional Documents example (`examples/documents`).
+
+- The parser runs only under Linux Bubblewrap. On Windows and macOS the
+  package does not build, and there is no unsandboxed fallback. The planned
+  path is to run the same parser contract under Kestral's packaged-backend
+  isolation once that covers those platforms. The Python library server
+  itself is an unsandboxed native backend.
+- File Broker sources are limited to 512 KiB because the broker returns at
+  most one bounded segment from the start of a file to a surface. Larger
+  files, up to the configured budget and an 8 MiB ceiling, come from the
+  surface's file chooser instead. In browser-host mode that file is on the
+  browser's machine. Each additional 512 KiB part is a separate confirmed
+  action under the custom-surface guard above, and staged parts expire five
+  minutes after the last one.
+- Retrieval is keyword FTS5 search with English OCR. There is no semantic
+  search, visual reasoning, or language detection. Documents reports image
+  regions on PDF text pages, OCR-only pages and images, embedded DOCX images
+  and objects, and XLSX charts or drawings as unread regions in previews and
+  search results. Vector drawings and PDF table layout are not detected, and
+  Chat's **Document excerpts** panel does not display those regions.
+- The packaged MCP backend cannot stream progress to the surface, so
+  Documents shows per-part and per-stage status. A parser that has started
+  cannot be cancelled; it finishes within its limits and its result is not
+  indexed.
+- The backend cannot read host-stored app settings. The excerpt-count budget
+  therefore takes effect after the next indexing.
+- Grounded Chat answers and citations on the representative fixtures have not
+  been qualified with a real model, including a text-only model. Kestral does
+  not verify that a model quotes or attributes an excerpt correctly.
+
 ## Protocols and remote access
 
 - MCP consumption imports tools only, not MCP resources, prompts, or MCP Apps

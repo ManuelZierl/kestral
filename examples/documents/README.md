@@ -11,10 +11,12 @@ also need the system DejaVu Sans font.
 envdir="$HOME/.kestral-documents"
 "$envdir/bin/python" -m pip install --only-binary=:all: python-docx==1.2.0 reportlab==5.1.3
 "$envdir/bin/python" test.py
-cargo test --locked -p host --test packaged_app_lifecycle -- documents_preview --ignored
+cargo test --locked -p host --test packaged_app_lifecycle -- --ignored --exact documents_preview_and_index_through_packaged_surface
 ```
 
 The Python suite uses actual offline OCR, mixed-page PDFs, spreadsheet and
-word-processing fixtures. The Rust test installs the generated package and
-submits surface actions with a synthetic file read result. It does not test
-the picker, webview, model answers or citation accuracy.
+word-processing fixtures, multi-part uploads and unread-region reports.
+`node --test library.test.mjs` covers the surface's parts, budgets and
+cancellation. The Rust test, which CI runs on Ubuntu 24.04, installs the
+generated package and submits stage, preview, index and remove surface actions.
+None of them test the picker, webview, model answers or citation accuracy.
