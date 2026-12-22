@@ -13,6 +13,8 @@
 //! per-capability decision — and `RequiresApproval` interaction keeps local
 //! chrome authoritative for every single call afterwards.
 
+pub(crate) mod lifecycle;
+
 use std::collections::BTreeMap;
 
 use app_host_kernel::ids::{AppId, CapabilityName};

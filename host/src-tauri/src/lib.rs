@@ -112,7 +112,7 @@ use app_host_kernel::JsonObject;
 
 use grants::{GrantEditorRequest, PermissionProposalSubmission};
 use host_paths::HostPaths;
-use kernel_access::{install_kernel_app_phased, with_kernel_blocking, with_kernel_now};
+use kernel_access::{with_kernel_blocking, with_kernel_now};
 use profiles::{ProfileIdentity, ProfileRecord, ProfileRegistryService, ProfileView};
 use surface_ui::{SurfaceUiRegistry, SurfaceUiView};
 
@@ -399,24 +399,7 @@ async fn upsert_mcp_export_profile(
     host: HostState<'_>,
     profile: McpExportProfileView,
 ) -> Result<McpExportProfileView, String> {
-    // Serialize against enable/disable/delete. Those hold this guard across a
-    // trusted-chrome approval — up to five minutes — while acting on a profile
-    // snapshot taken before the wait. An edit slipping in during that window
-    // let the pending install commit the stale snapshot, leaving the installed
-    // principal's grants permanently disagreeing with the saved profile.
-    let _transition_guard = host.mcp_export_transition.lock().await;
-    let profile_id = profile.id.clone();
-    let installed = with_kernel_blocking(host.kernel.clone(), move |kernel| {
-        Ok(mcp_export::is_principal_installed(kernel, &profile_id))
-    })
-    .await?;
-    if installed {
-        return Err("disable an MCP export profile before editing it".into());
-    }
-    host.config
-        .lock()
-        .map_err(|_| "config lock poisoned".to_string())?
-        .upsert_mcp_export_profile(profile)
+    mcp_export::lifecycle::upsert_profile(host.inner(), profile).await
 }
 
 #[tauri::command]
@@ -425,75 +408,12 @@ async fn set_mcp_export_enabled(
     profile_id: String,
     enabled: bool,
 ) -> Result<(), String> {
-    let _transition_guard = host.mcp_export_transition.lock().await;
-    let profile = host
-        .config
-        .lock()
-        .map_err(|_| "config lock poisoned".to_string())?
-        .mcp_export_profile(&profile_id)
-        .ok_or_else(|| format!("unknown MCP export profile: {profile_id}"))?;
-    host.config
-        .lock()
-        .map_err(|_| "config lock poisoned".to_string())?
-        .begin_mcp_export_transition(&profile_id, enabled)?;
-
-    let transition_result = if enabled {
-        let installed_profile_id = profile_id.clone();
-        let already_installed = with_kernel_blocking(host.kernel.clone(), move |kernel| {
-            Ok(mcp_export::is_principal_installed(
-                kernel,
-                &installed_profile_id,
-            ))
-        })
-        .await?;
-        if already_installed {
-            Ok(())
-        } else {
-            let (manifest, handlers) = mcp_export::principal_install_parts(&profile_id, &profile);
-            install_kernel_app_phased(
-                host.kernel.clone(),
-                manifest,
-                handlers,
-                GrantOrigin::McpExport,
-            )
-            .await
-        }
-    } else {
-        let uninstall_id = profile_id.clone();
-        with_kernel_blocking(host.kernel.clone(), move |kernel| {
-            if mcp_export::is_principal_installed(kernel, &uninstall_id) {
-                mcp_export::uninstall_principal(kernel, &uninstall_id)?;
-            }
-            Ok(())
-        })
-        .await
-    };
-    transition_result?;
-    host.config
-        .lock()
-        .map_err(|_| "config lock poisoned".to_string())?
-        .complete_mcp_export_transition(&profile_id)
+    mcp_export::lifecycle::set_enabled(host.inner(), profile_id, enabled).await
 }
 
 #[tauri::command]
 async fn delete_mcp_export_profile(host: HostState<'_>, profile_id: String) -> Result<(), String> {
-    let _transition_guard = host.mcp_export_transition.lock().await;
-    host.config
-        .lock()
-        .map_err(|_| "config lock poisoned".to_string())?
-        .begin_mcp_export_transition(&profile_id, false)?;
-    let uninstall_id = profile_id.clone();
-    with_kernel_blocking(host.kernel.clone(), move |kernel| {
-        if mcp_export::is_principal_installed(kernel, &uninstall_id) {
-            mcp_export::uninstall_principal(kernel, &uninstall_id)?;
-        }
-        Ok(())
-    })
-    .await?;
-    host.config
-        .lock()
-        .map_err(|_| "config lock poisoned".to_string())?
-        .delete_mcp_export_profile(&profile_id)
+    mcp_export::lifecycle::delete_profile(host.inner(), profile_id).await
 }
 
 #[tauri::command]
@@ -1556,111 +1476,12 @@ async fn connect_mcp_server(
     server_id: String,
     allow_unsafe_stdio: bool,
 ) -> Result<(), String> {
-    connect_mcp_server_for_host(host.inner().clone(), server_id, allow_unsafe_stdio).await
-}
-
-async fn connect_mcp_server_for_host(
-    host: Arc<Host>,
-    server_id: String,
-    allow_unsafe_stdio: bool,
-) -> Result<(), String> {
-    let reservation = host.mcp_connections.reserve(&server_id)?;
-    let (server_config, http_auth_header) = {
-        let config = host
-            .config
-            .lock()
-            .map_err(|_| "config lock poisoned".to_string())?;
-        match config.mcp_server(&server_id) {
-            Some(server) => config
-                .mcp_http_auth_header(&server_id)
-                .map(|header| (server, header)),
-            None => Err(format!("unknown MCP server: {server_id}")),
-        }
-    }?;
-
-    // Dial + handshake + tool discovery with no host lock held.
-    let dialed = {
-        let server_config = server_config.clone();
-        let stdio_data_dir = mcp::stdio_data_dir(host.paths.root(), &server_id);
-        tauri::async_runtime::spawn_blocking(move || {
-            mcp::dial_server(
-                &stdio_data_dir,
-                &server_config,
-                http_auth_header,
-                allow_unsafe_stdio,
-            )
-        })
-        .await
-        .map_err(|error| format!("MCP dial task failed: {error}"))
-    };
-    let (client, tools) = match dialed {
-        Ok(Ok(dialed)) => dialed,
-        Ok(Err(error)) | Err(error) => {
-            if error.contains("HTTP 401") {
-                return Err(format!(
-                    "MCP HTTP authentication failed (401 Unauthorized). Add or update this server's authentication credential, then retry. Technical detail: {error}"
-                ));
-            }
-            return Err(error);
-        }
-    };
-
-    // Prepare, prompt, and commit in separate phases so the kernel mutex is
-    // not held while trusted chrome waits for the user.
-    let (manifest, handlers) =
-        mcp::dialed_server_install_parts(&server_id, &server_config, &client, &tools);
-    let prepared = with_kernel_blocking(host.kernel.clone(), move |kernel| {
-        kernel
-            .prepare_install_with_grant_origin(manifest, handlers, GrantOrigin::ManifestRequested)
-            .map_err(|error| error.to_string())
-    })
-    .await?;
-    let approval = tauri::async_runtime::spawn_blocking(move || prepared.await_approval())
-        .await
-        .map_err(|error| format!("MCP approval task failed: {error}"))?;
-    // Once dispatched the blocking job owns both the install and publication;
-    // dropping the caller can no longer strand a handler without its client.
-    with_kernel_blocking(host.kernel.clone(), move |kernel| {
-        reservation.install(kernel, approval, client)
-    })
-    .await
+    mcp::lifecycle::connect(host.inner().clone(), server_id, allow_unsafe_stdio).await
 }
 
 #[tauri::command]
 async fn disconnect_mcp_server(host: HostState<'_>, server_id: String) -> Result<(), String> {
-    let connections = host.mcp_connections.clone();
-    let surface_ui = host.surface_ui.clone();
-    let removed_app = mcp::app_id_for_server(&server_id);
-    let kernel = host.kernel.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let transition = mcp::begin_server_disconnect(&connections, &server_id)?;
-        let result = kernel
-            .lock()
-            .map_err(|_| "kernel lock poisoned".to_string())
-            .and_then(|mut kernel| mcp::uninstall_server(&mut kernel, &server_id));
-        // Uninstalling an app drops any custom surface UI it registered, so a
-        // removed app leaves no bundle behind for a later app to inherit.
-        if let Err(error) = result {
-            connections
-                .rollback_disconnect(&transition)
-                .map_err(|state_error| {
-                    format!("{error}; disconnect rollback failed: {state_error}")
-                })?;
-            return Err(error);
-        }
-
-        let client = connections.complete_disconnect(&transition)?;
-        client.shutdown();
-        {
-            let mut registry = surface_ui
-                .lock()
-                .map_err(|_| "surface UI registry lock poisoned".to_string())?;
-            registry.remove_app(&removed_app);
-        }
-        Ok(())
-    })
-    .await
-    .map_err(|error| format!("MCP disconnect task failed: {error}"))?
+    mcp::lifecycle::disconnect(host.inner(), server_id).await
 }
 
 #[tauri::command]

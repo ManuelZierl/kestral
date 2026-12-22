@@ -109,3 +109,6 @@ pub(crate) async fn disconnect(host: &Arc<Host>, server_id: String) -> Result<()
     .await
     .map_err(|error| format!("MCP disconnect task failed: {error}"))?
 }
+
+#[cfg(test)]
+mod tests;

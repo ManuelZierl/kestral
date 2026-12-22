@@ -11,6 +11,8 @@
 //! requires-approval grants). Disconnect = `Kernel::uninstall` + transport
 //! shutdown.
 
+pub(crate) mod lifecycle;
+
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
