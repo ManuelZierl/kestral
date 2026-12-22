@@ -1,6 +1,8 @@
 use super::*;
 use crate::chat_runtime::tool_feedback;
 use crate::chat_store::{ChatMessageRole, ChatMessageStatus};
+use crate::file_resources::{file_broker_handlers, file_broker_manifest};
+use crate::startup::install_bundled_apps_phased;
 use app_host_kernel::ids::{ArtifactId, ArtifactTypeName, CapabilityName, ResourceId, RunId};
 use app_host_kernel::invocation::{CapabilityHandler, CapabilityOutcome};
 use app_host_kernel::manifest::{seal, AppManifest};

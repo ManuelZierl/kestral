@@ -1,6 +1,7 @@
 use super::*;
+use crate::startup::install_bundled_apps_phased;
 use crate::tests::{build_test_host, startup_test_dir};
-use crate::{install_bundled_apps_phased, list_installed_apps, HostState};
+use crate::{list_installed_apps, HostState};
 use app_host_kernel::ids::CapabilityName;
 use app_host_kernel::primitives::grant::GrantScope;
 use sha2::{Digest, Sha256};

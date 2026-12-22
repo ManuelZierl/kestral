@@ -80,9 +80,8 @@ use config::{
     HostConfigService, McpExportProfileView, McpServerConfigView, ModelListResult,
 };
 use file_resources::{
-    file_broker_handlers, file_broker_manifest, file_resource_grant_request,
-    file_resource_registry_path, FileResourceGrantOperation, FileResourceRegistryService,
-    FileResourceView, FileResourceWatcher, TrustedFileResourceView,
+    file_resource_grant_request, file_resource_registry_path, FileResourceGrantOperation,
+    FileResourceRegistryService, FileResourceView, FileResourceWatcher, TrustedFileResourceView,
 };
 use mcp::{McpConnections, McpServerStatusView};
 use mcp_gateway::{AuditLog, BearerProfileAuth, GatewayContext, RunningGateway};
@@ -94,8 +93,7 @@ use tauri::Runtime;
 use tauri::{Emitter, Manager, State};
 
 use app_host_kernel::ids::{
-    AppId, ArtifactId, ExtensionPointName, GrantId, ResourceId, RunId, SecretName, SecretRef,
-    SurfaceName,
+    AppId, ArtifactId, ExtensionPointName, GrantId, ResourceId, RunId, SurfaceName,
 };
 use app_host_kernel::kernel::{CapabilityUseView, Kernel, SurfaceActionOutcome};
 use app_host_kernel::manifest::GrantRequest;
@@ -287,71 +285,6 @@ async fn with_provider_change<T: Send + 'static>(
     .await
 }
 
-async fn install_bundled_apps_phased(
-    host: Arc<Host>,
-    config: Arc<Mutex<HostConfigService>>,
-    file_resources: Arc<Mutex<FileResourceRegistryService>>,
-) -> Result<(), String> {
-    let llm_manifest = app_host_kernel::manifest::seal(llm_provider::llm_provider_manifest());
-    install_kernel_app_phased(
-        host.kernel.clone(),
-        llm_manifest,
-        llm_provider::llm_provider_handlers(config),
-        GrantOrigin::SystemBundled,
-    )
-    .await?;
-
-    let artifacts_manifest = app_host_kernel::manifest::seal(artifacts_app::artifacts_manifest());
-    install_kernel_app_phased(
-        host.kernel.clone(),
-        artifacts_manifest,
-        artifacts_app::artifacts_handlers(),
-        GrantOrigin::SystemBundled,
-    )
-    .await?;
-
-    let file_broker = file_broker_manifest();
-    let file_broker_sealed = app_host_kernel::manifest::seal(file_broker);
-
-    let permissions_manifest =
-        app_host_kernel::manifest::seal(permissions_app::permissions_manifest());
-    install_kernel_app_phased(
-        host.kernel.clone(),
-        permissions_manifest,
-        permissions_app::permissions_handlers(),
-        GrantOrigin::SystemBundled,
-    )
-    .await?;
-
-    install_kernel_app_phased(
-        host.kernel.clone(),
-        file_broker_sealed,
-        file_broker_handlers(file_resources.clone()),
-        GrantOrigin::SystemBundled,
-    )
-    .await?;
-
-    install_kernel_app_phased(
-        host.kernel.clone(),
-        app_host_kernel::manifest::seal(routines::manifest(None)),
-        BTreeMap::new(),
-        GrantOrigin::SystemBundled,
-    )
-    .await?;
-    let chat_manifest = with_kernel_blocking(host.kernel.clone(), |kernel| {
-        Ok(chat_app::chat_manifest_for_kernel(kernel))
-    })
-    .await?;
-    let chat_handlers = chat_app::chat_handlers(host.chat_store.clone());
-    install_kernel_app_phased(
-        host.kernel.clone(),
-        chat_manifest,
-        chat_handlers,
-        GrantOrigin::SystemBundled,
-    )
-    .await
-}
-
 /// Install the bundled startup apps. Called by the frontend once its trusted
 /// chrome listeners are ready, because installation asks the user to confirm
 /// each requested grant.
@@ -360,187 +293,8 @@ async fn bootstrap_startup_apps(host: HostState<'_>) -> Result<(), String> {
     let owner = host.inner().clone();
     let attempt = host
         .startup
-        .join(async move { initialize_startup_apps(HostState::direct(&owner)).await })?;
+        .join(async move { startup::initialize(owner).await })?;
     Startup::result(attempt).await
-}
-
-async fn initialize_startup_apps(host: HostState<'_>) -> Result<(), String> {
-    let _transition_guard = host.managed_app_transition.lock().await;
-    if let Err(error) = app_lifecycle::recover_transition(host.inner()).await {
-        return Err(format!("managed app transition recovery failed: {error}"));
-    }
-    let config_state = host.config.clone();
-    let manager_state = host.app_manager.clone();
-    let surface_ui_state = host.surface_ui.clone();
-    let activation_preparations = manager_state
-        .lock()
-        .map_err(|_| "app manager lock poisoned".to_string())?
-        .enabled_activation_preparations_with_invoker(&host.kernel_invoker);
-    let prepared_activations = match tauri::async_runtime::spawn_blocking(move || {
-        activation_preparations
-            .into_iter()
-            .map(|(id, preparation)| (id, preparation.and_then(|value| value.prepare())))
-            .collect::<Vec<_>>()
-    })
-    .await
-    {
-        Ok(activations) => activations,
-        Err(error) => {
-            return Err(format!("managed app preparation failed: {error}"));
-        }
-    };
-    let install_result = install_bundled_apps_phased(
-        host.inner().clone(),
-        config_state.clone(),
-        host.inner().file_resources.clone(),
-    )
-    .await;
-    let host_state = host.inner().clone();
-    let bootstrap_host = host_state.clone();
-    let result = async move {
-        // Hydrate secrets first, then surface any bundled-install error.
-        with_kernel_blocking(bootstrap_host.kernel.clone(), {
-            let config_state = config_state.clone();
-            move |kernel| {
-                config_state
-                    .lock()
-                    .map_err(|_| "config lock poisoned".to_string())?
-                    .bootstrap_secrets(kernel)
-            }
-        })
-        .await?;
-        install_result?;
-
-        let (export_profiles, export_transitions) = {
-            let config = config_state
-                .lock()
-                .map_err(|_| "config lock poisoned".to_string())?;
-            let host_config = config.get_host_config();
-            (host_config.mcp_exports, host_config.mcp_export_transitions)
-        };
-        let pending_export_profiles = export_profiles.clone();
-        let pending_export_transitions = export_transitions.clone();
-        let pending_exports = with_kernel_blocking(bootstrap_host.kernel.clone(), move |kernel| {
-            for profile_id in mcp_export::stale_principal_ids(
-                kernel,
-                &pending_export_profiles,
-                &pending_export_transitions,
-            ) {
-                mcp_export::uninstall_principal(kernel, &profile_id)?;
-            }
-            Ok::<_, String>(mcp_export::pending_principal_installs(
-                kernel,
-                &pending_export_profiles,
-                &pending_export_transitions,
-            ))
-        })
-        .await?;
-        for (profile_id, profile) in pending_exports {
-            let (manifest, handlers) = mcp_export::principal_install_parts(&profile_id, &profile);
-            install_kernel_app_phased(
-                bootstrap_host.kernel.clone(),
-                manifest,
-                handlers,
-                GrantOrigin::McpExport,
-            )
-            .await?;
-        }
-        let completed_transitions: Vec<String> = export_transitions.keys().cloned().collect();
-        if !completed_transitions.is_empty() {
-            let mut config = config_state
-                .lock()
-                .map_err(|_| "config lock poisoned".to_string())?;
-            for profile_id in completed_transitions {
-                config.complete_mcp_export_transition(&profile_id)?;
-            }
-        }
-
-        let cleanup_clients = {
-            let manager = manager_state.clone();
-            let surface_ui = surface_ui_state.clone();
-            with_kernel_blocking(bootstrap_host.kernel.clone(), move |kernel| {
-                let mut manager = manager
-                    .lock()
-                    .map_err(|_| "app manager lock poisoned".to_string())?;
-                let mut surface_ui = surface_ui
-                    .lock()
-                    .map_err(|_| "surface UI registry lock poisoned".to_string())?;
-                manager.reconcile_disabled(kernel, &mut surface_ui)
-            })
-            .await?
-        };
-        for client in cleanup_clients {
-            client.shutdown();
-        }
-        let pending_uninstalls = manager_state
-            .lock()
-            .map_err(|_| "app manager lock poisoned".to_string())?
-            .pending_uninstall_ids();
-        for id in pending_uninstalls {
-            app_lifecycle::remove_agent_identities(&bootstrap_host, &id).await?;
-            let secret_names = manager_state
-                .lock()
-                .map_err(|_| "app manager lock poisoned".to_string())?
-                .pending_uninstall_secret_names(&id);
-            if !secret_names.is_empty() {
-                let owner = AppId::new(&id);
-                with_kernel_blocking(bootstrap_host.kernel.clone(), move |kernel| {
-                    for name in secret_names {
-                        kernel.clear_secret(&SecretRef {
-                            owner: owner.clone(),
-                            name: SecretName::new(name),
-                        });
-                    }
-                    Ok(())
-                })
-                .await?;
-            }
-            let mut config = config_state
-                .lock()
-                .map_err(|_| "config lock poisoned".to_string())?;
-            manager_state
-                .lock()
-                .map_err(|_| "app manager lock poisoned".to_string())?
-                .finish_uninstall(&mut config, &id)?;
-        }
-        for (id, prepared) in prepared_activations {
-            match prepared {
-                Ok(prepared) => {
-                    app_lifecycle::activate_managed_app(
-                        bootstrap_host.clone(),
-                        id.clone(),
-                        prepared,
-                    )
-                    .await?;
-                }
-                Err(reason) => {
-                    manager_state
-                        .lock()
-                        .map_err(|_| "app manager lock poisoned".to_string())?
-                        .record_failure(&id, reason);
-                }
-            }
-        }
-        Ok::<(), String>(())
-    }
-    .await;
-    if result.is_ok()
-        && host_state
-            .config
-            .lock()
-            .map(|config| config.mcp_gateway_settings().enabled)
-            .unwrap_or(false)
-    {
-        if let Err(error) = start_gateway_for_host(&host_state) {
-            eprintln!("MCP gateway failed to start at bootstrap: {error}");
-        }
-    }
-    if result.is_ok() {
-        identities::rebind(host_state.clone()).await?;
-        start_file_resource_watcher(HostState::direct(&host_state))?;
-        routines::start(&host_state)?;
-    }
-    result
 }
 
 #[tauri::command]
@@ -1673,18 +1427,6 @@ async fn set_file_resource_watch(
         .lock()
         .map_err(|_| "file resource registry lock poisoned".to_string())?
         .set_watch_enabled(&resource_id, enabled)
-}
-
-fn start_file_resource_watcher(host: HostState<'_>) -> Result<(), String> {
-    let mut watcher_slot = host
-        .file_resource_watcher
-        .lock()
-        .map_err(|_| "file resource watcher lock poisoned".to_string())?;
-    if watcher_slot.is_none() {
-        let watcher = FileResourceWatcher::start(host.kernel.clone(), host.file_resources.clone());
-        *watcher_slot = Some(watcher);
-    }
-    Ok(())
 }
 
 #[tauri::command]

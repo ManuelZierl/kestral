@@ -1,5 +1,5 @@
 use super::*;
-use crate::install_bundled_apps_phased;
+use crate::startup::install_bundled_apps_phased;
 use crate::tests::{build_test_host, startup_test_dir};
 use app_host_kernel::ids::CapabilityName;
 use app_host_kernel::invocation::{CapabilityHandler, CapabilityOutcome, InvocationRequest};
