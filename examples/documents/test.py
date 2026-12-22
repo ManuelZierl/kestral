@@ -79,6 +79,12 @@ class Documents(unittest.TestCase):
         self.assertEqual(revenue["sources"][0]["location"], "page 1")
         self.assertEqual([(g["location"], g["path"]) for g in revenue["gaps"]], [("page 1", "report.pdf"), ("page 2", "report.pdf")])
         self.assertIn("not read", revenue["notice"])
+        self.assertEqual(revenue["sources"][0]["citation"], "(report.pdf, page 1)")
+        # Models pass whole questions; every word may match.
+        question = "Please look through all of my indexed documents and tell me exactly what the total of our revenue 951 was"
+        self.assertEqual(self.search(question)[0]["location"], "page 1")
+        with self.assertRaisesRegex(ValueError, "at least one keyword"):
+            self.search("?!")
         [scan] = self.search("742")
         self.assertEqual((scan["location"], scan["method"]), ("page 2", "ocr-eng"))
         self.assertEqual(scan["sha256"], hashlib.sha256(pdf.getvalue()).hexdigest())

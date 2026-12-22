@@ -200,6 +200,8 @@ fn grounded_chat_answers_from_indexed_documents() {
                 }
                 Err(error) => (error, json!("error")),
             };
+            // CI shows this line while a slow model works on the next question.
+            println!("{:?} after {:?}: {answer}", question, started.elapsed());
             answers.push(json!({
                 "question": question, "answer": answer, "status": status,
                 "seconds": started.elapsed().as_secs(),

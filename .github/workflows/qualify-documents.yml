@@ -4,6 +4,9 @@ name: Qualify Documents with a real model
 # through Kestral Chat. Slow and not a merge gate: a wrong answer is a result.
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [develop]
+    paths: [examples/documents/**, .github/workflows/qualify-documents.yml]
 
 permissions:
   contents: read
@@ -41,12 +44,18 @@ jobs:
           printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/bwrap >/dev/null
           sudo apparmor_parser -r /etc/apparmor.d/bwrap
       - name: Start the model
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LLAMA: b13209
         run: |
-          curl --fail --location --silent https://micro.mamba.pm/api/micromamba/linux-64/2.3.2 | tar -xj -C "$RUNNER_TEMP" bin/micromamba
-          "$RUNNER_TEMP/bin/micromamba" create --yes --quiet --root-prefix "$RUNNER_TEMP/mamba" --prefix "$RUNNER_TEMP/llama" --channel conda-forge 'llama.cpp=13209=cpu_mkl*'
+          mkdir "$RUNNER_TEMP/llama"
+          gh release view "$LLAMA" --repo ggml-org/llama.cpp --json assets --jq '.assets[]|select(.name|test("ubuntu-x64"))|.name+" "+.digest'
+          gh release download "$LLAMA" --repo ggml-org/llama.cpp --pattern '*-bin-ubuntu-x64.tar.gz' --output "$RUNNER_TEMP/llama.tar.gz"
+          sha256sum "$RUNNER_TEMP/llama.tar.gz"
+          tar -xzf "$RUNNER_TEMP/llama.tar.gz" -C "$RUNNER_TEMP/llama" --strip-components 1
           curl --fail --location --silent --retry 3 "https://huggingface.co/${{ matrix.repository }}/resolve/${{ matrix.revision }}/${{ matrix.file }}" -o "$RUNNER_TEMP/model.gguf"
           echo "${{ matrix.sha256 }}  $RUNNER_TEMP/model.gguf" | sha256sum --check
-          nohup "$RUNNER_TEMP/llama/bin/llama-server" --model "$RUNNER_TEMP/model.gguf" --host 127.0.0.1 --port 8080 --ctx-size 16384 --parallel 1 --jinja --reasoning-budget 0 --temp 0 --seed 7 >"$RUNNER_TEMP/llama.log" 2>&1 &
+          nohup "$RUNNER_TEMP/llama/llama-server" --model "$RUNNER_TEMP/model.gguf" --host 127.0.0.1 --port 8080 --ctx-size 16384 --parallel 1 --jinja --reasoning-budget 0 --temp 0 --seed 7 >"$RUNNER_TEMP/llama.log" 2>&1 &
           curl --fail --silent --retry 60 --retry-delay 2 --retry-all-errors http://127.0.0.1:8080/health
       - name: Build the Documents package
         working-directory: examples/documents
