@@ -248,10 +248,11 @@ assembled candidate of a manual **Release** run before tagging. Pull requests
 that change the harness test the workflow's default tag. Every run uploads one
 JSON record per Ubuntu version.
 
-Commit the records you rely on to `release/qualification/v<version>/` and cite
-the workflow run in the release evidence. The evidence report attached to a
-published release is never rewritten; later results for the same bytes only add
-records to that directory.
+Cite the workflow run, artifact hash and result in the release evidence before
+tagging. After the tested core commit only the two release metadata files may
+change, so commit the JSON records to `release/qualification/v<version>/` once
+the release is published. The evidence report attached to a published release is
+never rewritten; later results for the same bytes only add records there.
 
 ## Non-administrator release verification
 
