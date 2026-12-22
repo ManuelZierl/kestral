@@ -19,15 +19,17 @@ the initiating app's grants.
 
 ## Package contract
 
-The package backend declares `kind: "agent-worker"`, `protocol_version: 1`, and
-a checksum-pinned worker entry. Its manifest must declare exactly one
-`agent.run` capability and an `agent-transcript` artifact type. It has no need
-for self-grants: authority comes from the app that invokes `agent.run`.
+The package backend declares `kind: "agent-worker"`, `protocol_version: 1` or
+`2`, and a checksum-pinned worker entry. Its manifest must declare one
+`agent.run` capability and an `agent-transcript` artifact type, and nothing else
+in protocol 1. Protocol 2 may add the
+[reserved capabilities](#reserved-agent-capabilities). Running a task needs no
+self-grants: authority comes from the app that invokes `agent.run`.
 
-The host starts one worker process per `agent.run` invocation. Messages are
+The host starts one worker process per invocation. Messages are
 newline-delimited JSON on standard input and output. Unknown fields, malformed
 JSON, an unexpected message order, or a protocol mismatch fail the invocation.
-The worker must emit this first:
+The worker must emit this first, with the version its package declares:
 
 ```json
 {"type":"ready","protocol_version":1}
@@ -40,43 +42,124 @@ that policy to the initiating app's live grant-aware capability catalog before
 starting the worker. The worker receives only the resulting tool definitions;
 neither policy field can add authority.
 
+## Reserved agent capabilities
+
+An engine that runs its own native tools or keeps its own login declares
+`protocol_version: 2`. Protocol 2 keeps everything above and lets the manifest
+add any of these capabilities next to `agent.run`. The host defines their
+effects and schemas. A package that changes them, or that declares one of these
+names with another backend kind, is not installable.
+
+| Capability | Effect | Purpose |
+|---|---|---|
+| `agent.approve-action` | `destructive` | Decides one native action. The host runs it as a child Run of the initiating app, so that app needs a grant for it. |
+| `agent.account-status` | `read-only` | Reports the engine's login, billing source, model and quota as text. |
+| `agent.connect` | `external-write` | Starts the engine's own sign-in. May take ten minutes. |
+| `agent.disconnect` | `external-write` | Signs the engine out. |
+
+`agent.connect` and `agent.disconnect` require `agent.account-status`, and one
+`panel` surface must list all declared account capabilities as intents. Kestral
+then shows **Account and billing** for the app under **Settings → Apps**. The
+package requests ordinary grants on its own account capabilities. The four
+capabilities take an empty input, except `agent.approve-action`:
+
+```json
+{"title":"Build","kind":"execute","command":"make all","paths":["/work/Makefile"],"details":{}}
+```
+
+The approval Run has no effect of its own. The engine acts only after the host
+relays the answer, and a missing grant, a denial, a timeout or a failure all
+reject the action. An action too large for the approval prompt is rejected
+without asking, because you could not see all of it. A `silent` or `notify`
+grant on `agent.approve-action` approves every native action of that engine
+without a prompt.
+
+An account answer has `state` (`signed-in`, `signed-out`, `unknown`),
+`billing_source` (`subscription-quota`, `paid-usage`, `unknown`) and optional
+`billing_detail`, `model`, `quota` and `notes`. Kestral labels it as reported by
+the app and does not verify it. Runs are kept, so an engine should not report
+names or addresses. Reserved capabilities are never offered to a model as
+tools.
+
 ## Optional Antigravity ACP example
 
 The [Antigravity example](https://github.com/ManuelZierl/kestral/tree/develop/examples/antigravity)
-delegates a task to the official CLI using
+delegates tasks to the official CLI through
 [Google's ACP interface](https://antigravity.google/docs/ide/extensions/acp/).
-It is an external agent. The Google AI connector remains a separately
-billed Gemini API-key profile. Kestral has no confirmed participating-app
-entitlement for direct Google AI Ultra inference.
+The CLI keeps its own Google login; Kestral never reads, stores or forwards it.
+Direct Google AI Pro or Ultra inference is not available in Kestral, because
+[Google limits it to listed apps](https://aistudio.google.com/docs/google-ai-plan-in-other-apps).
+The Google AI connector is a separate Gemini API-key profile with its own bill.
 
-1. On the host, install the official CLI, verify `agy --version` and run
-   `agy acp --login` interactively using an eligible personal account.
-   Check `/usage`, `/config` and the active model in `agy`. Disable credit
-   overages and paid provider overrides if you require plan-only usage.
-   [Google's plans](https://antigravity.google/docs/plans/) govern quota,
-   model availability and any overages.
-2. From `examples/antigravity` run `node build.mjs /absolute/path/to/agy`
-   using Node.js 22+. On Windows use the absolute path to the executable.
-   Inspect the generated `dist` package. It pins the path, not the CLI bytes.
-3. Use **Apps → Install an app** with that directory. The unsigned
-   package requires the unsafe native backend opt-in. Keep Chat's
-   `agent.run` grant approval-required. Select **Antigravity (external CLI)**
-   in **Agent engine**. Do not select this cloud agent for local-only work.
-4. For manual verification, start a fresh test thread, submit a simple
-   question and review the outgoing context before approval. Confirm the
-   reply, transcript and Run. Cancel a second task and inspect `/usage`.
-   Disable the app to disconnect Kestral; manage logout and reconnect in
-   the CLI. This example has automated protocol tests but has not been
-   qualified against a live eligible account.
+1. Install the official CLI on the host and check `agy --version`. The example
+   was tested with 1.6.2 on Linux without a Google account; quota reporting
+   needs 1.5.22 or later.
+2. From `examples/antigravity` run `node build.mjs /absolute/path/to/agy` with
+   Node.js 22 or later. The generated `dist` package pins that path, not the
+   CLI's contents.
+3. Install `dist` from **Apps**. The unsigned package needs the unsafe native
+   backend opt-in. It asks for two Chat permissions: one to start a task and one
+   to run native actions. Keep both approval-required.
+4. Open **Settings → Apps → Antigravity (external CLI)** and choose
+   **Check status**. **Connect** opens Google's sign-in in the host's browser.
+   Kestral on Linux cannot open that browser; run `agy login` in a terminal
+   there, or `agy login --no-browser` on a server without a screen.
+5. Select **Antigravity (external CLI)** as **Agent engine** in a thread. Do
+   not use this cloud agent for local-only work.
 
-Each invocation sends thread text and system instructions to a new
-`agy acp --process-per-session --sandbox` session in an empty temporary
-directory. It reports progress, declines ACP permission requests, supplies
-no Kestral tools or API keys, and stops on authentication, quota or task
-failure. The CLI selects its own model. CLI settings, globally allowed tools,
-hooks, account storage and retained sessions remain outside Kestral grants.
-The terminal sandbox is not process isolation. Kestral cannot verify the
-CLI's active billing source or manage its account, quotas or models.
+**Disconnect** signs the CLI out for every program that uses it on that
+computer account.
+
+### Permissions
+
+The task runs in a private workspace with `agy acp --process-per-session
+--sandbox`. Kestral installs a hook there that makes the CLI ask before every
+tool call, including calls its own settings would allow, and sets the mode that
+asks before acting. Each question becomes an approval in trusted chrome that
+shows the whole command and every path; other long values, such as file content,
+are cut with a visible marker. Kestral only ever answers for one
+action, never "always".
+
+No task starts if the hook does not work in the host's shell, if the CLI does
+not confirm the mode, or if its `toolPermission` is `always-proceed`. If the CLI
+completes a tool call without asking, Kestral stops the task. That check comes
+after the action, and an approved command can do anything your user account can
+do outside the CLI's terminal sandbox.
+
+### Billing
+
+Kestral starts the CLI without any API key or project variable and requests only
+the Google account login. A task is refused while the CLI's settings select an
+API key (`modelProvider`), allow AI credits after plan quota (`useG1Credits`),
+or cannot be read. When quota runs out the task fails; Kestral does not retry it
+or switch provider. **Subscription quota** appears only when the CLI itself
+reports plan quota. A Workspace or Google Cloud sign-in can be billed per use
+and appears as **Not confirmed**.
+
+### Sessions
+
+The reply streams into Chat. The next message in the thread continues the same
+CLI session and sends only the new text. An edited or branched thread, a changed
+history (for example added context or a long thread that Chat shortened), a
+failed or cancelled task, and a session the CLI dropped all start a new session
+with the full conversation. Kestral keeps up to 20 workspaces for seven days in
+the system's temporary directory, with a hash and session ID but no message
+text. The CLI stores the conversations themselves under its own account
+directory; disconnecting or uninstalling does not delete them.
+
+### Check with your own account
+
+Automated tests use a scripted ACP agent. No live Google account has been
+tested. Before relying on this example, check on your own system:
+
+1. **Connect** completes in the browser, and **Check status** shows
+   **Subscription quota**, the model and the quota you see in `agy usage`.
+2. A task that runs a command asks in trusted chrome. Denying stops it, and
+   approving runs it once. Repeat this on Windows, where the hook uses `cmd.exe`.
+3. A second message continues the session, and **Stop** ends a running task.
+4. Quota use appears on your plan, not on an API key or credits. With quota
+   exhausted, or an account without access, the task fails with an explanation.
+5. **Disconnect** signs the CLI out, and the next task asks you to connect.
 
 ## Host commands
 
@@ -88,6 +171,8 @@ Every command has a unique non-empty `request_id`.
 | `tool-result` | `request_id`, `target_request_id`, `tool_call_id`, `outcome`, `content` | Answers a worker tool request. `outcome` is `completed`, `refused`, or `failed`. |
 | `llm-completed` | `request_id`, `call_id`, `response` | Answers a model callback with an assistant message, optional reasoning, and `finish_reason`. |
 | `llm-failed` | `request_id`, `call_id`, `message` | Fails one model callback without fabricating a model result. |
+| `approval-result` | `request_id`, `target_request_id`, `approval_id`, `approved` | Protocol 2. Answers one native action. `message` explains a rejection. |
+| `invoke` | `request_id`, `capability` | Protocol 2. Runs one reserved account capability in a process of its own. |
 | `cancel` | `request_id`, `target_request_id` | Requests cancellation of an active job. |
 | `shutdown` | `request_id` | Requests orderly worker shutdown. |
 
@@ -118,6 +203,9 @@ KiB and marks it as untrusted.
 | `llm-request` | `request_id`, `call_id`, `model`, `messages`, `tools` | Invokes `llm.generate` through a caller-attributed child Run. `reasoning` is optional. |
 | `tool-request` | `request_id`, `tool_call_id`, `tool_name`, `arguments` | Resolves the advertised tool name and invokes the capability through the full action path. |
 | `agent-event` | `request_id`, `event` | Emits transient progress. `tool_call_id` and `tool_name` are optional. |
+| `text-delta` | `request_id`, `text` | Protocol 2. Streams reply text to Chat. `completed` still carries the whole reply. |
+| `approval-request` | `request_id`, `approval_id`, `action` | Protocol 2. Runs `agent.approve-action` for the initiating app and answers with `approval-result`. |
+| `result` | `request_id`, `output` | Protocol 2. Answers `invoke`. The host validates `output` against its schema. |
 | `completed` | `request_id`, `text`, `finish_reason`, `turns`, `transcript` | Proposes the final result and transcript artifact. `reasoning` is optional; `finish_reason` is `stop` or `max-turns`. |
 | `failed` | `request_id`, `code`, `message` | Fails the invocation visibly. |
 | `acknowledged` | `request_id`, `command` | Confirms `cancel` or `shutdown`; `target_request_id` is present for cancellation. |
@@ -141,11 +229,13 @@ backpressures the worker. Requests are capped at 16 MiB before the newline;
 writes time out after at most two seconds. Captured stderr is capped at
 16 KiB and omitted from exit diagnostics. On teardown the host terminates
 the worker's Unix process group or Windows job. A callback
-resets the idle deadline. Cancellation sends `cancel`, waits one second, and
+resets the idle deadline, and a native action may wait about five minutes for
+your answer within the total duration. Cancellation sends `cancel`, waits one second, and
 then terminates the process if needed. Shutdown has a two-second deadline.
 Late output cannot commit after cancellation because kernel finalization
 revalidates the Run, grant, app identity, and deadline.
 
-Protocol version 1 ships with the host adapter contract. Host and worker changes
-that alter this shape require a coordinated protocol-version release; there is
-no permissive fallback.
+This host accepts protocol versions 1 and 2. A worker must speak exactly the
+version its package declares, and a version 1 worker cannot use version 2
+messages. Changes to this shape require a new protocol version; there is no
+permissive fallback.

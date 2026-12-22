@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use app_host_kernel::ids::{AppId, ArtifactTypeName, CapabilityName, RunId};
 use app_host_kernel::invocation::{
@@ -20,7 +20,8 @@ use app_host_kernel::JsonObject;
 use serde_json::Value;
 
 use crate::agent_worker_protocol::{
-    self, AgentHostBridge, AgentJob, AgentLlmRequest, AgentResult, ToolInvocationOutcome,
+    self, ActionDecision, AgentHostBridge, AgentJob, AgentLlmRequest, AgentResult,
+    ToolInvocationOutcome,
 };
 use crate::llm_client::{ChatMessage, LlmResponse};
 use crate::node_worker::WorkerPaths;
@@ -119,7 +120,7 @@ pub(crate) fn test_agent_app_id() -> AppId {
 }
 
 #[cfg(test)]
-fn test_agent_manifest() -> app_host_kernel::manifest::AppManifest {
+pub(crate) fn test_agent_manifest() -> app_host_kernel::manifest::AppManifest {
     use app_host_kernel::manifest::{AppManifest, ArtifactTypeDeclaration};
     use app_host_kernel::primitives::capability::{CapabilityDeclaration, CapabilityEffect};
 
@@ -175,16 +176,28 @@ pub(crate) trait AgentEngine: Send + Sync {
         progress: &ProgressReporter,
         cancellation: &CancellationHandle,
     ) -> Result<AgentResult, String>;
+
+    /// Run one reserved account capability (see [`crate::agent_account`]).
+    fn invoke_account(
+        &self,
+        capability: &str,
+        _timeout: Duration,
+        _cancellation: &CancellationHandle,
+    ) -> Result<JsonObject, String> {
+        Err(format!("this agent engine does not support {capability}"))
+    }
 }
 
 pub(crate) struct PackageWorkerAgentEngine {
     paths: WorkerPaths,
+    protocol_version: u32,
 }
 
 impl PackageWorkerAgentEngine {
-    pub(crate) fn new(worker: std::path::PathBuf) -> Result<Self, String> {
+    pub(crate) fn new(worker: std::path::PathBuf, protocol_version: u32) -> Result<Self, String> {
         Ok(Self {
             paths: agent_worker_protocol::resolve_package_agent_worker_paths(worker)?,
+            protocol_version,
         })
     }
 }
@@ -199,9 +212,25 @@ impl AgentEngine for PackageWorkerAgentEngine {
     ) -> Result<AgentResult, String> {
         agent_worker_protocol::run_agent_job_with_paths(
             self.paths.clone(),
+            self.protocol_version,
             job,
             bridge,
             progress,
+            &|| cancellation.is_cancelled(),
+        )
+    }
+
+    fn invoke_account(
+        &self,
+        capability: &str,
+        timeout: Duration,
+        cancellation: &CancellationHandle,
+    ) -> Result<JsonObject, String> {
+        agent_worker_protocol::invoke_worker_capability(
+            self.paths.clone(),
+            self.protocol_version,
+            capability,
+            timeout,
             &|| cancellation.is_cancelled(),
         )
     }
@@ -398,6 +427,32 @@ impl KernelInvokerClient {
         }
     }
 
+    /// Like [`Self::invoke`], but stop waiting once the job is cancelled. An
+    /// abandoned request still ends as its own Run; its prompt cannot approve
+    /// anything any more because the worker is gone.
+    fn invoke_until_cancelled(&self, request: ChildInvocation) -> Result<InvocationResult, String> {
+        let deadline = Instant::now() + request.timeout + Duration::from_secs(5);
+        let cancellation = request.cancellation.clone();
+        let app_id = request.app_id.clone();
+        let (reply, result) = mpsc::channel();
+        self.enqueue(&app_id, InvokerRequest::Invoke { request, reply })?;
+        loop {
+            match result.recv_timeout(Duration::from_millis(50)) {
+                Ok(result) => return result,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err("agent kernel dispatcher stopped".into())
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) if cancellation.is_cancelled() => {
+                    return Err("agent request cancelled".into())
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() >= deadline => {
+                    return Err("agent kernel dispatcher timed out".into())
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        }
+    }
+
     fn invoke(&self, request: ChildInvocation) -> Result<InvocationResult, String> {
         let response_timeout = request.timeout + Duration::from_secs(5);
         let app_id = request.app_id.clone();
@@ -447,11 +502,12 @@ fn handle_request(
                     .available_capabilities_for(&app_id)
                     .map_err(|error| error.to_string())?;
                 available.retain(|view| {
-                    reject_composer_only(&CapabilityRef {
-                        provider: view.provider_app_id.clone(),
-                        capability: view.capability.clone(),
-                    })
-                    .is_ok()
+                    !crate::agent_account::is_reserved(view.capability.as_str())
+                        && reject_composer_only(&CapabilityRef {
+                            provider: view.provider_app_id.clone(),
+                            capability: view.capability.clone(),
+                        })
+                        .is_ok()
                 });
                 crate::permissions_app::contextualize_tools(&guard, &app_id, &mut available)?;
                 crate::artifacts_app::contextualize_tools(&guard, &mut available);
@@ -601,6 +657,7 @@ fn dispatch_invocation(
 
 struct JobBridge {
     invoker: KernelInvokerClient,
+    engine_app_id: AppId,
     app_id: AppId,
     parent_run_id: RunId,
     profile: Option<String>,
@@ -695,6 +752,37 @@ impl AgentHostBridge for JobBridge {
             InvocationResult::Failed { error } => ToolInvocationOutcome::Failed(error),
         })
     }
+
+    fn approve_action(
+        &self,
+        action: JsonObject,
+        timeout: Duration,
+    ) -> Result<ActionDecision, String> {
+        if !crate::agent_account::action_fits_prompt(&action) {
+            return Ok(ActionDecision::Rejected(
+                "the action is too large to show in full in trusted chrome".into(),
+            ));
+        }
+        let result = self.invoker.invoke_until_cancelled(ChildInvocation {
+            app_id: self.app_id.clone(),
+            parent_run_id: self.parent_run_id.clone(),
+            capability: CapabilityRef {
+                provider: self.engine_app_id.clone(),
+                capability: CapabilityName::new(crate::agent_account::APPROVE_ACTION),
+            },
+            input: action,
+            timeout,
+            progress: ProgressReporter::default(),
+            cancellation: self.cancellation.clone(),
+        })?;
+        Ok(match result {
+            InvocationResult::Completed { .. } => ActionDecision::Approved,
+            InvocationResult::Refused { reason } => {
+                ActionDecision::Rejected(format!("Kestral refused the action: {reason:?}"))
+            }
+            InvocationResult::Failed { error } => ActionDecision::Rejected(error),
+        })
+    }
 }
 
 pub(crate) fn agent_worker_handlers(
@@ -776,6 +864,7 @@ pub(crate) fn agent_worker_handlers(
         }
         let bridge = JobBridge {
             invoker: invoker.clone(),
+            engine_app_id: engine_app_id.clone(),
             app_id: context.invoked_by.clone(),
             parent_run_id: context.run_id.clone(),
             profile: input

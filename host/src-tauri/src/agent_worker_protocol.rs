@@ -13,9 +13,10 @@ use uuid::Uuid;
 use crate::llm_client::{ChatMessage, LlmResponse, ToolDefinition};
 use crate::node_worker::{NodeWorkerProcess, WorkerPaths};
 
-const PROTOCOL_VERSION: u32 = 1;
 const READY_TIMEOUT: Duration = Duration::from_secs(10);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+/// Trusted chrome waits five minutes for an answer.
+const APPROVAL_TIMEOUT: Duration = Duration::from_secs(310);
 const CANCEL_GRACE: Duration = Duration::from_secs(1);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -63,6 +64,12 @@ pub(crate) enum ToolInvocationOutcome {
     Failed(String),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ActionDecision {
+    Approved,
+    Rejected(String),
+}
+
 pub(crate) trait AgentHostBridge: Send + Sync {
     fn generate(
         &self,
@@ -78,6 +85,18 @@ pub(crate) trait AgentHostBridge: Send + Sync {
         timeout: Duration,
         is_cancelled: &dyn Fn() -> bool,
     ) -> Result<ToolInvocationOutcome, String>;
+
+    /// Decide one native action of the engine before it runs. Rejected unless
+    /// the bridge can route it through grants and trusted chrome.
+    fn approve_action(
+        &self,
+        _action: JsonObject,
+        _timeout: Duration,
+    ) -> Result<ActionDecision, String> {
+        Ok(ActionDecision::Rejected(
+            "native actions are not supported here".into(),
+        ))
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -111,6 +130,18 @@ enum AgentWorkerCommand {
         request_id: String,
         call_id: String,
         message: String,
+    },
+    ApprovalResult {
+        request_id: String,
+        target_request_id: String,
+        approval_id: String,
+        approved: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
+    Invoke {
+        request_id: String,
+        capability: String,
     },
     Cancel {
         request_id: String,
@@ -177,6 +208,19 @@ enum AgentWorkerEvent {
         #[serde(default)]
         tool_name: Option<String>,
     },
+    TextDelta {
+        request_id: String,
+        text: String,
+    },
+    ApprovalRequest {
+        request_id: String,
+        approval_id: String,
+        action: JsonObject,
+    },
+    Result {
+        request_id: String,
+        output: JsonObject,
+    },
     Completed {
         request_id: String,
         text: String,
@@ -208,23 +252,14 @@ enum AcknowledgedCommand {
 
 pub(crate) fn run_agent_job_with_paths(
     paths: WorkerPaths,
+    protocol_version: u32,
     job: AgentJob,
     bridge: &dyn AgentHostBridge,
     progress: &ProgressReporter,
     is_cancelled: &dyn Fn() -> bool,
 ) -> Result<AgentResult, String> {
     let total_deadline = Instant::now() + job.max_duration;
-    let mut worker = NodeWorkerProcess::<AgentWorkerEvent>::spawn(&paths, "agent worker")?;
-    match worker.recv(READY_TIMEOUT)? {
-        AgentWorkerEvent::Ready { protocol_version } if protocol_version == PROTOCOL_VERSION => {}
-        AgentWorkerEvent::Ready { protocol_version } => {
-            return Err(format!(
-                "unsupported agent worker protocol version {protocol_version}"
-            ));
-        }
-        _ => return Err("agent worker did not emit ready first".into()),
-    }
-
+    let mut worker = spawn_ready_worker(&paths, protocol_version)?;
     let request_id = Uuid::new_v4().to_string();
     send_until(
         &mut worker,
@@ -242,6 +277,7 @@ pub(crate) fn run_agent_job_with_paths(
     )?;
     let mut idle_deadline = Instant::now() + IDLE_TIMEOUT;
     let mut cancellation_sent = false;
+    let mut streaming = false;
     loop {
         if is_cancelled() && !cancellation_sent {
             send(
@@ -355,6 +391,53 @@ pub(crate) fn run_agent_job_with_paths(
                     "tool_name": tool_name,
                 }));
             }
+            AgentWorkerEvent::TextDelta {
+                request_id: event_request_id,
+                text,
+            } if event_request_id == request_id && protocol_version >= 2 => {
+                if !streaming {
+                    progress.report(json!({"kind": "llm-stream-start"}));
+                    streaming = true;
+                }
+                progress.report(json!({
+                    "kind": "llm-stream-delta",
+                    "content": text,
+                    "reasoning": "",
+                }));
+            }
+            AgentWorkerEvent::ApprovalRequest {
+                request_id: event_request_id,
+                approval_id,
+                action,
+            } if event_request_id == request_id && protocol_version >= 2 => {
+                let decision = bridge.approve_action(
+                    action,
+                    APPROVAL_TIMEOUT.min(total_deadline.saturating_duration_since(Instant::now())),
+                );
+                // Let the loop send the ordinary cancel: the worker still has
+                // to stop its own engine cleanly.
+                if is_cancelled() {
+                    continue;
+                }
+                let (approved, message) = match decision? {
+                    ActionDecision::Approved => (true, None),
+                    ActionDecision::Rejected(message) => (false, Some(message)),
+                };
+                send_until(
+                    &mut worker,
+                    &AgentWorkerCommand::ApprovalResult {
+                        request_id: Uuid::new_v4().to_string(),
+                        target_request_id: request_id.clone(),
+                        approval_id,
+                        approved,
+                        message,
+                    },
+                    total_deadline,
+                    is_cancelled,
+                )?;
+                // The owner's thinking time is not worker idleness.
+                idle_deadline = Instant::now() + IDLE_TIMEOUT;
+            }
             AgentWorkerEvent::Completed {
                 request_id: event_request_id,
                 text,
@@ -387,6 +470,72 @@ pub(crate) fn run_agent_job_with_paths(
                 ..
             } if target == request_id => {}
             _ => return Err("agent worker emitted an unexpected event".into()),
+        }
+    }
+}
+
+/// Start a worker and require the exact protocol its package declared.
+fn spawn_ready_worker(
+    paths: &WorkerPaths,
+    protocol_version: u32,
+) -> Result<NodeWorkerProcess<AgentWorkerEvent>, String> {
+    let worker = NodeWorkerProcess::<AgentWorkerEvent>::spawn(paths, "agent worker")?;
+    match worker.recv(READY_TIMEOUT)? {
+        AgentWorkerEvent::Ready {
+            protocol_version: ready,
+        } if ready == protocol_version => Ok(worker),
+        AgentWorkerEvent::Ready {
+            protocol_version: ready,
+        } => Err(format!(
+            "agent worker speaks protocol version {ready}, but its package declares {protocol_version}"
+        )),
+        _ => Err("agent worker did not emit ready first".into()),
+    }
+}
+
+/// Run one reserved capability in its own worker process.
+pub(crate) fn invoke_worker_capability(
+    paths: WorkerPaths,
+    protocol_version: u32,
+    capability: &str,
+    timeout: Duration,
+    is_cancelled: &dyn Fn() -> bool,
+) -> Result<JsonObject, String> {
+    let deadline = Instant::now() + timeout;
+    let mut worker = spawn_ready_worker(&paths, protocol_version)?;
+    let request_id = Uuid::new_v4().to_string();
+    send_until(
+        &mut worker,
+        &AgentWorkerCommand::Invoke {
+            request_id: request_id.clone(),
+            capability: capability.to_string(),
+        },
+        deadline,
+        is_cancelled,
+    )?;
+    loop {
+        // Dropping the worker kills its whole process group.
+        if is_cancelled() {
+            return Err("agent request cancelled".into());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("{capability} timed out"));
+        }
+        match worker.try_recv(POLL_INTERVAL)? {
+            None => {}
+            Some(AgentWorkerEvent::Result {
+                request_id: event_request_id,
+                output,
+            }) if event_request_id == request_id => {
+                let _ = shutdown(&mut worker);
+                return Ok(output);
+            }
+            Some(AgentWorkerEvent::Failed {
+                request_id: event_request_id,
+                message,
+                ..
+            }) if event_request_id == request_id => return Err(message),
+            Some(_) => return Err("agent worker emitted an unexpected event".into()),
         }
     }
 }

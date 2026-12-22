@@ -147,7 +147,7 @@ fn panic_message(panic: &(dyn std::any::Any + Send)) -> &str {
     }
 }
 
-const DEFAULT_INVOCATION_TIMEOUT: StdDuration = StdDuration::from_secs(60);
+pub const DEFAULT_INVOCATION_TIMEOUT: StdDuration = StdDuration::from_secs(60);
 static NEXT_INVOCATION_ID: AtomicU64 = AtomicU64::new(1);
 
 fn condition_rank(condition: GrantCondition) -> u8 {
@@ -2406,6 +2406,17 @@ impl Kernel {
         binding: &SurfaceBinding,
         intent: ActionIntent,
     ) -> KernelResult<(RunId, PrepareInvocation)> {
+        self.prepare_surface_action_with_timeout(binding, intent, DEFAULT_INVOCATION_TIMEOUT)
+    }
+
+    /// Prepare a surface action with an explicit wall-clock budget, for host
+    /// surfaces whose action waits on the owner outside Kestral.
+    pub fn prepare_surface_action_with_timeout(
+        &mut self,
+        binding: &SurfaceBinding,
+        intent: ActionIntent,
+        timeout: StdDuration,
+    ) -> KernelResult<(RunId, PrepareInvocation)> {
         self.surfaces.require_open(binding)?;
         // Retrieve the declared surface and verify the intent's capability
         // is among its declared intents.
@@ -2431,7 +2442,7 @@ impl Kernel {
                 input: intent.input,
                 data_scope: intent.data_scope,
             },
-            DEFAULT_INVOCATION_TIMEOUT,
+            timeout,
             Some(binding),
         ) {
             Ok(prepared) => prepared,

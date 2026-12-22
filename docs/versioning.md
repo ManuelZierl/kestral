@@ -161,7 +161,7 @@ new candidate and new external evidence.
 | App package | format 1 |
 | Surface bridge | protocol 3 |
 | Provider worker | protocol 2 |
-| Agent worker | protocol 1 |
+| Agent worker | protocols 1 and 2 |
 
 ## Migration ownership
 

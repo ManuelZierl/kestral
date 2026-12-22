@@ -2016,7 +2016,11 @@ pub(crate) fn prepare_chat_message_with_prompt_for_consumer(
         .available_capabilities_for(&consumer_app_id)
         .map_err(|error| format!("capability introspection failed: {error}"))?;
     // Audio comes only from the owner's composer, never model-generated arguments.
-    available.retain(|view| view.capability.as_str() != crate::dictation::CAPABILITY);
+    // Reserved agent capabilities serve the engine and its owner, not a model.
+    available.retain(|view| {
+        view.capability.as_str() != crate::dictation::CAPABILITY
+            && !crate::agent_account::is_reserved(view.capability.as_str())
+    });
     crate::permissions_app::contextualize_tools(kernel, &consumer_app_id, &mut available)?;
     crate::artifacts_app::contextualize_tools(kernel, &mut available);
     let compatible_agent_engines = compatible_granted_agent_engines(kernel, &available);

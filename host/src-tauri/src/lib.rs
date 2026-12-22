@@ -15,6 +15,7 @@
 #[cfg(all(feature = "dev-mcp", not(debug_assertions)))]
 compile_error!("the dev-mcp feature must not be enabled in production builds");
 
+mod agent_account;
 mod agent_worker;
 mod agent_worker_protocol;
 mod app_data;
@@ -1810,6 +1811,7 @@ async fn list_chat_model_profiles(
             .filter(|view| {
                 view.capability.as_str() != "llm.generate"
                     && view.capability.as_str() != chat_app::CHAT_AGENT_ENGINE_CONTRACT
+                    && !agent_account::is_reserved(view.capability.as_str())
             })
             .map(|view| format!("{}/{}", view.provider_app_id, view.capability))
             .collect::<std::collections::BTreeSet<_>>();
@@ -3695,8 +3697,9 @@ async fn submit_action_inner(
                 &binding.app_id,
                 intent,
             )?;
+            let timeout = agent_account::surface_action_timeout(&intent.capability.capability);
             kernel
-                .prepare_surface_action(&binding, intent)
+                .prepare_surface_action_with_timeout(&binding, intent, timeout)
                 .map_err(|error| error.to_string())?
         };
         progress.report(serde_json::json!({

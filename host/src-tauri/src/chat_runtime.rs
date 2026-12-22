@@ -1163,6 +1163,8 @@ fn is_model_visible_tool(
 ) -> bool {
     capability.provider != AppId::new("llm-provider")
         && capability.capability != app_host_kernel::ids::CapabilityName::new("agent.run")
+        // An approved native action is a permission, not a tool result.
+        && !crate::agent_account::is_reserved(capability.capability.as_str())
 }
 
 pub(crate) fn tool_refusal_message(

@@ -104,7 +104,8 @@ the API address its account token names, not to the profile's endpoint.
 **Google AI (Gemini API key)** uses Gemini API billing, which is separate
 from Google AI Pro and Ultra subscriptions. Direct subscription sign-in is
 unavailable. The [optional Antigravity agent]({{ internal_link_prefix }}{% link agent-workers.md %}#optional-antigravity-acp-example)
-delegates tasks to the official CLI with its own login, model and quota.
+delegates tasks to the official CLI with its own login, model and quota. Its
+login and billing source appear under **Settings → Apps**.
 
 Fresh Kestral profiles have no provider profile and no Chat default. Kestral
 does not assume Ollama or another local service is running, probe common local

@@ -4,7 +4,7 @@ use super::{
     BTreeMap, Backend, CapabilityHandler, CapabilityName, HostConfigService, McpClient, Mutex,
     Path, PathBuf, PreparedActivation, Weak,
 };
-use crate::agent_worker::{self, PackageWorkerAgentEngine};
+use crate::agent_worker::{self, AgentEngine, PackageWorkerAgentEngine};
 use app_host_kernel::ids::ArtifactTypeName;
 use app_host_kernel::invocation::{CapabilityOutcome, HandlerFailure};
 use app_host_kernel::primitives::artifact::ArtifactDraft;
@@ -47,19 +47,29 @@ impl ActivationPreparation {
                 )?);
                 (handlers, None)
             }
-            Backend::AgentWorker { entry, .. } => {
+            Backend::AgentWorker {
+                entry,
+                protocol_version,
+                ..
+            } => {
                 let kernel_invoker = self.kernel_invoker.ok_or_else(|| {
                     "agent-worker activation requires the host invocation dispatcher".to_string()
                 })?;
-                let engine = Arc::new(PackageWorkerAgentEngine::new(payload_dir.join(entry))?);
-                (
-                    agent_worker::agent_worker_handlers(
-                        translated.app_id.clone(),
-                        kernel_invoker,
-                        engine,
-                    ),
-                    None,
-                )
+                let engine: Arc<dyn AgentEngine> = Arc::new(PackageWorkerAgentEngine::new(
+                    payload_dir.join(entry),
+                    *protocol_version,
+                )?);
+                let capabilities = &document.manifest.capabilities;
+                let mut handlers = crate::agent_account::handlers(
+                    capabilities.iter().map(|capability| &capability.name),
+                    &engine,
+                );
+                handlers.extend(agent_worker::agent_worker_handlers(
+                    translated.app_id.clone(),
+                    kernel_invoker,
+                    engine,
+                ));
+                (handlers, None)
             }
             backend => {
                 let data_dir = match self.data_dir_override {

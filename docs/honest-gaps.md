@@ -55,6 +55,13 @@ hidden fallback behavior.
   script/asset paths require an explicit owner choice to run without isolation.
   Other operating systems, agent workers, and runtime resource quotas are not
   covered by this launcher.
+- Google AI Pro and Ultra subscriptions cannot be used directly. Google allows
+  that only for listed apps, and Kestral is not one. The Antigravity example
+  uses the official CLI instead and has not been tested with a live Google
+  account. Its approval of native actions depends on the CLI honoring a
+  workspace hook; Kestral stops a task that skips it, but only after that action
+  ran. Model, billing source and quota are the CLI's own report. Kestral cannot
+  tell whether a Workspace or Google Cloud sign-in is billed per use.
 - Release builds require a user-level opt-in before any unsandboxed native app
   can activate. The opt-in is host-wide rather than scoped to one package.
 - Custom app UI is sandboxed in an opaque-origin iframe, but OS-level per-frame

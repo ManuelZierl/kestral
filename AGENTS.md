@@ -250,6 +250,7 @@ kernel/
 │   │   │   ├── node_worker.rs   # generic bounded invocation-scoped Node worker transport
 │   │   │   ├── agent_worker_protocol.rs  # strict credential-free agent-worker bridge
 │   │   │   ├── agent_worker.rs  # agent.run adapter + phased child-invocation dispatcher
+│   │   │   ├── agent_account.rs # host-defined approval/account capabilities of agent-worker packages
 │   │   │   ├── mcp.rs           # live MCP consumer connections; explicit connect/disconnect flow
 │   │   │   ├── mcp_export.rs    # outbound MCP virtual-principal grants
 │   │   │   ├── mcp_gateway.rs   # authenticated outbound Streamable HTTP MCP provider

@@ -188,6 +188,11 @@ authority. A sandboxed app surface does not sandbox its backend.
 - **Agent mediation:** agent model and tool callbacks become child Runs under
   the original initiating app's grants. The agent worker has no kernel handle,
   credentials, or direct capability path.
+- **Native agent actions:** an engine with its own tools can ask Kestral before
+  each one. The question is a child Run that needs the initiating app's grant
+  and, by default, your approval of the complete command and paths. Kestral
+  enforces its answer to the worker, not the engine's obedience: an unsandboxed
+  engine that acts without asking remains outside the grant boundary.
 - **Prompt transparency:** the host's Chat system prompt is assembled from a
   visible immutable protocol layer, assistant instructions, explicit skills,
   and optional runtime context. Skills are descriptive only; they never confer
