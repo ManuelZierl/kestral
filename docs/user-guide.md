@@ -313,7 +313,7 @@ Dictation needs a microphone, a browser or webview with `MediaRecorder`
 and microphone access, and a granted `speech.transcribe` provider. Use a
 trusted HTTPS origin for browser access. A reverse proxy that sends a
 `Permissions-Policy` header must allow `microphone=(self)`, as in the
-[browser deployment example]({% link deployment-modes.md %}). Native webview
+[browser deployment example]({{ internal_link_prefix }}{% link deployment-modes.md %}). Native webview
 permissions and mobile recording formats vary; these environments are not
 yet qualified.
 
