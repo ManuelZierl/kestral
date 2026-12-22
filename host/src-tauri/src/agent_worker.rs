@@ -177,14 +177,31 @@ pub(crate) trait AgentEngine: Send + Sync {
     ) -> Result<AgentResult, String>;
 }
 
+/// The OS boundary the package declared and the host's backend policy allowed.
+#[derive(Debug, Clone)]
+pub(crate) enum WorkerIsolation {
+    /// Full authority of the host's OS account, after the owner's opt-in.
+    Unsandboxed,
+    /// Read-only payload, private scratch space, no network.
+    Sandboxed {
+        app_id: AppId,
+        payload_dir: std::path::PathBuf,
+    },
+}
+
 pub(crate) struct PackageWorkerAgentEngine {
     paths: WorkerPaths,
+    isolation: WorkerIsolation,
 }
 
 impl PackageWorkerAgentEngine {
-    pub(crate) fn new(worker: std::path::PathBuf) -> Result<Self, String> {
+    pub(crate) fn new(
+        worker: std::path::PathBuf,
+        isolation: WorkerIsolation,
+    ) -> Result<Self, String> {
         Ok(Self {
             paths: agent_worker_protocol::resolve_package_agent_worker_paths(worker)?,
+            isolation,
         })
     }
 }
@@ -198,7 +215,8 @@ impl AgentEngine for PackageWorkerAgentEngine {
         cancellation: &CancellationHandle,
     ) -> Result<AgentResult, String> {
         agent_worker_protocol::run_agent_job_with_paths(
-            self.paths.clone(),
+            &self.paths,
+            &self.isolation,
             job,
             bridge,
             progress,

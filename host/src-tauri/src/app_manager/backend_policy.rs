@@ -16,18 +16,18 @@ pub(super) fn backend_policy_error(
     };
 
     match native {
-        BackendAuthorityMode::Sandboxed if matches!(backend, Backend::AgentWorker { .. }) => {
-            Some("OS sandboxing is not supported for agent-worker backends".into())
-        }
         BackendAuthorityMode::Sandboxed => {
             let support = native_backend_sandbox_support();
             if support.supports_sandboxed_execution() {
                 None
             } else {
                 Some(format!(
-                    "sandboxed native backend launch is unsupported on this platform: filesystem={}, network={}",
-                    support.filesystem.reason().unwrap_or("unsupported"),
-                    support.network.reason().unwrap_or("unsupported"),
+                    "sandboxed native backend launch is unavailable on this host: {}",
+                    support
+                        .filesystem
+                        .reason()
+                        .or(support.network.reason())
+                        .unwrap_or("unsupported"),
                 ))
             }
         }
@@ -38,3 +38,6 @@ pub(super) fn backend_policy_error(
         ),
     }
 }
+
+#[cfg(test)]
+mod tests;

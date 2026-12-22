@@ -51,7 +51,7 @@ jobs:
     name: Packaged Linux backend isolation
     runs-on: ubuntu-24.04
     env:
-      KESTRAL_REQUIRE_LINUX_SANDBOX_TEST: "1"
+      KESTRAL_REQUIRE_SANDBOX_TEST: "1"
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -81,7 +81,7 @@ jobs:
           sudo apparmor_parser -r /etc/apparmor.d/bwrap
           sysctl kernel.apparmor_restrict_unprivileged_userns
       - name: Verify sandbox enforcement
-        run: cargo test --locked -p mcp-adapter --test linux_sandbox -- --nocapture
+        run: cargo test --locked -p mcp-adapter --test linux_sandbox --test native_sandbox -- --nocapture
       - name: Qualify offline document extraction and scoped retrieval
         working-directory: examples/documents
         run: |
@@ -97,8 +97,35 @@ jobs:
           npm ci --prefix host
           node scripts/generate-third-party-notices.mjs
           npm run --prefix host provider-worker:package
+      - name: Verify agent-worker sandbox enforcement
+        run: cargo test --locked -p host --lib agent_worker_protocol -- --nocapture
       - name: Install and use the Documents package through its surface
         run: cargo test --locked -p host --test packaged_app_lifecycle -- --ignored --exact documents_preview_and_index_through_packaged_surface
+
+  # Adapter crate only: each OS must prove its own backend sandbox.
+  native-backend-sandbox:
+    name: Native backend isolation (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      KESTRAL_REQUIRE_SANDBOX_TEST: "1"
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Verify sandbox enforcement
+        run: cargo test --locked -p mcp-adapter --lib --test native_sandbox --test conformance_stdio -- --nocapture
+      - name: Rust lints
+        run: cargo clippy --locked -p mcp-adapter --all-targets -- -D warnings
 
   test-linux:
     name: Core tests + packages (Linux)
@@ -225,6 +252,8 @@ jobs:
   test-windows:
     name: Core tests + packages (Windows)
     runs-on: windows-latest
+    env:
+      KESTRAL_REQUIRE_SANDBOX_TEST: "1"
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6

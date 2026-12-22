@@ -8,17 +8,14 @@
 //! timeout — a hung server fails the request, never the host.
 
 mod process;
-use process::{build_command, process_tree_cleanup_support, BackendProcess};
-#[cfg(windows)]
-use process::{WindowsSandboxedLaunch, WindowsSandboxedProcess};
+pub use process::SandboxedProcess;
+use process::{build_command, process_tree_cleanup_support, BackendProcess, SandboxLaunch};
 use std::io::{BufReader, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::Mutex;
-#[cfg(windows)]
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -26,11 +23,32 @@ use serde_json::{json, Value};
 use crate::errors::McpError;
 use crate::transport::{McpTransport, RequestOptions};
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
-mod linux_sandbox;
+// Exactly one OS sandbox launcher is compiled in. Each exposes `probe` and
+// `launch`; `launch` fails rather than starting an unconfined process.
+#[cfg_attr(
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    path = "stdio/linux_sandbox.rs"
+)]
+#[cfg_attr(windows, path = "stdio/windows_sandbox.rs")]
+#[cfg_attr(target_os = "macos", path = "stdio/macos_sandbox.rs")]
+#[cfg_attr(
+    not(any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        windows,
+        target_os = "macos"
+    )),
+    path = "stdio/unsupported_sandbox.rs"
+)]
+mod platform;
+
+#[cfg(any(windows, target_os = "macos"))]
+mod containment_probe;
 
 /// How long a cancel probe can go unchecked while waiting on the channel.
 const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -47,7 +65,6 @@ const CANCEL_ANNOUNCE_TIMEOUT: Duration = Duration::from_secs(1);
 /// of growing for the life of the connection.
 const INCOMING_QUEUE_LIMIT: usize = 4;
 const OUTGOING_QUEUE_LIMIT: usize = 8;
-#[cfg(windows)]
 const STDERR_DIAGNOSTIC_BYTES: usize = 16 * 1024;
 
 enum IncomingMessage {
@@ -158,80 +175,18 @@ pub enum ProcessTreeCleanupSupport {
 
 /// Probe the current platform and dependencies for native backend sandboxing.
 ///
-/// On Linux the probe verifies Bubblewrap can apply the launch policy. A
-/// successful probe does not override errors in a particular package launch.
+/// The probe starts a real process under the launch policy. A successful probe
+/// does not override errors in a particular package launch.
 pub fn native_backend_sandbox_support() -> NativeBackendSandboxSupport {
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
-    let feature = match linux_sandbox::probe() {
+    let feature = match platform::probe() {
         Ok(()) => SandboxFeatureSupport::Supported,
         Err(reason) => SandboxFeatureSupport::Unsupported { reason },
     };
+    // One launcher enforces both dimensions, so neither is ever claimed alone.
     NativeBackendSandboxSupport {
-        #[cfg(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        ))]
         filesystem: feature,
-        #[cfg(not(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        )))]
-        filesystem: native_filesystem_sandbox_support(),
-        #[cfg(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        ))]
         network: feature,
-        #[cfg(not(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        )))]
-        network: native_network_sandbox_support(),
         process_cleanup: process_tree_cleanup_support(),
-    }
-}
-
-#[cfg(windows)]
-fn native_filesystem_sandbox_support() -> SandboxFeatureSupport {
-    SandboxFeatureSupport::Unsupported {
-        reason: "Windows AppContainer backend launch is not yet proven on this build",
-    }
-}
-
-#[cfg(not(any(
-    windows,
-    all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    )
-)))]
-fn native_filesystem_sandbox_support() -> SandboxFeatureSupport {
-    SandboxFeatureSupport::Unsupported {
-        reason:
-            "no OS filesystem sandbox API is wired for read-only payload plus writable app data",
-    }
-}
-
-#[cfg(windows)]
-fn native_network_sandbox_support() -> SandboxFeatureSupport {
-    SandboxFeatureSupport::Unsupported {
-        reason: "Windows AppContainer backend launch is not yet proven on this build",
-    }
-}
-
-#[cfg(not(any(
-    windows,
-    all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    )
-)))]
-fn native_network_sandbox_support() -> SandboxFeatureSupport {
-    SandboxFeatureSupport::Unsupported {
-        reason: "no deny-by-default network sandbox API is wired for native backends",
     }
 }
 
@@ -248,8 +203,6 @@ pub struct StdioTransport {
     outgoing: Mutex<Option<mpsc::SyncSender<WriteRequest>>>,
     incoming: Mutex<mpsc::Receiver<IncomingMessage>>,
     next_request_id: AtomicU64,
-    #[cfg(windows)]
-    stderr_forwarder: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl StdioTransport {
@@ -292,86 +245,52 @@ impl StdioTransport {
         )
     }
 
-    /// Launch a native backend with the platform's OS isolation. Unsupported
+    /// Launch a packaged backend with the platform's OS isolation. Unsupported
     /// environments never fall back to an ordinary package process.
     pub fn spawn_sandboxed(
-        app_container_name: &str,
+        app_id: &str,
         command: &str,
         args: &[&str],
         payload_dir: &Path,
         data_dir: &Path,
-        environment: &[(&str, &str)],
     ) -> Result<Self, McpError> {
-        #[cfg(windows)]
-        {
-            Self::spawn_windows_sandboxed(WindowsSandboxedLaunch::new(
-                app_container_name,
-                command,
-                args,
-                payload_dir,
-                data_dir,
-                environment,
-            )?)
-        }
-        #[cfg(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        ))]
-        {
-            let _ = (app_container_name, environment);
-            let launcher = linux_sandbox::prepare(command, args, payload_dir, data_dir)?;
-            Self::spawn_command("sandboxed native backend (Bubblewrap)", launcher)
-        }
-        #[cfg(not(any(
-            windows,
-            all(
-                target_os = "linux",
-                any(target_arch = "x86_64", target_arch = "aarch64")
-            )
-        )))]
-        {
-            let _ = (
-                app_container_name,
-                command,
-                args,
-                payload_dir,
-                data_dir,
-                environment,
-            );
-            Err(McpError::Transport(
-                "sandboxed native backend launch is unsupported on this platform".into(),
-            ))
-        }
+        // Linux resolves commands from the mounted system runtime directories
+        // only. Elsewhere interpreters normally live outside the system
+        // directories, so the resolved executable itself becomes readable.
+        let readable_files = if cfg!(target_os = "linux") {
+            Vec::new()
+        } else {
+            vec![PathBuf::from(command)]
+        };
+        Self::from_sandboxed(platform::launch(&SandboxLaunch {
+            owner: app_id,
+            command,
+            args,
+            payload_dir: Some(payload_dir),
+            readable_files: &readable_files,
+            data_dir: Some(data_dir),
+        })?)
     }
 
     /// Launch a configured stdio server with deny-by-default network and a
     /// read-only view of its explicitly referenced files. Unlike packaged
     /// backends, configured servers have no payload directory, so absolute
-    /// executable/script paths are mounted individually by the platform
+    /// executable/script paths are made readable individually by the platform
     /// launcher.
     pub fn spawn_sandboxed_stdio(
         command: &str,
         args: &[&str],
         data_dir: &Path,
     ) -> Result<Self, McpError> {
-        #[cfg(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        ))]
-        {
-            let launcher = linux_sandbox::prepare_stdio(command, args, data_dir)?;
-            Self::spawn_command("sandboxed MCP stdio server (Bubblewrap)", launcher)
-        }
-        #[cfg(not(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        )))]
-        {
-            let _ = (command, args, data_dir);
-            Err(McpError::Transport(
-                "sandboxed MCP stdio launch is unsupported on this platform".into(),
-            ))
-        }
+        let command = resolve_stdio_command(command)?;
+        Self::from_sandboxed(platform::launch(&SandboxLaunch {
+            owner: "mcp-stdio",
+            command: &command,
+            args,
+            payload_dir: None,
+            readable_files: &stdio_files(&command, args)?,
+            data_dir: Some(data_dir),
+        })?)
     }
 
     /// Request a native launch policy. `Sandboxed` is fail-closed: unsupported
@@ -419,42 +338,34 @@ impl StdioTransport {
         let (sender, receiver) = mpsc::sync_channel::<IncomingMessage>(INCOMING_QUEUE_LIMIT);
         spawn_reader_thread(stdout, outgoing.clone(), sender);
 
-        #[cfg(windows)]
-        let stderr_forwarder = Mutex::new(child.stderr.take().map(spawn_stderr_drain));
-
         Ok(Self {
-            process: Mutex::new(Some(BackendProcess::Child(child))),
+            process: Mutex::new(Some(BackendProcess::Child {
+                child,
+                scratch: None,
+            })),
             outgoing: Mutex::new(Some(outgoing)),
             incoming: Mutex::new(receiver),
             next_request_id: AtomicU64::new(1),
-            #[cfg(windows)]
-            stderr_forwarder,
         })
     }
 
-    #[cfg(windows)]
-    fn spawn_windows_sandboxed(launch: WindowsSandboxedLaunch<'_>) -> Result<Self, McpError> {
-        let spawned = launch.spawn()?;
-        let WindowsSandboxedProcess {
-            stdin,
-            stdout,
-            stderr,
-            backend,
-        } = spawned;
-
-        let outgoing = spawn_writer_thread(Box::new(stdin.into_file()) as Box<dyn Write + Send>);
+    fn from_sandboxed(mut sandboxed: SandboxedProcess) -> Result<Self, McpError> {
+        let missing = || McpError::Transport("sandboxed process has no standard streams".into());
+        let outgoing = spawn_writer_thread(sandboxed.take_stdin().ok_or_else(missing)?);
         let (sender, receiver) = mpsc::sync_channel::<IncomingMessage>(INCOMING_QUEUE_LIMIT);
-        spawn_reader_thread(stdout.into_file(), outgoing.clone(), sender);
-
-        let stderr_forwarder = Mutex::new(Some(spawn_stderr_drain(stderr.into_file())));
-
+        spawn_reader_thread(
+            sandboxed.take_stdout().ok_or_else(missing)?,
+            outgoing.clone(),
+            sender,
+        );
+        // Detached: the drain ends at EOF, and a blocked console sink must not
+        // hold up shutdown.
+        spawn_stderr_drain(sandboxed.take_stderr().ok_or_else(missing)?);
         Ok(Self {
-            process: Mutex::new(Some(BackendProcess::Windows(backend))),
+            process: Mutex::new(Some(sandboxed.into_process())),
             outgoing: Mutex::new(Some(outgoing)),
             incoming: Mutex::new(receiver),
             next_request_id: AtomicU64::new(1),
-            #[cfg(windows)]
-            stderr_forwarder,
         })
     }
 
@@ -646,13 +557,6 @@ impl McpTransport for StdioTransport {
         if let Ok(mut outgoing) = self.outgoing.lock() {
             let _ = outgoing.take();
         }
-        #[cfg(windows)]
-        if let Ok(mut forwarder) = self.stderr_forwarder.lock() {
-            // The process was terminated above, so the bounded drainer will
-            // reach EOF. Detach rather than letting a blocked console sink
-            // hold shutdown indefinitely.
-            let _ = forwarder.take();
-        }
     }
 }
 
@@ -665,8 +569,7 @@ impl Drop for StdioTransport {
 /// Spawns the reader thread that owns `stdout` for a stdio backend: responses
 /// go to `sender`, server-initiated pings are answered inline over
 /// `ping_stdin`, and notifications/anything unexpected are dropped. Ends
-/// when the pipe closes. Shared by the plain-child and Windows AppContainer
-/// launch paths, which differ only in the concrete stdout/stdin handle types.
+/// when the pipe closes. Shared by the plain-child and sandboxed launch paths.
 fn spawn_reader_thread(
     stdout: impl Read + Send + 'static,
     ping_outgoing: mpsc::SyncSender<WriteRequest>,
@@ -741,8 +644,9 @@ fn spawn_writer_thread(mut writer: Box<dyn Write + Send>) -> mpsc::SyncSender<Wr
     sender
 }
 
-#[cfg(windows)]
-fn spawn_stderr_drain(mut stderr: impl Read + Send + 'static) -> JoinHandle<()> {
+/// Keep the pipe flowing but print only a bounded prefix, so an untrusted
+/// backend can neither block on stderr nor flood the host console.
+fn spawn_stderr_drain(mut stderr: impl Read + Send + 'static) {
     std::thread::spawn(move || {
         let mut diagnostic = Vec::with_capacity(STDERR_DIAGNOSTIC_BYTES);
         let mut buffer = [0u8; 4096];
@@ -757,7 +661,7 @@ fn spawn_stderr_drain(mut stderr: impl Read + Send + 'static) -> JoinHandle<()> 
         if !diagnostic.is_empty() {
             eprint!("{}", String::from_utf8_lossy(&diagnostic));
         }
-    })
+    });
 }
 
 /// A `node` invocation for an .mjs server script, the common case for
@@ -769,34 +673,57 @@ pub fn spawn_node_server(script: &Path) -> Result<StdioTransport, McpError> {
     StdioTransport::spawn("node", &[script])
 }
 
-/// Stable AppContainer moniker derived from the app id. Host uninstall uses
-/// the same name to remove the profile.
-pub fn app_container_moniker(app_id: &str) -> String {
-    format!("Kestral.AppContainer.{app_id}")
-}
-
-#[cfg(windows)]
-pub fn delete_app_container_profile(app_container_name: &str) -> Result<(), McpError> {
-    use windows_sys::Win32::Security::Isolation::DeleteAppContainerProfile;
-
-    let name: Vec<u16> = app_container_name.encode_utf16().chain(Some(0)).collect();
-    unsafe {
-        let hr = DeleteAppContainerProfile(name.as_ptr());
-        if hr == 0 {
-            return Ok(());
-        }
-        if hr == 0x8007_0002u32 as i32 || hr == 0x8007_0006u32 as i32 {
-            return Ok(());
-        }
-        Err(McpError::Transport(format!(
-            "delete AppContainer profile failed: {hr:#x}"
-        )))
+/// Linux looks bare names up inside the sandbox. The other launchers need the
+/// host path up front because they grant access to that exact file.
+fn resolve_stdio_command(command: &str) -> Result<String, McpError> {
+    if cfg!(target_os = "linux") || Path::new(command).is_absolute() {
+        return Ok(command.to_owned());
     }
+    let mut names = vec![command.to_owned()];
+    if cfg!(windows) && Path::new(command).extension().is_none() {
+        names.insert(0, format!("{command}.exe"));
+    }
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .filter(|directory| directory.is_absolute())
+        .flat_map(|directory| names.iter().map(move |name| directory.join(name)))
+        .find(|candidate| candidate.is_file())
+        .and_then(|path| path.to_str().map(str::to_owned))
+        .ok_or_else(|| {
+            McpError::Transport(format!("sandboxed command not found on PATH: {command}"))
+        })
 }
 
-#[cfg(not(windows))]
-pub fn delete_app_container_profile(_app_container_name: &str) -> Result<(), McpError> {
-    Ok(())
+/// The host files a configured server names, and nothing else.
+fn stdio_files(command: &str, args: &[&str]) -> Result<Vec<PathBuf>, McpError> {
+    let mut files = Vec::new();
+    if Path::new(command).is_absolute() {
+        files.push(checked_stdio_file(Path::new(command))?);
+    }
+    for argument in args {
+        let path = Path::new(argument);
+        if path.is_absolute() && path.exists() {
+            files.push(checked_stdio_file(path)?);
+        } else if !path.is_absolute() && !argument.starts_with('-') {
+            return Err(McpError::Transport(
+                "sandboxed MCP stdio server requires absolute script and asset paths".into(),
+            ));
+        }
+    }
+    files.sort();
+    files.dedup();
+    Ok(files)
+}
+
+fn checked_stdio_file(path: &Path) -> Result<PathBuf, McpError> {
+    let target = std::fs::metadata(path)
+        .map_err(|error| McpError::Transport(format!("resolve MCP stdio path: {error}")))?;
+    if !target.is_file() {
+        return Err(McpError::Transport(format!(
+            "sandboxed MCP stdio path is not a regular file: {}",
+            path.display()
+        )));
+    }
+    Ok(path.to_owned())
 }
 
 #[cfg(test)]
