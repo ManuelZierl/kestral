@@ -197,10 +197,22 @@ impl Routine {
         self.history.truncate(HISTORY_LIMIT);
     }
 
-    pub fn pause(&mut self, reason: &str) {
+    pub fn pause(&mut self, reason: &str, run_id: Option<RunId>) {
         self.paused = true;
         self.pause_reason = Some(reason.into());
-        self.record(None, reason);
+        self.record(run_id, reason);
+    }
+
+    /// Pause for one Run at most once, so a resume the owner chose since
+    /// survives further restarts.
+    pub fn pause_once(&mut self, reason: &str, run_id: &RunId) {
+        let paused_before = self
+            .history
+            .iter()
+            .any(|e| e.run_id.as_ref() == Some(run_id) && e.message == reason);
+        if !paused_before {
+            self.pause(reason, Some(run_id.clone()));
+        }
     }
 
     pub fn resume(&mut self) -> Result<(), String> {
@@ -222,7 +234,7 @@ impl Routine {
         let cutoff = now - chrono::Duration::seconds(i64::from(b.window_seconds));
         self.starts.retain(|at| *at > cutoff);
         if self.starts.len() >= b.max_runs {
-            self.pause("Paused: rolling run budget exhausted");
+            self.pause("Paused: rolling run budget exhausted", None);
         } else if self.active.len() >= b.max_concurrent {
             return Ok(false);
         } else {
@@ -234,6 +246,13 @@ impl Routine {
         Ok(true)
     }
 
+    /// Close a Run without judging the provider: an unanswered approval or a
+    /// step left over from a restart neither trips nor resets the breaker.
+    pub fn settle(&mut self, run_id: &RunId, message: &str) {
+        self.active.remove(run_id);
+        self.record(Some(run_id.clone()), message);
+    }
+
     pub fn finish(&mut self, run_id: &RunId, success: bool, child_limit: bool, message: &str) {
         self.active.remove(run_id);
         self.record(Some(run_id.clone()), message);
@@ -243,9 +262,9 @@ impl Routine {
             self.failures.saturating_add(1)
         };
         if child_limit {
-            self.pause("Paused: child invocation budget exhausted");
+            self.pause("Paused: child invocation budget exhausted", None);
         } else if self.failures >= self.spec.budget.max_failures {
-            self.pause("Paused: consecutive failure limit reached");
+            self.pause("Paused: consecutive failure limit reached", None);
         }
     }
 }

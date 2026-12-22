@@ -17,11 +17,12 @@ describe("ledgerEventSummary", () => {
       record({ kind: "approval-requested", run_id: "run-1", capability: { provider: "notes", capability: "create_note" }, grant_id: "grant-1", data_scope: { kind: "none" } }),
       record({ kind: "approval-granted", run_id: "run-1", capability: { provider: "notes", capability: "create_note" }, grant_id: "grant-1", data_scope: { kind: "none" } }),
       record({ kind: "approval-denied", run_id: "run-1", capability: { provider: "notes", capability: "create_note" }, grant_id: "grant-1", data_scope: { kind: "none" } }),
+      record({ kind: "approval-expired", run_id: "run-1", capability: { provider: "notes", capability: "create_note" }, grant_id: "grant-1", data_scope: { kind: "none" } }),
       record({ kind: "artifact-produced", run_id: "run-1", artifact_id: "artifact-1", artifact_type: "note" }),
       record({ kind: "run-ended", run_id: "run-1", terminal_state: "completed" }),
     ];
 
-    expect(cases.map(ledgerEventSummary)).toHaveLength(10);
+    expect(cases.map(ledgerEventSummary)).toHaveLength(11);
   });
 
   it("names the caller of a delegated run", () => {

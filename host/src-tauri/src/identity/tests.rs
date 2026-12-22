@@ -6,10 +6,23 @@ use crate::{
     test_app,
     tests::{build_test_host, startup_test_dir},
 };
+use app_host_kernel::ids::ArtifactId;
 use app_host_kernel::primitives::grant::GrantCondition::{RequiresApproval, Silent};
 
-#[test]
-fn local_handoff_reads_only_with_target_permission_and_releases_a_linked_summary() {
+struct Handoff {
+    path: std::path::PathBuf,
+    host: Arc<Host>,
+    local: AppId,
+    cloud: AppId,
+    source: ArtifactId,
+    /// The cloud identity's Run that asks the question.
+    parent: RunId,
+    recorded: Arc<std::sync::Mutex<Vec<JsonObject>>>,
+}
+
+/// A local identity that owns one private artifact, and a cloud identity
+/// allowed to ask about it.
+fn handoff() -> Handoff {
     let path = startup_test_dir("identity-handoff");
     let host = build_test_host(path.clone()).unwrap();
     let profile = "llm-provider/local-ollama";
@@ -115,6 +128,7 @@ fn local_handoff_reads_only_with_target_permission_and_releases_a_linked_summary
         "create",
         json!({"title":"Account","body":"Private transactions"}),
         DataScope::None,
+        &|| false,
     )
     .unwrap();
     let (parent, source) = {
@@ -132,6 +146,40 @@ fn local_handoff_reads_only_with_target_permission_and_releases_a_linked_summary
             .unwrap();
         (parent, source)
     };
+    Handoff {
+        path,
+        host,
+        local,
+        cloud,
+        source,
+        parent,
+        recorded,
+    }
+}
+
+fn artifact_read(source: &ArtifactId) -> app_host_kernel::manifest::GrantRequest {
+    grant(
+        artifacts_app::artifacts_app_id(),
+        "artifacts.read",
+        DataScope::Resources {
+            resource_ids: vec![ResourceId::new(source.as_str())],
+        },
+        Silent,
+        "read private data",
+    )
+}
+
+#[test]
+fn local_handoff_reads_only_with_target_permission_and_releases_a_linked_summary() {
+    let Handoff {
+        path,
+        host,
+        local,
+        cloud,
+        source,
+        parent,
+        recorded,
+    } = handoff();
     let question = json!({"artifact_id":source,"question":"What was the total?"});
     assert!(invoke(
         &host,
@@ -139,7 +187,8 @@ fn local_handoff_reads_only_with_target_permission_and_releases_a_linked_summary
         local.clone(),
         IDENTITY_ASK,
         question.clone(),
-        DataScope::None
+        DataScope::None,
+        &|| false,
     )
     .is_err());
     assert!(recorded.lock().unwrap().is_empty());
@@ -149,16 +198,7 @@ fn local_handoff_reads_only_with_target_permission_and_releases_a_linked_summary
     host.kernel
         .lock()
         .unwrap()
-        .issue_grant(
-            &local,
-            &grant(
-                artifacts_app::artifacts_app_id(),
-                "artifacts.read",
-                scope.clone(),
-                Silent,
-                "read private data",
-            ),
-        )
+        .issue_grant(&local, &artifact_read(&source))
         .unwrap();
     let answer = invoke(
         &host,
@@ -167,6 +207,7 @@ fn local_handoff_reads_only_with_target_permission_and_releases_a_linked_summary
         IDENTITY_ASK,
         question,
         DataScope::None,
+        &|| false,
     )
     .unwrap();
     assert_eq!(answer, json!({"summary":"Total: 42"}));
@@ -176,7 +217,8 @@ fn local_handoff_reads_only_with_target_permission_and_releases_a_linked_summary
         artifacts_app::artifacts_app_id(),
         "artifacts.read",
         json!({"artifact_id":source}),
-        scope
+        scope,
+        &|| false,
     )
     .is_err());
     let k = host.kernel.lock().unwrap();
@@ -197,4 +239,108 @@ fn local_handoff_reads_only_with_target_permission_and_releases_a_linked_summary
     drop(k);
     drop(host);
     std::fs::remove_dir_all(path).unwrap();
+}
+
+/// Runs the already approved question unattended, as a routine does, and
+/// returns the release that waits for the owner.
+fn ask_unattended(
+    fixture: &Handoff,
+) -> (
+    std::thread::JoinHandle<InvocationResult>,
+    app_host_kernel::kernel::PendingApprovalView,
+) {
+    let host = &fixture.host;
+    let token = {
+        let mut kernel = host.kernel.lock().unwrap();
+        kernel
+            .issue_grant(&fixture.local, &artifact_read(&fixture.source))
+            .unwrap();
+        let question = json!({"artifact_id":fixture.source,"question":"What was the total?"});
+        let PrepareInvocation::Prepared(token) = kernel
+            .prepare_invocation(
+                &fixture.parent,
+                &CapabilityRef {
+                    provider: fixture.local.clone(),
+                    capability: CapabilityName::new(IDENTITY_ASK),
+                },
+                InvocationRequest {
+                    input: object(question),
+                    data_scope: DataScope::None,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("the question was refused");
+        };
+        let approval = token.await_approval();
+        let AuthorizeInvocation::Authorized(token) = kernel.authorize_invocation(approval).unwrap()
+        else {
+            panic!("the question was not approved");
+        };
+        token
+    };
+    let (asker, parent) = (host.clone(), fixture.parent.clone());
+    let answer = std::thread::spawn(move || {
+        let _unattended = asker.kernel_invoker.approvals().enter(&parent);
+        let executed = token.execute();
+        let mut kernel = asker.kernel.lock().unwrap();
+        kernel.finalize_invocation(executed).unwrap()
+    });
+    for _ in 0..500 {
+        let waiting = host.kernel.lock().unwrap().waiting_approvals().pop();
+        if let Some(waiting) = waiting {
+            return (answer, waiting);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("the release never waited for the owner");
+}
+
+#[test]
+fn unattended_release_waits_for_the_owner_and_returns_only_the_approved_summary() {
+    let fixture = handoff();
+    let (answer, waiting) = ask_unattended(&fixture);
+    assert_eq!(waiting.prompt.app_id, fixture.local);
+    assert_eq!(waiting.input["summary"], "Total: 42");
+
+    {
+        let mut kernel = fixture.host.kernel.lock().unwrap();
+        let approved = kernel.approve_waiting(waiting.request_id).unwrap();
+        let approvals = fixture.host.kernel_invoker.approvals();
+        assert!(approvals.deliver(waiting.request_id, approved).is_none());
+    }
+
+    let InvocationResult::Completed { result, .. } = answer.join().unwrap() else {
+        panic!("the approved release did not complete");
+    };
+    assert_eq!(result, json!({"summary":"Total: 42"}));
+    std::fs::remove_dir_all(&fixture.path).unwrap();
+}
+
+#[test]
+fn denied_unattended_release_shares_nothing() {
+    let fixture = handoff();
+    let (answer, waiting) = ask_unattended(&fixture);
+
+    let approvals = fixture.host.kernel_invoker.approvals();
+    let denied = AuthorizeInvocation::Refused(InvocationResult::Refused {
+        reason: app_host_kernel::invocation::RefusalReason::ApprovalDenied,
+    });
+    {
+        let mut kernel = fixture.host.kernel.lock().unwrap();
+        kernel.deny_waiting(waiting.request_id).unwrap();
+        assert!(approvals.deliver(waiting.request_id, denied).is_none());
+    }
+
+    assert!(matches!(
+        answer.join().unwrap(),
+        InvocationResult::Failed { .. }
+    ));
+    let kernel = fixture.host.kernel.lock().unwrap();
+    assert!(!kernel
+        .artifacts()
+        .any(|a| a.data_class == ArtifactDataClass::Standard));
+    assert!(!kernel.run_view(&waiting.prompt.run_id).unwrap().is_active());
+    drop(kernel);
+    std::fs::remove_dir_all(&fixture.path).unwrap();
 }

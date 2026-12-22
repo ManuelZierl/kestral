@@ -215,7 +215,16 @@ An explicitly parked request retains its validated input, exact scope, grant,
 provider seal, prompt and UTC deadline. Recovery rechecks consistency before
 opening the profile. Dispatch requires a rebound handler and revalidates the
 grant and deadline. This is a pending decision, never saved consent.
+A parked child Run stays active while its parent Runs end as `interrupted`.
+Approving it dispatches the stored request once; the parent never resumes.
 An interrupted routine is paused rather than replaying uncertain effects.
+
+Kernel state v1 gained the ledger event `approval-expired`, the Run terminal
+state `refused` and the refusal reason `approval-expired`. The change is
+additive: state written by earlier releases loads unchanged, and their expired
+requests keep the recorded `invocation-cancelled` outcome. A host that predates
+these values refuses a profile that contains them and leaves it untouched.
+
 Identity and routine files default to empty when absent. Existing threads
 without `identity_id` remain unbound; missing folder `watch_enabled` is false.
 A stored event trigger without `change_kinds` accepts every change kind.

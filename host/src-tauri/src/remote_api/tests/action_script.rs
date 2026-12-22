@@ -190,20 +190,28 @@ impl Fixture {
             "connect_mcp_server",
             json!({"serverId": "people", "allowUnsafeStdio": true}),
         );
+        self.allow_tools(APP);
+    }
+
+    fn allow_tools(&self, holder: &str) {
         for capability in ["lookup", "send"] {
-            self.call(
-                "issue_editor_grant",
-                json!({"request": {
-                    "holder": APP,
-                    "scope": {
-                        "kind": "exact-capability", "provider": "mcp-people", "capability": capability,
-                    },
-                    "data_scope": {"kind": "none"}, "condition": "requires-approval",
-                    "duration": {"kind": "non-expiring"}, "reason": "test",
-                    "allow_all_provider_scope": false,
-                }}),
-            );
+            self.allow(holder, "mcp-people", capability, "requires-approval");
         }
+    }
+
+    fn allow(&self, holder: &str, provider: &str, capability: &str, condition: &str) {
+        self.call(
+            "issue_editor_grant",
+            json!({"request": {
+                "holder": holder,
+                "scope": {
+                    "kind": "exact-capability", "provider": provider, "capability": capability,
+                },
+                "data_scope": {"kind": "none"}, "condition": condition,
+                "duration": {"kind": "non-expiring"}, "reason": "test",
+                "allow_all_provider_scope": false,
+            }}),
+        );
     }
 
     fn open(&mut self) {
@@ -450,4 +458,57 @@ fn a_failing_or_vanished_server_stops_the_script_without_a_retry() {
     let report = f.job(json!({"job": "start", "key": "k", "source": SEND}));
     assert_eq!(report["kind"], "rejected");
     assert!(report["error"].as_str().unwrap().contains("unknown tool"));
+}
+
+#[test]
+#[ignore = "needs the built examples/action-script package"]
+fn a_script_in_a_routine_waits_in_the_approval_inbox_for_each_step() {
+    let f = Fixture::new();
+    f.allow("routines", APP, "agent.run", "silent");
+    f.allow_tools("routines");
+    let job = json!({"job": "run", "key": "daily", "source": SEND}).to_string();
+    f.call(
+        "create_routine",
+        json!({"request": {
+            "name": "Greeting", "identity_id": null,
+            "capability": {"provider": APP, "capability": "agent.run"},
+            "input": {"messages": [{"role": "user", "content": job}]},
+            "data_scope": {"kind": "none"}, "trigger": {"kind": "interval", "seconds": 3600},
+            "budget": {
+                "max_runs": 2, "window_seconds": 300, "max_concurrent": 1,
+                "max_children": 2, "max_failures": 2,
+            },
+            "approval_ttl_seconds": 3600,
+        }}),
+    );
+    let routines = f.call("list_routines", json!({}));
+    f.call("test_routine", json!({"id": routines[0]["id"]}));
+
+    let waiting = || {
+        f.call("list_routine_approvals", json!({}))
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|pending| (pending["run_id"].clone(), pending["input"].clone()))
+            .next()
+    };
+    for (input, before) in [
+        (json!({"name": "Anna"}), &[][..]),
+        (
+            json!({"to": "anna@example.com", "body": "Hi"}),
+            &["lookup"][..],
+        ),
+    ] {
+        wait_until("a waiting step", || waiting().is_some());
+        let (run, shown) = waiting().unwrap();
+        assert_eq!(shown, input);
+        assert_eq!(f.calls(), before);
+        f.call(
+            "resolve_routine_approval",
+            json!({"runId": run, "approved": true}),
+        );
+        wait_until("the step to run", || f.calls().len() > before.len());
+    }
+    assert_eq!(f.calls(), ["lookup", "send"]);
+    assert!(f.prompts().is_empty(), "no live prompt was needed");
 }

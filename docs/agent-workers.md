@@ -184,10 +184,17 @@ backpressures the worker. Requests are capped at 16 MiB before the newline;
 writes time out after at most two seconds. Captured stderr is capped at
 16 KiB and omitted from exit diagnostics. On teardown the host terminates
 the worker's Unix process group or Windows job. A callback
-and the answer to it reset the idle deadline. A tool or model call that nobody
-approves within 125 seconds arrives as refused, and approving its prompt later
-starts nothing. The same happens at once when the job is cancelled while a
-prompt is open. Cancellation sends `cancel`, waits one second, and
+and the answer to it reset the idle deadline.
+
+Outside a routine, a tool or model call that nobody approves within 125 seconds
+arrives as refused, and approving its prompt later starts nothing. The same
+happens at once when the job is cancelled while a prompt is open. Inside a
+routine, a `tool-request` that needs approval can stay unanswered for hours
+while the owner decides. That time counts toward neither the idle deadline nor
+`max_duration_secs`, so a worker must not apply a short timeout of its own. A
+denied or expired request arrives as a `refused` tool result.
+
+Cancellation sends `cancel`, waits one second, and
 then terminates the process if needed. Shutdown has a two-second deadline.
 Late output cannot commit after cancellation because kernel finalization
 revalidates the Run, grant, app identity, and deadline.

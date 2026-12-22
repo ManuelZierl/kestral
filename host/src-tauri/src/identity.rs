@@ -12,7 +12,7 @@ use app_host_kernel::{
         artifact::{ArtifactDataClass, ArtifactDraft},
         capability::{CapabilityDeclaration, CapabilityEffect, CapabilityRef},
         grant::{DataScope, GrantCondition, GrantDuration, GrantScope},
-        run::{Initiator, RunTerminalState},
+        run::{Initiator, InvocationRecord, RunTerminalState},
     },
     services::chrome::MAX_CAPABILITY_APPROVAL_INPUT_BYTES,
     AuthorizeInvocation, JsonObject, PrepareInvocation,
@@ -182,6 +182,7 @@ fn invoke(
     name: &str,
     input: Value,
     data_scope: DataScope,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<Value, HandlerFailure> {
     let capability = CapabilityRef {
         provider,
@@ -203,12 +204,10 @@ fn invoke(
     let PrepareInvocation::Prepared(token) = prepared else {
         return Err(unavailable());
     };
-    let decision = token.await_approval();
     let auth = host
-        .kernel
-        .lock()
-        .map_err(|_| unavailable())?
-        .authorize_invocation(decision)
+        .kernel_invoker
+        .approvals()
+        .authorize(&host.kernel, run, token, cancelled)
         .map_err(|_| unavailable())?;
     let AuthorizeInvocation::Authorized(token) = auth else {
         return Err(unavailable());
@@ -254,6 +253,7 @@ fn ask_local(
             )
             .map_err(|_| unavailable())?
     };
+    let cancelled = || ctx.cancellation.is_cancelled();
     let outcome = (|| {
         let artifact = invoke(
             host,
@@ -264,6 +264,7 @@ fn ask_local(
             DataScope::Resources {
                 resource_ids: vec![ResourceId::new(source)],
             },
+            &cancelled,
         )?;
         let profile = host
             .config
@@ -271,7 +272,7 @@ fn ask_local(
             .map_err(|_| unavailable())?
             .selectable_chat_llm_profile(&target.spec.profile_id)
             .map_err(|_| unavailable())?;
-        if profile.egress_zone != LlmEgressZone::Local || ctx.cancellation.is_cancelled() {
+        if profile.egress_zone != LlmEgressZone::Local || cancelled() {
             return Err(unavailable());
         }
         let prompt = json!({"question":input["question"],"source":artifact["content"]}).to_string();
@@ -286,6 +287,7 @@ fn ask_local(
                     {"role":"user","content":prompt}]
             }),
             profile_scope(target),
+            &cancelled,
         )?;
         let summary = response["message"]["content"]
             .as_str()
@@ -296,26 +298,37 @@ fn ask_local(
             .map_err(|_| unavailable())?
             .len()
             > MAX_CAPABILITY_APPROVAL_INPUT_BYTES
-            || ctx.cancellation.is_cancelled()
+            || cancelled()
         {
             return Err(unavailable());
         }
-        let result = invoke(host, &run, principal, PROJECT, release, DataScope::None)?;
+        let result = invoke(
+            host,
+            &run,
+            principal,
+            PROJECT,
+            release,
+            DataScope::None,
+            &cancelled,
+        )?;
         Ok(CapabilityOutcome {
             result,
             artifacts: vec![],
         })
     })();
-    let terminal = if outcome.is_ok() {
-        RunTerminalState::Completed
-    } else {
-        RunTerminalState::Failed
+    let mut kernel = host.kernel.lock().map_err(|_| unavailable())?;
+    let expired = kernel.run_view(&run).is_ok_and(|view| {
+        matches!(
+            view.invocations.last(),
+            Some(InvocationRecord::Expired { .. })
+        )
+    });
+    let terminal = match &outcome {
+        Ok(_) => RunTerminalState::Completed,
+        Err(_) if expired => RunTerminalState::Refused,
+        Err(_) => RunTerminalState::Failed,
     };
-    host.kernel
-        .lock()
-        .map_err(|_| unavailable())?
-        .end_run(&run, terminal)
-        .map_err(|_| unavailable())?;
+    kernel.end_run(&run, terminal).map_err(|_| unavailable())?;
     outcome
 }
 

@@ -121,8 +121,11 @@ changed since.
 
 The engine can also run a whole script in one action, with the job
 `{"job": "run", "key": "...", "source": "..."}` as the only user message of
-`agent.run`. That is for callers that keep no state. The tools then run under
-the permissions of the app that calls it, and an interrupted run cannot continue.
+`agent.run`. That is for callers that keep no state, such as a routine. The
+tools then run under the permissions of the app that calls it. Inside a routine,
+each step that needs approval waits in the routine approval inbox, for as long
+as the routine allows. If Kestral restarts meanwhile, the script ends there:
+only the waiting step can still be approved, and the steps after it do not run.
 
 ## Tests
 
@@ -136,5 +139,5 @@ The first runs the engine against the real kernel with stand-in tools. The
 second runs the built package's worker process and stops the app at every point
 of a step. The third installs the package in a real host with Kestral's approval
 prompts and an MCP server process, and covers denial, cancellation, a late
-approval, a server that dies during a call, and a restart of the host. The last
-two need the built package.
+approval, a server that dies during a call, a restart of the host, and a routine
+whose steps wait for approval. The last two need the built package.

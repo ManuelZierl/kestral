@@ -15,6 +15,7 @@ export const ROUTINE_EVENT_TOPICS = [
   "approval-requested",
   "approval-granted",
   "approval-denied",
+  "approval-expired",
   "artifact-produced",
   "run-ended",
 ] as const;
@@ -90,6 +91,9 @@ export interface PendingRoutineApproval {
   holder: string;
   effect: CapabilityEffect;
   description: string;
+  /** What approving continues: the routine's own action, a step of a waiting
+   * agent, or a step whose agent a restart interrupted. */
+  origin: "routine" | "step" | "interrupted-step";
 }
 
 export const listRoutines = () => invoke<Routine[]>("list_routines", {});

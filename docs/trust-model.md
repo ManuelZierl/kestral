@@ -187,7 +187,8 @@ authority. A sandboxed app surface does not sandbox its backend.
   silently overwriting another Run's work.
 - **Agent mediation:** agent model and tool callbacks become child Runs under
   the original initiating app's grants. The agent worker has no kernel handle,
-  credentials, or direct capability path.
+  credentials, or direct capability path. A callback that its agent stopped
+  waiting for never starts, even if its approval prompt is answered later.
 - **Prompt transparency:** the host's Chat system prompt is assembled from a
   visible immutable protocol layer, assistant instructions, explicit skills,
   and optional runtime context. Skills are descriptive only; they never confer
@@ -364,7 +365,10 @@ Routine definitions and parked requests include plaintext inputs in the
 profile. Use broker-managed credentials rather than embedding secrets.
 Trigger subscription grants no capability access. A scheduled invocation
 uses the chosen principal's ordinary permissions; approving a parked Run
-cannot restore a revoked grant or extend its deadline.
+cannot restore a revoked grant or extend its deadline. The same holds for a
+step an agent requests inside a routine: the owner reviews its exact stored
+input, the answer covers that input once, and no answer means it never runs.
+The agent can propose further steps, but each needs its own permission.
 
 No provider is selected in a fresh profile. An unconfigured `llm.generate`
 invocation fails visibly without reading a credential, starting the provider

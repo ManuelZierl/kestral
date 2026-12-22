@@ -474,6 +474,13 @@ fn a_call_is_either_dispatched_or_given_up() {
     assert!(gate.abandon());
     assert!(!gate.dispatch());
     assert!(gate.is_abandoned() && !gate.is_dispatched());
+    assert!(!gate.park(), "nobody would wait for the parked child");
+
+    // A child that was handed back ends through its own wait, not this gate.
+    let gate = DispatchGate::default();
+    assert!(gate.park());
+    assert!(!gate.abandon() && !gate.is_dispatched());
+    assert!(gate.dispatch());
 }
 
 #[test]
@@ -539,6 +546,7 @@ fn agent_tools_never_include_or_dispatch_speech_transcription() {
     let (reply, available) = mpsc::channel();
     handle_request(
         &weak,
+        &Arc::default(),
         None,
         InvokerRequest::Available {
             app_id: AppId::new("caller"),
