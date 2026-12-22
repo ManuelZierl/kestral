@@ -1,0 +1,111 @@
+name: Dictation qualification
+
+# Drives Chat dictation in real engines with a virtual microphone. Separate from
+# ci.yml because it needs audio, a display and extra builds, and because engine
+# updates on the runners can change its result without a change here.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/dictation-qualification.yml
+      - scripts/qualify-dictation.mjs
+      - examples/dictation/**
+      - host/src/lib/chat/Dictation.svelte
+      - host/src/lib/chat/recording.ts
+      - host/src-tauri/src/dictation.rs
+      - host/src-tauri/src/microphone.rs
+      - host/src-tauri/tauri.conf.json
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dictation-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  linux:
+    name: Chromium and WebKitGTK
+    # The release packages are built on this image.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: host/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install desktop, audio and WebDriver packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
+            xvfb dbus-x11 pulseaudio pulseaudio-utils
+      - name: Prepare host build resources
+        run: |
+          npm ci --prefix host
+          node scripts/generate-third-party-notices.mjs
+      - name: Build backend and desktop packages
+        working-directory: host
+        run: |
+          npm run tauri build -- --debug --bundles deb,appimage
+          cargo build -p host --bin host-server
+      - name: Chromium through host-server
+        run: node scripts/qualify-dictation.mjs --engine chromium --binary target/debug/host-server --driver "$CHROMEWEBDRIVER/chromedriver" --evidence chromium.json
+      - name: Start an audio server
+        run: pulseaudio --start --exit-idle-time=-1
+      - name: WebKitGTK in the installed Debian package
+        run: |
+          sudo apt-get install -y ./target/debug/bundle/deb/*.deb
+          dbus-run-session xvfb-run -a node scripts/qualify-dictation.mjs --engine webkitgtk --binary /usr/bin/kestral --evidence webkitgtk-deb.json
+      - name: WebKitGTK in the AppImage
+        if: always()
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: |
+          chmod +x target/debug/bundle/appimage/*.AppImage
+          dbus-run-session xvfb-run -a node scripts/qualify-dictation.mjs --engine webkitgtk --binary target/debug/bundle/appimage/*.AppImage --evidence webkitgtk-appimage.json
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: dictation-linux
+          path: |
+            *.json.png
+            chromium.json
+            webkitgtk-*.json
+
+  windows:
+    name: WebView2
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: host/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Prepare host build resources
+        run: |
+          npm ci --prefix host
+          node scripts/generate-third-party-notices.mjs
+      - name: Build the desktop app
+        working-directory: host
+        run: npm run tauri build -- --debug --no-bundle
+      - name: WebView2 in the desktop app
+        shell: bash
+        run: node scripts/qualify-dictation.mjs --engine webview2 --binary target/debug/kestral.exe --driver "$EDGEWEBDRIVER/msedgedriver.exe" --evidence webview2.json
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: dictation-windows
+          path: webview2.json*

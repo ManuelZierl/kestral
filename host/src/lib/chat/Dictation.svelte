@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
   import { cancelChatAudio, transcribeChatAudio, type CapabilityUseView } from "$lib/api";
+  import { armMicrophoneCapture } from "$lib/hostTransport";
   import { workspaceSession } from "$lib/stores/workspace";
   import { record, type Clip } from "./recording";
 
@@ -32,6 +33,18 @@
   }
   onDestroy(cancel);
 
+  function recordingFailure(error: unknown): string {
+    const name = error instanceof DOMException || error instanceof Error ? error.name : "";
+    if (name === "NotAllowedError") {
+      return "Microphone permission denied. Check your browser or system settings.";
+    }
+    // WebKitGTK reports a missing device as an unsatisfiable constraint.
+    if (name === "NotFoundError" || name === "OverconstrainedError") {
+      return "No microphone was found. Connect one and try again.";
+    }
+    return String(error);
+  }
+
   async function begin() {
     cancel();
     const current = new AbortController();
@@ -41,16 +54,14 @@
       const result = await record(current.signal, finish => {
         stop = finish;
         phase = "recording";
-      });
+      }, armMicrophoneCapture);
       if (current.signal.aborted) return;
       clip = result;
       phase = "ready";
     } catch (error) {
       if (current.signal.aborted) return;
       cancel();
-      failure = error instanceof DOMException && error.name === "NotAllowedError"
-        ? "Microphone permission denied. Check your browser settings."
-        : String(error);
+      failure = recordingFailure(error);
     }
   }
 

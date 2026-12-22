@@ -46,6 +46,7 @@ pub mod mcp;
 pub mod mcp_export;
 pub mod mcp_gateway;
 mod memory_contract;
+mod microphone;
 mod node_worker;
 mod startup;
 use startup::Startup;
@@ -150,6 +151,7 @@ pub(crate) struct Host {
     pub(crate) identities: Arc<Mutex<identities::Store>>,
     chat_operations: Arc<chat_operations::ChatOperations>,
     dictation: Mutex<dictation::Active>,
+    microphone: Arc<microphone::MicrophoneGate>,
     pending: Arc<PendingApprovals>,
     oauth: Arc<PendingOAuthSessions>,
     notices: Arc<Mutex<TrustedNoticeStore>>,
@@ -3577,6 +3579,13 @@ async fn delete_chat_thread(host: HostState<'_>, thread_id: String) -> Result<()
     Ok(())
 }
 
+/// Called by the desktop shell when the owner presses Dictate, right before it
+/// opens the microphone. Browser clients ask their own browser instead.
+#[tauri::command]
+fn arm_microphone_capture(host: HostState<'_>) {
+    host.microphone.arm(std::time::Instant::now());
+}
+
 #[tauri::command]
 async fn transcribe_chat_audio(
     host: HostState<'_>,
@@ -4194,6 +4203,7 @@ fn build_host_with_lock(
         identities: Arc::new(Mutex::new(identities)),
         chat_operations: Default::default(),
         dictation: Mutex::new(None),
+        microphone: Arc::default(),
         pending,
         oauth: Arc::new(PendingOAuthSessions::default()),
         notices,
@@ -4383,7 +4393,7 @@ fn create_main_window(app: &tauri::App) -> Result<(), String> {
         .or_else(|_| app.path().home_dir().map(|home| home.join("Downloads")))
         .map_err(|error| format!("resolve download directory failed: {error}"));
     let pending = Arc::new(Mutex::new(PendingDownloads::new()));
-    tauri::WebviewWindowBuilder::from_config(app, config)
+    let window = tauri::WebviewWindowBuilder::from_config(app, config)
         .map_err(|error| format!("build main window configuration failed: {error}"))?
         .on_download(move |webview, event| match event {
             DownloadEvent::Requested { url, destination } => {
@@ -4468,6 +4478,11 @@ fn create_main_window(app: &tauri::App) -> Result<(), String> {
         })
         .build()
         .map_err(|error| format!("create main window failed: {error}"))?;
+    #[cfg(any(target_os = "linux", windows))]
+    microphone::guard(&window, app.state::<Arc<Host>>().microphone.clone())
+        .map_err(|error| format!("attach microphone permission handler failed: {error}"))?;
+    #[cfg(not(any(target_os = "linux", windows)))]
+    let _ = window;
     Ok(())
 }
 
@@ -4532,6 +4547,7 @@ pub fn run() {
             bind_thread_identity,
             create_kestral_profile,
             cancel_chat_message,
+            arm_microphone_capture,
             transcribe_chat_audio,
             cancel_chat_audio,
             cancel_llm_oauth,

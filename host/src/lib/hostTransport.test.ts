@@ -6,6 +6,7 @@ vi.mock("$lib/remotePasskeys", () => ({
 }));
 
 import {
+  armMicrophoneCapture,
   clearRemoteConnection,
   invokeHost,
   invokeHostWithProgress,
@@ -683,5 +684,20 @@ describe("remote owner session", () => {
       headers: { "Content-Type": "application/json" },
     });
     expect(sessionStorage.getItem("host.remote.url")).toBeNull();
+  });
+});
+
+describe("microphone access", () => {
+  it("asks the desktop host only inside the desktop shell", async () => {
+    const invoke = vi.fn().mockResolvedValue(null);
+    await armMicrophoneCapture();
+    expect(invoke).not.toHaveBeenCalled();
+    Object.assign(window, { __TAURI_INTERNALS__: { invoke } });
+    try {
+      await armMicrophoneCapture();
+      expect(invoke.mock.calls.map(([command]) => command)).toEqual(["arm_microphone_capture"]);
+    } finally {
+      Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
+    }
   });
 });

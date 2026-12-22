@@ -1,18 +1,45 @@
 const MAX_BYTES = 720_000;
 const MAX_MS = 120_000;
 
+// Most preferred first. Opus is named explicitly because WebKitGTK advertises
+// plain audio/mp4, then records an empty AAC file; its Opus track works.
+// Safari releases without WebM record AAC through the plain audio/mp4 entry.
+const FORMATS = [
+  "audio/webm;codecs=opus",
+  "audio/webm",
+  "audio/mp4;codecs=opus",
+  "audio/mp4",
+  "audio/ogg;codecs=opus",
+  "audio/ogg",
+];
+
 export interface Clip {
   audio_base64: string;
   mime_type: string;
 }
 
-export async function record(signal: AbortSignal, started: (stop: () => void) => void): Promise<Clip> {
+export async function record(
+  signal: AbortSignal,
+  started: (stop: () => void) => void,
+  requestAccess?: () => Promise<void>,
+): Promise<Clip> {
   if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
     throw new Error("Microphone recording needs a supported browser and secure connection.");
   }
-  const mimeType = ["audio/webm", "audio/mp4", "audio/ogg"].find(type => MediaRecorder.isTypeSupported(type));
-  if (!mimeType) throw new Error("This browser cannot record a supported audio format.");
+  const format = FORMATS.find(type => MediaRecorder.isTypeSupported(type));
+  if (!format) {
+    // WebKitGTK offers nothing without this optional GStreamer package.
+    const hint = /X11; .*Linux/.test(navigator.userAgent)
+      ? " On Linux, install the GStreamer \"bad\" plugins (gstreamer1.0-plugins-bad) and restart." : "";
+    throw new Error(`This browser or webview cannot record a supported audio format (WebM, MP4 or Ogg).${hint}`);
+  }
+  // Providers receive the container type alone.
+  const mimeType = format.split(";")[0];
   signal.throwIfAborted();
+  if (requestAccess) {
+    await requestAccess();
+    signal.throwIfAborted();
+  }
   const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
   let timer: ReturnType<typeof setTimeout> | undefined;
   let recorder: MediaRecorder | undefined;
@@ -21,7 +48,7 @@ export async function record(signal: AbortSignal, started: (stop: () => void) =>
   };
   try {
     signal.throwIfAborted();
-    const capture = new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 32000 });
+    const capture = new MediaRecorder(stream, { mimeType: format, audioBitsPerSecond: 32000 });
     recorder = capture;
     const blob = await new Promise<Blob>((resolve, reject) => {
       const chunks: Blob[] = [];

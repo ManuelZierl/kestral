@@ -484,6 +484,11 @@ async fn dispatch(
                 .await
             )
         }
+        // The browser client's own browser decides capture; this host has no
+        // webview to answer for.
+        "arm_microphone_capture" => Err("microphone permission belongs to the browser here"
+            .to_string()
+            .into()),
         "transcribe_chat_audio" => done!(
             crate::transcribe_chat_audio(
                 state!(),
@@ -1029,6 +1034,7 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         // Reads and operations with private state or their own event channel.
         // Command parity tests require an explicit choice for each addition.
         "app_surface_events"
+        | "arm_microphone_capture"
         | "available_capabilities_for"
         | "cancel_llm_oauth"
         | "close_surface"

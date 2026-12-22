@@ -289,6 +289,26 @@ describe("ChatSurface tool discovery", () => {
     }
   });
 
+  it.each([
+    ["start end", 5, "start middle end"],
+    ["startend", 5, "start middle end"],
+    ["start.", 5, "start middle."],
+    ["", 0, "middle"],
+  ])("separates a trimmed transcript from the words around it in %j", async (text, cursor, expected) => {
+    const capture = enableDictation();
+    const transcribe = vi.spyOn(api, "transcribeChatAudio").mockResolvedValueOnce("middle");
+    render(ChatSurface);
+    const composer = screen.getByLabelText("chat message") as HTMLTextAreaElement;
+    await fireEvent.input(composer, { target: { value: text } });
+    composer.setSelectionRange(cursor, cursor);
+    await fireEvent.click(await screen.findByText("Dictate"));
+    await fireEvent.click(await screen.findByText("Stop"));
+    await fireEvent.click(await screen.findByText("Transcribe"));
+    await vi.waitFor(() => expect(composer.value).toBe(expected));
+    capture.mockRestore();
+    transcribe.mockRestore();
+  });
+
   it("dictates at the cursor only after confirmation and preserves the editable draft", async () => {
     const capture = enableDictation();
     const transcribe = vi.spyOn(api, "transcribeChatAudio").mockResolvedValueOnce(" middle");
