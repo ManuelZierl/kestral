@@ -66,7 +66,7 @@ pub async fn request_chat_profile(
             scope.clone(),
             zone.clone(),
         );
-        crate::with_kernel_blocking(host.clone(), move |kernel| {
+        crate::kernel_access::with_kernel_blocking(host.kernel.clone(), move |kernel| {
             Ok(kernel.grants_for(&holder).iter().any(|g| {
                 g.scope.covers(&capability)
                     && (g.data_scope.covers(&scope) || g.data_scope.covers(&zone))
@@ -125,7 +125,7 @@ pub async fn check_attachment(host: &Arc<Host>, id: &str) -> Result<(), String> 
     if cloud {
         return Err(BLOCKED.into());
     }
-    crate::with_kernel_blocking(host.clone(), move |kernel| {
+    crate::kernel_access::with_kernel_blocking(host.kernel.clone(), move |kernel| {
         if external(kernel, &thread) {
             return Err(BLOCKED.into());
         }
@@ -136,7 +136,7 @@ pub async fn check_attachment(host: &Arc<Host>, id: &str) -> Result<(), String> 
 
 pub async fn check_thread(host: &Arc<Host>, thread_id: &str, cloud: bool) -> Result<(), String> {
     let thread = thread(host, thread_id)?;
-    crate::with_kernel_blocking(host.clone(), move |kernel| {
+    crate::kernel_access::with_kernel_blocking(host.kernel.clone(), move |kernel| {
         check_thread_with(kernel, thread, cloud)
     })
     .await

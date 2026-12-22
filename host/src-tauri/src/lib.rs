@@ -39,6 +39,7 @@ pub(crate) mod host_paths;
 pub mod identities;
 pub mod identity;
 mod invocation_executor;
+mod kernel_access;
 mod kernel_state;
 mod llm_client;
 pub mod llm_provider;
@@ -94,10 +95,7 @@ use app_host_kernel::ids::{
     AppId, ArtifactId, ExtensionPointName, GrantId, ResourceId, RunId, SecretName, SecretRef,
     SurfaceName,
 };
-use app_host_kernel::invocation::CapabilityHandler;
-use app_host_kernel::kernel::{
-    CapabilityUseView, Kernel, PreparedGrant, PreparedInstall, SurfaceActionOutcome,
-};
+use app_host_kernel::kernel::{CapabilityUseView, Kernel, PreparedGrant, SurfaceActionOutcome};
 use app_host_kernel::manifest::GrantRequest;
 use app_host_kernel::primitives::artifact::Artifact;
 use app_host_kernel::primitives::grant::{
@@ -114,6 +112,7 @@ use app_host_kernel::services::surfaces::SurfaceBinding;
 use app_host_kernel::JsonObject;
 
 use host_paths::HostPaths;
+use kernel_access::{install_kernel_app_phased, with_kernel_blocking, with_kernel_now};
 use profiles::{ProfileIdentity, ProfileRecord, ProfileRegistryService, ProfileView};
 use surface_ui::{SurfaceUiRegistry, SurfaceUiView};
 
@@ -335,38 +334,6 @@ fn now_rfc3339() -> String {
     chrono::Utc::now().to_rfc3339()
 }
 
-/// Kernel access for synchronous commands, which Tauri dispatches on the
-/// webview's main thread. Must never wait: the kernel mutex is held for the
-/// whole duration of a trusted-chrome prompt, and `resolve_approval` — the
-/// only way the user's answer reaches the kernel — runs on this same thread.
-/// A waiting lock here freezes the window and deadlocks the approval until
-/// its timeout. Failing fast lets the frontend simply poll again.
-fn with_kernel_now<T>(
-    host: &Arc<Host>,
-    operation: impl FnOnce(&mut Kernel) -> Result<T, String>,
-) -> Result<T, CommandError> {
-    // This must stay a non-blocking acquire: some handler paths run under the
-    // kernel lock and may reach back into host config, so waiting here while a
-    // config lock is held would turn lock inversion into a deadlock.
-    let mut kernel = host.kernel.try_lock().map_err(CommandError::lock)?;
-    operation(&mut kernel).map_err(Into::into)
-}
-
-/// Kernel access for short state transitions. Operations that wait for trusted
-/// chrome must use the prepare/approve/commit APIs and call this helper only
-/// before and after the wait.
-async fn with_kernel_blocking<T: Send + 'static>(
-    host: Arc<Host>,
-    operation: impl FnOnce(&mut Kernel) -> Result<T, String> + Send + 'static,
-) -> Result<T, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut kernel = host.kernel.lock().map_err(|_| "kernel lock poisoned")?;
-        operation(&mut kernel)
-    })
-    .await
-    .map_err(|error| format!("kernel task failed: {error}"))?
-}
-
 // Admission and the synchronous update share the send registry lock. A new
 // Chat send either observes the completed change or prevents it altogether.
 async fn with_provider_change<T: Send + 'static>(
@@ -375,73 +342,11 @@ async fn with_provider_change<T: Send + 'static>(
     operation: impl FnOnce(&mut Kernel) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
     let active = host.chat_operations.clone();
-    with_kernel_blocking(host, move |kernel| {
+    with_kernel_blocking(host.kernel.clone(), move |kernel| {
         if !provider {
             return operation(kernel);
         }
         active.without_sends(|| operation(kernel))
-    })
-    .await
-}
-
-async fn install_kernel_app_phased(
-    host: Arc<Host>,
-    manifest: app_host_kernel::manifest::SealedManifest,
-    handlers: std::collections::BTreeMap<app_host_kernel::ids::CapabilityName, CapabilityHandler>,
-    origin: GrantOrigin,
-) -> Result<(), String> {
-    let prepared = with_kernel_blocking(host.clone(), move |kernel| {
-        let expected_manifest = manifest.clone();
-        // Only a live app is upgraded directly. A dormant registration restored
-        // from durable state goes through prepare_install, where the kernel
-        // picks rebind, compatible in-place upgrade, or replacement and
-        // re-requests any manifest grant that went missing while dormant.
-        let app_id = &expected_manifest.manifest.app_id;
-        if let Ok(installed) = kernel.installed_app(app_id) {
-            if kernel.is_app_live(app_id)
-                && (installed.manifest != expected_manifest.manifest
-                    || installed.content_hash != expected_manifest.content_hash)
-                && installed
-                    .manifest
-                    .has_same_upgrade_contract(&expected_manifest.manifest)
-            {
-                kernel
-                    .upgrade_app(expected_manifest, handlers)
-                    .map_err(|error| error.to_string())?;
-                return Ok(None);
-            }
-        }
-        match kernel.prepare_install_with_grant_origin(manifest, handlers, origin) {
-            Ok(prepared) => Ok(Some(prepared)),
-            Err(app_host_kernel::KernelError::AppAlreadyInstalled(app_id)) => {
-                let installed = kernel
-                    .installed_app(&app_id)
-                    .map_err(|error| error.to_string())?;
-                if installed.manifest == expected_manifest.manifest
-                    && installed.content_hash == expected_manifest.content_hash
-                {
-                    Ok(None)
-                } else {
-                    Err(format!(
-                        "app '{app_id}' is already installed with different content"
-                    ))
-                }
-            }
-            Err(error) => Err(error.to_string()),
-        }
-    })
-    .await?;
-    let Some(prepared): Option<PreparedInstall> = prepared else {
-        return Ok(());
-    };
-    let approval = tauri::async_runtime::spawn_blocking(move || prepared.await_approval())
-        .await
-        .map_err(|error| format!("install approval task failed: {error}"))?;
-    with_kernel_blocking(host, move |kernel| {
-        kernel
-            .commit_install(approval)
-            .map(|_| ())
-            .map_err(|error| error.to_string())
     })
     .await
 }
@@ -453,7 +358,7 @@ async fn install_bundled_apps_phased(
 ) -> Result<(), String> {
     let llm_manifest = app_host_kernel::manifest::seal(llm_provider::llm_provider_manifest());
     install_kernel_app_phased(
-        host.clone(),
+        host.kernel.clone(),
         llm_manifest,
         llm_provider::llm_provider_handlers(config),
         GrantOrigin::SystemBundled,
@@ -462,7 +367,7 @@ async fn install_bundled_apps_phased(
 
     let artifacts_manifest = app_host_kernel::manifest::seal(artifacts_app::artifacts_manifest());
     install_kernel_app_phased(
-        host.clone(),
+        host.kernel.clone(),
         artifacts_manifest,
         artifacts_app::artifacts_handlers(),
         GrantOrigin::SystemBundled,
@@ -475,7 +380,7 @@ async fn install_bundled_apps_phased(
     let permissions_manifest =
         app_host_kernel::manifest::seal(permissions_app::permissions_manifest());
     install_kernel_app_phased(
-        host.clone(),
+        host.kernel.clone(),
         permissions_manifest,
         permissions_app::permissions_handlers(),
         GrantOrigin::SystemBundled,
@@ -483,7 +388,7 @@ async fn install_bundled_apps_phased(
     .await?;
 
     install_kernel_app_phased(
-        host.clone(),
+        host.kernel.clone(),
         file_broker_sealed,
         file_broker_handlers(file_resources.clone()),
         GrantOrigin::SystemBundled,
@@ -491,19 +396,19 @@ async fn install_bundled_apps_phased(
     .await?;
 
     install_kernel_app_phased(
-        host.clone(),
+        host.kernel.clone(),
         app_host_kernel::manifest::seal(routines::manifest(None)),
         BTreeMap::new(),
         GrantOrigin::SystemBundled,
     )
     .await?;
-    let chat_manifest = with_kernel_blocking(host.clone(), |kernel| {
+    let chat_manifest = with_kernel_blocking(host.kernel.clone(), |kernel| {
         Ok(chat_app::chat_manifest_for_kernel(kernel))
     })
     .await?;
     let chat_handlers = chat_app::chat_handlers(host.chat_store.clone());
     install_kernel_app_phased(
-        host,
+        host.kernel.clone(),
         chat_manifest,
         chat_handlers,
         GrantOrigin::SystemBundled,
@@ -534,7 +439,7 @@ async fn activate_managed_app_checked(
     let prepared_client = prepared.client();
     let manager = host.app_manager.clone();
     let prepare_app_id = app_id.clone();
-    let activation = with_kernel_blocking(host.clone(), move |kernel| {
+    let activation = with_kernel_blocking(host.kernel.clone(), move |kernel| {
         let manager = manager
             .lock()
             .map_err(|_| "app manager lock poisoned".to_string())?;
@@ -561,7 +466,7 @@ async fn activate_managed_app_checked(
         let manager = host.app_manager.clone();
         let activation = activation.continuation;
         let app_id = app_id.clone();
-        with_kernel_blocking(host.clone(), move |kernel| {
+        with_kernel_blocking(host.kernel.clone(), move |kernel| {
             let mut manager = manager
                 .lock()
                 .map_err(|_| "app manager lock poisoned".to_string())?;
@@ -585,7 +490,7 @@ async fn activate_managed_app_checked(
     let prepared_grants = {
         let manager = host.app_manager.clone();
         let requests = continuation.consumer_grant_requests.clone();
-        with_kernel_blocking(host.clone(), move |kernel| {
+        with_kernel_blocking(host.kernel.clone(), move |kernel| {
             manager
                 .lock()
                 .map_err(|_| "app manager lock poisoned".to_string())?
@@ -596,7 +501,7 @@ async fn activate_managed_app_checked(
     let grant_plans = match prepared_grants {
         Ok(grant_plans) => grant_plans,
         Err(error) => {
-            let rollback = with_kernel_blocking(host.clone(), {
+            let rollback = with_kernel_blocking(host.kernel.clone(), {
                 let app_id = continuation.app_id.clone();
                 move |kernel| {
                     if kernel.installed_app(&app_id).is_ok() {
@@ -630,7 +535,7 @@ async fn activate_managed_app_checked(
     let surface_ui = host.surface_ui.clone();
     let manager = host.app_manager.clone();
     let finish_app_id = app_id.clone();
-    let result = with_kernel_blocking(host.clone(), move |kernel| {
+    let result = with_kernel_blocking(host.kernel.clone(), move |kernel| {
         let mut manager = manager
             .lock()
             .map_err(|_| "app manager lock poisoned".to_string())?;
@@ -728,7 +633,7 @@ async fn continue_journaled_transition(
     if deactivate && journal.phase == UpdatePhase::Prepared {
         let manager = host.app_manager.clone();
         let surface_ui = host.surface_ui.clone();
-        let (client, next_journal) = with_kernel_blocking(host.clone(), move |kernel| {
+        let (client, next_journal) = with_kernel_blocking(host.kernel.clone(), move |kernel| {
             let mut manager = manager
                 .lock()
                 .map_err(|_| "app manager lock poisoned".to_string())?;
@@ -885,7 +790,7 @@ async fn issue_grant_phased_result(
             "Identity handoffs require an exact capability and approval on each use".into(),
         );
     }
-    let prepared = with_kernel_blocking(host.clone(), move |kernel| {
+    let prepared = with_kernel_blocking(host.kernel.clone(), move |kernel| {
         kernel
             .prepare_grant(&holder, request)
             .map_err(|error| error.to_string())
@@ -894,7 +799,7 @@ async fn issue_grant_phased_result(
     let approval = tauri::async_runtime::spawn_blocking(move || prepared.await_approval())
         .await
         .map_err(|error| format!("grant approval task failed: {error}"))?;
-    with_kernel_blocking(host, move |kernel| {
+    with_kernel_blocking(host.kernel.clone(), move |kernel| {
         kernel
             .commit_grant(approval)
             .map_err(|error| error.to_string())
@@ -949,7 +854,7 @@ async fn initialize_startup_apps(host: HostState<'_>) -> Result<(), String> {
     let bootstrap_host = host_state.clone();
     let result = async move {
         // Hydrate secrets first, then surface any bundled-install error.
-        with_kernel_blocking(bootstrap_host.clone(), {
+        with_kernel_blocking(bootstrap_host.kernel.clone(), {
             let config_state = config_state.clone();
             move |kernel| {
                 config_state
@@ -970,7 +875,7 @@ async fn initialize_startup_apps(host: HostState<'_>) -> Result<(), String> {
         };
         let pending_export_profiles = export_profiles.clone();
         let pending_export_transitions = export_transitions.clone();
-        let pending_exports = with_kernel_blocking(bootstrap_host.clone(), move |kernel| {
+        let pending_exports = with_kernel_blocking(bootstrap_host.kernel.clone(), move |kernel| {
             for profile_id in mcp_export::stale_principal_ids(
                 kernel,
                 &pending_export_profiles,
@@ -988,7 +893,7 @@ async fn initialize_startup_apps(host: HostState<'_>) -> Result<(), String> {
         for (profile_id, profile) in pending_exports {
             let (manifest, handlers) = mcp_export::principal_install_parts(&profile_id, &profile);
             install_kernel_app_phased(
-                bootstrap_host.clone(),
+                bootstrap_host.kernel.clone(),
                 manifest,
                 handlers,
                 GrantOrigin::McpExport,
@@ -1008,7 +913,7 @@ async fn initialize_startup_apps(host: HostState<'_>) -> Result<(), String> {
         let cleanup_clients = {
             let manager = manager_state.clone();
             let surface_ui = surface_ui_state.clone();
-            with_kernel_blocking(bootstrap_host.clone(), move |kernel| {
+            with_kernel_blocking(bootstrap_host.kernel.clone(), move |kernel| {
                 let mut manager = manager
                     .lock()
                     .map_err(|_| "app manager lock poisoned".to_string())?;
@@ -1034,7 +939,7 @@ async fn initialize_startup_apps(host: HostState<'_>) -> Result<(), String> {
                 .pending_uninstall_secret_names(&id);
             if !secret_names.is_empty() {
                 let owner = AppId::new(&id);
-                with_kernel_blocking(bootstrap_host.clone(), move |kernel| {
+                with_kernel_blocking(bootstrap_host.kernel.clone(), move |kernel| {
                     for name in secret_names {
                         kernel.clear_secret(&SecretRef {
                             owner: owner.clone(),
@@ -1134,7 +1039,7 @@ async fn attach_chat_artifact(
     artifact_id: app_host_kernel::ids::ArtifactId,
     title: String,
 ) -> Result<AttachChatArtifactResult, String> {
-    let (artifact, source_app) = with_kernel_blocking(host.inner().clone(), move |kernel| {
+    let (artifact, source_app) = with_kernel_blocking(host.kernel.clone(), move |kernel| {
         let artifact = kernel
             .artifacts()
             .find(|artifact| artifact.artifact_id == artifact_id)
@@ -1262,7 +1167,7 @@ async fn upsert_mcp_export_profile(
     // principal's grants permanently disagreeing with the saved profile.
     let _transition_guard = host.mcp_export_transition.lock().await;
     let profile_id = profile.id.clone();
-    let installed = with_kernel_blocking(host.inner().clone(), move |kernel| {
+    let installed = with_kernel_blocking(host.kernel.clone(), move |kernel| {
         Ok(mcp_export::is_principal_installed(kernel, &profile_id))
     })
     .await?;
@@ -1295,7 +1200,7 @@ async fn set_mcp_export_enabled(
 
     let transition_result = if enabled {
         let installed_profile_id = profile_id.clone();
-        let already_installed = with_kernel_blocking(host.inner().clone(), move |kernel| {
+        let already_installed = with_kernel_blocking(host.kernel.clone(), move |kernel| {
             Ok(mcp_export::is_principal_installed(
                 kernel,
                 &installed_profile_id,
@@ -1307,7 +1212,7 @@ async fn set_mcp_export_enabled(
         } else {
             let (manifest, handlers) = mcp_export::principal_install_parts(&profile_id, &profile);
             install_kernel_app_phased(
-                host.inner().clone(),
+                host.kernel.clone(),
                 manifest,
                 handlers,
                 GrantOrigin::McpExport,
@@ -1316,7 +1221,7 @@ async fn set_mcp_export_enabled(
         }
     } else {
         let uninstall_id = profile_id.clone();
-        with_kernel_blocking(host.inner().clone(), move |kernel| {
+        with_kernel_blocking(host.kernel.clone(), move |kernel| {
             if mcp_export::is_principal_installed(kernel, &uninstall_id) {
                 mcp_export::uninstall_principal(kernel, &uninstall_id)?;
             }
@@ -1339,7 +1244,7 @@ async fn delete_mcp_export_profile(host: HostState<'_>, profile_id: String) -> R
         .map_err(|_| "config lock poisoned".to_string())?
         .begin_mcp_export_transition(&profile_id, false)?;
     let uninstall_id = profile_id.clone();
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
+    with_kernel_blocking(host.kernel.clone(), move |kernel| {
         if mcp_export::is_principal_installed(kernel, &uninstall_id) {
             mcp_export::uninstall_principal(kernel, &uninstall_id)?;
         }
@@ -1596,7 +1501,7 @@ async fn update_app_config(
 ) -> Result<app_host_kernel::JsonObject, String> {
     let _transition_guard = host.managed_app_transition.lock().await;
     let app_id_for_lookup = app_id.clone();
-    let manifest = with_kernel_blocking(host.inner().clone(), move |kernel| {
+    let manifest = with_kernel_blocking(host.kernel.clone(), move |kernel| {
         kernel
             .installed_apps()
             .find(|app| app.manifest.app_id == app_id_for_lookup)
@@ -1619,7 +1524,7 @@ async fn compare_and_update_app_config(
 ) -> Result<CompareAppConfigResult, String> {
     let _transition_guard = host.managed_app_transition.lock().await;
     let app_id_for_lookup = app_id.clone();
-    let manifest = with_kernel_blocking(host.inner().clone(), move |kernel| {
+    let manifest = with_kernel_blocking(host.kernel.clone(), move |kernel| {
         kernel
             .installed_apps()
             .find(|app| app.manifest.app_id == app_id_for_lookup)
@@ -1635,7 +1540,7 @@ async fn compare_and_update_app_config(
 
 async fn require_secret_owner(host: &Arc<Host>, owner: &AppId) -> Result<(), String> {
     let owner_for_kernel = owner.clone();
-    let installed = with_kernel_blocking(host.clone(), move |kernel| {
+    let installed = with_kernel_blocking(host.kernel.clone(), move |kernel| {
         Ok(kernel.installed_app(&owner_for_kernel).is_ok())
     })
     .await?;
@@ -1674,7 +1579,7 @@ async fn get_chat_prompt_preview(
         .flatten();
     let source_app_version = if let Some(receipt) = &model_profile_receipt {
         let source_app_id = receipt.source_app_id.clone();
-        with_kernel_blocking(host.inner().clone(), move |kernel| {
+        with_kernel_blocking(host.kernel.clone(), move |kernel| {
             Ok(
                 crate::chat_model_profiles::model_profile_source(kernel, &source_app_id)
                     .ok()
@@ -1718,7 +1623,7 @@ async fn get_chat_prompt_preview(
         }
     };
     let config = if let Some(candidate_config) = candidate_config {
-        let manifest = with_kernel_blocking(host.inner().clone(), |kernel| {
+        let manifest = with_kernel_blocking(host.kernel.clone(), |kernel| {
             kernel
                 .installed_app(&chat_app::chat_app_id())
                 .map(|installed| installed.manifest.clone())
@@ -1769,7 +1674,7 @@ async fn get_chat_prompt_preview(
             })
             .unwrap_or_default(),
     };
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
+    with_kernel_blocking(host.kernel.clone(), move |kernel| {
         chat_app::current_prompt_preview_with_model_profile(
             kernel,
             &config,
@@ -1784,7 +1689,7 @@ async fn get_chat_prompt_preview(
 async fn list_chat_profiles(
     host: HostState<'_>,
 ) -> Result<Vec<crate::chat_store::ChatProfileView>, String> {
-    with_kernel_blocking(host.inner().clone(), |kernel| {
+    with_kernel_blocking(host.kernel.clone(), |kernel| {
         Ok(chat_app::list_available_profiles(kernel))
     })
     .await
@@ -1794,7 +1699,7 @@ async fn list_chat_profiles(
 async fn list_chat_model_profiles(
     host: HostState<'_>,
 ) -> Result<Vec<crate::chat_model_profiles::ChatModelProfileView>, String> {
-    let (sources, granted_tools) = with_kernel_blocking(host.inner().clone(), |kernel| {
+    let (sources, granted_tools) = with_kernel_blocking(host.kernel.clone(), |kernel| {
         let sources = crate::chat_model_profiles::model_profile_sources(kernel)
             .into_iter()
             .map(|app| crate::chat_model_profiles::ModelProfileSource {
@@ -1853,7 +1758,7 @@ async fn list_chat_model_profiles(
         connector_id: String::new(),
         profile_id: String::new(),
     };
-    let current_prompt_layers = with_kernel_blocking(host.inner().clone(), move |kernel| {
+    let current_prompt_layers = with_kernel_blocking(host.kernel.clone(), move |kernel| {
         chat_app::current_prompt_preview(kernel, &current_chat_config, &runtime).map(|preview| {
             preview
                 .layers
@@ -1885,7 +1790,7 @@ async fn list_chat_model_profiles(
 async fn list_chat_agent_engines(
     host: HostState<'_>,
 ) -> Result<Vec<crate::chat_store::ChatAgentEngineView>, String> {
-    with_kernel_blocking(host.inner().clone(), |kernel| {
+    with_kernel_blocking(host.kernel.clone(), |kernel| {
         chat_app::list_chat_agent_engines(kernel)
     })
     .await
@@ -1900,7 +1805,7 @@ async fn set_chat_agent_engine(
     let receipt = if let Some(app_id) = app_id.as_deref() {
         let selected_app_id = app_id.to_string();
         Some(
-            with_kernel_blocking(host.inner().clone(), move |kernel| {
+            with_kernel_blocking(host.kernel.clone(), move |kernel| {
                 chat_app::resolve_chat_agent_engine_selection(kernel, &selected_app_id)
             })
             .await?,
@@ -1941,7 +1846,7 @@ async fn set_chat_model_profile(
             .split_once('/')
             .ok_or_else(|| format!("invalid model profile reference: {profile_ref}"))?;
         let source_app_id_for_lookup = source_app_id.to_string();
-        let source_app_version = with_kernel_blocking(host.inner().clone(), move |kernel| {
+        let source_app_version = with_kernel_blocking(host.kernel.clone(), move |kernel| {
             crate::chat_model_profiles::model_profile_source(kernel, &source_app_id_for_lookup)
                 .map(|app| app.manifest.version.clone())
         })
@@ -1986,7 +1891,7 @@ pub(crate) async fn publish_chat_thread_change(
     revision: u64,
     change_kind: AppDataChangeKind,
 ) {
-    let result = with_kernel_blocking(host.clone(), move |kernel| {
+    let result = with_kernel_blocking(host.kernel.clone(), move |kernel| {
         kernel
             .publish_app_data_change(
                 &chat_app::chat_app_id(),
@@ -2011,7 +1916,7 @@ async fn set_chat_thread_profile(
 ) -> Result<crate::chat_store::ChatThread, String> {
     let receipt_app_id = app_id.clone();
     let receipt_profile_name = profile_name.clone();
-    let receipt = with_kernel_blocking(host.inner().clone(), move |kernel| {
+    let receipt = with_kernel_blocking(host.kernel.clone(), move |kernel| {
         let (app, profile) =
             chat_app::resolve_live_profile(kernel, &receipt_app_id, &receipt_profile_name)?;
         let reviewed_skill_digests = profile
@@ -2262,7 +2167,7 @@ async fn remove_file_resource(host: HostState<'_>, resource_id: ResourceId) -> R
         .map_err(|_| "file resource registry lock poisoned".to_string())?
         .begin_removal(&resource_id)?;
     let resource_id_for_kernel = resource_id.clone();
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
+    with_kernel_blocking(host.kernel.clone(), move |kernel| {
         kernel
             .revoke_grants_for_resource(&resource_id_for_kernel)
             .map_err(|error| error.to_string())
@@ -2311,7 +2216,7 @@ async fn grant_artifact_access(
 ) -> Result<(), String> {
     let target_for_prepare = target.clone();
     let holder_for_prepare = holder.clone();
-    let prepared = with_kernel_blocking(host.inner().clone(), move |kernel| {
+    let prepared = with_kernel_blocking(host.kernel.clone(), move |kernel| {
         artifacts_app::validate_access_target(kernel, &target_for_prepare)?;
         artifacts_app::artifact_access_grant_requests(&holder_for_prepare, &target_for_prepare)
             .into_iter()
@@ -2351,7 +2256,7 @@ async fn grant_artifact_access(
     })
     .await
     .map_err(|error| format!("grant approval task failed: {error}"))??;
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
+    with_kernel_blocking(host.kernel.clone(), move |kernel| {
         // Approval may outlive the selected resource. Recheck before any grant
         // commits so a future artifact-removal path cannot leave stale access.
         artifacts_app::validate_access_target(kernel, &target)?;
@@ -2465,7 +2370,7 @@ fn list_apps(host: HostState<'_>) -> Result<Vec<InstalledAppView>, CommandError>
         .lock()
         .map_err(|_| "app manager lock poisoned".to_string())?
         .app_presentation_views()?;
-    with_kernel_now(host.inner(), |kernel| {
+    with_kernel_now(&host.kernel, |kernel| {
         Ok(kernel
             .installed_apps()
             .cloned()
@@ -2491,7 +2396,7 @@ async fn available_capabilities_for(
     host: HostState<'_>,
     app_id: AppId,
 ) -> Result<Vec<CapabilityUseView>, String> {
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
+    with_kernel_blocking(host.kernel.clone(), move |kernel| {
         let mut available = kernel
             .available_capabilities_for(&app_id)
             .map_err(|error| error.to_string())?;
@@ -2517,7 +2422,7 @@ async fn validate_extension_context(
     // the caller fails closed with no retry — so the slot would silently never
     // appear. Wait for the lock (this is a cheap read) so a transient run does
     // not permanently hide the surface, matching `get_surface_ui`'s intent.
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
+    with_kernel_blocking(host.kernel.clone(), move |kernel| {
         let app = kernel
             .installed_app(&target_app)
             .map_err(|error| error.to_string())?;
@@ -2542,7 +2447,7 @@ async fn validate_extension_context(
 
 #[tauri::command]
 fn list_grants(host: HostState<'_>) -> Result<Vec<GrantView>, CommandError> {
-    with_kernel_now(host.inner(), |kernel| {
+    with_kernel_now(&host.kernel, |kernel| {
         let apps: Vec<InstalledApp> = kernel.installed_apps().cloned().collect();
         let holders: Vec<AppId> = apps.iter().map(|app| app.manifest.app_id.clone()).collect();
         let display_names = apps
@@ -2583,12 +2488,12 @@ fn list_grants(host: HostState<'_>) -> Result<Vec<GrantView>, CommandError> {
 
 #[tauri::command]
 fn ledger_records(host: HostState<'_>) -> Result<Vec<LedgerRecord>, CommandError> {
-    with_kernel_now(host.inner(), |kernel| Ok(kernel.records().to_vec()))
+    with_kernel_now(&host.kernel, |kernel| Ok(kernel.records().to_vec()))
 }
 
 #[tauri::command]
 async fn artifact_retention(host: HostState<'_>) -> Result<BTreeMap<String, u32>, String> {
-    with_kernel_blocking(host.inner().clone(), |kernel| {
+    with_kernel_blocking(host.kernel.clone(), |kernel| {
         Ok(kernel.artifact_retention_days().clone())
     })
     .await
@@ -2600,7 +2505,7 @@ async fn set_artifact_retention(
     kind: String,
     days: Option<u32>,
 ) -> Result<(), String> {
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
+    with_kernel_blocking(host.kernel.clone(), move |kernel| {
         kernel
             .apply_artifact_retention(Some((kind, days)))
             .map_err(|e| e.to_string())
@@ -2610,7 +2515,7 @@ async fn set_artifact_retention(
 
 #[tauri::command]
 async fn purge_artifact(host: HostState<'_>, artifact_id: ArtifactId) -> Result<Artifact, String> {
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
+    with_kernel_blocking(host.kernel.clone(), move |kernel| {
         kernel
             .purge_artifact(&artifact_id)
             .map_err(|error| error.to_string())
@@ -2620,7 +2525,7 @@ async fn purge_artifact(host: HostState<'_>, artifact_id: ArtifactId) -> Result<
 
 #[tauri::command]
 fn list_artifacts(host: HostState<'_>) -> Result<Vec<Artifact>, CommandError> {
-    with_kernel_now(host.inner(), |kernel| {
+    with_kernel_now(&host.kernel, |kernel| {
         Ok(kernel.artifacts().cloned().collect())
     })
 }
@@ -2630,7 +2535,7 @@ fn list_artifacts(host: HostState<'_>) -> Result<Vec<Artifact>, CommandError> {
 /// bridge never hands a surface another app's artifacts.
 #[tauri::command]
 fn list_app_artifacts(host: HostState<'_>, app_id: AppId) -> Result<Vec<Artifact>, CommandError> {
-    with_kernel_now(host.inner(), |kernel| {
+    with_kernel_now(&host.kernel, |kernel| {
         Ok(kernel
             .artifacts()
             .filter(|artifact| artifact.provenance.produced_by == app_id)
@@ -2659,7 +2564,7 @@ fn event_inbox_status(
     host: HostState<'_>,
     binding: SurfaceBinding,
 ) -> Result<EventInboxStatus, CommandError> {
-    with_kernel_now(host.inner(), |kernel| {
+    with_kernel_now(&host.kernel, |kernel| {
         require_subscriber(kernel, &binding)?;
         kernel
             .inbox_status(&binding.app_id)
@@ -2672,7 +2577,7 @@ fn drain_event_inbox(
     host: HostState<'_>,
     binding: SurfaceBinding,
 ) -> Result<Vec<AppEventEnvelope>, CommandError> {
-    with_kernel_now(host.inner(), |kernel| {
+    with_kernel_now(&host.kernel, |kernel| {
         require_subscriber(kernel, &binding)?;
         kernel
             .drain_inbox(&binding.app_id)
@@ -2689,7 +2594,7 @@ fn app_surface_events(
     host: HostState<'_>,
     app_id: AppId,
 ) -> Result<Vec<AppEventEnvelope>, CommandError> {
-    with_kernel_now(host.inner(), |kernel| {
+    with_kernel_now(&host.kernel, |kernel| {
         // Map each run to its initiating app from the RunStarted event, then
         // emit minimized views for events belonging to this app's runs.
         let mut own_runs = std::collections::BTreeSet::new();
@@ -2750,7 +2655,7 @@ fn get_surface_ui(
 #[tauri::command]
 async fn request_app_grants(host: HostState<'_>, app_id: AppId) -> Result<(), String> {
     let lookup_app_id = app_id.clone();
-    let requests = with_kernel_blocking(host.inner().clone(), move |kernel| {
+    let requests = with_kernel_blocking(host.kernel.clone(), move |kernel| {
         let manifest = kernel
             .installed_app(&lookup_app_id)
             .map_err(|error| error.to_string())?
@@ -2773,7 +2678,7 @@ async fn request_manifest_grant(
 ) -> Result<(), String> {
     let lookup_app_id = app_id.clone();
     let expected_request = request.clone();
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
+    with_kernel_blocking(host.kernel.clone(), move |kernel| {
         let manifest = &kernel
             .installed_app(&lookup_app_id)
             .map_err(|error| error.to_string())?
@@ -2799,7 +2704,7 @@ async fn issue_editor_grant(
     let grant_request = request.grant_request()?;
     let duplicate_request = grant_request.clone();
     let holder = request.holder.clone();
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
+    with_kernel_blocking(host.kernel.clone(), move |kernel| {
         artifacts_app::validate_grant_data_scope(
             kernel,
             &duplicate_request.scope,
@@ -2835,7 +2740,7 @@ async fn replace_grant(
     let grant_request = request.grant_request()?;
     let validated_request = grant_request.clone();
     let holder = request.holder.clone();
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
+    with_kernel_blocking(host.kernel.clone(), move |kernel| {
         artifacts_app::validate_grant_data_scope(
             kernel,
             &validated_request.scope,
@@ -2863,7 +2768,7 @@ async fn submit_permission_proposal(
     host: HostState<'_>,
     artifact_id: ArtifactId,
 ) -> Result<PermissionProposalSubmission, String> {
-    let proposal = with_kernel_blocking(host.inner().clone(), move |kernel| {
+    let proposal = with_kernel_blocking(host.kernel.clone(), move |kernel| {
         let artifact = kernel
             .artifact(&artifact_id)
             .map_err(|error| error.to_string())?;
@@ -2906,7 +2811,7 @@ async fn submit_permission_proposal(
         }
     };
     let holder = proposal.holder.clone();
-    let existing = with_kernel_blocking(host.inner().clone(), {
+    let existing = with_kernel_blocking(host.kernel.clone(), {
         let holder = holder.clone();
         let capability = capability.clone();
         move |kernel| Ok(kernel.check_grant(&holder, &capability))
@@ -2928,7 +2833,7 @@ async fn submit_permission_proposal(
     {
         IssueResult::Refused => Ok(PermissionProposalSubmission::Refused),
         IssueResult::Issued(grant) => {
-            let effective_condition = with_kernel_blocking(host.inner().clone(), move |kernel| {
+            let effective_condition = with_kernel_blocking(host.kernel.clone(), move |kernel| {
                 match kernel.check_grant(&holder, &capability) {
                     GrantCheck::Allowed(effective) | GrantCheck::ApprovalRequired(effective) => {
                         Ok(effective.condition)
@@ -3085,7 +2990,7 @@ async fn connect_mcp_server_for_host(
     // not held while trusted chrome waits for the user.
     let (manifest, handlers) =
         mcp::dialed_server_install_parts(&server_id, &server_config, &client, &tools);
-    let prepared = with_kernel_blocking(host.clone(), move |kernel| {
+    let prepared = with_kernel_blocking(host.kernel.clone(), move |kernel| {
         kernel
             .prepare_install_with_grant_origin(manifest, handlers, GrantOrigin::ManifestRequested)
             .map_err(|error| error.to_string())
@@ -3096,7 +3001,7 @@ async fn connect_mcp_server_for_host(
         .map_err(|error| format!("MCP approval task failed: {error}"))?;
     // Once dispatched the blocking job owns both the install and publication;
     // dropping the caller can no longer strand a handler without its client.
-    with_kernel_blocking(host, move |kernel| {
+    with_kernel_blocking(host.kernel.clone(), move |kernel| {
         reservation.install(kernel, approval, client)
     })
     .await
@@ -3145,7 +3050,7 @@ async fn open_surface(
     app_id: AppId,
     surface: SurfaceName,
 ) -> Result<SurfaceBinding, String> {
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
+    with_kernel_blocking(host.kernel.clone(), move |kernel| {
         kernel
             .open_surface(&app_id, &surface)
             .map_err(|error| error.to_string())
@@ -3157,7 +3062,7 @@ async fn open_surface(
 /// already-closed or unknown binding is a no-op, so teardown never fails.
 #[tauri::command]
 async fn close_surface(host: HostState<'_>, binding: SurfaceBinding) -> Result<(), String> {
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
+    with_kernel_blocking(host.kernel.clone(), move |kernel| {
         kernel.close_surface(&binding);
         Ok(())
     })
@@ -3177,7 +3082,9 @@ fn app_status_views_now(host: &Arc<Host>) -> Result<Vec<AppStatusView>, CommandE
         .surface_ui
         .lock()
         .map_err(|_| "surface UI registry lock poisoned".to_string())?;
-    with_kernel_now(host, |kernel| Ok(manager.status_views(kernel, &surface_ui)))
+    with_kernel_now(&host.kernel, |kernel| {
+        Ok(manager.status_views(kernel, &surface_ui))
+    })
 }
 
 /// The full manager list: bundled apps (read-only) plus every managed app.
@@ -3283,7 +3190,7 @@ async fn set_app_enabled(
             .map_err(|_| "app manager lock poisoned".to_string())?
             .set_enabled_state(&app_id, true)?;
         let installed_app_id = AppId::new(&app_id);
-        if with_kernel_blocking(host.inner().clone(), move |kernel| {
+        if with_kernel_blocking(host.kernel.clone(), move |kernel| {
             Ok(kernel.installed_app(&installed_app_id).is_ok())
         })
         .await?
@@ -3312,7 +3219,7 @@ async fn set_app_enabled(
         let removal_manager = manager.clone();
         let removal_surface_ui = surface_ui.clone();
         let removal_app_id = app_id.clone();
-        let client = with_kernel_blocking(host.inner().clone(), move |kernel| {
+        let client = with_kernel_blocking(host.kernel.clone(), move |kernel| {
             let mut manager = removal_manager
                 .lock()
                 .map_err(|_| "app manager lock poisoned".to_string())?;
@@ -3363,7 +3270,7 @@ async fn uninstall_app(
     let runtime_app_id = app_id.clone();
     let runtime_manager = manager.clone();
     let runtime_surface_ui = surface_ui.clone();
-    let client = with_kernel_blocking(host.inner().clone(), move |kernel| {
+    let client = with_kernel_blocking(host.kernel.clone(), move |kernel| {
         let mut manager = runtime_manager
             .lock()
             .map_err(|_| "app manager lock poisoned".to_string())?;
@@ -3395,7 +3302,7 @@ fn plan_managed_app_transition(
         .app_manager
         .lock()
         .map_err(|_| "app manager lock poisoned".to_string())?;
-    with_kernel_now(host.inner(), |kernel| {
+    with_kernel_now(&host.kernel, |kernel| {
         let manifests = kernel
             .installed_apps()
             .map(|app| app.manifest.clone())
@@ -3459,7 +3366,7 @@ fn get_chat_thread(host: HostState<'_>, thread_id: String) -> Result<ChatThread,
 
 #[tauri::command]
 async fn create_chat_thread(host: HostState<'_>) -> Result<ChatThread, String> {
-    let selected_engine = with_kernel_blocking(host.inner().clone(), |kernel| {
+    let selected_engine = with_kernel_blocking(host.kernel.clone(), |kernel| {
         let engines = chat_app::list_chat_agent_engines(kernel)?;
         if engines.len() == 1 && engines[0].available {
             let engine_ref = engines[0].app_id.clone();
@@ -3554,7 +3461,7 @@ async fn delete_chat_thread(host: HostState<'_>, thread_id: String) -> Result<()
         (thread.resource_id, thread.revision)
     };
     let resource_id_for_kernel = resource_id.clone();
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
+    with_kernel_blocking(host.kernel.clone(), move |kernel| {
         kernel
             .revoke_grants_for_resource(&ResourceId::new(resource_id_for_kernel.clone()))
             .map_err(|error| error.to_string())
@@ -3595,7 +3502,7 @@ async fn transcribe_chat_audio(
 #[tauri::command]
 async fn cancel_chat_audio(host: HostState<'_>, request_id: String) -> Result<(), String> {
     let owner = host.inner().clone();
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
+    with_kernel_blocking(host.kernel.clone(), move |kernel| {
         dictation::cancel(&owner, kernel, &request_id)
     })
     .await
@@ -3604,7 +3511,7 @@ async fn cancel_chat_audio(host: HostState<'_>, request_id: String) -> Result<()
 #[tauri::command]
 async fn cancel_chat_message(host: HostState<'_>, thread_id: String) -> Result<(), String> {
     let run_ids = host.chat_operations.cancel(&thread_id)?;
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
+    with_kernel_blocking(host.kernel.clone(), move |kernel| {
         for run_id in run_ids {
             kernel.cancel_pending_invocations_for_run(&run_id);
         }
@@ -3763,7 +3670,7 @@ async fn cancel_surface_action(
     binding: SurfaceBinding,
     run_id: RunId,
 ) -> Result<(), String> {
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
+    with_kernel_blocking(host.kernel.clone(), move |kernel| {
         let run = kernel
             .run_view(&run_id)
             .map_err(|error| error.to_string())?;
@@ -3787,7 +3694,7 @@ async fn get_surface_state(
     key: String,
 ) -> Result<surface_state::SurfaceStateEntry, String> {
     let binding_for_validation = binding.clone();
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
+    with_kernel_blocking(host.kernel.clone(), move |kernel| {
         kernel
             .require_open_surface(&binding_for_validation)
             .map_err(|error| error.to_string())
@@ -3808,7 +3715,7 @@ async fn put_surface_state(
     value: Option<JsonObject>,
 ) -> Result<surface_state::SurfaceStateEntry, String> {
     let binding_for_validation = binding.clone();
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
+    with_kernel_blocking(host.kernel.clone(), move |kernel| {
         kernel
             .require_open_surface(&binding_for_validation)
             .map_err(|error| error.to_string())
@@ -3893,7 +3800,7 @@ async fn managed_data_request(
 
 #[tauri::command]
 async fn revoke_grant(host: HostState<'_>, grant_id: GrantId) -> Result<(), String> {
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
+    with_kernel_blocking(host.kernel.clone(), move |kernel| {
         kernel
             .revoke_grant(&grant_id)
             .map_err(|error| error.to_string())

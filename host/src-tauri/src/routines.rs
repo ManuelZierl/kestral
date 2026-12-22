@@ -126,7 +126,7 @@ pub async fn create(host: Arc<Host>, request: RoutineSpec) -> Result<(), String>
     request.validate()?;
     validate_identity(&host, &request)?;
     let target = request.clone();
-    crate::with_kernel_blocking(host.clone(), move |kernel| {
+    crate::kernel_access::with_kernel_blocking(host.kernel.clone(), move |kernel| {
         kernel
             .installed_app(&target.holder())
             .map_err(|e| e.to_string())?;
@@ -143,8 +143,8 @@ pub async fn create(host: Arc<Host>, request: RoutineSpec) -> Result<(), String>
     })
     .await?;
     if let Trigger::Event { topic, .. } = &request.trigger {
-        crate::install_kernel_app_phased(
-            host.clone(),
+        crate::kernel_access::install_kernel_app_phased(
+            host.kernel.clone(),
             seal(manifest(Some(topic))),
             BTreeMap::new(),
             GrantOrigin::SystemBundled,

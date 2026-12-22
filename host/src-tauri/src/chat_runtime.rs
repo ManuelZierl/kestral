@@ -17,9 +17,8 @@ use crate::chat_store::{
     ChatInjectedContext, ChatMessage, ChatMessageRole, ChatMessageStatus, ChatPromptReceiptLayer,
     ContributionIdentity,
 };
-use crate::{
-    chat_operations::Admission, with_kernel_blocking, ChatStreamEvent, Host, SendChatMessageResult,
-};
+use crate::kernel_access::with_kernel_blocking;
+use crate::{chat_operations::Admission, ChatStreamEvent, Host, SendChatMessageResult};
 
 pub(crate) async fn send_chat_message_with_progress(
     host: Arc<Host>,
@@ -73,7 +72,7 @@ pub(crate) async fn send_chat_message_with_progress(
     };
     let model_profile_source_version = if let Some(receipt) = &pinned_model_profile {
         let source_app_id = receipt.source_app_id.clone();
-        with_kernel_blocking(host.clone(), move |kernel| {
+        with_kernel_blocking(host.kernel.clone(), move |kernel| {
             Ok(
                 crate::chat_model_profiles::model_profile_source(kernel, &source_app_id)
                     .ok()
@@ -87,7 +86,7 @@ pub(crate) async fn send_chat_message_with_progress(
     let selected_agent_engine_receipt = if let Some(identity) = &identity {
         let app_id = identity.spec.agent_app_id.clone();
         let holder = consumer_app_id.clone();
-        with_kernel_blocking(host.clone(), move |kernel| {
+        with_kernel_blocking(host.kernel.clone(), move |kernel| {
             chat_app::resolve_engine_for(kernel, &app_id, &holder)
         })
         .await?
@@ -316,7 +315,7 @@ pub(crate) async fn send_chat_message_with_progress(
         )
     };
     let profile_ref_for_resolution = profile_ref.clone();
-    let resolved_profile = with_kernel_blocking(host.clone(), move |kernel| {
+    let resolved_profile = with_kernel_blocking(host.kernel.clone(), move |kernel| {
         chat_app::resolve_profile_selection(kernel, &profile_ref_for_resolution)
     })
     .await;
@@ -329,7 +328,7 @@ pub(crate) async fn send_chat_message_with_progress(
         let (receipt, skills) = resolved_profile?;
         (profile_ref, receipt, skills)
     } else {
-        let (receipt, skills) = with_kernel_blocking(host.clone(), move |kernel| {
+        let (receipt, skills) = with_kernel_blocking(host.kernel.clone(), move |kernel| {
             chat_app::resolve_profile_selection(kernel, "chat/standard")
         })
         .await?;
@@ -349,7 +348,7 @@ pub(crate) async fn send_chat_message_with_progress(
     let (execution_engine, engine_state) = if let Some(receipt) = selected_agent_engine_receipt {
         let app_id = receipt.app_id;
         let holder = consumer_app_id.clone();
-        let resolution = with_kernel_blocking(host.clone(), move |kernel| {
+        let resolution = with_kernel_blocking(host.kernel.clone(), move |kernel| {
             chat_app::resolve_engine_for(kernel, &app_id, &holder).map(|_| {
                 app_host_kernel::primitives::capability::CapabilityRef {
                     provider: app_host_kernel::ids::AppId::new(app_id),
@@ -385,7 +384,7 @@ pub(crate) async fn send_chat_message_with_progress(
         store.set_chat_agent_engine_state(&thread_id, engine_state)?;
     }
     let contribution_receipt = receipt_for_contributions(&contributions)?;
-    let authorized_injected_contexts = with_kernel_blocking(host.clone(), move |kernel| {
+    let authorized_injected_contexts = with_kernel_blocking(host.kernel.clone(), move |kernel| {
         authorize_injected_contexts(kernel, &thread_resource_id, injected_contexts)
     })
     .await?;
@@ -403,7 +402,7 @@ pub(crate) async fn send_chat_message_with_progress(
         history
     };
 
-    let prepared_chat = with_kernel_blocking(host.clone(), {
+    let prepared_chat = with_kernel_blocking(host.kernel.clone(), {
         let history = history.clone();
         let trimmed = trimmed.clone();
         let current_thread_id = thread_id.clone();
@@ -436,7 +435,7 @@ pub(crate) async fn send_chat_message_with_progress(
     let run_outcome = match prepared_chat {
         Err(error) => Err(error),
         Ok(chat_app::ChatStart::Immediate(reply)) => {
-            with_kernel_blocking(host.clone(), move |kernel| {
+            with_kernel_blocking(host.kernel.clone(), move |kernel| {
                 Ok((
                     build_assistant_messages(kernel.records(), reply, None),
                     None,
@@ -639,7 +638,7 @@ async fn execute_chat_session(
             failure = Some("chat request cancelled".into());
             break;
         }
-        let step = with_kernel_blocking(host.clone(), {
+        let step = with_kernel_blocking(host.kernel.clone(), {
             let session = session.clone();
             move |kernel| {
                 session
@@ -670,7 +669,7 @@ async fn execute_chat_session(
                 host.chat_operations.track(&thread_id, child_run_id.clone());
 
                 if cancelled.load(Ordering::Acquire) {
-                    let cleanup = with_kernel_blocking(host.clone(), move |kernel| {
+                    let cleanup = with_kernel_blocking(host.kernel.clone(), move |kernel| {
                         if let Some(token) = invocation.prepared.take() {
                             kernel
                                 .abort_prepared_invocation(token)
@@ -702,7 +701,7 @@ async fn execute_chat_session(
                             // here would leak the kernel-side reservation for
                             // a run we are about to fail, so release it the
                             // same way the cancellation branch above does.
-                            let abort = with_kernel_blocking(host.clone(), move |kernel| {
+                            let abort = with_kernel_blocking(host.kernel.clone(), move |kernel| {
                                 let mut invocation = invocation;
                                 if let Some(token) = invocation.prepared.take() {
                                     kernel
@@ -900,7 +899,7 @@ async fn finish_chat_session(
     reply: Option<chat_app::ChatReply>,
     status_message: Option<ChatMessage>,
 ) -> Result<Vec<ChatMessage>, String> {
-    let end_result = with_kernel_blocking(host.clone(), {
+    let end_result = with_kernel_blocking(host.kernel.clone(), {
         let parent_run_id = parent_run_id.clone();
         move |kernel| {
             let terminal_state = if cancelled.load(Ordering::Acquire) {
@@ -932,7 +931,7 @@ async fn fail_child_run(
     run_id: app_host_kernel::ids::RunId,
     error: String,
 ) -> String {
-    match with_kernel_blocking(host, move |kernel| {
+    match with_kernel_blocking(host.kernel.clone(), move |kernel| {
         kernel
             .end_run(
                 &run_id,

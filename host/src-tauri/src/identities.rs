@@ -8,7 +8,8 @@ use uuid::Uuid;
 use crate::atomic_json::{
     load_json_document, persist_json_document, standard_writer, AtomicFileWriter,
 };
-use crate::{install_kernel_app_phased, with_kernel_blocking, Host};
+use crate::kernel_access::{install_kernel_app_phased, with_kernel_blocking};
+use crate::Host;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -154,7 +155,7 @@ pub(crate) async fn create(host: Arc<Host>, spec: IdentitySpec) -> Result<Identi
         zone,
     };
     let agent_app_id = AppId::new(identity.spec.agent_app_id.clone());
-    with_kernel_blocking(host.clone(), move |kernel| {
+    with_kernel_blocking(host.kernel.clone(), move |kernel| {
         kernel
             .installed_app(&agent_app_id)
             .map(|app| {
@@ -170,7 +171,7 @@ pub(crate) async fn create(host: Arc<Host>, spec: IdentitySpec) -> Result<Identi
     .await?;
     let (manifest, handlers) = crate::identity::install_parts(&host, &identity);
     install_kernel_app_phased(
-        host.clone(),
+        host.kernel.clone(),
         manifest,
         handlers,
         app_host_kernel::primitives::grant::GrantOrigin::UserAdded,
@@ -183,7 +184,7 @@ pub(crate) async fn create(host: Arc<Host>, spec: IdentitySpec) -> Result<Identi
         .and_then(|mut store| store.insert(identity.clone()));
     if let Err(error) = persisted {
         let principal = identity_app_id(&identity.id);
-        with_kernel_blocking(host.clone(), move |kernel| {
+        with_kernel_blocking(host.kernel.clone(), move |kernel| {
             kernel.uninstall(&principal).map_err(|e| e.to_string())
         })
         .await
@@ -204,7 +205,7 @@ pub(crate) async fn rebind(host: Arc<Host>) -> Result<(), String> {
     for identity in identities {
         let engine = AppId::new(identity.spec.agent_app_id.clone());
         let principal = identity_app_id(&identity.id);
-        let available = with_kernel_blocking(host.clone(), move |kernel| {
+        let available = with_kernel_blocking(host.kernel.clone(), move |kernel| {
             Ok(kernel.installed_app(&principal).is_ok() && kernel.installed_app(&engine).is_ok())
         })
         .await?;
@@ -213,7 +214,7 @@ pub(crate) async fn rebind(host: Arc<Host>) -> Result<(), String> {
         }
         let (manifest, handlers) = crate::identity::install_parts(&host, &identity);
         install_kernel_app_phased(
-            host.clone(),
+            host.kernel.clone(),
             manifest,
             handlers,
             app_host_kernel::primitives::grant::GrantOrigin::UserAdded,
@@ -233,7 +234,7 @@ pub(crate) async fn delete(host: Arc<Host>, id: String) -> Result<(), String> {
         .map_err(|_| "identity store lock poisoned".to_string())?
         .remove(&id)?;
     let app_id = identity_app_id(&id);
-    if let Err(error) = with_kernel_blocking(host.clone(), move |kernel| {
+    if let Err(error) = with_kernel_blocking(host.kernel.clone(), move |kernel| {
         kernel.uninstall(&app_id).map_err(|error| error.to_string())
     })
     .await

@@ -107,7 +107,7 @@ fn existing_alpha_profile_upgrades_chat_when_a_presentation_point_is_added() {
     let bundled = GrantOrigin::SystemBundled;
     tauri::async_runtime::block_on(async {
         install_kernel_app_phased(
-            host.clone(),
+            host.kernel.clone(),
             seal(llm_provider::llm_provider_manifest()),
             llm_provider::llm_provider_handlers(host.config.clone()),
             bundled,
@@ -115,7 +115,7 @@ fn existing_alpha_profile_upgrades_chat_when_a_presentation_point_is_added() {
         .await
         .unwrap();
         install_kernel_app_phased(
-            host.clone(),
+            host.kernel.clone(),
             seal(artifacts_app::artifacts_manifest()),
             artifacts_app::artifacts_handlers(),
             bundled,
@@ -123,7 +123,7 @@ fn existing_alpha_profile_upgrades_chat_when_a_presentation_point_is_added() {
         .await
         .unwrap();
         install_kernel_app_phased(
-            host.clone(),
+            host.kernel.clone(),
             seal(permissions_app::permissions_manifest()),
             permissions_app::permissions_handlers(),
             bundled,
@@ -131,7 +131,7 @@ fn existing_alpha_profile_upgrades_chat_when_a_presentation_point_is_added() {
         .await
         .unwrap();
         install_kernel_app_phased(
-            host.clone(),
+            host.kernel.clone(),
             seal(file_broker_manifest()),
             file_broker_handlers(host.file_resources.clone()),
             bundled,
@@ -149,7 +149,7 @@ fn existing_alpha_profile_upgrades_chat_when_a_presentation_point_is_added() {
         .extension_points
         .retain(|point| point.name.as_str() != "message-presentation");
     tauri::async_runtime::block_on(install_kernel_app_phased(
-        host.clone(),
+        host.kernel.clone(),
         seal(released),
         chat_app::chat_handlers(host.chat_store.clone()),
         bundled,
@@ -241,7 +241,7 @@ fn alpha_profile_chat_keeps_llm_grant_when_provider_is_replaced_and_chat_upgrade
     }
     tauri::async_runtime::block_on(async {
         install_kernel_app_phased(
-            host.clone(),
+            host.kernel.clone(),
             seal(released_llm),
             llm_provider::llm_provider_handlers(host.config.clone()),
             bundled,
@@ -249,7 +249,7 @@ fn alpha_profile_chat_keeps_llm_grant_when_provider_is_replaced_and_chat_upgrade
         .await
         .unwrap();
         install_kernel_app_phased(
-            host.clone(),
+            host.kernel.clone(),
             seal(artifacts_app::artifacts_manifest()),
             artifacts_app::artifacts_handlers(),
             bundled,
@@ -257,7 +257,7 @@ fn alpha_profile_chat_keeps_llm_grant_when_provider_is_replaced_and_chat_upgrade
         .await
         .unwrap();
         install_kernel_app_phased(
-            host.clone(),
+            host.kernel.clone(),
             seal(permissions_app::permissions_manifest()),
             permissions_app::permissions_handlers(),
             bundled,
@@ -265,7 +265,7 @@ fn alpha_profile_chat_keeps_llm_grant_when_provider_is_replaced_and_chat_upgrade
         .await
         .unwrap();
         install_kernel_app_phased(
-            host.clone(),
+            host.kernel.clone(),
             seal(file_broker_manifest()),
             file_broker_handlers(host.file_resources.clone()),
             bundled,
@@ -282,7 +282,7 @@ fn alpha_profile_chat_keeps_llm_grant_when_provider_is_replaced_and_chat_upgrade
         .extension_points
         .retain(|point| point.name.as_str() != "message-presentation");
     tauri::async_runtime::block_on(install_kernel_app_phased(
-        host.clone(),
+        host.kernel.clone(),
         seal(released_chat),
         chat_app::chat_handlers(host.chat_store.clone()),
         bundled,
