@@ -101,9 +101,18 @@ jobs:
       - name: Build the desktop app
         working-directory: host
         run: npm run tauri build -- --debug --no-bundle
+      # The driver must match the WebView2 runtime, not the installed Edge.
+      - name: Install the matching WebDriver
+        shell: pwsh
+        run: |
+          $client = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          $version = (Get-ItemProperty $client).pv
+          Invoke-WebRequest "https://msedgedriver.microsoft.com/$version/edgedriver_win64.zip" -OutFile "$env:RUNNER_TEMP/driver.zip"
+          Expand-Archive "$env:RUNNER_TEMP/driver.zip" "$env:RUNNER_TEMP/driver"
       - name: WebView2 in the desktop app
-        shell: bash
-        run: node scripts/qualify-dictation.mjs --engine webview2 --binary target/debug/kestral.exe --driver "$EDGEWEBDRIVER/msedgedriver.exe" --evidence webview2.json
+        shell: pwsh
+        timeout-minutes: 10
+        run: node scripts/qualify-dictation.mjs --engine webview2 --binary target/debug/kestral.exe --driver "$env:RUNNER_TEMP/driver/msedgedriver.exe" --evidence webview2.json
       - uses: actions/upload-artifact@v6
         if: always()
         with:

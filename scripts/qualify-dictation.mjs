@@ -264,14 +264,21 @@ async function webKitInspector(command) {
   };
 }
 
-const hostCall = (command, args) => runAsync(`
+// Commands that find the kernel busy refuse instead of waiting, so ask again.
+const hostCall = (command, args) => until(command, async () => ({ value: await runAsync(`
   const [command, input, native] = args;
   if (native) return window.__TAURI_INTERNALS__.invoke(command, input);
   const response = await fetch("/api/invoke/" + command, { method: "POST", credentials: "include",
     headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) });
   const body = await response.json();
   if (!response.ok) throw new Error(JSON.stringify(body));
-  return body;`, command, args, native);
+  return body;`, command, args, native).catch(error => {
+    if (/owns the kernel/.test(error.message)) throw error;
+    return { failure: error };
+  }) })).then(({ value }) => {
+    if (value?.failure) throw value.failure;
+    return value;
+  });
 
 // --- Virtual microphone for WebKitGTK ---------------------------------------
 
