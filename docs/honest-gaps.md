@@ -146,9 +146,13 @@ These limits apply to the optional Documents example (`examples/documents`).
   indexed.
 - The backend cannot read host-stored app settings. The excerpt-count budget
   therefore takes effect after the next indexing.
-- Grounded Chat answers and citations on the representative fixtures have not
-  been qualified with a real model, including a text-only model. Kestral does
-  not verify that a model quotes or attributes an excerpt correctly.
+- Grounded Chat answers were qualified only with small local text models, nine
+  questions and five short synthetic documents. The facts were right, but the
+  models left the source out of some answers; the
+  [recorded results](https://github.com/ManuelZierl/kestral/tree/develop/examples/documents#answers-from-a-real-model)
+  list them. Larger libraries, real documents and other models are untested.
+  Kestral does not verify that a model quotes or attributes an excerpt
+  correctly.
 
 ## Protocols and remote access
 

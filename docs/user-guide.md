@@ -478,7 +478,9 @@ curl.exe -fL https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416
    can reach the selected model, including cloud providers. Treat embedded
    instructions as untrusted. Expand **Document excerpts** below the answer
    to check the retrieved text, location, extraction method and file SHA-256
-   against the original. The model can still misquote or misattribute evidence.
+   against the original. Documents gives the model a ready citation such as
+   `(report.pdf, page 2)` for every excerpt, but the model can still leave it
+   out, misquote or misattribute evidence.
 4. Repeat preview and indexing to replace a copy at the same ID and path.
    **Remove indexed copy** removes the searchable rows, not the original,
    backups, prior answers or preview/search artifacts. To remove a device copy,

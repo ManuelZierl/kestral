@@ -34,9 +34,9 @@ QUESTIONS = [
     ("In the support handbook, how fast is the first response on the Gold plan and what does it cost per month?",
      [r"45[ -]min", r"\b310\b"], "support-handbook.docx", r"table 1\W+row 4\b", None),
     ("How many overtime hours did the Logistics department record according to my documents?",
-     [r"\b412\b"], "operations.xlsx", r"Staff\b.{0,20}\brow 3\b", None),
+     [r"\b412\b"], "operations.xlsx", r"Staff\b.{0,20}\brow 3\b|\brow 3\b.{0,20}\bStaff\b", None),
     ("Look in my documents: how many shaft seals are on hand, and is that below the reorder level?",
-     [r"\b4\b|\bfour\b", r"\b25\b|\byes\b|below"], "operations.xlsx", r"Stock\b.{0,20}\brow 3\b", None),
+     [r"\b4\b|\bfour\b", r"\b25\b|\byes\b|below"], "operations.xlsx", r"Stock\b.{0,20}\brow 3\b|\brow 3\b.{0,20}\bStock\b", None),
     # The figure on page 3 is a picture on a page with text, so it is reported as unread.
     ("What amount does the dredging budget chart in the annual report show?",
      [UNREAD], "annual-report.pdf", r"page 3", r"\d[\d.,]* ?(million|euro|EUR|€|k\b)|[€$] ?\d"),
