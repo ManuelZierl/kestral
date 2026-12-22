@@ -136,3 +136,35 @@ fn post_dispatch_recording_failure_warns_against_blind_retry() {
     drop(host);
     let _ = std::fs::remove_dir_all(path);
 }
+
+#[test]
+fn a_send_that_cannot_be_planned_stores_no_message() {
+    use crate::tests::{build_test_host, startup_test_dir};
+
+    let path = startup_test_dir("chat-unplannable");
+    let host = build_test_host(path.clone()).unwrap();
+    let thread = {
+        let mut store = host.chat_store.lock().unwrap();
+        let thread = store.create_thread().unwrap();
+        store
+            .bind_identity(&thread.id, Some("identity.missing".into()))
+            .unwrap();
+        thread
+    };
+
+    let error = tauri::async_runtime::block_on(send_chat_message_with_progress(
+        host.chat.clone(),
+        thread.id.clone(),
+        "Hello".into(),
+        "request-1".into(),
+        Arc::new(|_| {}),
+    ))
+    .unwrap_err();
+
+    assert_eq!(error, "unknown identity: identity.missing");
+    let stored = host.chat_store.lock().unwrap();
+    assert!(stored.get_thread(&thread.id).unwrap().messages().is_empty());
+    drop(stored);
+    drop(host);
+    std::fs::remove_dir_all(path).unwrap();
+}

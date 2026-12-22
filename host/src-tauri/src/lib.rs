@@ -137,10 +137,11 @@ use chrome::{
     CHROME_OAUTH_EVENT,
 };
 
+/// Composition root: it owns the shared state and wires the services together.
+/// Locks nest in one order, documented under "Lock order" in
+/// `docs/architecture.md`; in particular, never wait for the kernel while
+/// holding any lock that comes after it.
 pub(crate) struct Host {
-    // Lock ordering matters: the llm-provider handler may acquire the config
-    // lock while the kernel lock is already held, so command paths must never
-    // block on the kernel while holding the config lock.
     /// Narrow handles over the shared state below: an operation receives one of
     /// these, or the exact stores it needs. Only the command adapters in this file
     /// and startup see the whole Host.

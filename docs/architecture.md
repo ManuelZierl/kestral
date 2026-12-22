@@ -472,6 +472,36 @@ own and revalidate the app lifecycle generation and package digest before
 committing. This keeps unrelated reads available while an app backend starts or
 a person reviews authority.
 
+### Lock order
+
+The host nests blocking locks in this order only. A path may skip a lock, but it
+never waits for one while it holds a later one:
+
+1. A transition guard: managed-app lifecycle, MCP export, or file resources.
+   These are asynchronous, never nest in each other, and are the only host locks
+   held across an approval wait.
+2. The routine store.
+3. The kernel.
+4. Chat's operation registry.
+5. The configuration.
+6. The app manager.
+7. The surface registry.
+
+The remaining stores are taken last, with no further host lock behind them: the
+conversation store, identities, file resources, dictation, MCP connection
+states, managed app data, surface state, trusted notices, and pending approvals.
+The MCP gateway slot and a profile's credential-refresh lock are taken before
+the configuration and never while another host lock is held.
+
+Three reads combine the kernel with state that comes after it: the app list, a
+managed-app update plan, and a surface's managed-data request. They take the
+kernel last, but only try it, and report a busy host instead of waiting.
+
+`Host` is the composition root. It creates these stores and hands each service
+only the ones it uses: Chat, routines, dictation, identities, and the managed-app
+lifecycle each have their own handle, and the smaller operations take their
+stores as arguments. Only the command adapters and startup see the whole `Host`.
+
 ## Provider and agent runtimes
 
 The bundled provider worker replaces provider-specific HTTP and stream parsing
