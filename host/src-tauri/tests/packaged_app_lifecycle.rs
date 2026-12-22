@@ -152,7 +152,7 @@ fn documents_preview_and_index_through_packaged_surface() {
     let staged = call(
         "stage",
         json!({
-            "resource_id":"fixture", "path":"notes.txt", "total_bytes":11, "offset":0,
+            "resource_id":"fixture", "path":"notes.txt", "upload":"u", "total_bytes":11, "offset":0,
             "content_base64":"aGVsbG8g"
         }),
     );
@@ -160,7 +160,7 @@ fn documents_preview_and_index_through_packaged_surface() {
     let preview = call(
         "preview",
         json!({
-            "resource_id":"fixture", "path":"notes.txt", "total_bytes":11, "offset":6,
+            "resource_id":"fixture", "path":"notes.txt", "upload":"u", "total_bytes":11, "offset":6,
             "content_base64":"d29ybGQ=", "format":"txt", "pages":1, "chunk_chars":1200
         }),
     );

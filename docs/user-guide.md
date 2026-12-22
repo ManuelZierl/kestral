@@ -397,7 +397,8 @@ curl -fL https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/874164186
    **Settings → File resources**, grant **Documents** read access and enter
    the **Resource ID**, plus the relative path for a folder. For a larger file,
    use **Or choose a file on this device**; its copy uses resource ID `device`
-   and the file name. Pick the format and select **Preview**. Documents sends
+   and the file name. Entering a Resource ID or path afterwards drops the
+   chosen file. Pick the format and select **Preview**. Documents sends
    the file in 512 KiB parts. Kestral asks you to confirm each part, and the
    progress bar and status line show which part or stage is running. Check the
    sample, the unread regions and the target principal, then **Index preview**
@@ -430,8 +431,11 @@ library stages parts in an anonymous temporary file and streams parser output
 to disk, so it never holds a whole file or extraction in memory.
 
 Documents reports regions it did not read instead of guessing them. The preview
-lists them under **Not read (needs vision)**, and each search returns them for
-the matched files so the model can say what is missing. They cover image
+lists them under **Not read (needs vision)**, up to 256 per file. Each search
+returns up to eight for every matched file, those at the cited locations first,
+with a count of the rest, so the model can say what is missing. Preview and
+index files again if you indexed them with version 0.1.0; it did not record
+unread regions. They cover image
 regions on PDF pages that have a text layer (PDF text takes precedence, so
 those images skip OCR), OCR-only pages and PNG/JPEG files (printed English text
 only; figures, charts, photos and handwriting are not interpreted), embedded

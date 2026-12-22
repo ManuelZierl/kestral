@@ -33,7 +33,9 @@ const statusText = text => $("p[role]").textContent = text;
 const picked = () => $("#file").files?.[0];
 const source = () => picked() ? { resource_id: "device", path: picked().name }
   : { resource_id: $("#resource").value.trim(), path: $("#path").value };
+const label = ref => ref.path ? `${ref.resource_id}/${ref.path}` : ref.resource_id;
 let generation = 0, token;
+const uploadId = () => [...crypto.getRandomValues(new Uint32Array(4))].join("-");
 function show(sent, total) {
   $("progress").hidden = !total;
   $("progress").max = total || 1;
@@ -78,6 +80,8 @@ $("#file").onchange = () => {
   const extension = picked()?.name.split(".").pop().toLowerCase();
   if ([...$("#format").options].some(option => option.value === extension)) $("#format").value = extension;
 };
+// A typed source replaces a chosen file, so Preview and Remove use what is shown last.
+$("#resource").oninput = $("#path").oninput = () => { $("#file").value = ""; };
 $("#cancel").onclick = () => { reset(); statusText("Preview discarded. A running extraction finishes locally; nothing is indexed."); };
 $("form").onsubmit = async event => {
   event.preventDefault();
@@ -93,12 +97,13 @@ $("form").onsubmit = async event => {
     if (!total) throw Error("The file is empty.");
     if (total > budget.max_file_kib * 1024) throw Error(`The file exceeds the ${budget.max_file_kib} KiB budget in Documents settings.`);
     const parts = Math.ceil(total / SEGMENT);
+    const upload = uploadId();
     let preview;
     for (let offset = 0; offset < total; offset += SEGMENT) {
       const number = offset / SEGMENT + 1, last = number === parts;
       show(offset, total);
       statusText(last ? "Extracting text locally…" : `Sending part ${number} of ${parts}. Confirm each part in Kestral…`);
-      const input = { ...ref, offset, total_bytes: total, content_base64: await part(offset) };
+      const input = { ...ref, upload, offset, total_bytes: total, content_base64: await part(offset) };
       if (generation !== current) return;
       if (last) preview = await own("preview", { ...input, format: $("#format").value, pages: $("#pages").valueAsNumber, chunk_chars: budget.chunk_chars });
       else await own("stage", input);
@@ -108,29 +113,29 @@ $("form").onsubmit = async event => {
     token = preview.token;
     $("#index").disabled = false;
     const missed = preview.gaps.length ? `; ${preview.gaps.length} unread region(s)` : "";
-    statusText(`${preview.count} chunks for ${preview.owner}${missed}. Review the sample before indexing.`);
+    statusText(`${preview.count} chunks of ${label(ref)} for ${preview.owner}${missed}. Review the sample before indexing.`);
     $("#sample").textContent = preview.preview.map(([where,method,start,text])=>`${where} · ${method} · ${start}\n${text}`).join("\n\n");
     if (preview.gaps.length) $("#gaps").textContent = "Not read (needs vision):\n" + preview.gaps.map(([where, why]) => `${where} · ${why}`).join("\n");
   } catch (error) { if (generation === current) { show(); statusText(error.message); } }
 };
-async function change(action, input) {
+async function change(action, input, ref) {
   reset();
   $("fieldset").disabled = true;
   try {
     const receipt = await own(action, input);
-    statusText(`Indexed ${receipt.indexed} chunks; removed ${receipt.removed}.`);
+    statusText(`${label(ref)}: indexed ${receipt.indexed} chunks; removed ${receipt.removed}.`);
   } catch (error) { statusText(error.message); }
   finally { $("fieldset").disabled = false; }
 }
 $("#index").onclick = async () => {
-  const current = generation, chosen = token;
+  const current = generation, chosen = token, ref = source();
   let excerpts;
   try { ({ excerpts } = await budgets()); } catch (error) { return statusText(error.message); }
-  if (generation === current) return change("index", { token: chosen, excerpts });
+  if (generation === current) return change("index", { token: chosen, excerpts }, ref);
 };
 $("#remove").onclick = () => {
   const ref = source();
   if (!ref.resource_id) return statusText("Enter a Resource ID or choose a file.");
-  return change("remove", ref);
+  return change("remove", ref, ref);
 };
 </script></html>

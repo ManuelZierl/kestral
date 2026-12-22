@@ -25,7 +25,7 @@ class Documents(unittest.TestCase):
         self.addCleanup(lambda: self.library.discard("staging", "pending"))
 
     def preview(self, fmt, data, chunk_chars=1200):
-        segment = {"resource_id": "folder", "path": "report." + fmt, "total_bytes": len(data)}
+        segment = {"resource_id": "folder", "path": "report." + fmt, "upload": "u", "total_bytes": len(data)}
         for offset in range(0, len(data), SEGMENT):
             segment.update(offset=offset, content_base64=base64.b64encode(data[offset:offset + SEGMENT]).decode())
             if offset + SEGMENT < len(data):
@@ -132,7 +132,7 @@ class Documents(unittest.TestCase):
 
     def test_staging_refuses_interrupted_or_mismatched_uploads(self):
         data = b"x" * (SEGMENT + 10)
-        first = {"resource_id": "folder", "path": "big.txt", "total_bytes": len(data), "offset": 0,
+        first = {"resource_id": "folder", "path": "big.txt", "upload": "a", "total_bytes": len(data), "offset": 0,
                  "content_base64": base64.b64encode(data[:SEGMENT]).decode()}
         final = {**first, "offset": SEGMENT, "content_base64": base64.b64encode(data[SEGMENT:]).decode(),
                  "format": "txt", "pages": 1, "chunk_chars": 1200}
@@ -141,6 +141,10 @@ class Documents(unittest.TestCase):
         self.library.call("stage", first)
         with self.assertRaisesRegex(ValueError, "interrupted"):
             self.library.call("preview", {**final, "path": "other.txt"})
+        self.library.call("stage", first)
+        self.library.call("stage", {**first, "upload": "b"})
+        with self.assertRaisesRegex(ValueError, "interrupted"):
+            self.library.call("preview", final)
         with self.assertRaisesRegex(ValueError, "interrupted"):
             self.library.call("preview", final)
         with self.assertRaisesRegex(ValueError, "final segment"):
@@ -148,7 +152,34 @@ class Documents(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "incomplete"):
             self.library.call("preview", {**final, "offset": 0, "content_base64": first["content_base64"]})
 
-    def test_upgrades_a_version_1_index(self):
+    def test_expired_uploads_and_previews_are_released(self):
+        self.preview("md", b"abandoned")
+        self.library.call("stage", {"resource_id": "r", "path": "", "upload": "a", "total_bytes": 9, "offset": 0,
+                                    "content_base64": base64.b64encode(b"part").decode()})
+        slots = [self.library.staging, self.library.pending]
+        for slot in slots:
+            slot["deadline"] = 0
+        self.query("anything")
+        self.assertEqual([self.library.staging, self.library.pending], [None, None])
+        self.assertTrue(all(slot["file"].closed for slot in slots))
+
+    def test_gaps_at_cited_locations_come_first(self):
+        doc = Document()
+        figure = io.BytesIO()
+        Image.new("RGB", (40, 40), "white").save(figure, "PNG")
+        for _ in range(300):
+            doc.add_picture(figure)
+        doc.paragraphs[199].add_run("Target 6612")
+        word = io.BytesIO()
+        doc.save(word)
+        preview = self.preview("docx", word.getvalue())
+        self.assertEqual((len(preview["gaps"]), preview["gaps"][-1][0]), (257, "document"))
+        self.index(preview)
+        result = self.query("6612")
+        self.assertEqual([gap["location"] for gap in result["gaps"][:2]], ["paragraph 200", "paragraph 1"])
+        self.assertEqual((len(result["gaps"]), result["gaps_omitted"]), (8, 249))
+
+    def test_adds_gaps_and_settings_to_an_existing_index(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder, "documents.sqlite")
             with sqlite3.connect(path) as db:
@@ -163,7 +194,12 @@ class Documents(unittest.TestCase):
             self.library = Library(path, "identity.a", trained)
             self.addCleanup(self.library.db.close)
             self.assertEqual(self.query("315")["sources"][0]["excerpt"], "kept 315")
-            self.assertEqual(self.library.db.execute("PRAGMA user_version").fetchone()[0], 2)
+            # Version 0.1.0 opens only user_version 1; a revert must keep working.
+            self.assertEqual(self.library.db.execute("PRAGMA user_version").fetchone()[0], 1)
+            self.index(self.preview("md", b"added 927"))
+            self.library.db.close()
+            self.library = Library(path, "identity.a", trained)
+            self.assertEqual(self.search("927")[0]["location"], "line 1")
 
 
 if __name__ == "__main__":

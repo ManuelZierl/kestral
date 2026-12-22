@@ -12,6 +12,7 @@ import zipfile
 
 resource.setrlimit(resource.RLIMIT_AS, (768 << 20, 768 << 20))
 resource.setrlimit(resource.RLIMIT_CPU, (30, 30))
+resource.setrlimit(resource.RLIMIT_FSIZE, (128 << 20, 128 << 20))
 
 from PIL import Image
 from defusedxml.ElementTree import fromstring
@@ -26,6 +27,8 @@ gaps = []
 def gap(location, reason):
     if len(gaps) < 256:
         gaps.append(["gap", location, reason])
+    elif len(gaps) == 256:
+        gaps.append(["gap", "document", "More regions were not read; only the first 256 are listed"])
 
 
 def ocr(image, location):

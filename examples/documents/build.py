@@ -34,7 +34,7 @@ def declare(name, description, effect, properties, condition="requires-approval"
     capabilities.append({"name": name, "description": description, "effect": effect, "input_schema": schema})
 
 
-segment = {**ref, "offset": {"type": "integer", "minimum": 0, "maximum": MAX_BYTES - 1},
+segment = {**ref, "upload": key, "offset": {"type": "integer", "minimum": 0, "maximum": MAX_BYTES - 1},
            "total_bytes": {"type": "integer", "minimum": 1, "maximum": MAX_BYTES},
            "content_base64": {"type": "string", "minLength": 4, "maxLength": 699052}}
 declare("stage", "Receive one segment of a document before its preview. Nothing becomes searchable.",

@@ -14,7 +14,7 @@ function dashboard(appHost, file) {
     return controls.get(selector);
   }
   querySelector("#file").files = file ? [file] : [];
-  runInNewContext(script, { document: { querySelector }, window: { appHost: { getConfig: async () => ({}), ...appHost } }, btoa });
+  runInNewContext(script, { document: { querySelector }, window: { appHost: { getConfig: async () => ({}), ...appHost } }, btoa, crypto });
   querySelector("#resource").value = "fixture";
   return querySelector;
 }
@@ -95,12 +95,28 @@ test("a device file streams in confirmed segments within the configured budget",
     [["stage", 0, SEGMENT], ["stage", SEGMENT, SEGMENT], ["preview", 2 * SEGMENT, 3]]);
   assert.deepEqual(calls.map(({ resource_id, path, total_bytes }) => [resource_id, path, total_bytes]),
     Array(3).fill(["device", "report.md", bytes.length]));
+  assert.ok(calls[0].upload);
+  assert.equal(new Set(calls.map(({ upload }) => upload)).size, 1);
   assert.equal(calls[2].chunk_chars, 400);
   assert.deepEqual(statuses, ["Sending part 1 of 3. Confirm each part in Kestral…",
     "Sending part 2 of 3. Confirm each part in Kestral…", "Extracting text locally…"]);
   assert.match($("p[role]").textContent, /1 unread region\(s\)/);
   assert.match($("#gaps").textContent, /page 2 · 1 image region\(s\) not read/);
   assert.equal($("progress").hidden, true);
+});
+
+test("typing a source drops the chosen file, so remove names the typed copy", async () => {
+  let removed;
+  const $ = dashboard({ invoke: async (_, input) => { removed = input; return completed({ indexed: 0, removed: 4 }); } });
+  const picker = { files: [{ name: "report.md" }], set value(_) { this.files = []; } };
+  Object.defineProperties($("#file"), { files: { get: () => picker.files }, value: { set: value => { picker.value = value; } } });
+  await $("#remove").onclick();
+  assert.equal(JSON.stringify(removed), JSON.stringify({ resource_id: "device", path: "report.md" }));
+  $("#path").value = "budget.md";
+  $("#path").oninput();
+  await $("#remove").onclick();
+  assert.equal(JSON.stringify(removed), JSON.stringify({ resource_id: "fixture", path: "budget.md" }));
+  assert.equal($("p[role]").textContent, "fixture/budget.md: indexed 0 chunks; removed 4.");
 });
 
 test("files over the configured budget are refused before any upload", async () => {
