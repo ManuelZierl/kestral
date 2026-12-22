@@ -245,7 +245,7 @@ profile.
 
 Start it with `tag` to test a published release, or with `run_id` to test the
 assembled candidate of a manual **Release** run before tagging. Pull requests
-that change the harness test the latest published release. Every run uploads one
+that change the harness test the workflow's default tag. Every run uploads one
 JSON record per Ubuntu version.
 
 Commit the records you rely on to `release/qualification/v<version>/` and cite

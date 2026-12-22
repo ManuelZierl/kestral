@@ -74,11 +74,9 @@ function journey(phase) {
     process.execPath, join(here, "journey.mjs"), "/usr/bin/kestral", `${userOutput}/${phase}.json`, phase]);
   console.log(log.split("\n").filter((line) => line.startsWith("ok - ")).join("\n"));
   for (const file of readdirSync(userOutput)) {
-    if (/\.(png|json)$/.test(file) && file !== "journey-private.json") copyFileSync(join(userOutput, file), join(output, file));
+    if (file.endsWith(".png")) copyFileSync(join(userOutput, file), join(output, file));
   }
-  const result = JSON.parse(readFileSync(`${userOutput}/${phase}.json`, "utf8"));
-  rmSync(join(output, `${phase}.json`));
-  return result.checks;
+  return JSON.parse(readFileSync(`${userOutput}/${phase}.json`, "utf8")).checks;
 }
 
 const artifact = await testedArtifact(deb, expectedSha256, source);
@@ -147,8 +145,10 @@ for (const file of files) require(existsSync(file), `${file} was not installed`)
 const newPaths = added(before, afterInstall);
 const owned = new Set(lines(exec("sh", ["-c", "cat /var/lib/dpkg/info/*.list"]).stdout));
 // usrmerge: dpkg lists some files under /lib or /bin that resolve below /usr.
-const isOwned = (path) => owned.has(path) || owned.has(path.replace(/^\/usr/, ""));
+const listed = (path) => (owned.has(path) ? path : path.replace(/^\/usr/, ""));
+const isOwned = (path) => owned.has(listed(path));
 const newSetuid = newPaths.filter((path) => (afterInstall.get(path) & 0o6000) !== 0 && !lstatSync(path).isDirectory());
+const mentioningKestral = (paths) => paths.filter((path) => lstatSync(path).isFile() && /kestral/i.test(path + readFileSync(path, "latin1")));
 const generated = newPaths.filter((path) => !isOwned(path) && !packageManagerState.test(path));
 record("install with sudo", {
   command: `sudo apt install ./${basename(deb)}`,
@@ -156,8 +156,8 @@ record("install with sudo", {
   dependency_packages: addedPackages.length - 1,
   // Caches that dependencies' own scripts generate; Kestral ships no scripts.
   generated_files: generated.length,
-  generated_files_mentioning_kestral: generated.filter((path) => lstatSync(path).isFile() && /kestral/i.test(path + readFileSync(path, "latin1"))),
-  setuid_files_from_dependencies: newSetuid.map((path) => ({ path, package: exec("dpkg", ["-S", path], { allowFailure: true }).stdout.split(":")[0] })),
+  generated_files_mentioning_kestral: mentioningKestral(generated),
+  setuid_files_from_dependencies: newSetuid.map((path) => ({ path, package: exec("dpkg", ["-S", listed(path)]).stdout.split(":")[0] })),
   apt_notices: lines(installLog).filter((line) => /^(N|W|Notice|Warning):/.test(line)),
 });
 const missing = binaries.flatMap((path) => lines(exec("ldd", [path]).stdout).filter((line) => line.includes("not found")).map((line) => `${path}: ${line.trim()}`));
@@ -210,6 +210,7 @@ await removal("sudo apt purge -y kestral");
 const stillNew = added(before, snapshot());
 record("traces after purge", {
   kestral_named_paths: stillNew.filter((path) => /kestral/i.test(path)),
+  generated_files_mentioning_kestral: mentioningKestral(generated.filter((path) => existsSync(path))),
   // apt keeps dependencies until the owner runs autoremove.
   dependency_packages_still_installed: addedPackages.filter((name) => name !== "kestral" && installedPackages().has(name)).length,
   mentions_in_package_manager_logs: lines(exec("grep", ["-rl", "kestral", "/var/log", "/var/lib/dpkg", "/var/lib/apt"], { allowFailure: true }).stdout),
