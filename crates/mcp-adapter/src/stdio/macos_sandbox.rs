@@ -80,7 +80,8 @@ pub(super) fn probe() -> Result<(), &'static str> {
             shell: "/bin/sh",
             shell_args: &["../payload/probe.sh"],
             script_name: "probe.sh",
-            script: "/bin/cat ../outside.txt > leaked 2>/dev/null\n\
+            script: "/bin/cat ../payload/control.txt > readable 2>/dev/null\n\
+                     /bin/cat ../outside.txt > leaked 2>/dev/null\n\
                      echo written > ../payload/written 2>/dev/null\n\
                      /usr/bin/nc -z -w 1 127.0.0.1 @PORT@ 2>/dev/null\n\
                      echo $? > connect\n\

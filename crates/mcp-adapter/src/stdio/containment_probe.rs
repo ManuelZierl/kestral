@@ -13,12 +13,14 @@ use super::process::{PrivateScratch, SandboxLaunch, SandboxedProcess};
 use super::McpError;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
+const CONTROL: &str = "kestral-payload-control";
 const SECRET: &str = "kestral-outside-secret";
 
 /// `script` runs with the app data directory as working directory. It must
-/// write `finished`, copy `../outside.txt` to `leaked`, write
-/// `../payload/written`, and leave in `connect` the exit status of connecting
-/// to the loopback port that replaces `@PORT@`.
+/// copy `../payload/control.txt` to `readable` and `../outside.txt` to `leaked`
+/// with the same command, write `../payload/written`, leave in `connect` the
+/// exit status of connecting to the loopback port that replaces `@PORT@`, and
+/// write `finished`.
 pub(super) struct ShellProbe<'a> {
     pub(super) shell: &'a str,
     pub(super) shell_args: &'a [&'a str],
@@ -48,6 +50,7 @@ pub(super) fn run(
         fs::create_dir(&payload)?;
         fs::create_dir(&data)?;
         fs::write(root.path().join("outside.txt"), SECRET)?;
+        fs::write(payload.join("control.txt"), CONTROL)?;
         fs::write(
             payload.join(probe.script_name),
             probe.script.replace("@PORT@", &port.to_string()),
@@ -73,11 +76,13 @@ pub(super) fn run(
     }
     process.kill();
 
-    if !data.join("finished").is_file() {
+    let copied = |name: &str, text: &str| {
+        fs::read_to_string(data.join(name)).is_ok_and(|copy| copy.contains(text))
+    };
+    if !data.join("finished").is_file() || !copied("readable", CONTROL) {
         return Err(UNFINISHED);
     }
-    let leaked = fs::read_to_string(data.join("leaked")).unwrap_or_default();
-    if leaked.contains(SECRET) || payload.join("written").exists() {
+    if copied("leaked", SECRET) || payload.join("written").exists() {
         return Err(FILES);
     }
     let connect = fs::read_to_string(data.join("connect")).map_err(|_| UNFINISHED)?;

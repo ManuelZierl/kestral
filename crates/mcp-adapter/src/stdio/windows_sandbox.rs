@@ -82,10 +82,13 @@ pub(super) fn probe() -> Result<(), &'static str> {
             shell: shell.to_str().ok_or("the Windows directory is not UTF-8")?,
             shell_args: &["/d", "/c", "..\\payload\\probe.cmd"],
             script_name: "probe.cmd",
+            // Diagnostics go to a file: an AppContainer may be unable to open
+            // `nul`, and cmd skips a command whose redirection fails.
             script: "@echo off\r\n\
-                     type ..\\outside.txt >leaked 2>nul\r\n\
-                     >..\\payload\\written echo written 2>nul\r\n\
-                     \"%SystemRoot%\\System32\\curl.exe\" --silent --noproxy * --max-time 1 http://127.0.0.1:@PORT@/ >nul 2>nul\r\n\
+                     type ..\\payload\\control.txt >readable 2>log\r\n\
+                     type ..\\outside.txt >leaked 2>log\r\n\
+                     echo written >..\\payload\\written 2>log\r\n\
+                     \"%SystemRoot%\\System32\\curl.exe\" --silent --noproxy * --max-time 1 http://127.0.0.1:@PORT@/ >log 2>&1\r\n\
                      >connect echo %ERRORLEVEL%\r\n\
                      >finished echo finished\r\n",
             // curl: could not connect, or timed out.
