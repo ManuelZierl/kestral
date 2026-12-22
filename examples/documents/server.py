@@ -91,7 +91,7 @@ def parse(source, kind, pages, size, trained):
                 raise
             if failed:
                 errors.seek(max(0, errors.seek(0, os.SEEK_END) - 300))
-                raise ValueError(errors.read().decode(errors="replace") or "Parser stopped at resource limit")
+                raise ValueError(errors.read().decode(errors="replace") or f"Parser crashed or hit a resource limit (status {failed})")
     except BaseException:
         output.close()
         raise
