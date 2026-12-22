@@ -144,11 +144,12 @@ These limits apply to the optional Documents example (`examples/documents`).
   Documents shows per-part and per-stage status. A parser that has started
   cannot be cancelled; it finishes within its limits and its result is not
   indexed.
-- The backend cannot read host-stored app settings. The excerpt-count budget
-  therefore takes effect after the next indexing.
+- Documents does not yet use the app settings that Kestral sends with each
+  call. The excerpt-count budget therefore takes effect after the next indexing.
 - Grounded Chat answers were qualified only with small local text models, nine
-  questions and five short synthetic documents. The facts were right, but the
-  models left the source out of some answers; the
+  questions and five short synthetic documents. The facts they gave were right,
+  but they left the source out of some answers and one model never finished the
+  question about an unread picture; the
   [recorded results](https://github.com/ManuelZierl/kestral/tree/develop/examples/documents#answers-from-a-real-model)
   list them. Larger libraries, real documents and other models are untested.
   Kestral does not verify that a model quotes or attributes an excerpt
