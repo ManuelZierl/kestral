@@ -12,6 +12,8 @@ const BOOTSTRAP_DIRECTORY = "_app/immutable/entry";
  * the client with `script-src 'self'`, which blocks every inline script. The
  * script stays classic and parser-blocking because it mounts the app into
  * `document.currentScript.parentElement`.
+ *
+ * @param {string} buildDirectory
  */
 export async function externalizeBootstrap(buildDirectory) {
   const pagePath = join(buildDirectory, "index.html");

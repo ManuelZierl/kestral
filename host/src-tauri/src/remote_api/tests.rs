@@ -275,6 +275,81 @@ fn remote_create_chat_thread_does_not_nest_async_runtimes() {
 }
 
 #[test]
+fn a_response_that_leaves_the_request_body_unread_closes_the_connection_openly() {
+    use std::io::{Read, Write};
+
+    let path = std::env::temp_dir().join(format!("remote-unread-body-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&path).unwrap();
+    let events = Arc::new(RemoteEventHub::default());
+    let pending = Arc::new(PendingApprovals::default());
+    let notices = Arc::new(Mutex::new(
+        TrustedNoticeStore::new(path.join("trusted-notices.json")).unwrap(),
+    ));
+    let chrome = Arc::new(RemoteChrome {
+        pending: pending.clone(),
+        notices: notices.clone(),
+        events: events.clone(),
+        next_request_id: AtomicU64::new(0),
+    });
+    let paths =
+        HostPaths::resolve_startup_from(path.clone(), std::iter::empty::<OsString>(), |_| None)
+            .unwrap();
+    let auth = RemoteOwnerAuth::open(
+        paths.remote_owner_auth_path(),
+        paths.remote_owner_pairing_path(),
+        "https://kestral.example",
+        None,
+    )
+    .unwrap();
+    let state = Arc::new(ServerState {
+        host: build_host(paths, chrome, pending, notices).unwrap(),
+        events,
+        auth: Mutex::new(auth),
+        auth_revision: tokio::sync::watch::channel(0).0,
+        allowed_origin: "https://kestral.example".into(),
+        active_commands: AtomicUsize::new(0),
+    });
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let listener = runtime
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let address = listener.local_addr().unwrap();
+    let app = Router::new().fallback(handle_request).with_state(state);
+    let server = runtime.spawn(async move { axum::serve(listener, app).await });
+
+    let request = |path: &str, body: &str| {
+        let mut connection = std::net::TcpStream::connect(address).unwrap();
+        connection
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        // A proxy may forward the headers before the body, as this does.
+        write!(
+            connection,
+            "POST {path} HTTP/1.1\r\nHost: kestral.example\r\nOrigin: https://kestral.example\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        let _ = connection.write_all(body.as_bytes());
+        let mut response = vec![0; 4096];
+        let length = connection.read(&mut response).unwrap();
+        String::from_utf8_lossy(&response[..length]).to_ascii_lowercase()
+    };
+
+    let unread = request("/api/invoke/list_apps", "{}");
+    assert!(unread.starts_with("http/1.1 401"), "{unread}");
+    assert!(unread.contains("connection: close\r\n"), "{unread}");
+
+    let read = request("/api/auth/register/start", r#"{"pairing_code":"wrong"}"#);
+    assert!(read.starts_with("http/1.1 401"), "{read}");
+    assert!(!read.contains("connection: close"), "{read}");
+
+    server.abort();
+    drop(runtime);
+    let _ = std::fs::remove_dir_all(path);
+}
+
+#[test]
 fn remote_compare_and_update_app_config_refuses_a_stale_write() {
     let path = std::env::temp_dir().join(format!("remote-config-cas-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&path).unwrap();

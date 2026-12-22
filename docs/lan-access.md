@@ -139,7 +139,7 @@ journalctl -u kestral
 
 A service like this has no unlocked Secret Service, so **Settings → Model
 providers** cannot store an API key: saving one fails instead of falling back
-to plain text. Model servers that need no key, such as Ollama, work.
+to plain text. Model servers that need no key, such as Ollama, work without it.
 
 The exact browser origin (scheme, hostname, **and port**) must be fixed before
 the first passkey registration. Do **not** set
@@ -193,13 +193,6 @@ installed it (for a packaged systemd service, typically
 `sudo systemctl reload caddy`). If this Caddy instance already has a global
 options block, merge the `auto_https` option into it.
 
-The published `v0.1.0-alpha.1` browser client starts from an inline script, which
-this policy blocks: the page stays blank. For that release only, change
-`script-src 'self'` to
-`script-src 'self' 'sha256-D8bhNsZir4wRA7LRO7RLMcYPhFB1BSSItE4OHmKGJgI='`, the
-hash of that one script. Later clients contain no inline script and need no
-exception. Never use `'unsafe-inline'` for `script-src`.
-
 **Do not** add the static-client `Content-Security-Policy` or
 `X-Frame-Options: DENY` to `/api/*`: Kestral custom app frames require
 their own host-generated policy. The `/api/events/stream` endpoint also needs
@@ -232,6 +225,31 @@ Kestral page: protect Caddy's CA key, back it up securely if appropriate, and
 remove the client trust entry if the CA key is compromised. With local-CA
 deployment, avoid enabling long-lived HSTS until certificate trust and recovery
 are working on every device.
+
+### Exceptions for the published v0.1.0-alpha.1
+
+Later builds need none of these. For that release only:
+
+- Its browser client starts from an inline script, which the policy above
+  blocks: the page stays blank. Change `script-src 'self'` to
+  `script-src 'self' 'sha256-D8bhNsZir4wRA7LRO7RLMcYPhFB1BSSItE4OHmKGJgI='`,
+  the hash of that one script. Never use `'unsafe-inline'` for `script-src`.
+- Its backend closes some connections without telling the proxy, so an action
+  can fail with HTTP 502. Replace the `reverse_proxy` line with:
+
+  ~~~caddy
+  reverse_proxy 127.0.0.1:4310 {
+      transport http {
+          keepalive off
+      }
+  }
+  ~~~
+
+- When a session ended while a page was open, for example because the backend
+  restarted, reload the page after signing in again. Otherwise the old error
+  stays visible.
+- It requires an API key for every model server, even a local one that ignores
+  it. Without an unlocked Secret Service it cannot save one.
 
 ## 5. Pair and verify on a second device
 

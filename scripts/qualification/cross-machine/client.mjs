@@ -52,7 +52,9 @@ export class Client {
    * backend limits concurrent commands. The latter are counted for the record.
    */
   async #describeFailure(response) {
-    const body = await response.text().catch(() => "");
+    // A page that moved on can leave a response unfinished for good.
+    const unread = new Promise((resolve) => setTimeout(resolve, 5_000, "(body not received)"));
+    const body = await Promise.race([response.text().catch(() => "(body not received)"), unread]);
     if (response.status() === 400 && /kernel[ _]busy/.test(body)) return null;
     if (response.status() === 429 && body.includes("too many host commands")) {
       this.refusedForLoad += 1;
