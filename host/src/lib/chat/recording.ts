@@ -1,8 +1,10 @@
+import { opusMp4ToOgg } from "./opusInMp4";
+
 const MAX_BYTES = 720_000;
 const MAX_MS = 120_000;
 
 // Most preferred first. Opus is named explicitly because WebKitGTK advertises
-// plain audio/mp4, then records an empty AAC file; its Opus track works.
+// plain audio/mp4, then records an empty AAC file; its Opus packets are intact.
 // Safari releases without WebM record AAC through the plain audio/mp4 entry.
 const WEBKITGTK_FORMAT = "audio/mp4;codecs=opus";
 const FORMATS = [
@@ -17,25 +19,6 @@ const FORMATS = [
 // WebKitGTK writes one-second fragments and often drops the unfinished last one,
 // and with it the final words. Recording on a little completes that fragment.
 const WEBKITGTK_TAIL_MS = 1_200;
-
-/** WebKitGTK writes the header of the last fragment twice. The first copy points
- * at the wrong bytes, which decoders turn into noise, so drop a fragment header
- * (`moof`) that is followed by another one instead of its data. */
-function withoutRepeatedFragmentHeaders(mp4: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> {
-  const view = new DataView(mp4.buffer, mp4.byteOffset, mp4.byteLength);
-  const isHeader = (at: number) => at + 8 <= mp4.length && view.getUint32(at + 4) === 0x6d6f6f66;
-  const kept: number[] = [];
-  for (let at = 0; at < mp4.length;) {
-    const size = at + 8 <= mp4.length ? view.getUint32(at) : 0;
-    // Not a plain box: leave the rest as recorded.
-    const end = size >= 8 ? Math.min(at + size, mp4.length) : mp4.length;
-    if (!(isHeader(at) && isHeader(end))) {
-      for (let i = at; i < end; i += 1) kept.push(mp4[i]);
-    }
-    at = end;
-  }
-  return Uint8Array.from(kept);
-}
 
 export interface Clip {
   audio_base64: string;
@@ -58,7 +41,7 @@ export async function record(
     throw new Error(`This browser or webview cannot record a supported audio format (WebM, MP4 or Ogg).${hint}`);
   }
   // Providers receive the container type alone.
-  const mimeType = format.split(";")[0];
+  let mimeType = format.split(";")[0];
   signal.throwIfAborted();
   if (requestAccess) {
     await requestAccess();
@@ -79,7 +62,7 @@ export async function record(
     signal.throwIfAborted();
     const capture = new MediaRecorder(stream, { mimeType: format, audioBitsPerSecond: 32000 });
     recorder = capture;
-    const blob = await new Promise<Blob>((resolve, reject) => {
+    let blob = await new Promise<Blob>((resolve, reject) => {
       const chunks: Blob[] = [];
       let bytes = 0;
       capture.ondataavailable = ({ data }) => {
@@ -98,8 +81,11 @@ export async function record(
     });
     signal.throwIfAborted();
     if (!blob.size) throw new Error("The microphone returned an empty recording.");
-    let bytes = new Uint8Array(await blob.arrayBuffer());
-    if (format === WEBKITGTK_FORMAT) bytes = withoutRepeatedFragmentHeaders(bytes);
+    if (format === WEBKITGTK_FORMAT) {
+      blob = opusMp4ToOgg(new Uint8Array(await blob.arrayBuffer())) ?? blob;
+      mimeType = blob.type;
+    }
+    const bytes = new Uint8Array(await blob.arrayBuffer());
     let binary = "";
     for (let i = 0; i < bytes.length; i += 8192) {
       binary += String.fromCharCode(...bytes.subarray(i, i + 8192));

@@ -320,11 +320,11 @@ trusted HTTPS origin for browser access. A reverse proxy that sends a
 `Permissions-Policy` header must allow `microphone=(self)`, as in the
 [browser deployment example]({{ internal_link_prefix }}{% link deployment-modes.md %}).
 
-| Where Kestral runs | Recording format used | Checked with |
+| Where Kestral runs | Format sent to the provider | Checked with |
 |---|---|---|
 | Chromium browser | WebM, Opus | A fake microphone, the browser client and `host-server` |
 | Windows desktop app (WebView2) | WebM, Opus | A fake microphone and the real desktop app |
-| Linux desktop app (WebKitGTK) | MP4, Opus | A virtual microphone, the `.deb` and the AppImage |
+| Linux desktop app (WebKitGTK) | Ogg, Opus | A virtual microphone, the `.deb` and the AppImage |
 | Safari on iOS, Chrome on Android, Firefox, desktop Safari | Chosen from what the browser offers | Not checked |
 
 In the desktop app, pressing **Dictate** is the permission: Kestral opens the
@@ -365,10 +365,9 @@ directory under **Apps → Install an app**.
 It requires the unsafe native backend opt-in. Review its unsandboxed authority
 and grant Chat the requested approval-required transcription permission.
 
-Choose **Dictate**, allow microphone access, then **Stop**. Where Kestral
-records MP4 with Opus, as in the Linux desktop app, it shows **Finishing
-recording…** for about a second more, with the microphone still open, so the
-last words are kept. Recording ends
+Choose **Dictate**, allow microphone access, then **Stop**. The Linux
+desktop app then shows **Finishing recording…** for about a second more, with
+the microphone still open, so the last words are kept. Recording ends
 after two minutes and clips over 720 KB are rejected. Choose a language or
 automatic detection. **Transcribe** sends audio to the host and the selected
 app for processing. Review the provider before approving; a different app

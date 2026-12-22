@@ -84,7 +84,8 @@ node scripts/check-doc-links.mjs docs/_site /kestral
 The **Dictation qualification** workflow runs `scripts/qualify-dictation.mjs`
 when dictation code changes. It drives Chat dictation in Chromium through
 `host-server`, and in the packaged desktop app in WebView2 and WebKitGTK, with
-synthetic microphones and a fake speech server. `tauri.dictation-test.conf.json`
+synthetic microphones and a fake speech server, and on Linux decodes the received
+clip with FFmpeg. `tauri.dictation-test.conf.json`
 belongs to that test build only. A Linux AppImage needs
 `--config src-tauri/tauri.appimage.conf.json` and `gstreamer1.0-plugins-bad` at
 build time to include the plugins that microphone capture needs.

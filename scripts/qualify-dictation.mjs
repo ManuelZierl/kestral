@@ -8,8 +8,8 @@
 // Chromium is driven through WebDriver, the desktop webviews through their own
 // remote inspectors, so the product contains no test hook. The desktop engines
 // need a debug `tauri build`, for WebView2 with tauri.dictation-test.conf.json.
-// WebKitGTK needs a display and a PulseAudio server, whose default source is
-// replaced during the run. .github/workflows/dictation-qualification.yml has
+// Linux needs ffmpeg; WebKitGTK also needs a display and a PulseAudio server,
+// whose default source is replaced during the run. .github/workflows/dictation-qualification.yml has
 // the full setups.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
@@ -31,6 +31,7 @@ const FORMATS = [
   "audio/mp4", "audio/ogg;codecs=opus", "audio/ogg",
 ];
 const TRANSCRIPT = "dictated words";
+const TONE = 440;
 
 const { values: options } = parseArgs({ options: {
   engine: { type: "string" },
@@ -112,7 +113,6 @@ const speechPort = await listen(async (request, response) => {
   }).formData();
   const file = form.get("file");
   const bytes = Buffer.from(await file.arrayBuffer());
-  if (options.evidence) await writeFile(`${options.evidence}.clip${Date.now()}`, bytes); // TEMPORARY
   speech.clips.push({ type: file.type, name: file.name, size: bytes.length, container: container(bytes), bytes });
   if (speech.mode === "hang") {
     speech.waiting += 1;
@@ -127,19 +127,21 @@ const speechPort = await listen(async (request, response) => {
   }
 });
 
-// Every MP4 fragment header must be followed by its data. WebKitGTK repeats the
-// last header, which decoders turn into noise.
-function assertWholeFragments(bytes) {
-  let previous;
-  for (let at = 0; at < bytes.length;) {
-    const size = bytes.readUInt32BE(at);
-    const type = bytes.toString("latin1", at + 4, at + 8);
-    assert.ok(size >= 8 && at + size <= bytes.length, `broken MP4 box ${type} at ${at}`);
-    if (previous === "moof") assert.equal(type, "mdat", "an MP4 fragment header without its data");
-    previous = type;
-    at += size;
-  }
-  assert.notEqual(previous, "moof", "the MP4 clip ends with a fragment header");
+// A label and a size prove little: WebKitGTK writes MP4 that its own decoder
+// plays and FFmpeg, which many speech servers use, turns into noise.
+function assertDecodes(bytes, seconds) {
+  const rate = 48_000;
+  const { status, stdout, stderr, error } = spawnSync("ffmpeg",
+    ["-v", "error", "-i", "pipe:0", "-f", "f32le", "-ac", "1", "-ar", `${rate}`, "pipe:1"],
+    { input: bytes, maxBuffer: 64 * 1024 * 1024 });
+  assert.equal(status, 0, `ffmpeg: ${error ?? stderr}`);
+  assert.equal(`${stderr}`, "", "the clip decodes with errors");
+  const samples = Array.from({ length: stdout.length / 4 }, (_, i) => stdout.readFloatLE(i * 4));
+  assert.ok(samples.length >= seconds * rate, `only ${samples.length / rate} s of ${seconds} s recorded`);
+  if (engine !== "webkitgtk") return;
+  const middle = samples.slice(rate, 2 * rate);
+  const tone = middle.filter((sample, i) => i > 0 && middle[i - 1] < 0 && sample >= 0).length;
+  assert.ok(Math.abs(tone - TONE) < 5, `expected a ${TONE} Hz tone, decoded ${tone} Hz`);
 }
 
 function container(bytes) {
@@ -357,7 +359,7 @@ async function virtualMicrophone() {
   const timer = setInterval(() => {
     const due = Math.floor((performance.now() - started) * rate / 1000) - written;
     const block = Buffer.alloc(due * 2);
-    for (let i = 0; i < due; i += 1) block.writeInt16LE(Math.round(9_000 * Math.sin(2 * Math.PI * 440 * (written + i) / rate)), i * 2);
+    for (let i = 0; i < due; i += 1) block.writeInt16LE(Math.round(9_000 * Math.sin(2 * Math.PI * TONE * (written + i) / rate)), i * 2);
     written += due;
     try { writeSync(pipe, block); } catch (error) { if (error.code !== "EAGAIN") throw error; }
   }, 20);
@@ -537,7 +539,8 @@ async function dictates() {
   await until("transcript", async () => await draft() === `start ${TRANSCRIPT} end`);
   const [{ bytes, ...clip }] = speech.clips.splice(0);
   assert.equal(clip.container, clip.type, "the clip must be the container it is labelled as");
-  if (clip.container === "audio/mp4") try { assertWholeFragments(bytes); } catch (error) { console.log(`TEMPORARY ${error.message}`); }
+  // ffmpeg is not part of the Windows setup.
+  if (process.platform !== "win32") assertDecodes(bytes, 2.4);
   assert.ok(clip.size > 1_000, `clip holds only ${clip.size} bytes`);
   assert.equal(await run(`return document.querySelectorAll("article.entry").length`), 0);
   pass("records, transcribes after approval and inserts at the cursor without sending", clip);
