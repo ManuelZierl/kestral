@@ -36,7 +36,8 @@ pub(super) fn run(
     const LAUNCH: &str = "the OS refused to start a sandboxed process";
     const UNFINISHED: &str = "a sandboxed process started but did not finish its probe";
     const FILES: &str = "the OS sandbox did not deny filesystem access outside the app";
-    const NETWORK: &str = "the OS sandbox was not confirmed to deny network access";
+    const NETWORK: &str = "a sandboxed process reached a network listener on this host";
+    const CONNECT: &str = "the sandboxed network check gave no clear refusal";
 
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|_| FIXTURE)?;
     listener.set_nonblocking(true).map_err(|_| FIXTURE)?;
@@ -80,10 +81,12 @@ pub(super) fn run(
         return Err(FILES);
     }
     let connect = fs::read_to_string(data.join("connect")).map_err(|_| UNFINISHED)?;
-    let untouched =
-        matches!(listener.accept(), Err(error) if error.kind() == ErrorKind::WouldBlock);
-    if !untouched || !probe.refused_connect.contains(&connect.trim()) {
+    if !matches!(listener.accept(), Err(error) if error.kind() == ErrorKind::WouldBlock) {
         return Err(NETWORK);
+    }
+    if !probe.refused_connect.contains(&connect.trim()) {
+        eprintln!("DIAG connect={connect:?}");
+        return Err(CONNECT);
     }
     Ok(())
 }

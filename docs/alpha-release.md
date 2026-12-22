@@ -60,13 +60,14 @@ This alpha makes no claim of:
 
 - production or general-user readiness;
 - a mature app ecosystem or marketplace;
-- OS-level filesystem, network, or process isolation for native backends;
+- OS-level isolation for native backends that declare `unsandboxed`, or resource
+  limits for any backend;
 - measured or proven leanness; or
 - macOS, MSI, signed native, multi-user, or tenant-hosting support.
 
 Custom app UI does run in constrained opaque-origin frames. That browser boundary
-does not sandbox a native backend, which runs with the backend operating-system
-account's authority after explicit unsafe-backend opt-in. Resource, startup, and
+does not sandbox a native backend. An unsandboxed one runs with the backend
+operating-system account's authority after explicit unsafe-backend opt-in. Resource, startup, and
 time-to-first-result baselines remain release evidence to collect, not results
 that follow from the architecture.
 

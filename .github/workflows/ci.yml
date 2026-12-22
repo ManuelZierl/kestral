@@ -122,6 +122,16 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+      - name: DIAG
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Get-NetFirewallProfile | Format-Table Name,Enabled,DefaultInboundAction,DefaultOutboundAction
+          Get-Service mpssvc,BFE,MpsSvc | Format-Table
+          CheckNetIsolation LoopbackExempt -s
+          whoami /priv
+          icacls C:\
+          icacls C:\Users
       - name: Verify sandbox enforcement
         run: cargo test --locked -p mcp-adapter --lib --test native_sandbox --test conformance_stdio -- --nocapture
       - name: Rust lints

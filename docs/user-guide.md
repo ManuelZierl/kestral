@@ -489,7 +489,7 @@ formulas are never run.
 The parser requires Linux Bubblewrap. On Windows and macOS, `build.py` refuses
 to build the package, so Documents is unavailable there; there is no
 unsandboxed parser fallback. The plan is to run the same `extract.py` contract
-under Kestral's packaged-backend isolation once that covers those platforms,
+under Kestral's packaged-backend isolation, which now covers those platforms,
 instead of the example launching Bubblewrap itself. See
 [Alpha limitations]({{ internal_link_prefix }}{% link honest-gaps.md %}#document-retrieval).
 

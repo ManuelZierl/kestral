@@ -383,7 +383,7 @@ On Unix, the shared host JSON persistence boundary creates files with mode
 configuration, secret-reference metadata, authentication records, lifecycle
 journals, and audit data private to the account running Kestral. Native app
 backends run as that same account in the 0.1 series, so file modes do not create
-an isolation boundary between Kestral and enabled native backend code.
+an isolation boundary between Kestral and unsandboxed native backend code.
 
 Profile registry v1 stores `selected_next_launch_profile_id` separately from
 the running process's immutable runtime profile identity. Profile creation and

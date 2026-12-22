@@ -49,12 +49,20 @@ hidden fallback behavior.
 
 - Grants, Runs, and provenance cover actions mediated by Kestral. They do not
   observe or constrain direct actions by an unsandboxed native process.
-- Linux OS isolation covers packaged `mcp-stdio` and executable backends that
-  declare `sandboxed`, their migrations, and configured stdio servers using
-  the default sandboxed connection. Configured stdio servers with relative
-  script/asset paths require an explicit owner choice to run without isolation.
-  Other operating systems, agent workers, and runtime resource quotas are not
-  covered by this launcher.
+- OS isolation covers backends that declare `sandboxed`, including agent
+  workers, their migrations, and configured stdio servers using the default
+  connection, on Linux x86-64 and ARM64, Windows, and macOS. It is proven by
+  automated adversarial tests on GitHub-hosted runners, not on a range of real
+  desktops. Kestral itself has no supported macOS release.
+- The sandbox sets no resource quotas. On Windows it does not separate the
+  clipboard and other shared state of the desktop session, or cover files that
+  are already open to all app packages. On macOS it depends on `sandbox-exec`,
+  which Apple has deprecated, and a hostile process can outlive the host while
+  staying confined.
+- Existing packages keep the mode they declare. Kestral Pi and the packages
+  under `examples/` still declare `unsandboxed`.
+- Configured stdio servers with relative script/asset paths require an explicit
+  owner choice to run without isolation.
 - Release builds require a user-level opt-in before any unsandboxed native app
   can activate. The opt-in is host-wide rather than scoped to one package.
 - Custom app UI is sandboxed in an opaque-origin iframe, but OS-level per-frame
@@ -111,7 +119,7 @@ These limits apply to the optional Documents example (`examples/documents`).
 - The parser runs only under Linux Bubblewrap. On Windows and macOS the
   package does not build, and there is no unsandboxed fallback. The planned
   path is to run the same parser contract under Kestral's packaged-backend
-  isolation once that covers those platforms. The Python library server
+  isolation, which now covers those platforms. The Python library server
   itself is an unsandboxed native backend.
 - File Broker sources are limited to 512 KiB because the broker returns at
   most one bounded segment from the start of a file to a surface. Larger
