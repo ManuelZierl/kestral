@@ -340,32 +340,56 @@ a bounded preview of encoded audio.
 ### Optional web search
 
 The [Web Search example](https://github.com/ManuelZierl/kestral/tree/develop/examples/web-search)
-searches English Wikipedia articles or Stack Overflow questions. It is not a
-general web crawler. On the host, install Node.js 22 and download the example.
-In **Apps → Install an app**, select its `dist` directory. This unsigned
-network backend runs **unsandboxed** and requires the host's unsafe native
-backend opt-in. Review its source and permissions before installing.
+searches English Wikipedia articles, Stack Overflow questions, or the general
+web through a [SearXNG](https://docs.searxng.org/) instance you choose, and can
+read the text of a page a search returned. It is not a crawler. On the host,
+install Node.js 22 and download the example. In **Apps → Install an app**,
+select its `dist` directory. This unsigned network backend runs
+**unsandboxed** and requires the host's unsafe native backend opt-in. Review
+its source and permissions before installing.
 
-Open **Web Search → Search** to submit a public query directly. To let Chat
-search, approve its separate `web.search` grant and use a tool-capable model
-whose profile allows that tool. Try “Search Wikipedia for the James Webb Space
-Telescope and cite two sources.” Review the query and destination before
-approving each call. Decline if the query contains private information.
-Local-only artifact rules do not inspect search queries: this per-use approval
-is the only check, so keep the grant approval-required.
+Choose the service under **Settings → Apps → Web Search → Search service and
+limits**, then select **Save**. Chat and the model cannot change it.
 
-The service receives the query. The selected Chat provider can receive
-excerpts, which are untrusted text and may contain misleading instructions.
-Each search requests one to five results (default three), limits each excerpt
-to 900 characters, and stops after ten seconds or 512 KiB. Only the two
-fixed HTTPS APIs are contacted; redirects are refused. Cancellation cannot
-recall an already transmitted query. Network errors, rate limits and
-missing tools do not produce evidence.
+| Setting | Meaning | Default and bounds |
+|---|---|---|
+| **Search service** | `wikipedia`, `stackoverflow` or `searxng` | `wikipedia` |
+| **SearXNG address** | Your SearXNG instance, used by `searxng`. It must allow JSON output (`search.formats` includes `json`). Use `https://`, or `http://` only for `localhost` or `127.0.0.1`. | empty |
+| **Results per search** | Most sources one search returns | 3, from 1 to 5 |
+| **Time limit in seconds** | Limit for one search or page read | 10, from 1 to 30 |
+| **Response size limit in KiB** | Most data one search or page read downloads. A larger search response fails; a larger page is read up to this point. | 512, from 16 to 2048 |
+| **Page text limit in characters** | Most page text one read keeps | 6000, from 500 to 20000 |
+
+Open **Web Search → Search** to submit a public query directly, or **Read a
+result** with the exact URL of a source an earlier search returned. To let
+Chat search, approve its separate `web.search` grant, and `web.fetch` if Chat
+may read result pages; then use a tool-capable model whose profile allows
+those tools. Try “Search for the James Webb Space Telescope and cite two
+sources.” Review the query or page address before approving each call. The
+approval for a search does not name the search service; check **Settings** if you
+are unsure where queries go. Decline if the query contains private information. Local-only artifact
+rules do not inspect search queries: this per-use approval is the only check,
+so keep both grants approval-required.
+
+The selected service receives the query; each result's site receives a page
+request when you approve reading it. The selected Chat provider can receive
+excerpts and page text, which are untrusted and may contain misleading
+instructions. Wikipedia and Stack Overflow are contacted only through their
+fixed HTTPS APIs. The SearXNG address is your own configuration: it may be on
+your local network, and query text cannot change it. Search redirects are
+refused. Pages are read only over HTTPS from public addresses, only when a
+search since Web Search last started returned that exact URL, and follow at
+most three redirects within the same site. Each excerpt is limited to 900
+characters. Cancellation cannot recall an already transmitted query. Network
+errors, rate limits, invalid settings and missing tools do not produce
+evidence. API-key services such as the Brave Search API are not supported,
+because packaged app backends cannot receive stored credentials.
 
 **Retrieved sources** shows provider-supplied excerpts, authors, timestamps
-and links from artifacts attached to that reply. Matching `[src:…]` markers
-link to those sources. A match does not establish that the source supports
-the answer. Search artifacts persist with the workspace.
+and links from search and page artifacts attached to that reply. Matching
+`[src:…]` markers link to those sources. A match does not establish that the
+source supports the answer. Search and page artifacts persist with the
+workspace.
 
 ### Search local documents
 

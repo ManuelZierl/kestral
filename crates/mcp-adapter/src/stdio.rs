@@ -36,6 +36,8 @@ mod linux_sandbox;
 const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const WRITE_QUEUE_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const NOTIFY_TIMEOUT: Duration = Duration::from_secs(10);
+/// A cancelled caller waits at most this long for the announcement to be sent.
+const CANCEL_ANNOUNCE_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Depth of the reader thread's response queue.
 ///
@@ -531,6 +533,22 @@ impl StdioTransport {
     }
 }
 
+impl StdioTransport {
+    fn notify_within(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<(), McpError> {
+        let mut message = json!({"jsonrpc": "2.0", "method": method});
+        if !params.is_null() {
+            message["params"] = params;
+        }
+        let options = RequestOptions::with_timeout(timeout);
+        self.send_until(message, method, &options, Instant::now() + timeout)
+    }
+}
+
 impl McpTransport for StdioTransport {
     fn request(
         &self,
@@ -572,6 +590,13 @@ impl McpTransport for StdioTransport {
         )?;
         loop {
             if options.is_cancelled() {
+                // Best effort, so the server can stop working on the request
+                // instead of refusing the next one as busy.
+                let _ = self.notify_within(
+                    "notifications/cancelled",
+                    json!({"requestId": request_id, "reason": "client cancelled"}),
+                    CANCEL_ANNOUNCE_TIMEOUT,
+                );
                 return Err(McpError::Cancelled);
             }
             let remaining = deadline
@@ -609,19 +634,7 @@ impl McpTransport for StdioTransport {
     }
 
     fn notify(&self, method: &str, params: Value) -> Result<(), McpError> {
-        let mut message = json!({"jsonrpc": "2.0", "method": method});
-        if !params.is_null() {
-            message["params"] = params;
-        }
-        let options = RequestOptions::with_timeout(NOTIFY_TIMEOUT);
-        let deadline =
-            Instant::now()
-                .checked_add(options.timeout)
-                .ok_or_else(|| McpError::Timeout {
-                    method: method.to_string(),
-                    timeout: options.timeout,
-                })?;
-        self.send_until(message, method, &options, deadline)
+        self.notify_within(method, params, NOTIFY_TIMEOUT)
     }
 
     fn shutdown(&self) {

@@ -83,7 +83,13 @@ hidden fallback behavior.
   another local process can modify its directory entries concurrently.
 - Packaged MCP backends do not yet receive broker-mediated own secrets,
   initiate child Runs, consume minimized events, or propose multiple typed
-  artifacts through the child protocol.
+  artifacts through the child protocol. The Web Search example therefore
+  cannot use API-key search services such as the Brave Search API.
+- Local-only content can reach a search service through model-written query
+  text. The cloud attachment egress check covers artifact resources, not the
+  text a model writes into a capability input with data scope `none`, so a
+  query such as Web Search's `web.search` can carry anything the model saw.
+  Only the per-use `requires-approval` review of each query protects it.
 - The Hindsight Memory example (`examples/hindsight-memory`) binds each
   namespace to Chat or one named identity, and its memory tools require an
   exact `memory-ns:<namespace>` grant held by that principal. Its dashboard

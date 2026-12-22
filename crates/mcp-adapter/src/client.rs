@@ -15,6 +15,11 @@ use crate::protocol::{
 };
 use crate::transport::{McpTransport, RequestOptions};
 
+/// Produces the `_meta` object sent with each `tools/call`, if any. An error
+/// fails that call before anything is sent.
+pub type ToolCallMeta =
+    Arc<dyn Fn() -> Result<Option<app_host_kernel::JsonObject>, String> + Send + Sync>;
+
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -163,11 +168,23 @@ impl McpClient {
         arguments: &app_host_kernel::JsonObject,
         options: &RequestOptions,
     ) -> Result<Value, McpError> {
-        let result = self.transport.request(
-            "tools/call",
-            json!({"name": tool, "arguments": arguments}),
-            options,
-        )?;
+        self.call_tool_with_meta(tool, arguments, None, options)
+    }
+
+    /// Invoke one tool with request `_meta`. The caller owns the meta keys;
+    /// the server receives them beside, never inside, the tool arguments.
+    pub fn call_tool_with_meta(
+        &self,
+        tool: &str,
+        arguments: &app_host_kernel::JsonObject,
+        meta: Option<&app_host_kernel::JsonObject>,
+        options: &RequestOptions,
+    ) -> Result<Value, McpError> {
+        let mut params = json!({"name": tool, "arguments": arguments});
+        if let Some(meta) = meta {
+            params["_meta"] = Value::Object(meta.clone());
+        }
+        let result = self.transport.request("tools/call", params, options)?;
         extract_tool_result(tool, &result)
     }
 
@@ -176,6 +193,11 @@ impl McpClient {
     /// the installed handlers exist, and honors the invocation's
     /// cooperative cancellation while waiting on the server.
     pub fn as_tool_call(self: &Arc<Self>) -> McpToolCall {
+        self.as_tool_call_with_meta(Arc::new(|| Ok(None)))
+    }
+
+    /// Like [`Self::as_tool_call`], with `_meta` read fresh for every call.
+    pub fn as_tool_call_with_meta(self: &Arc<Self>, meta: ToolCallMeta) -> McpToolCall {
         let client = self.clone();
         Arc::new(move |tool, arguments, context| {
             let cancellation = context.cancellation.clone();
@@ -183,8 +205,9 @@ impl McpClient {
                 timeout: CALL_TIMEOUT,
                 cancel: Some(Arc::new(move || cancellation.is_cancelled())),
             };
+            let meta = meta()?;
             client
-                .call_tool(tool, arguments, &options)
+                .call_tool_with_meta(tool, arguments, meta.as_ref(), &options)
                 .map_err(|error| error.to_string())
         })
     }
