@@ -23,3 +23,9 @@ jobs:
           "$python" build.py chat "$envdir/eng.traineddata"
           "$python" fixtures.py "$RUNNER_TEMP/documents"
           "$python" probe_macos.py "$RUNNER_TEMP/documents"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Isolation test with the self-only rule
+        run: |
+          perl -0pi -e 's/\(deny process-info\*\)\n/(deny process-info*)\n(allow process-info-pidinfo (target self))\n/' crates/mcp-adapter/src/stdio/macos_sandbox.rs
+          git diff --unified=1 crates
+          cargo test --locked -p mcp-adapter --lib --test native_sandbox --test conformance_stdio -- --nocapture

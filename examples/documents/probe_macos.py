@@ -17,39 +17,27 @@ lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
 pid = int(sys.argv[1])
 def step(name, value): print(name, value, end="; ", flush=True)
 '''
-probes = {
-    "pidpath": 'step("path", lib.proc_pidpath(pid, ctypes.create_string_buffer(4096), 4096) > 0)',
-    "procargs": '''name = (ctypes.c_int * 3)(1, 49, pid)
-data, size = ctypes.create_string_buffer(1 << 20), ctypes.c_size_t(1 << 20)
-code = lib.sysctl(name, 3, data, ctypes.byref(size), None, 0)
-step("secret", code == 0 and b"KESTRAL_PROBE_SECRET" in data.raw[:size.value])''',
-    "pidinfo": 'step("bsdinfo", lib.proc_pidinfo(pid, 3, 0, ctypes.create_string_buffer(1024), 136) > 0)',
-    "alloc": 'x = [ctypes.create_string_buffer(1 << 22) for _ in range(8)]; step("alloc", True)',
-    "pdfium-load": f'''sys.path.insert(0, {str(here / "site")!r})
-import pypdfium2_raw as raw
-step("loaded", True)
-raw.FPDF_InitLibraryWithConfig(raw.FPDF_LIBRARY_CONFIG(version=2)); step("init", True)
-import pypdfium2 as p; step("helpers", True)
-d = p.PdfDocument({str(fixture)!r}); step("open", len(d))
-print(d[0].get_textpage().get_text_range()[:20])''',
-}
+spy = '''
+def look(who, target):
+    name = (ctypes.c_int * 3)(1, 49, target)
+    data, size = ctypes.create_string_buffer(1 << 20), ctypes.c_size_t(1 << 20)
+    code = lib.sysctl(name, 3, data, ctypes.byref(size), None, 0)
+    raw = data.raw[:size.value] if code == 0 else b""
+    step(who, dict(sysctl=code, size=len(raw), args=b"KESTRAL_PROBE_ARG" in raw, secret=b"KESTRAL_PROBE_SECRET" in raw,
+         path=lib.proc_pidpath(target, ctypes.create_string_buffer(4096), 4096) > 0,
+         bsd=lib.proc_pidinfo(target, 3, 0, ctypes.create_string_buffer(1024), 136) > 0))
+import os
+look("other", pid); look("parent", os.getppid())
+'''
 os.environ["KESTRAL_PROBE_SECRET"] = "x"
-helper = subprocess.Popen([python, "-c", "import time; time.sleep(900)"])
+helper = subprocess.Popen([python, "-c", "import time; time.sleep(900)", "KESTRAL_PROBE_ARG"])
 clean = {"PATH": "/usr/bin:/bin"}
+rules = {"control": "(version 1)(allow default)", **rules, "kestral+same-sandbox*": base + "(allow process-info* (target same-sandbox))"}
 for name, profile in rules.items():
     box = ["/usr/bin/sandbox-exec", "-p", profile, python, "-I", "-B"]
-    run = subprocess.run([*box, str(here / "extract.py"), "pdf", "5", "1200"], stdin=fixture.open("rb"), capture_output=True, timeout=90, env=clean)
-    print("RULE", name, "extract", run.returncode, len(run.stdout), run.stderr.decode()[-300:], flush=True)
-    for what, code in probes.items():
-        run = subprocess.run([*box, "-c", head + code, str(helper.pid)], capture_output=True, text=True, env=clean)
-        print("   PROBE", what, run.returncode, run.stdout.strip(), "|", run.stderr[-700:].replace("\n", " / "), flush=True)
+    run = subprocess.run([*box, "-c", head + spy, str(helper.pid)], capture_output=True, text=True, env=clean)
+    print("RULE", name, run.returncode, run.stdout.strip(), run.stderr[-200:], flush=True)
+    for extra in ({}, {"OS_ACTIVITY_MODE": "disable"}, {"OS_ACTIVITY_MODE": "disable", "OS_LOG_DISABLE": "1"}):
+        run = subprocess.run([*box, str(here / "extract.py"), "pdf", "5", "1200"], stdin=fixture.open("rb"), capture_output=True, timeout=90, env=clean | extra)
+        print("   PROBE extract", extra, run.returncode, len(run.stdout), run.stderr.decode()[-200:], flush=True)
 helper.kill()
-time.sleep(25)
-for report in sorted(glob.glob(os.path.expanduser("~/Library/Logs/DiagnosticReports/*.ips")))[:4]:
-    body = json.loads(pathlib.Path(report).read_text().split("\n", 1)[1])
-    images = body["usedImages"]
-    print("CRASH", report, body.get("termination"), body.get("asi"), body.get("exception"))
-    for thread in body["threads"]:
-        if thread.get("triggered"):
-            for frame in thread["frames"][:18]:
-                print("   FRAME", images[frame["imageIndex"]].get("name"), frame.get("symbol"), frame.get("imageOffset"))
