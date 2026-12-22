@@ -5,6 +5,8 @@ parent: Operations
 nav_order: 3
 ---
 
+{% assign internal_link_prefix = "" %}{% assign jekyll_major = jekyll.version | split: "." | first %}{% if jekyll_major == "3" %}{% assign internal_link_prefix = site.baseurl %}{% endif %}
+
 # Alpha limitations
 
 The following limits are part of the `0.1.0-alpha.1` testing boundary, not
