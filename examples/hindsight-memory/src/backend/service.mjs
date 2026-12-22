@@ -4,7 +4,7 @@
 // and retrieval. Kestral's grants decide which principal may reach which
 // namespace through the scoped memory tools.
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import { HindsightError } from "./hindsight.mjs";
 import { sourceLabel, validateItem } from "./adapters.mjs";
@@ -25,14 +25,6 @@ const CHAT = "chat";
 
 function sha256(value) {
   return createHash("sha256").update(value).digest("hex");
-}
-
-// Deterministic UUID so a retried retain of identical content is a no-op on
-// the Hindsight side (its operation_id contract).
-function operationId(...parts) {
-  const hex = sha256(parts.join("\u0000"));
-  const variant = ((parseInt(hex[16], 16) & 0x3) | 0x8).toString(16);
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
 function documentId(prefix, value) {
@@ -225,11 +217,15 @@ export function createService({ store, connect, now = () => new Date() }) {
     const contentHash = sha256(content);
     const key = sourceKey(namespace, docId);
     const existing = own(store.state.sources, key);
-    if (existing && existing.status === "retained" && existing.content_hash === contentHash) {
+    const attempt = existing?.attempt;
+    if (existing && !attempt && existing.status === "retained" && existing.content_hash === contentHash) {
       return { status: "unchanged", document_id: docId };
     }
     const storedAt = now().toISOString();
-    const opId = operationId(config.bank_id, docId, contentHash);
+    // Hindsight ignores an operation_id it has already seen. Only a retry of
+    // the same failed write reuses one; storing content again after it was
+    // forgotten or replaced is a new write.
+    const opId = attempt?.content_hash === contentHash ? attempt.operation_id : randomUUID();
     const item = {
       content,
       context,
@@ -243,7 +239,7 @@ export function createService({ store, connect, now = () => new Date() }) {
       await client().retain(config.bank_id, [item], { operationId: opId });
     } catch (error) {
       store.update((state) => {
-        state.sources[key] = { ...(existing ?? {}), ...ledger, key, namespace, origin, document_id: docId, status: existing?.status === "retained" ? "retained" : "failed", error: error.message, attempted_at: storedAt };
+        state.sources[key] = { ...(existing ?? {}), ...ledger, key, namespace, origin, document_id: docId, status: existing?.status === "retained" ? "retained" : "failed", error: error.message, attempted_at: storedAt, attempt: { operation_id: opId, content_hash: contentHash } };
       });
       throw error;
     }
@@ -251,6 +247,22 @@ export function createService({ store, connect, now = () => new Date() }) {
       state.sources[key] = { ...ledger, key, namespace, origin, document_id: docId, content_hash: contentHash, operation_id: opId, stored_at: storedAt, status: "retained", error: null };
     });
     return { status: existing?.status === "retained" ? "updated" : "retained", document_id: docId, operation_id: opId };
+  }
+
+  // Only the ledger knows who stored what, and deleting a namespace forgets
+  // its ledger while its bank may stay. A namespace therefore never starts on
+  // a bank that already holds memories, which could be another principal's.
+  async function requireEmptyBank(bankId) {
+    let listed;
+    try {
+      listed = await client().listMemories(bankId, { limit: 1 });
+    } catch (error) {
+      if (error instanceof HindsightError && error.status === 404) return;
+      throw error;
+    }
+    if (listed?.items?.length > 0) {
+      throw new UserError(`Bank '${bankId}' already holds memories. Choose a new bank ID for this namespace, or delete that bank in Hindsight first.`);
+    }
   }
 
   async function health() {
@@ -355,6 +367,7 @@ export function createService({ store, connect, now = () => new Date() }) {
       }
       const owner = Object.entries(settings().namespaces).find(([name, config]) => name !== namespace && config.bank_id === bank_id);
       if (owner) throw new UserError(`Bank '${bank_id}' already belongs to namespace '${owner[0]}'. Each namespace needs its own bank.`);
+      if (!existing || existing.bank_id !== bank_id || principalOf(existing) !== principal) await requireEmptyBank(bank_id);
       await client().upsertBank(bank_id, { name: title });
       if (Object.keys(bank_config).length > 0) await client().updateBankConfig(bank_id, bank_config);
       store.update((state) => {

@@ -82,7 +82,9 @@ hidden fallback behavior.
   artifacts through the child protocol.
 - The Hindsight Memory example (`examples/hindsight-memory`) binds each
   namespace to Chat or one named identity, and its memory tools require an
-  exact `memory-ns:<namespace>` grant held by that principal. Its automatic
+  exact `memory-ns:<namespace>` grant held by that principal. Its dashboard
+  tools, such as `search` and `apply_retention`, are not namespace-scoped: a
+  holder granted one can use it on every namespace. Its automatic
   capture and recall still run under the app's own all-conversation Chat
   grants, which cannot tell which identity a conversation belongs to: they use
   only Chat's namespaces but also run in identity conversations unless the

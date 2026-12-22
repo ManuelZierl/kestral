@@ -116,12 +116,15 @@ counts every other result.
   [named identities]({{ internal_link_prefix }}{% link permissions-and-files.md %}#named-identities)
   (its `identity.<uuid>` ID). Enter the principal under **Belongs to** when you
   create the namespace. A namespace with stored sources cannot move to another
-  principal; create a new namespace instead.
+  principal; create a new namespace instead. A new namespace also needs an
+  empty bank: the app refuses one that already holds memories, for example from
+  a deleted namespace whose bank you kept.
 - Each namespace has the Kestral resource ID `memory-ns:<namespace>`, shown in
-  the dashboard. A principal reaches a namespace only through a permission for
-  that exact resource, so Kestral itself refuses every other principal. As a
-  second guard, the app refuses a call from any principal other than the one
-  the namespace belongs to, even when a permission was issued to it by mistake.
+  the dashboard. The [memory tools](#memory-tools) need a permission for that
+  exact resource, so Kestral itself refuses them for every other principal. As
+  a second guard, they refuse a call from any principal other than the one the
+  namespace belongs to, even when a permission was issued to it by mistake.
+  The app's other tools have no such limit; see [Limitations](#limitations).
 - One namespace is the default. Automatic memory uses it unless you bind a
   conversation to another namespace with **Change namespace** in that
   conversation's Memory strip. The default and every namespace bound to a
@@ -147,9 +150,8 @@ Chat and named identities use these tools under their own permissions:
 | `memory.delete` | Deletes the remembered copy of an artifact and every memory extracted from it. | `memory-ns:<namespace>` |
 
 The model names the namespace, and Kestral offers it only the namespaces its
-permissions cover. The query, summarize, and put tools also receive the
-current conversation from Kestral, so they refuse a conversation whose memory
-is turned off.
+permissions cover. The tools also receive the current conversation from
+Kestral, so they refuse a conversation whose memory is turned off.
 
 To give a named identity its own memory:
 
@@ -291,9 +293,11 @@ both gone.
   namespaces that belong to Chat, and it runs in identity conversations too.
   Turn memory off for each identity conversation, or leave automatic memory
   off, to keep identity conversations out of Chat's namespaces.
-- The dashboard, imports, and corrections act as the app itself, on any
-  namespace. Kestral permissions limit which principal may *use* a namespace
-  through the memory tools, not what the owner administers in the dashboard.
+- Only the four `memory.*` tools are limited to one namespace and principal.
+  The app's other tools, such as `search`, `list_memories`, `import_items`,
+  `forget_source`, and `apply_retention`, serve the owner's dashboard and act
+  on any namespace. Granting one of them, or a permission for the whole app, to
+  Chat, an identity, or Routines lets that holder use it on every namespace.
 - Hindsight API-key authentication is not supported, because packaged
   backends cannot receive broker-managed secrets.
 - Recalled context reflects the conversation up to its last completed message.

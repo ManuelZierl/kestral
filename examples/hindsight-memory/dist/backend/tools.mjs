@@ -223,7 +223,7 @@ export const TOOLS = [
     name: "memory.delete",
     description: "Delete the remembered copy of one artifact, and every memory Hindsight extracted from it, from a memory namespace.",
     effect: "destructive",
-    input_schema: scopedMemory({ artifact_id: ARTIFACT_ID }, ["artifact_id"]),
+    input_schema: scopedMemory({ thread_id: CHAT_THREAD_ID, artifact_id: ARTIFACT_ID }, ["thread_id", "artifact_id"]),
   },
 ];
 

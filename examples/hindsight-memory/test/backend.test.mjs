@@ -303,10 +303,48 @@ test("memory.put remembers an approved artifact and memory.delete removes it", a
   const shared = await h.call("memory.put", asChat({ namespace: "personal", thread_id: "t", artifact_id: "art-public" }, { source: artifact("art-public", "Public", { data_class: "standard" }) }));
   assert.equal(shared.status, "retained");
 
-  const removed = await h.call("memory.delete", asChat({ namespace: "personal", artifact_id: "art-tea" }));
+  const removed = await h.call("memory.delete", asChat({ namespace: "personal", thread_id: "t", artifact_id: "art-tea" }));
   assert.equal(removed.deleted, 1);
   assert.ok(removed.memories_deleted > 0);
   assert.equal((await h.call("memory.query", asChat({ namespace: "personal", thread_id: "t", query: "green tea afternoon" }))).memories.length, 0);
+
+  // Hindsight ignores a repeated operation ID, so remembering the same content
+  // again after a delete must be a new write, not a silent no-op.
+  assert.equal((await h.call("memory.put", asChat({ namespace: "personal", thread_id: "t", artifact_id: "art-tea" }, { source: artifact("art-tea", "Prefers green tea in the afternoon", { data_class: "standard" }) }))).status, "retained");
+  assert.ok((await h.call("memory.query", asChat({ namespace: "personal", thread_id: "t", query: "green tea afternoon" }))).memories.some((memory) => memory.text === "Prefers green tea in the afternoon"));
+});
+
+test("changing a source and changing it back stores both changes, and a failed write retries as the same operation", async (t) => {
+  const h = await harness(t);
+  await setUp(h);
+  const put = (text) => h.call("memory.put", asChat({ namespace: "personal", thread_id: "t", artifact_id: "art-tea" }, { source: artifact("art-tea", text) }));
+  await put("Prefers green tea");
+  await put("Prefers black coffee");
+  assert.equal((await put("Prefers green tea")).status, "updated");
+  assert.ok((await h.call("memory.query", asChat({ namespace: "personal", thread_id: "t", query: "green tea" }))).memories.some((memory) => memory.text === "Prefers green tea"));
+
+  h.fake.setDown(true);
+  await assert.rejects(put("Prefers mint tea"), /HTTP 503/);
+  await assert.rejects(put("Prefers mint tea"), /HTTP 503/);
+  h.fake.setDown(false);
+  h.restart();
+  assert.equal((await put("Prefers mint tea")).status, "updated");
+  const ids = h.fake.retainCalls().slice(-3).map((call) => call.body.operation_id);
+  assert.equal(new Set(ids).size, 1, "every retry of one failed write carries its operation ID");
+});
+
+test("a namespace never starts on a bank that already holds memories", async (t) => {
+  const h = await harness(t);
+  await setUp(h);
+  const work = { namespace: "work", title: "Work", bank_id: "kestral-work", principal: "chat", chat_access: true, retention_days: null, bank_config: {} };
+  await h.call("configure_namespace", work);
+  await h.call("memory.put", asChat({ namespace: "work", thread_id: "t", artifact_id: "art-rent" }, { source: artifact("art-rent", "Rent is due on Friday") }));
+  await h.call("delete_namespace", { namespace: "work", delete_bank: false });
+  for (const namespace of ["work", "finance"]) {
+    await assert.rejects(h.call("configure_namespace", { ...work, namespace, principal: IDENTITY_A }), /already holds memories/);
+  }
+  assert.deepEqual((await h.call("status")).namespaces.map((entry) => entry.namespace), ["personal"]);
+  await h.call("configure_namespace", { ...work, bank_id: "kestral-finance", principal: IDENTITY_A });
 });
 
 test("owners can inspect, correct, forget, and delete sources", async (t) => {
@@ -371,6 +409,7 @@ test("automatic capture respects opt-in switches, exclusion, and recall context"
   assert.equal(h.fake.requests.length, calls, "an excluded conversation sends nothing at all");
   await assert.rejects(h.call("memory.query", asChat({ namespace: "personal", thread_id: "t-temp", query: "hiking" })), /turned off for this conversation/);
   await assert.rejects(h.call("memory.put", asChat({ namespace: "personal", thread_id: "t-temp", artifact_id: "a" }, { source: artifact("a", "x") })), /turned off/);
+  await assert.rejects(h.call("memory.delete", asChat({ namespace: "personal", thread_id: "t-temp", artifact_id: "a" })), /turned off/);
 
   const retracted = await h.call("sync_thread", { thread_id: "t-live", title: "Packing", capture: true, recall: false, messages, retract_context: true });
   assert.equal(retracted.recall.status, "off");

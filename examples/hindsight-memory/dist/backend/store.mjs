@@ -84,6 +84,7 @@ export function validateState(state) {
     check(key === `${source.namespace}|${source.document_id}`, `${at}.key`);
     check(["retained", "failed"].includes(source.status) && typeof source.origin === "string", `${at}.status`);
     check(source.stored_at === undefined || isTime(source.stored_at), `${at}.stored_at`);
+    check(source.attempt === undefined || (isObject(source.attempt) && typeof source.attempt.operation_id === "string" && typeof source.attempt.content_hash === "string"), `${at}.attempt`);
     check(source.status !== "retained" || (typeof source.content_hash === "string" && isTime(source.stored_at)), `${at}.content_hash`);
   }
   for (const [id, job] of Object.entries(state.jobs)) {
