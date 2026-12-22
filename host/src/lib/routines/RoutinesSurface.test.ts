@@ -69,13 +69,14 @@ describe("RoutinesSurface", () => {
     expect(topics).not.toContain("artifact-created");
     expect(topic.value).toBe("app-data-changed");
     await fireEvent.input(screen.getByLabelText("Resource reference (optional)"), { target: { value: "folder-1" } });
+    await fireEvent.click(screen.getByLabelText("created"));
     await fireEvent.submit(screen.getByRole("button", { name: "Create routine" }).closest("form")!);
 
     await waitFor(() => expect(createRoutine).toHaveBeenCalledTimes(1));
     expect(createRoutine.mock.calls[0][0]).toMatchObject({
       name: "New export",
       capability: { provider: "com.example.workspace", capability: "list" },
-      trigger: { kind: "event", topic: "app-data-changed", resource_ref: "folder-1" },
+      trigger: { kind: "event", topic: "app-data-changed", resource_ref: "folder-1", change_kinds: ["created"] },
     });
     expect(await screen.findByText("Routine created.")).toBeTruthy();
   });
@@ -90,13 +91,19 @@ describe("RoutinesSurface", () => {
     await fireEvent.input(screen.getByLabelText("Capability name"), { target: { value: "c" } });
     await fireEvent.change(screen.getByLabelText("Trigger"), { target: { value: "event" } });
     await fireEvent.input(screen.getByLabelText("Resource reference (optional)"), { target: { value: "folder-1" } });
+    await fireEvent.click(screen.getByLabelText("deleted"));
     await fireEvent.change(screen.getByLabelText("Topic"), { target: { value: "run-ended" } });
 
     expect(screen.queryByLabelText("Resource reference (optional)")).toBeNull();
     await fireEvent.submit(screen.getByRole("button", { name: "Create routine" }).closest("form")!);
 
     await waitFor(() => expect(createRoutine).toHaveBeenCalledTimes(1));
-    expect(createRoutine.mock.calls[0][0].trigger).toEqual({ kind: "event", topic: "run-ended", resource_ref: null });
+    expect(createRoutine.mock.calls[0][0].trigger).toEqual({
+      kind: "event",
+      topic: "run-ended",
+      resource_ref: null,
+      change_kinds: null,
+    });
   });
 
   it("pauses, resumes and test-runs a routine", async () => {

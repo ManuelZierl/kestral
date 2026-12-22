@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("$lib/api", () => ({ invoke: vi.fn() }));
 
+import type { AppDataChangeKind } from "$lib/api";
 import { validateCronExpression, validateRoutineSpec, type RoutineSpec } from "$lib/routinesApi";
 
 const base: RoutineSpec = {
@@ -38,11 +39,22 @@ describe("routine validation", () => {
   it("accepts only kernel event topics and resource filters on app-data changes", () => {
     const event = (topic: string, resource_ref: string | null): RoutineSpec => ({
       ...base,
-      trigger: { kind: "event", topic, resource_ref },
+      trigger: { kind: "event", topic, resource_ref, change_kinds: null },
     });
     expect(validateRoutineSpec(event("app-data-changed", "folder-1"))).toBeNull();
     expect(validateRoutineSpec(event("run-ended", null))).toBeNull();
     expect(validateRoutineSpec(event("artifact-created", null))).toContain("supported event topic");
     expect(validateRoutineSpec(event("run-ended", "folder-1"))).toContain("app-data-changed");
+  });
+
+  it("allows change-kind filters only on app-data-changed events", () => {
+    const event = (topic: string, change_kinds: AppDataChangeKind[] | null): RoutineSpec => ({
+      ...base,
+      trigger: { kind: "event", topic, resource_ref: null, change_kinds },
+    });
+    expect(validateRoutineSpec(event("app-data-changed", ["created"]))).toBeNull();
+    expect(validateRoutineSpec(event("app-data-changed", null))).toBeNull();
+    expect(validateRoutineSpec(event("app-data-changed", []))).toContain("Change kinds");
+    expect(validateRoutineSpec(event("run-ended", ["created"]))).toContain("Change kinds");
   });
 });

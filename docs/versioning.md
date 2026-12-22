@@ -218,6 +218,7 @@ grant and deadline. This is a pending decision, never saved consent.
 An interrupted routine is paused rather than replaying uncertain effects.
 Identity and routine files default to empty when absent. Existing threads
 without `identity_id` remain unbound; missing folder `watch_enabled` is false.
+A stored event trigger without `change_kinds` accepts every change kind.
 Unscoped model grants are not converted to wider authority. They stay stored
 but no longer authorize a model profile: Chat asks for its exact profile on the
 next interactive send, and an installed app holding only an unscoped

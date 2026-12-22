@@ -1,5 +1,7 @@
 use super::*;
 use crate::atomic_json::{load_json_document, persist_json_document, standard_writer};
+use app_host_kernel::services::registry::APP_DATA_CHANGED_TOPIC;
+use app_host_kernel::services::router::AppDataChangeKind;
 use croner::Cron;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -33,6 +35,10 @@ pub(crate) enum Trigger {
     Event {
         topic: String,
         resource_ref: Option<String>,
+        /// `None`, also for routines stored before this filter existed,
+        /// accepts every change kind.
+        #[serde(default)]
+        change_kinds: Option<Vec<AppDataChangeKind>>,
     },
 }
 
@@ -54,15 +60,45 @@ impl Trigger {
             Self::Event {
                 topic,
                 resource_ref,
+                change_kinds,
             } if !topic.is_empty()
                 && topic.len() <= 128
                 && resource_ref.as_ref().is_none_or(|id| {
-                    topic == "app-data-changed" && !id.is_empty() && id.len() <= 256
+                    topic == APP_DATA_CHANGED_TOPIC && !id.is_empty() && id.len() <= 256
+                })
+                && change_kinds.as_ref().is_none_or(|kinds| {
+                    topic == APP_DATA_CHANGED_TOPIC && !kinds.is_empty() && kinds.len() <= 5
                 }) =>
             {
                 Ok(None)
             }
             _ => Err("Invalid interval, UTC cron expression or event filter".into()),
+        }
+    }
+
+    /// Whether a delivered event fires this trigger. A holder's own Run
+    /// events never fire its routines, so a routine cannot trigger itself.
+    pub fn accepts(&self, holder: &AppId, event: &AppEventEnvelope) -> bool {
+        let Self::Event {
+            resource_ref,
+            change_kinds,
+            ..
+        } = self
+        else {
+            return false;
+        };
+        match event {
+            AppEventEnvelope::AppDataChanged {
+                resource_ref: changed,
+                change_kind,
+                ..
+            } => {
+                resource_ref.as_ref().is_none_or(|filter| filter == changed)
+                    && change_kinds
+                        .as_ref()
+                        .is_none_or(|kinds| kinds.contains(change_kind))
+            }
+            AppEventEnvelope::RunEvent { actor, .. } => actor != holder,
         }
     }
 }
