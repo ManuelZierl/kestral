@@ -1,4 +1,4 @@
-"""Runs only inside the disposable parser sandbox; no paths from documents.
+"""Runs only inside an OS sandbox (see server.py); no paths from documents.
 
 Streams one JSON line per chunk, then one per region that needs vision and was
 not read, so the library never buffers a whole extraction.
@@ -6,13 +6,56 @@ not read, so the library never buffers a whole extraction.
 import csv
 import io
 import json
-import resource
+import os
+import re
 import sys
 import zipfile
 
-resource.setrlimit(resource.RLIMIT_AS, (768 << 20, 768 << 20))
-resource.setrlimit(resource.RLIMIT_CPU, (30, 30))
-resource.setrlimit(resource.RLIMIT_FSIZE, (128 << 20, 128 << 20))
+MEMORY, CPU_SECONDS, OUTPUT = 768 << 20, 30, 128 << 20
+
+
+def limit_windows():
+    """A Job Object is to Windows what rlimits are to POSIX. Its handle is
+    closed at once, so the process cannot lift its own limits again."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Limits(ctypes.Structure):  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+        _fields_ = [("process_time", ctypes.c_int64), ("job_time", ctypes.c_int64), ("flags", wintypes.DWORD),
+                    ("minimum_set", ctypes.c_size_t), ("maximum_set", ctypes.c_size_t),
+                    ("processes", wintypes.DWORD), ("affinity", ctypes.c_size_t),
+                    ("priority", wintypes.DWORD), ("scheduling", wintypes.DWORD), ("io", ctypes.c_uint64 * 6),
+                    ("process_memory", ctypes.c_size_t), ("job_memory", ctypes.c_size_t),
+                    ("peak_process", ctypes.c_size_t), ("peak_job", ctypes.c_size_t)]
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateJobObjectW.restype = kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    kernel.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    # PROCESS_TIME | ACTIVE_PROCESS | PROCESS_MEMORY; time counts 100 ns.
+    limits = Limits(process_time=CPU_SECONDS * 10_000_000, flags=0x2 | 0x8 | 0x100, processes=1, process_memory=MEMORY)
+    job = kernel.CreateJobObjectW(None, None)
+    if (not job or not kernel.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits))
+            or not kernel.AssignProcessToJobObject(job, kernel.GetCurrentProcess())):
+        raise ctypes.WinError(ctypes.get_last_error())
+    kernel.CloseHandle(job)
+
+
+if sys.platform == "win32":
+    limit_windows()
+else:
+    import resource
+    resource.setrlimit(resource.RLIMIT_CPU, (CPU_SECONDS, CPU_SECONDS))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (OUTPUT, OUTPUT))
+    if sys.platform == "linux":  # macOS does not enforce it; server.py watches instead.
+        resource.setrlimit(resource.RLIMIT_AS, (MEMORY, MEMORY))
+
+# Outside Linux the package carries its parser libraries and OCR model.
+HERE = os.path.dirname(os.path.abspath(__file__))
+if os.path.isdir(os.path.join(HERE, "site")):
+    sys.path.insert(0, os.path.join(HERE, "site"))
+OCR = "/ocr" if sys.platform == "linux" else os.path.join(HERE, "ocr")
 
 from PIL import Image
 from defusedxml.ElementTree import fromstring
@@ -33,7 +76,7 @@ def gap(location, reason):
 
 def ocr(image, location):
     import tesserocr
-    with tesserocr.PyTessBaseAPI(path="/ocr", lang="eng") as api:
+    with tesserocr.PyTessBaseAPI(path=OCR, lang="eng") as api:
         api.SetImage(image.convert("RGB"))
         text = api.GetUTF8Text()
         if not text.strip():
@@ -50,12 +93,7 @@ def office(data, kind):
         if any(item.filename.lower().endswith(".bin") for item in entries):
             raise ValueError("Embedded binaries and macros are unsupported")
         if kind == "docx":
-            document = fromstring(archive.read("word/document.xml"))
-            ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
-            for number, p in enumerate(document.iter(ns + "p"), 1):
-                if any(next(p.iter(ns + tag), None) is not None for tag in ("drawing", "pict", "object")):
-                    gap(f"paragraph {number}", "Embedded image or object not read")
-                yield f"paragraph {number}", "docx", "".join(t.text or "" for t in p.iter(ns + "t"))
+            yield from word(fromstring(archive.read("word/document.xml")))
             return
         if any(item.filename.startswith(("xl/drawings/", "xl/charts/", "xl/media/")) for item in entries):
             gap("workbook", "Charts, images or drawings not read; only cached cell values")
@@ -67,12 +105,56 @@ def office(data, kind):
         yield from rows(sheet.iter_rows(values_only=True), sheet.title + " · ")
 
 
+def word(document):
+    ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+
+    def content(element):
+        return "".join(t.text or "" for t in element.iter(ns + "t"))
+
+    places, number = {}, 0
+    for table, element in enumerate(document.iter(ns + "tbl"), 1):
+        for row, record in enumerate(element.iterfind(ns + "tr"), 1):
+            places[record] = table, row
+    inside, header = {}, {}
+    for element in document.iter():
+        if element in places and element not in inside:
+            table, row = places[element]
+            cells = [" ".join(filter(None, map(content, cell.iter(ns + "p")))) for cell in element.iterfind(ns + "tc")]
+            location = f"table {table} · row {row}"
+            yield location, "table", record_text(cells, header if row > 1 else {})
+            header = labels(cells) if row == 1 else header
+            # A nested table is part of its outer cell.
+            inside.update(dict.fromkeys(element.iter(), location))
+        elif element.tag == ns + "p":
+            number += 1
+            location = inside.get(element, f"paragraph {number}")
+            if any(next(element.iter(ns + tag), None) is not None for tag in ("drawing", "pict", "object")):
+                gap(location, "Embedded image or object not read")
+            if element not in inside:
+                yield location, "docx", content(element)
+
+
+def labels(cells):
+    """Column names: a first row of distinct texts, so a retrieved row stays
+    readable without it."""
+    names = {i: v.strip()[:60] for i, v in enumerate(cells, 1) if isinstance(v, str) and v.strip()}
+    filled = sum(v is not None and v != "" for v in cells)
+    text_only = len(names) == filled and not any(re.fullmatch(r"[\d\s.,:%€$£+-]+", name) for name in names.values())
+    return names if text_only and len(set(names.values())) == len(names) > 1 else {}
+
+
+def record_text(cells, header):
+    return " | ".join(f"{header.get(i, i)}={v}" for i, v in enumerate(cells, 1) if v is not None and v != "")
+
+
 def rows(records, prefix):
+    header = {}
     for number, values in enumerate(records, 1):
         if number > 20000 or len(values) > 256:
             raise ValueError("Table exceeds row or column budget")
-        cells = [f"{i}={v}" for i, v in enumerate(values, 1) if v is not None and v != ""]
-        yield f"{prefix}row {number}", "table", " | ".join(cells)
+        yield f"{prefix}row {number}", "table", record_text(values, header)
+        if number == 1:
+            header = labels(values)
 
 
 def extract(kind, data, pages):

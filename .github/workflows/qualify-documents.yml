@@ -1,0 +1,79 @@
+name: Qualify Documents with a real model
+
+# Asks small local models about the synthetic documents in examples/documents
+# through Kestral Chat. Slow and not a merge gate: a wrong answer is a result.
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [develop]
+    paths: [examples/documents/**, .github/workflows/qualify-documents.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  qualify:
+    name: ${{ matrix.file }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - repository: unsloth/Qwen3.5-2B-GGUF
+            revision: f6d5376be1edb4d416d56da11e5397a961aca8ae
+            file: Qwen3.5-2B-Q4_K_M.gguf
+            sha256: aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223
+          - repository: unsloth/Qwen3.5-4B-GGUF
+            revision: e87f176479d0855a907a41277aca2f8ee7a09523
+            file: Qwen3.5-4B-Q4_K_M.gguf
+            sha256: 00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: host/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Bubblewrap and host build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap python3-venv libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+          printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/bwrap >/dev/null
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap
+      - name: Start the model
+        run: |
+          curl --fail --location --silent https://micro.mamba.pm/api/micromamba/linux-64/2.3.2 | tar -xj -C "$RUNNER_TEMP" bin/micromamba
+          "$RUNNER_TEMP/bin/micromamba" create --yes --quiet --root-prefix "$RUNNER_TEMP/mamba" --prefix "$RUNNER_TEMP/llama" --channel conda-forge 'llama.cpp=13209=cpu_mkl*'
+          curl --fail --location --silent --retry 3 "https://huggingface.co/${{ matrix.repository }}/resolve/${{ matrix.revision }}/${{ matrix.file }}" -o "$RUNNER_TEMP/model.gguf"
+          echo "${{ matrix.sha256 }}  $RUNNER_TEMP/model.gguf" | sha256sum --check
+          nohup "$RUNNER_TEMP/llama/bin/llama-server" --model "$RUNNER_TEMP/model.gguf" --host 127.0.0.1 --port 8080 --ctx-size 16384 --parallel 1 --jinja --reasoning-budget 0 --temp 0 --seed 7 >"$RUNNER_TEMP/llama.log" 2>&1 &
+          curl --fail --silent --retry 60 --retry-delay 2 --retry-all-errors http://127.0.0.1:8080/health
+      - name: Build the Documents package
+        working-directory: examples/documents
+        run: |
+          envdir="$RUNNER_TEMP/document-parser"
+          /usr/bin/python3 -m venv "$envdir"
+          "$envdir/bin/python" -m pip install --only-binary=:all: -r requirements.txt python-docx==1.2.0 reportlab==5.1.3
+          curl --fail --location --retry 3 https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416418657359cb625c412a48b6e1d6d41c29bd/eng.traineddata -o "$envdir/eng.traineddata"
+          "$envdir/bin/python" build.py chat "$envdir/eng.traineddata"
+      - name: Prepare host build resources
+        run: |
+          npm ci --prefix host
+          node scripts/generate-third-party-notices.mjs
+          npm run --prefix host provider-worker:package
+      - name: Ask the questions
+        run: |
+          "$RUNNER_TEMP/document-parser/bin/python" examples/documents/qualify.py http://127.0.0.1:8080/v1 "${{ matrix.file }}" "$RUNNER_TEMP/answers.json" | tee "$RUNNER_TEMP/answers.txt"
+          sed -n '/^${{ matrix.file }}$/,$p' "$RUNNER_TEMP/answers.txt" >>"$GITHUB_STEP_SUMMARY"
+      - name: Model server log
+        if: always()
+        run: tail -n 60 "$RUNNER_TEMP/llama.log"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: documents-${{ matrix.file }}
+          path: ${{ runner.temp }}/answers.json
+          if-no-files-found: ignore

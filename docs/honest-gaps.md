@@ -118,18 +118,21 @@ hidden fallback behavior.
 
 These limits apply to the optional Documents example (`examples/documents`).
 
-- The parser runs only under Linux Bubblewrap. On Windows and macOS the
-  package does not build, and there is no unsandboxed fallback. The planned
-  path is to run the same parser contract under Kestral's packaged-backend
-  isolation, which now covers those platforms. The Python library server
-  itself is an unsandboxed native backend.
-- File Broker sources are limited to 512 KiB because the broker returns at
-  most one bounded segment from the start of a file to a surface. Larger
-  files, up to the configured budget and an 8 MiB ceiling, come from the
-  surface's file chooser instead. In browser-host mode that file is on the
-  browser's machine. Each additional 512 KiB part is a separate confirmed
-  action under the custom-surface guard above, and staged parts expire five
-  minutes after the last one.
+- On Linux the Python library server is an unsandboxed native backend and only
+  its parser is confined, in a Bubblewrap namespace of its own. On Windows and
+  macOS both run in Kestral's backend sandbox, so a parser taken over by a
+  hostile document could also read or change that library's index, though not
+  other files or the network. macOS does not enforce a memory limit; the server
+  stops a parser that it sees above 768 MiB, twenty times a second.
+- Files are limited to the configured budget and an 8 MiB ceiling. Each
+  512 KiB part of a file resource needs one read approval and one confirmed
+  action under the custom-surface guard above; a file chosen on the device
+  needs only the latter. In browser-host mode that file is on the browser's
+  machine. Staged parts expire five minutes after the last one.
+- Ranged File Broker reads recognize a changed file by its identity, size and
+  timestamps, and refuse a file modified within the last two seconds. A program
+  that rewrites a file and restores all of these can go unnoticed. On Windows a
+  file that another program holds open for writing is refused.
 - Retrieval is keyword FTS5 search with English OCR. There is no semantic
   search, visual reasoning, or language detection. Documents reports image
   regions on PDF text pages, OCR-only pages and images, embedded DOCX images

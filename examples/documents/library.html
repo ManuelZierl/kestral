@@ -65,15 +65,19 @@ function encode(bytes) {
   return btoa(binary);
 }
 // Only one 512 KiB segment is in memory at a time; the backend stages them.
+// The File Broker returns further ranges only while the file is unchanged.
 async function open(ref, file) {
   if (file) return { total: file.size, part: async offset => encode(new Uint8Array(await file.slice(offset, offset + SEGMENT).arrayBuffer())) };
-  const read = result(await window.appHost.invokeScoped(
-    {provider:"com.ma-zierl.host.file-broker", capability:"file.read"},
-    {resource_id:ref.resource_id, relative_path:ref.path || null, limit_bytes:SEGMENT},
-    {kind:"resources",resource_ids:[ref.resource_id]}, "Read document for local preview"));
-  if (read.truncated) throw Error("File resources return at most 512 KiB here. Choose the file on this device instead.");
-  if (read.bytes_read !== read.total_bytes) throw Error("The file changed while it was read. Try again.");
-  return { total: read.bytes_read, part: async () => read.content_base64 };
+  const read = async (offset_bytes, file_version) => {
+    const response = await window.appHost.invokeScoped(
+      {provider:"com.ma-zierl.host.file-broker", capability:"file.read-range"},
+      {resource_id:ref.resource_id, relative_path:ref.path || null, offset_bytes, limit_bytes:SEGMENT, file_version},
+      {kind:"resources",resource_ids:[ref.resource_id]}, "Read document for local preview");
+    if (response.result?.kind === "refused") throw Error("Kestral refused the read. Allow Documents to “Read in parts” for this resource in Settings → File resources, and approve each part.");
+    return result(response);
+  };
+  const first = await read(0, null);
+  return { total: first.total_bytes, part: async offset => (offset ? await read(offset, first.file_version) : first).content_base64 };
 }
 $("form").oninput = () => { reset(); statusText(""); };
 $("#file").onchange = () => {

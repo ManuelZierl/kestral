@@ -20,7 +20,7 @@ function dashboard(appHost, file) {
 }
 
 const completed = result => ({ result: { kind: "completed", result } });
-const read = content => completed({ truncated: false, bytes_read: 5, total_bytes: 5, content_base64: content });
+const read = content => completed({ total_bytes: 5, file_version: "v1", content_base64: content });
 
 test("cancel during File Broker read prevents extraction", async () => {
   let calls = 0;
@@ -103,6 +103,45 @@ test("a device file streams in confirmed segments within the configured budget",
   assert.match($("p[role]").textContent, /1 unread region\(s\)/);
   assert.match($("#gaps").textContent, /page 2 · 1 image region\(s\) not read/);
   assert.equal($("progress").hidden, true);
+});
+
+test("a large file resource is read in ranges of one file version", async () => {
+  const bytes = Buffer.alloc(SEGMENT + 7, "b");
+  const reads = [], parts = [];
+  const $ = dashboard({
+    invokeScoped: async (target, input, scope) => {
+      assert.deepEqual({ ...target }, { provider: "com.ma-zierl.host.file-broker", capability: "file.read-range" });
+      assert.deepEqual([...scope.resource_ids], ["fixture"]);
+      reads.push([input.offset_bytes, input.file_version]);
+      const content = bytes.subarray(input.offset_bytes, input.offset_bytes + input.limit_bytes);
+      return completed({ total_bytes: bytes.length, file_version: "v1", content_base64: content.toString("base64") });
+    },
+    invoke: async ({ capability }, input) => {
+      parts.push([capability, input.offset, Buffer.from(input.content_base64, "base64").length, input.total_bytes]);
+      return completed({ token: "t", count: 1, owner: "chat", preview: [], gaps: [] });
+    },
+  });
+  await $("form").onsubmit({ preventDefault() {} });
+  assert.deepEqual(reads, [[0, null], [SEGMENT, "v1"]]);
+  assert.deepEqual(parts, [["stage", 0, SEGMENT, bytes.length], ["preview", SEGMENT, 7, bytes.length]]);
+});
+
+test("a file resource that changes or is not granted is never extracted", async () => {
+  for (const [last, message] of [
+    [{ result: { kind: "failed", message: "file changed while it was read in parts" } }, /changed while it was read/],
+    [{ result: { kind: "refused", reason: "no-grant" } }, /“Read in parts”/],
+  ]) {
+    const called = [];
+    const $ = dashboard({
+      invokeScoped: async (_, input) => input.offset_bytes ? last
+        : completed({ total_bytes: SEGMENT + 1, file_version: "v1", content_base64: "aGVsbG8=" }),
+      invoke: async ({ capability }) => { called.push(capability); return completed({}); },
+    });
+    await $("form").onsubmit({ preventDefault() {} });
+    assert.deepEqual(called, ["stage"]);
+    assert.match($("p[role]").textContent, message);
+    assert.equal($("#index").disabled, true);
+  }
 });
 
 test("typing a source drops the chosen file, so remove names the typed copy", async () => {
