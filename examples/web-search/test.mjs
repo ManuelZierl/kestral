@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
+import { fileURLToPath } from "node:url";
 import {
   CONFIG_META_KEY, defaults, fetchPage, get, pageText, publicIPv4, readBody, search, settings,
 } from "./dist/backend/server.mjs";
@@ -158,16 +159,24 @@ test("pages are read only after a search returned them, within the same site", a
 
 /** Drive the real stdio MCP loop in a child process. */
 function backend() {
-  const child = spawn(process.execPath, [new URL("./dist/backend/server.mjs", import.meta.url).pathname], { stdio: ["pipe", "pipe", "inherit"] });
+  const child = spawn(process.execPath, [fileURLToPath(new URL("./dist/backend/server.mjs", import.meta.url))], { stdio: ["pipe", "pipe", "inherit"] });
   const waiting = new Map();
   createInterface({ input: child.stdout }).on("line", line => {
     const message = JSON.parse(line);
-    waiting.get(message.id)?.(message.result);
+    waiting.get(message.id)?.resolve(message.result);
+  });
+  // A dead backend must fail the calls waiting on it instead of hanging.
+  let closed;
+  child.stdin.on("error", () => {});
+  child.on("close", code => {
+    closed = new Error(`The search backend exited with code ${code}`);
+    for (const { reject } of waiting.values()) reject(closed);
   });
   const write = message => child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
   return {
     call(id, method, params) {
-      const reply = new Promise(resolve => waiting.set(id, resolve));
+      if (closed) return Promise.reject(closed);
+      const reply = new Promise((resolve, reject) => waiting.set(id, { resolve, reject }));
       write({ id, method, params });
       return reply;
     },
@@ -176,14 +185,15 @@ function backend() {
   };
 }
 
-test("the MCP loop serves one call at a time, honours cancellation and reads settings per call", async t => {
-  const release = [];
+test("the MCP loop serves one call at a time, honours cancellation and reads settings per call", { timeout: 30_000 }, async t => {
+  let slowRequest;
+  const slowArrived = new Promise(resolve => { slowRequest = resolve; });
   const server = await local((request, response) => {
     const answer = () => {
       response.setHeader("Content-Type", "application/json");
       response.end(JSON.stringify({ results: [{ url: "https://one.example/", title: "One", content: "First" }] }));
     };
-    if (request.url.includes("slow")) release.push(answer); else answer();
+    if (request.url.includes("slow")) slowRequest(); else answer();
   });
   const mcp = backend();
   t.after(() => { mcp.close(); server.close(); });
@@ -195,7 +205,7 @@ test("the MCP loop serves one call at a time, honours cancellation and reads set
   assert.deepEqual((await mcp.call(2, "tools/list", {})).tools.map(tool => tool.name), ["web.search", "web.fetch"]);
 
   const pending = call(3, "web.search", { query: "slow" });
-  while (!release.length) await new Promise(resolve => setTimeout(resolve, 10));
+  await Promise.race([slowArrived, pending]);
   const busy = await call(4, "web.search", { query: "fast" });
   assert.equal(busy.isError, true);
   assert.match(busy.content[0].text, /already in progress/);
