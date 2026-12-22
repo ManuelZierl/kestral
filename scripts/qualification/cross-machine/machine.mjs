@@ -51,7 +51,6 @@ export async function machineFacts(machine) {
     printf 'interface=%s\\n' "$interface"
     printf 'mac=%s\\n' "$(cat "/sys/class/net/$interface/address")"
     printf 'ipv4=%s\\n' "$(ip -4 -o addr show dev "$interface" | awk '{print $4; exit}')"
-    printf 'root_filesystem=%s\\n' "$(findmnt -no UUID /)"
   `);
   return Object.fromEntries(facts.split("\n").map((line) => {
     const separator = line.indexOf("=");

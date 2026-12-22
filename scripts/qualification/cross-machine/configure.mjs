@@ -26,7 +26,7 @@ const ssh = (host) => ["ssh", "-F", join(work, "ssh_config"), host];
 
 const config = {
   origin: "https://kestral.home.arpa",
-  identity_facts: ["machine_id", "boot_id", "hostname", "mac", "ipv4", "root_filesystem"],
+  identity_facts: ["machine_id", "boot_id", "hostname", "mac", "ipv4"],
   // Port 22 is the owner's administrative SSH access; 443 is the HTTPS proxy.
   expected_open_ports: [22, 443],
   backend: {
