@@ -80,6 +80,11 @@ export KESTRAL_DATA_DIR="$HOME/.local/share/kestral-alpha"
 ./host-server
 ```
 
+This foreground process ends with your SSH session. For a backend that keeps
+running, use the systemd unit in the
+[secure LAN access guide]({{ internal_link_prefix }}{% link lan-access.md %}#3-run-the-backend-on-loopback)
+with your own origin.
+
 `HOST_RESOURCE_DIR` lets the backend locate the packaged Node runtime and
 provider worker. When `KESTRAL_WORKER_RESOURCE_DIR` is unset, the backend uses
 the same resource root for provider and external agent workers.
@@ -159,6 +164,11 @@ not on `/api/*`. Custom app documents are returned under
 must be frameable by that same trusted origin. A proxy that appends the shell
 CSP or `X-Frame-Options: DENY` to those responses will stop every custom app
 surface from starting.
+
+The published `v0.1.0-alpha.1` client starts from an inline script, so this
+policy leaves its page blank. For that release only, use the `script-src` hash
+from the [secure LAN access guide]({{ internal_link_prefix }}{% link lan-access.md %}#4-serve-the-same-origin-with-https).
+Later clients contain no inline script.
 
 `microphone=(self)` lets the optional Chat dictation request the microphone on
 the Kestral origin only; the browser still asks before any capture. Custom app

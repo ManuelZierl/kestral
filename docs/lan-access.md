@@ -94,22 +94,57 @@ guest Wi-Fi, and VPN peers are not inherently trusted.
 
 ## 3. Run the backend on loopback
 
-Extract the **server** release archive using the
-[split deployment instructions]({{ internal_link_prefix }}{% link deployment-modes.md %}#run-an-ubuntu-backend).
-Start `host-server` as an unprivileged account, with a persistent data directory:
+Create an unprivileged account for the backend and extract the **server**
+release archive. The account can run these files but not change them:
 
 ~~~sh
-export HOST_REMOTE_BIND="127.0.0.1:4310"
-export HOST_REMOTE_ORIGIN="https://kestral.home.arpa"
-export HOST_RESOURCE_DIR="$PWD"
-export KESTRAL_DATA_DIR="$HOME/.local/share/kestral-alpha"
-./host-server
+sudo adduser --disabled-password --gecos "" kestral
+sudo mkdir -p /opt/kestral
+sudo tar -xzf kestral-0.1.0-alpha.1-linux-x86_64-server.tar.gz \
+  -C /opt/kestral --strip-components=1 --no-same-owner
 ~~~
+
+The [split deployment page]({{ internal_link_prefix }}{% link deployment-modes.md %}#run-an-ubuntu-backend)
+describes the archive and its runtime requirements. A backend started in an SSH
+session stops when that session ends, so run it as a service. Save this unit as
+`/etc/systemd/system/kestral.service`:
+
+~~~ini
+[Unit]
+Description=Kestral backend
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=kestral
+WorkingDirectory=/opt/kestral
+Environment=HOST_REMOTE_BIND=127.0.0.1:4310
+Environment=HOST_REMOTE_ORIGIN=https://kestral.home.arpa
+Environment=HOST_RESOURCE_DIR=/opt/kestral
+Environment=KESTRAL_DATA_DIR=/home/kestral/.local/share/kestral-alpha
+ExecStart=/opt/kestral/host-server
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+~~~
+
+Start it now and at every boot, then check its log:
+
+~~~sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now kestral
+journalctl -u kestral
+~~~
+
+A service like this has no unlocked Secret Service, so **Settings → Model
+providers** cannot store an API key: saving one fails instead of falling back
+to plain text. Model servers that need no key, such as Ollama, work.
 
 The exact browser origin (scheme, hostname, **and port**) must be fixed before
 the first passkey registration. Do **not** set
 `HOST_REMOTE_ALLOW_INSECURE_HTTP` or bind the backend to `0.0.0.0`.
-Retain the same `KESTRAL_DATA_DIR` for later pairing/recovery commands.
+Use the same account and `KESTRAL_DATA_DIR` for later pairing/recovery commands.
 
 ## 4. Serve the same origin with HTTPS
 
@@ -158,6 +193,13 @@ installed it (for a packaged systemd service, typically
 `sudo systemctl reload caddy`). If this Caddy instance already has a global
 options block, merge the `auto_https` option into it.
 
+The published `v0.1.0-alpha.1` browser client starts from an inline script, which
+this policy blocks: the page stays blank. For that release only, change
+`script-src 'self'` to
+`script-src 'self' 'sha256-D8bhNsZir4wRA7LRO7RLMcYPhFB1BSSItE4OHmKGJgI='`, the
+hash of that one script. Later clients contain no inline script and need no
+exception. Never use `'unsafe-inline'` for `script-src`.
+
 **Do not** add the static-client `Content-Security-Policy` or
 `X-Frame-Options: DENY` to `/api/*`: Kestral custom app frames require
 their own host-generated policy. The `/api/events/stream` endpoint also needs
@@ -193,11 +235,13 @@ are working on every device.
 
 ## 5. Pair and verify on a second device
 
-From SSH on Ubuntu, under the **same account and data directory**, run:
+From SSH on Ubuntu, under the **same account and data directory** as the
+service, run:
 
 ~~~sh
+sudo -iu kestral
 export KESTRAL_DATA_DIR="$HOME/.local/share/kestral-alpha"
-./host-server owner pair
+/opt/kestral/host-server owner pair
 ~~~
 
 The pairing code expires in ten minutes and is consumed when registration
@@ -244,8 +288,8 @@ cross-machine release qualification.
 **Changing hostname, scheme, port or relying-party ID is a passkey migration, not
 just a DNS edit.** Kestral refuses to load an existing owner auth document with
 a different configured origin/RP ID. Preserve a backup of the profile, stop the
-backend, then run `./host-server owner reset --confirm` using the **same
-`KESTRAL_DATA_DIR`**. This revokes *all* owner passkeys (not app data).
+backend, then run `/opt/kestral/host-server owner reset --confirm` with the **same
+account and `KESTRAL_DATA_DIR`**. This revokes *all* owner passkeys (not app data).
 Start with the new stable `HOST_REMOTE_ORIGIN`, generate a fresh pairing code,
 and re-pair each device. Do not delete the entire profile to fix auth.
 

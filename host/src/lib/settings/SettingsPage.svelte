@@ -254,7 +254,7 @@
   <section class="group">
     <header class="group-header">
       <h2>File resources</h2>
-      <p>Pick a local file or folder to broker, then grant selected apps scoped access.</p>
+      <p>Register a file or folder on the Kestral host, then grant selected apps scoped access.</p>
     </header>
     <article
       class="card app-settings-panel"

@@ -1,0 +1,139 @@
+import assert from "node:assert/strict";
+
+/**
+ * Background reads fail fast while the kernel works, and the client retries
+ * them (docs/honest-gaps.md). Every other failed response is a problem.
+ */
+async function describeFailure(response) {
+  const body = await response.text().catch(() => "");
+  if (response.status() === 400 && /kernel[ _]busy/.test(body)) return null;
+  return `HTTP ${response.status()} ${new URL(response.url()).pathname}: ${body.slice(0, 300)}`;
+}
+
+/**
+ * Drives the released browser client the way an owner does: visible controls
+ * only. The page and its virtual passkey live in the browser on machine B.
+ */
+export class Client {
+  static async open(browser, origin) {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const page = await context.newPage();
+    page.setDefaultTimeout(30_000);
+    const client = new Client(context, page, origin);
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("WebAuthn.enable");
+    await cdp.send("WebAuthn.addVirtualAuthenticator", {
+      options: {
+        protocol: "ctap2",
+        transport: "internal",
+        hasResidentKey: true,
+        hasUserVerification: true,
+        isUserVerified: true,
+        automaticPresenceSimulation: true,
+      },
+    });
+    return client;
+  }
+
+  /** Pending descriptions of failed responses and browser errors; `null` when expected. */
+  #problems = [];
+
+  constructor(context, page, origin) {
+    this.context = context;
+    this.page = page;
+    this.origin = origin;
+    page.on("response", (response) => {
+      if (response.status() >= 400) this.#problems.push(describeFailure(response));
+    });
+    page.on("pageerror", (error) => this.#problems.push(`page error: ${error.message}`));
+    page.on("console", (message) => {
+      // The browser logs every failed response as well; `response` already covers those.
+      if (message.type() === "error" && !message.text().startsWith("Failed to load resource")) {
+        this.#problems.push(`console: ${message.text()}`);
+      }
+    });
+  }
+
+  /** Failures the owner's browser saw since the last call. */
+  async takeProblems() {
+    return (await Promise.all(this.#problems.splice(0))).filter(Boolean);
+  }
+
+  button(name) {
+    return this.page.getByRole("button", { name, exact: true });
+  }
+
+  signInButton() {
+    return this.button("Sign in with passkey");
+  }
+
+  async load() {
+    await this.page.goto(this.origin);
+    await this.signInButton().waitFor();
+  }
+
+  async pair(code) {
+    await this.page.getByLabel("Pairing code").fill(code);
+    await this.button("Pair this browser").click();
+    await this.#shell();
+  }
+
+  async signIn() {
+    await this.signInButton().click();
+    await this.#shell();
+  }
+
+  async signOut() {
+    await this.button("Sign out").click();
+    await this.signInButton().waitFor();
+  }
+
+  async #shell() {
+    await this.page.getByRole("navigation", { name: "Primary" }).waitFor();
+  }
+
+  /** Answers the next trusted-chrome dialog after checking what it asks. */
+  async answer(expected, button) {
+    const dialog = this.page.getByRole("alertdialog");
+    await dialog.waitFor();
+    const request = (await dialog.innerText()).replace(/\s+/g, " ").trim();
+    assert.match(request, expected, "unexpected approval request");
+    await dialog.getByRole("button", { name: button, exact: true }).click();
+    // The dialog can be replaced by the next request, so wait for this text to go.
+    await this.page.waitForFunction(
+      (text) => (document.querySelector("[role=alertdialog]")?.innerText ?? "").replace(/\s+/g, " ").trim() !== text,
+      request,
+    );
+    return request;
+  }
+
+  /** Opens a sidebar destination and waits until it has loaded without an error. */
+  async view(name) {
+    await this.page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name, exact: true }).click();
+    await this.page.locator("header.topbar").getByRole("heading", { name, exact: true }).waitFor();
+    await this.page.waitForFunction(() => !/(^|\n)Loading\b/.test(document.body.innerText));
+    const alerts = await this.page.getByRole("alert").allInnerTexts();
+    assert.deepEqual(alerts, [], `${name} shows an error`);
+  }
+
+  async settings(section) {
+    await this.view("Settings");
+    await this.page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: section, exact: true }).click();
+  }
+
+  /** What the backend says about this browser's own session. */
+  async authStatus() {
+    return this.page.evaluate(async () => (await fetch("/api/auth/status")).json());
+  }
+
+  async sessionCookie() {
+    const [cookie, ...rest] = await this.context.cookies(`${this.origin}/api/`);
+    assert.ok(cookie && rest.length === 0, "the signed-in browser must hold exactly one owner cookie");
+    return cookie;
+  }
+
+  async sendChat(message) {
+    await this.page.getByLabel("chat message").fill(message);
+    await this.button("send message").click();
+  }
+}
