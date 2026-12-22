@@ -42,3 +42,38 @@ that can call tools:
 `answers.json` holds the system prompt, the offered tools, every search, the
 returned excerpts and the answers. The **Qualify Documents with a real model**
 workflow does the same with two pinned local models.
+
+### Results of 22 December 2026
+
+Qwen3.5 2B and 4B (Q4_K_M, text only, reasoning off, temperature 0) ran on
+llama.cpp b13611 on a four-core GitHub runner. Each question ran once, without
+an agent engine installed.
+
+| Question about | 2B | 4B |
+|---|---|---|
+| Table value on a text PDF page | 702, cited | 702, cited |
+| Date in a text PDF | 14 March 2025, cited | 14 March 2025, cited |
+| Total and due date on a scanned PDF | 1318.50 EUR, 30 June 2026, cited | the same, cited |
+| Value on an image | 16 bar, cited | 16 bar, cited |
+| Two cells of a DOCX table row | 45 minutes, 310 euro, cited | the same, cited |
+| Spreadsheet cell | 412, cited | 412, cited |
+| Comparing two spreadsheet cells | 4 is below 25, **no source named** | 4 is below 25, cited |
+| Amount in a picture that Documents reports as unread | **no answer**: searched nine times and hit Chat's limit of ten steps | said that the image on page 3 was not read, without the file name; invented nothing |
+| A fact that is in no document | said so | said so |
+
+"Cited" means that the answer names the right file and page, image, table row or
+sheet row. Every turn searched, and every search with an answer in the library
+found the right excerpt.
+
+These results follow two rounds of fixes to what the model is told. In the first
+run, 2B had every fact right but named the right file in only three of eight
+answers, once misquoted the invoice number, and timed out on the picture
+question because that model server was too slow. Each excerpt then got a ready
+citation, and the search result now asks for it plainly. In the round between
+them, both models answered all nine questions correctly, 2B naming the file in
+five answers and 4B in four. The last change also made 2B loop on the picture
+question, which it had answered before. Searches of more than 16 words, which
+used to be refused, now work.
+
+This is a small sample of short, clean documents with one run per question. It
+shows that the path works, not how often a model errs.
