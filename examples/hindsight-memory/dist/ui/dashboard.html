@@ -51,6 +51,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; }
   <form id="setup">
     <label for="server-url">Hindsight server address</label>
     <input id="server-url" type="url" required maxlength="512" placeholder="http://127.0.0.1:8888">
+    <p class="muted">If your server requires an API key, save it under Settings → Apps → Hindsight Memory. It is sent only to this address, and only over https:// unless the server runs on this computer.</p>
     <p class="muted">Hindsight extracts memories with the language and embedding models configured on that server. Check its configuration before you confirm.</p>
     <fieldset>
       <legend>Where does your Hindsight server send content for processing?</legend>
@@ -67,7 +68,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; }
     <div class="actions"><button type="submit">Save server settings</button></div>
   </form>
   <h3>Automatic memory in Chat</h3>
-  <p class="muted">Both switches start off. Turning memory off inside a Chat conversation always wins.</p>
+  <p class="muted">Both switches start off. Turning memory off inside a conversation always wins. Conversations with a named identity use that identity's own namespace.</p>
   <label class="inline"><input id="auto-capture" type="checkbox"> Capture the Chat conversation I am viewing after each update</label>
   <label class="inline"><input id="auto-recall" type="checkbox"> Add related memories as context for my next Chat message</label>
   <div class="actions"><button id="save-automation" type="button" class="secondary">Save automatic memory</button><button id="probe" type="button" class="secondary">Test the server's model</button></div>
@@ -75,7 +76,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; }
 
 <section aria-labelledby="ns-title">
   <h2 id="ns-title">2. Namespaces</h2>
-  <p class="muted">Each namespace is a separate Hindsight bank. Recall never crosses banks. Each namespace belongs to ordinary Chat or to one named identity, and Chat or that identity needs its own permission for the namespace's resource ID. Automatic memory uses the default namespace unless a conversation is bound to another Chat namespace, and only namespaces marked “available to Chat”.</p>
+  <p class="muted">Each namespace is a separate Hindsight bank. Recall never crosses banks. Each namespace belongs to ordinary Chat or to one named identity, and Chat or that identity needs its own permission for the namespace's resource ID. Automatic memory in an ordinary conversation uses the default namespace unless you choose another Chat namespace there. In an identity's conversation it uses only that identity's namespace, and stores nothing when there is none. Recall needs “available to Chat”.</p>
   <div id="namespaces" class="list"></div>
   <details id="ns-editor">
     <summary>Create or edit a namespace</summary>
@@ -635,7 +636,8 @@ function renderStatus() {
   const consent = settings.processing.acknowledged
     ? element("span", { textContent: ` Processing confirmed (${settings.processing.location}) on ${settings.processing.acknowledged_at.slice(0, 10)}.` })
     : element("span", { class: "warn", textContent: " Processing not confirmed yet: nothing will be sent." });
-  $("#server").replaceChildren(serverLine, consent);
+  const key = element("span", { textContent: settings.api_key_saved ? " An API key is saved." : " No API key is saved." });
+  $("#server").replaceChildren(serverLine, key, consent);
   $("#namespaces").replaceChildren(...namespaces.map((ns) => element("div", { class: "item" },
     element("strong", { textContent: ns.title }), " ",
     element("span", { class: "pill", textContent: ns.namespace }),

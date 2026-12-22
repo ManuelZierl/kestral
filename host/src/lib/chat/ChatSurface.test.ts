@@ -757,6 +757,28 @@ describe("ChatSurface composer", () => {
     });
   });
 
+  it("names a thread's identity only in the thread-principal-actions contract", async () => {
+    const identity = "identity.6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b";
+    const context = { thread_id: "thread-1", resource_id: "chat-thread-1", revision: 0 };
+    seedActiveThread();
+    render(ChatSurface);
+    await vi.waitFor(() => {
+      expect(validateExtensionContext).toHaveBeenCalledWith("chat", "thread-principal-actions", { ...context, principal: "chat" });
+    });
+
+    // Binding an identity before the first message keeps the revision.
+    vi.mocked(validateExtensionContext).mockClear();
+    const slots = screen.getByRole("region", { name: "Conversation app actions" });
+    activeChatThread.set(thread({ identity_id: identity }));
+    await vi.waitFor(() => {
+      expect(validateExtensionContext).toHaveBeenCalledWith("chat", "thread-principal-actions", { ...context, principal: identity });
+    });
+    expect(screen.getByRole("region", { name: "Conversation app actions" }), "frames read their context once, so they remount").not.toBe(slots);
+    for (const [, point, value] of vi.mocked(validateExtensionContext).mock.calls) {
+      if (point !== "thread-principal-actions") expect(JSON.stringify(value)).not.toContain(identity);
+    }
+  });
+
   it("supplies the declared composer-context contract", async () => {
     seedActiveThread();
 

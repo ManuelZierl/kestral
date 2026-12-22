@@ -360,19 +360,20 @@
     }
   }
 
-  function toolHolder() {
+  /// The principal this thread acts as: its named identity, or ordinary Chat.
+  function threadPrincipal() {
     return $activeChatThread?.identity_id ?? "chat";
   }
 
   async function readTools(current: () => boolean) {
-    const holder = toolHolder();
+    const holder = threadPrincipal();
     try {
       const result = await retryKernelBusy(() => availableCapabilitiesFor(holder), current);
       // Dictation is a composer operation that always runs as Chat, even in a
       // thread bound to an identity.
       const chatTools =
         holder === "chat" ? result : await retryKernelBusy(() => availableCapabilitiesFor("chat"), current);
-      if (!current() || holder !== toolHolder()) return;
+      if (!current() || holder !== threadPrincipal()) return;
       speechProviders = chatTools.filter(tool => tool.capability === "speech.transcribe" &&
         tool.authorizations.some(grant => grant.data_scope.kind === "none"));
       availableTools = result.filter(tool => tool.capability !== "speech.transcribe");
@@ -956,11 +957,12 @@
     {/if}
 
     {#if $activeChatThread}
-      {#key `${$activeChatThread.resource_id}:${$activeChatThread.revision}`}
-        <!-- Extension contexts are init-only. Remount on thread or revision
-             changes so inline apps never retain stale conversation context. -->
+      {#key `${$activeChatThread.resource_id}:${$activeChatThread.revision}:${threadPrincipal()}`}
+        <!-- Extension contexts are init-only. Remount on thread, revision or
+             identity changes so inline apps never retain a stale context. -->
         <section class="chat-extensions" aria-label="Conversation app actions">
           <ChatExtensionSlot pointName="thread-actions" context={{ thread_id: $activeChatThread.id, resource_id: $activeChatThread.resource_id, revision: $activeChatThread.revision }} />
+          <ChatExtensionSlot pointName="thread-principal-actions" context={{ thread_id: $activeChatThread.id, resource_id: $activeChatThread.resource_id, revision: $activeChatThread.revision, principal: threadPrincipal() }} />
           <ChatExtensionSlot pointName="composer-context" context={{ thread_id: $activeChatThread.id, selection: "", request_id: `${$activeChatThread.id}:${$activeChatThread.revision}`.slice(0, 128) }} />
           <ChatExtensionSlot pointName="composer-actions" context={{ thread_id: $activeChatThread.id, draft_id: $activeChatThread.id, action: "review" }} />
         </section>

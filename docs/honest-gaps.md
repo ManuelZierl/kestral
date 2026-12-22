@@ -105,13 +105,18 @@ hidden fallback behavior.
   exact `memory-ns:<namespace>` grant held by that principal. Its dashboard
   tools, such as `search` and `apply_retention`, are not namespace-scoped: a
   holder granted one can use it on every namespace. Its automatic
-  capture and recall still run under the app's own all-conversation Chat
-  grants, which cannot tell which identity a conversation belongs to: they use
-  only Chat's namespaces but also run in identity conversations unless the
-  owner turns memory off there. It cannot use Hindsight API keys yet. Automatic recall applies to the
+  capture and recall run under the app's own all-conversation Chat grants. The
+  app, not a grant, limits each conversation to namespaces of its own principal,
+  which Chat states through `thread-principal-actions`. Copies of identity
+  conversations that version 0.2.0 stored in Chat's memory stay until the owner
+  forgets them. The app reports a source as stored when Hindsight accepts it and
+  does not see a later extraction failure. Automatic recall applies to the
   next Chat turn. Scheduled retention needs an owner-created routine and runs
-  only while Kestral runs. It has not been qualified against a real
-  Hindsight 1.3 deployment with real provider exports.
+  only while Kestral runs. Its backend has been run against a real
+  Hindsight 1.3.3 server with API-key authentication and a small local model,
+  with synthetic exports only: import, recall, identity isolation and forgetting
+  worked, while `memory.summarize` exceeded the app's two-minute limit on that
+  slow machine. It has not been qualified with real provider exports.
 
 ## Document retrieval
 

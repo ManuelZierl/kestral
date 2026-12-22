@@ -186,14 +186,18 @@ Admission takes the operation registry before the conversation store, releasing
 both locks before awaiting work. Provider changes take the kernel, operation
 registry and configuration locks in that order and require no active sends.
 
-Chat exposes three conversation-level extension points. `thread-actions` v1
+Chat exposes four conversation-level extension points. `thread-actions` v1
 carries the current thread ID, exact thread resource ID, and observed revision
 for small inline actions such as exporting the visible conversation. The
 resource ID is bounded context, not authority: capability calls still require
 an exact resource invocation covered by either an exact-resource grant or an
 explicitly approved `all-resources` grant for that capability. Broad grants
 cover current and future resources, but cannot be used as an invocation data
-scope; the Run and ledger keep the exact requested thread ID. `composer-context`
+scope; the Run and ledger keep the exact requested thread ID.
+`thread-principal-actions` v1 carries the same context plus the principal the
+conversation acts as, `chat` or `identity.<uuid>`. It is a separate point so that
+only an app whose reviewed package contributes to it learns which identity a
+conversation belongs to. `composer-context`
 v1 carries the current thread ID, selection, and request ID for compose-time contributions.
 `composer-actions` v1 lets extensions accept, remove, or review a draft
 contribution by thread and draft ID.

@@ -83,6 +83,7 @@ pub const MESSAGE_ACTIONS_CONTRACT: u32 = 6;
 pub const COMPOSER_CONTEXT_CONTRACT: u32 = 1;
 pub const COMPOSER_ACTIONS_CONTRACT: u32 = 1;
 pub const THREAD_ACTIONS_CONTRACT: u32 = 1;
+pub const THREAD_PRINCIPAL_ACTIONS_CONTRACT: u32 = 1;
 pub const CHAT_INJECT_USER_CONTEXT: &str = "chat.inject_user_context";
 const MAX_CUSTOM_INSTRUCTIONS_CHARS: usize = 16 * 1024;
 const MAX_SKILL_CONTENT_CHARS: usize = 8 * 1024;
@@ -570,7 +571,7 @@ fn chat_contribution_schema() -> Value {
 fn chat_manifest() -> AppManifest {
     let mut manifest = AppManifest {
         app_id: chat_app_id(),
-        version: "0.7.1".into(),
+        version: "0.7.2".into(),
         display_name: "Chat".into(),
         description: "Translates your messages into runs — driven by the \
                       LLM provider, with all actions mediated by the kernel"
@@ -982,6 +983,28 @@ fn chat_manifest() -> AppManifest {
         name: ExtensionPointName::new("message-presentation"),
         contract_version: 1,
         context_schema: message_context,
+    });
+    // Separate from `thread-actions`, so only an app whose reviewed package asks
+    // for it learns which identity a thread belongs to. Appended last: existing
+    // profiles upgrade in place only while earlier points keep their positions.
+    manifest.extension_points.push(ExtensionPointDeclaration {
+        name: ExtensionPointName::new("thread-principal-actions"),
+        contract_version: THREAD_PRINCIPAL_ACTIONS_CONTRACT,
+        context_schema: obj(json!({
+            "type": "object",
+            "properties": {
+                "thread_id": {"type": "string", "minLength": 1, "maxLength": 256},
+                "resource_id": {"type": "string", "minLength": 1, "maxLength": 256},
+                "revision": {"type": "integer", "minimum": 0},
+                "principal": {
+                    "type": "string",
+                    "maxLength": 128,
+                    "pattern": "^(chat|identity\\..+)$"
+                }
+            },
+            "required": ["thread_id", "resource_id", "revision", "principal"],
+            "additionalProperties": false
+        })),
     });
     manifest
 }

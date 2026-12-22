@@ -98,6 +98,32 @@ fn chat_declares_resource_bound_thread_actions() {
 }
 
 #[test]
+fn only_the_separate_principal_point_names_a_threads_identity() {
+    let manifest = chat_manifest();
+    let names_principal: Vec<_> = manifest
+        .extension_points
+        .iter()
+        .filter(|point| {
+            point
+                .context_schema
+                .get("properties")
+                .and_then(Value::as_object)
+                .is_some_and(|properties| properties.contains_key("principal"))
+        })
+        .collect();
+    let [point] = names_principal[..] else {
+        panic!("exactly one extension point may name the principal: {names_principal:?}");
+    };
+    assert_eq!(point.name.as_str(), "thread-principal-actions");
+    assert_eq!(point.contract_version, THREAD_PRINCIPAL_ACTIONS_CONTRACT);
+    assert_eq!(
+        point.context_schema["required"],
+        json!(["thread_id", "resource_id", "revision", "principal"])
+    );
+    assert_eq!(point.context_schema["additionalProperties"], false);
+}
+
+#[test]
 fn chat_declares_a_versioned_model_profile_provider_contract() {
     let manifest = chat_manifest();
     let point = manifest
@@ -476,7 +502,7 @@ fn chat_installs_as_ordinary_app() {
 
     let app = kernel.installed_app(&chat_app_id()).unwrap();
     assert_eq!(app.manifest.app_id, chat_app_id());
-    assert_eq!(app.manifest.version, "0.7.1");
+    assert_eq!(app.manifest.version, "0.7.2");
     assert_eq!(
         app.manifest
             .capabilities

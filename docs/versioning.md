@@ -622,8 +622,9 @@ and retains its own grants; no new grant or capability is issued by adding a
 point. The atomic transition preserves grants, revocations, Runs, ledger
 records, artifacts, and app/config data; the in-place upgrade itself refuses an
 incompatible declaration without replacing the installed manifest. In
-particular, existing profiles with Chat 0.7.0 (no `message-presentation` point)
-upgrade to Chat 0.7.1 without a destructive reinstall.
+particular, existing profiles with Chat 0.7.0 (no `message-presentation` or
+`thread-principal-actions` point) and Chat 0.7.1 (no `thread-principal-actions`
+point) upgrade to Chat 0.7.2 without a destructive reinstall.
 
 At startup every recovered app is dormant until its handlers bind. A dormant
 bundled app whose new declaration passes these rules is upgraded in place in
@@ -667,6 +668,11 @@ store, not an independently versioned persisted envelope.
 Chat's `message-presentation` extension contract is version 1, documented in
 [Writing apps]({{ internal_link_prefix }}{% link writing-apps.md %}). It shares
 the `message-actions` v6 context shape but is a separate contract.
+
+Chat's `thread-principal-actions` extension contract is version 1, documented in
+[Writing apps]({{ internal_link_prefix }}{% link writing-apps.md %}). It adds the
+thread's principal to the `thread-actions` v1 context as a separate contract, so
+existing `thread-actions` contributors neither change nor learn it.
 
 Chat's `model-profile-editor` extension contract is version 1. A provider must
 declare both the matching contribution and a `model-profiles` config section;

@@ -614,6 +614,24 @@ fn hindsight_memory_denies_cross_identity_recall() {
         )
         .unwrap();
 
+    // The conversation card mounts only at a point Chat really declares, and
+    // it depends on that point naming the conversation's principal.
+    let app = kernel.installed_app(&AppId::new(APP)).unwrap();
+    let [contribution] = &app.manifest.extension_contributions[..] else {
+        panic!("one contribution expected");
+    };
+    let chat = kernel.installed_app(&AppId::new("chat")).unwrap();
+    let point = chat
+        .manifest
+        .extension_points
+        .iter()
+        .find(|point| {
+            point.name == contribution.extension_point
+                && point.contract_version == contribution.contract_version
+        })
+        .expect("Chat must declare the exact point and version");
+    assert!(point.context_schema["properties"]["principal"].is_object());
+
     let server = fake_hindsight("finance");
     for (capability, input) in [
         (
