@@ -254,7 +254,7 @@
   "integrity": {
     "algorithm": "sha256",
     "assets": {
-      "backend/server.mjs": "sha256-1f78970316e5d545862d58d7e925ad81646bea98b12c2fe7641b600735728924"
+      "backend/server.mjs": "sha256-cb2640f7546c11abcc61a944231bdf66006d620bf34eb4561547fe7ca5e9270e"
     }
   }
 }

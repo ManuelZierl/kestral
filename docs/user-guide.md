@@ -355,7 +355,7 @@ limits**, then select **Save**. Chat and the model cannot change it.
 | **SearXNG address** | Your SearXNG instance, used by `searxng`. It must allow JSON output (`search.formats` includes `json`). Use `https://`, or `http://` only for `localhost` or `127.0.0.1`. | empty |
 | **Results per search** | Most sources one search returns | 3, from 1 to 5 |
 | **Time limit in seconds** | Limit for one search or page read | 10, from 1 to 30 |
-| **Response size limit in KiB** | Largest response one search or page read downloads | 512, from 16 to 2048 |
+| **Response size limit in KiB** | Most data one search or page read downloads. A larger search response fails; a larger page is read up to this point. | 512, from 16 to 2048 |
 | **Page text limit in characters** | Most page text one read keeps | 6000, from 500 to 20000 |
 
 Open **Web Search → Search** to submit a public query directly, or **Read a
@@ -363,8 +363,9 @@ result** with the exact URL of a source an earlier search returned. To let
 Chat search, approve its separate `web.search` grant, and `web.fetch` if Chat
 may read result pages; then use a tool-capable model whose profile allows
 those tools. Try “Search for the James Webb Space Telescope and cite two
-sources.” Review the query or page and the destination before approving each
-call. Decline if the query contains private information. Local-only artifact
+sources.” Review the query or page address before approving each call. The
+approval for a search does not name the search service; check **Settings** if you
+are unsure where queries go. Decline if the query contains private information. Local-only artifact
 rules do not inspect search queries: this per-use approval is the only check,
 so keep both grants approval-required.
 

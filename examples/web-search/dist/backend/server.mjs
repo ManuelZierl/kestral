@@ -107,7 +107,7 @@ export function publicIPv4(ip) {
  * One GET that never follows redirects. `ownerDestination` skips the public
  * address check, and is set only for the SearXNG address the owner configured.
  */
-export function get(url, { signal, maxBytes, ownerDestination = false }) {
+export function get(url, { signal, maxBytes, truncate = false, ownerDestination = false }) {
   return new Promise((resolve, reject) => {
     // An address literal never reaches `lookup`, so check it here.
     const literal = url.hostname.replace(/^\[|\]$/g, "");
@@ -126,7 +126,7 @@ export function get(url, { signal, maxBytes, ownerDestination = false }) {
         });
       },
     }, response => {
-      readBody(response, maxBytes).then(body => resolve({
+      readBody(response, maxBytes, truncate).then(body => resolve({
         status: response.statusCode, location: response.headers.location,
         type: response.headers["content-type"] ?? "", body,
       }), reject).finally(() => response.destroy());
@@ -136,15 +136,17 @@ export function get(url, { signal, maxBytes, ownerDestination = false }) {
   });
 }
 
-export async function readBody(stream, maxBytes) {
+/** Read at most `maxBytes`; a larger body is refused, or cut when `truncate` is set. */
+export async function readBody(stream, maxBytes, truncate = false) {
   const chunks = [];
   let bytes = 0;
   for await (const chunk of stream) {
     bytes += chunk.length;
-    if (bytes > maxBytes) throw new Error(`Response exceeded ${maxBytes / 1024} KiB`);
+    if (bytes > maxBytes && !truncate) throw new Error(`Response exceeded ${maxBytes / 1024} KiB`);
     chunks.push(chunk);
+    if (bytes > maxBytes) break;
   }
-  return Buffer.concat(chunks);
+  return Buffer.concat(chunks).subarray(0, maxBytes);
 }
 
 function plain(value, limit) {
@@ -152,7 +154,10 @@ function plain(value, limit) {
   return value.slice(0, 8192).replace(/<[^>]{0,512}>/g, " ").replace(/\s+/g, " ").trim().slice(0, limit);
 }
 
-function source(url, title, excerpt, author, text) {
+function source(url, ...evidence) {
+  // A cut or decoded surrogate half is not valid JSON text; the host would
+  // reject the whole message and drop this backend.
+  const [title, excerpt, author, text] = evidence.map(value => value?.toWellFormed());
   const id = createHash("sha256").update(url + "\n" + (text ?? excerpt)).digest("hex").slice(0, 16);
   return { id, citation: `[src:${id}]`, url, title, excerpt, ...(text === undefined ? {} : { text }),
     author, retrieved_at: new Date().toISOString() };
@@ -242,12 +247,15 @@ function entity(match, name) {
   return Number.isInteger(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : match;
 }
 
-/** Visible text of an HTML document; markup, scripts and styles are dropped. */
+/**
+ * Visible text of an HTML document; markup, scripts and styles are dropped.
+ * Unclosed constructs run to the end of the text, which is right for a cut
+ * page and keeps the scan linear for a hostile one.
+ */
 export function pageText(html) {
   return html
-    .replace(/<!--[^]*?-->/g, " ")
-    .replace(/<(head|script|style|noscript|template|svg)\b[^]*?<\/\1\s*>/gi, " ")
-    .replace(/<[^>]{0,2048}>/g, " ")
+    .replace(/<!--[^]*?(?:-->|$)|<(title|script|style|noscript|template|svg)\b[^]*?(?:<\/\1\s*>|$)/gi, " ")
+    .replace(/<[/!?a-z][^>]*(?:>|$)/gi, " ")
     .replace(/&(#x[0-9a-f]{1,6}|#[0-9]{1,7}|[a-z]{2,6});/gi, entity)
     .replace(/\s+/g, " ")
     .trim();
@@ -263,7 +271,7 @@ export async function fetchPage(input, { signal, config = settings(), fetch = ge
   let response;
   for (let hop = 0; ; hop += 1) {
     signal.throwIfAborted();
-    response = await fetch(url, { signal, maxBytes: config.max_response_kib * 1024 });
+    response = await fetch(url, { signal, maxBytes: config.max_response_kib * 1024, truncate: true });
     if (!REDIRECTS.includes(response.status)) break;
     if (hop === 3 || typeof response.location !== "string" || !URL.canParse(response.location, url)) {
       throw new Error("Page redirected too often or without a valid location");
@@ -278,10 +286,10 @@ export async function fetchPage(input, { signal, config = settings(), fetch = ge
   if (response.status !== 200) throw new Error(`Page returned HTTP ${response.status}`);
   const type = response.type.split(";")[0].trim().toLowerCase();
   if (type !== "text/html" && type !== "text/plain") throw new Error("Page is not HTML or plain text");
-  const raw = response.body.toString("utf8");
+  const raw = new TextDecoder().decode(response.body, { stream: true });
   const text = (type === "text/html" ? pageText(raw) : raw.replace(/\s+/g, " ").trim()).slice(0, config.max_page_characters);
   if (!text) throw new Error("Page has no readable text");
-  const heading = type === "text/html" ? /<title\b[^>]{0,512}>([^<]{0,2048})<\/title>/i.exec(raw)?.[1] : undefined;
+  const heading = type === "text/html" ? /<title\b[^>]{0,512}>([^<]{0,2048})<\/title>/i.exec(raw.slice(0, 262144))?.[1] : undefined;
   const title = (heading ? pageText(heading) : "").slice(0, 240) || url.hostname;
   return { backend: "page", sources: [source(url.href, title, text.slice(0, 900), url.hostname.slice(0, 100), text)] };
 }

@@ -116,6 +116,7 @@ test("network guards refuse private destinations, oversized bodies and slow serv
     server.close();
   }
   await assert.rejects(readBody(Readable.from([Buffer.alloc(524289)]), 512 * 1024), /512 KiB/);
+  assert.equal((await readBody(Readable.from([Buffer.alloc(900), Buffer.alloc(900)]), 1024, true)).length, 1024);
 });
 
 test("cancelled, over-budget and failed searches return no evidence", async () => {
@@ -140,6 +141,7 @@ test("pages are read only after a search returned them, within the same site", a
   const fetch = (url, options) => {
     assert.equal(options.ownerDestination, undefined);
     assert.equal(options.maxBytes, 512 * 1024);
+    assert.equal(options.truncate, true);
     return pages[url.href];
   };
   await assert.rejects(fetchPage({ url: "https://docs.example/final" }, { signal, config, fetch, seen }), /earlier search/);
@@ -155,6 +157,22 @@ test("pages are read only after a search returned them, within the same site", a
   await assert.rejects(fetchPage({ url: "https://docs.example/loop" }, { signal, config, fetch, seen }), /too often/);
   await assert.rejects(fetchPage({ url: "https://docs.example/binary" }, { signal, config, fetch, seen }), /not HTML/);
   assert.equal(pageText("<svg><text>x</text></svg>a &bogus; &#0;"), "a &bogus; &#0;");
+});
+
+test("page text survives hostile, cut and unclosed markup", async () => {
+  // Quadratic matching here would block the time limit and cancellation.
+  const started = performance.now();
+  for (const unclosed of ["<!--", "<svg ", "<script>", "<a ", "<title"]) pageText(unclosed.repeat(2 ** 21 / unclosed.length));
+  assert.ok(performance.now() - started < 5000);
+  assert.equal(pageText("<head><title>T</title><body>Omitted end tags<script>const secret ="), "Omitted end tags");
+  assert.equal(pageText(`<script>"<!--"</script>Kept <img src="data:${"A".repeat(5000)}">1 < 2`), "Kept 1 < 2");
+
+  // The host drops a backend whose JSON contains half of a surrogate pair.
+  const url = "https://docs.example/emoji";
+  const config = settings({ max_page_characters: 1001 });
+  const { sources: [page] } = await fetchPage({ url }, { signal, config, seen: new Set([url]),
+    fetch: () => ok(`<title>&#xD800;</title>${"x".repeat(899)}${"\u{1F600}".repeat(200)}`, "text/html") });
+  for (const value of [page.title, page.excerpt, page.text]) assert.ok(value.isWellFormed());
 });
 
 /** Drive the real stdio MCP loop in a child process. */
