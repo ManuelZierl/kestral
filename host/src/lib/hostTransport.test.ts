@@ -7,6 +7,8 @@ vi.mock("$lib/remotePasskeys", () => ({
 
 import {
   clearRemoteConnection,
+  hostUnreachable,
+  remoteSessionEnded,
   invokeHost,
   invokeHostWithProgress,
   isRemoteConnectionReady,
@@ -685,5 +687,50 @@ describe("remote owner session", () => {
       headers: { "Content-Type": "application/json" },
     });
     expect(sessionStorage.getItem("host.remote.url")).toBeNull();
+  });
+});
+
+describe("a host that stops answering", () => {
+  beforeEach(() => {
+    sessionStorage.clear();
+    clearRemoteConnection();
+    vi.stubGlobal("EventSource", FakeEventSource);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  async function signedIn(fetch: ReturnType<typeof vi.fn>) {
+    sessionStorage.setItem("host.remote.url", "https://host.example");
+    fetch.mockResolvedValueOnce(Response.json({ authenticated: true, draft_scope: "s" }));
+    vi.stubGlobal("fetch", fetch);
+    await restoreRemoteConnection();
+  }
+
+  it("is reported with the first failed request and says when the session ended", async () => {
+    vi.useFakeTimers();
+    const fetch = vi.fn();
+    await signedIn(fetch);
+    fetch.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+
+    await expect(invokeHost("list_apps")).rejects.toThrow("Can't reach your Kestral host");
+    expect(get(hostUnreachable)).toBe(true);
+
+    fetch.mockResolvedValueOnce(Response.json({ authenticated: false }));
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(get(hostUnreachable)).toBe(false);
+    expect(get(remoteConnectionAuthenticated)).toBe(false);
+    expect(get(remoteSessionEnded)).toBe(true);
+  });
+
+  it("asks a busy host again without bothering the owner", async () => {
+    const fetch = vi.fn();
+    await signedIn(fetch);
+    fetch
+      .mockResolvedValueOnce(Response.json({ code: "kernel_busy", message: "busy", retryable: true }, { status: 409 }))
+      .mockResolvedValueOnce(Response.json(["app"]));
+
+    await expect(invokeHost("list_apps")).resolves.toEqual(["app"]);
   });
 });

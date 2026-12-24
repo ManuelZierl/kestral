@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { HOST_UNREACHABLE_MESSAGE, hostUnreachable } from "$lib/hostTransport";
   import type { Snippet } from "svelte";
   // Side-effect import: applies the persisted theme's CSS variables to the
   // document root before first paint. All colors below come from there.
@@ -33,7 +34,11 @@
     <TopBar {tab} />
     <SystemResetBanner />
     <MainSurface flush={tab === "apps" && $activeAppId !== null}>
-      {#if error}
+      {#if $hostUnreachable}
+        <div class="error" role="alert">
+          <p>{HOST_UNREACHABLE_MESSAGE}</p>
+        </div>
+      {:else if error}
         <div class="error" role="alert">
           <p>{error}</p>
           {#if onRetry}
@@ -121,7 +126,9 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 0.75rem;
-    margin: 0 0 1rem;
+    flex-shrink: 0;
+    /* Chat pulls itself up by the page padding. */
+    margin: 0 0 1.7rem;
   }
   /* In the edge-to-edge app view the banner keeps its own breathing room. */
   :global(.surface.flush) .error {

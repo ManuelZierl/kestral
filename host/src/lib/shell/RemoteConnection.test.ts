@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("$lib/hostTransport", () => ({
   pairRemoteConnection: vi.fn(),
+  remoteSessionEnded: { subscribe: (run: (ended: boolean) => void) => (run(false), () => {}) },
   remoteUrlDefault: vi.fn(() => "http://localhost:1420"),
   signInRemoteConnection: vi.fn(),
 }));

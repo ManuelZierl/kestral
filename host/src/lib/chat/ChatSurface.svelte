@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { hostUnreachable } from "$lib/hostTransport";
   import { isKernelBusy } from "$lib/commandError";
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import { latestRead, latestRequest } from "./latestRead";
@@ -357,6 +358,17 @@
   $effect(() => {
     $records;
     if (untrack(() => userPinnedToBottom)) void scrollToBottom();
+  });
+
+  // What failed while the host was away is loaded again once it answers. The
+  // connection status says why meanwhile.
+  $effect(() => {
+    if (!$hostUnreachable) return;
+    return () => {
+      identityError = null;
+      void refreshIdentities().catch((failure) => (identityError = String(failure)));
+      void loadChatConfiguration();
+    };
   });
 
   $effect(() => {
@@ -1089,7 +1101,7 @@
         <span class="binding-note">Identity binding is available only before the first message.</span>
       </div>
     {/if}
-    {#if identityError}<p class="identity-error" role="alert">{identityError}</p>{/if}
+    {#if identityError && !$hostUnreachable}<p class="identity-error" role="alert">{identityError}</p>{/if}
 
     {#if activeThreadWorking || waitingForApproval}
       <div class="activity-banner" class:waiting={waitingForApproval} role="status" aria-live="polite">
@@ -1390,7 +1402,7 @@
           {/each}
         </div>
       {/if}
-      {#if chatChoicesError}
+      {#if chatChoicesError && !$hostUnreachable}
         <p class="send-error" role="alert">
           {chatChoicesError}
           <button type="button" class="mini-btn" onclick={() => void loadChatChoices()}>Retry</button>
@@ -1554,7 +1566,7 @@
         <label class="draft-recovery">
           <input type="checkbox" checked={$keepTabDrafts}
             onchange={(event) => configureTabDrafts(event.currentTarget.checked, $chatDrafts)} />
-          Keep unsent text in this tab across reloads
+          Keep unsent text in this tab across reloads (Sign out erases it)
         </label>
         {#if $tabDraftError}
           <p role="alert" class="send-error">Tab storage unavailable. Copy important drafts before reloading.</p>

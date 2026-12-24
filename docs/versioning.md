@@ -341,8 +341,10 @@ retrying a pre-upgrade send whose result was uncertain.
 
 Opt-in tab drafts use the separate `kestral.tab-drafts.v1` session storage
 key with a public random login identifier and `[scoped thread key, text]`
-pairs. The scope includes the host and active profile. A new login discards
-previous entries. This ID cannot authenticate a request. No draft text is
+pairs. The scope includes the host and active profile. When a session ends
+without **Sign out**, the entry is kept as `{"interrupted": true, "drafts": …}`
+for the next login in that tab. Otherwise a new login discards previous
+entries. This ID cannot authenticate a request. No draft text is
 included in pending-send recovery or portable workspace archives.
 
 Each MCP gateway audit line is a strict v1 envelope with `format_version`, an

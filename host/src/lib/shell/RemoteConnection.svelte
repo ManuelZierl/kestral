@@ -1,7 +1,13 @@
 <script lang="ts">
   import "$lib/stores/theme";
-  import { pairRemoteConnection, remoteUrlDefault, signInRemoteConnection } from "$lib/hostTransport";
+  import {
+    pairRemoteConnection,
+    remoteSessionEnded,
+    remoteUrlDefault,
+    signInRemoteConnection,
+  } from "$lib/hostTransport";
   import { passkeysAvailable } from "$lib/remotePasskeys";
+  import { hasUnsentText } from "$lib/stores/tabDrafts";
   import { checkRemoteSetup, type RemoteSetupCheck } from "$lib/remoteSetupCheck";
 
   interface Props {
@@ -68,6 +74,12 @@
     <p class="description">
       Sign in with a passkey to use this browser as your trusted owner console. Kestral files, configuration, and provider secrets stay on the host.
     </p>
+    {#if $remoteSessionEnded}
+      <p class="session-ended" role="status">
+        Your session ended. This happens when the host restarts or after a long pause.
+        {hasUnsentText() ? "Sign in again; your unsent text is still here." : "Sign in again to continue."}
+      </p>
+    {/if}
     <label>
       Host URL
       <input bind:value={url} oninput={() => { checkResult = null; }} type="url" autocomplete="url" aria-describedby="host-url-help" required />
@@ -152,6 +164,14 @@
   .description {
     margin: 0 0 0.5rem;
     color: var(--color-text-muted);
+    line-height: 1.5;
+  }
+  .session-ended {
+    margin: 0;
+    padding: 0.75rem;
+    border: 1px solid var(--color-border);
+    border-radius: 0.5rem;
+    background: var(--color-surface-raised);
     line-height: 1.5;
   }
   .url-help {
