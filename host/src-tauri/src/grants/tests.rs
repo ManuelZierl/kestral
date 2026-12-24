@@ -7,8 +7,10 @@ use app_host_kernel::manifest::{seal, AppManifest};
 use app_host_kernel::primitives::capability::{
     CapabilityDeclaration, CapabilityEffect, CapabilityRef,
 };
+use app_host_kernel::primitives::grant::{Grant, GrantOrigin};
 use app_host_kernel::primitives::run::{Initiator, RunTerminalState};
 use app_host_kernel::PrepareInvocation;
+use chrono::Utc;
 
 #[test]
 fn editor_grant_uses_an_audit_reason_when_the_optional_reason_is_blank() {
@@ -264,10 +266,7 @@ fn submitted_permission_proposal_issues_an_exact_approval_required_grant() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|permission| {
-                permission["provider"] == "llm-provider"
-                    && permission["capability"] == "llm.generate"
-            }));
+            .any(|permission| { permission["capability"] == permissions_app::LIST_ACTIVE }));
 
         let list_run_id = kernel
             .start_run(
@@ -644,4 +643,45 @@ fn permission_proposal_is_hidden_when_every_installed_capability_is_granted() {
     drop(kernel);
     drop(host);
     let _ = std::fs::remove_dir_all(path);
+}
+
+#[test]
+fn an_app_is_asked_only_for_what_no_active_grant_covers() {
+    let provider = AppId::new("notes");
+    let holder = AppId::new("identity.9f8b6c2e-1d4a-4c3b-8a2e-5f6d7c8b9a01");
+    let exact = |provider: &AppId, capability: &str| GrantScope::ExactCapability {
+        provider: provider.clone(),
+        capability: CapabilityName::new(capability),
+    };
+    let request = |scope| GrantRequest {
+        scope,
+        data_scope: DataScope::None,
+        condition: GrantCondition::RequiresApproval,
+        duration: GrantDuration::NonExpiring,
+        reason: "test".into(),
+    };
+    let held = |status| GrantStatusView {
+        grant: Grant {
+            grant_id: app_host_kernel::ids::GrantId::new("g"),
+            holder: holder.clone(),
+            scope: exact(&provider, "read"),
+            data_scope: DataScope::None,
+            condition: GrantCondition::Silent,
+            origin: GrantOrigin::UserAdded,
+            issued_at: Utc::now(),
+            expires_at: None,
+        },
+        status,
+    };
+    let requests = [
+        request(exact(&provider, "read")),
+        request(exact(&provider, "write")),
+        // Releasing its own summaries is not needed to run.
+        request(exact(&holder, "release")),
+    ];
+
+    let asked = uncovered_grant_requests(&holder, &requests, &[held(GrantStatus::Active)]);
+    assert_eq!(asked, [requests[1].clone()]);
+    let asked = uncovered_grant_requests(&holder, &requests, &[held(GrantStatus::Revoked)]);
+    assert_eq!(asked, requests[..2]);
 }

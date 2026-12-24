@@ -57,7 +57,11 @@ pub(super) async fn plan_send(host: &Arc<ChatHost>, thread_id: &str) -> Result<S
     };
     let identity = identity_id
         .as_deref()
-        .map(|id| identities::get(&host.identities, id))
+        .map(|id| {
+            identities::get(&host.identities, id).map_err(|_| {
+                "The identity this chat uses was deleted. Start a new chat.".to_string()
+            })
+        })
         .transpose()?;
     let consumer_app_id = match identity_id {
         Some(id) => identities::identity_app_id(&id),
@@ -80,7 +84,11 @@ pub(super) async fn plan_send(host: &Arc<ChatHost>, thread_id: &str) -> Result<S
         let app_id = identity.spec.agent_app_id.clone();
         let holder = consumer_app_id.clone();
         with_kernel_blocking(host.kernel.clone(), move |kernel| {
-            chat_app::resolve_engine_for(kernel, &app_id, &holder)
+            chat_app::resolve_engine_for(kernel, &app_id, &holder).map_err(|error| {
+                format!(
+                    "The agent engine of this chat's identity is not available. Enable it in Apps. Details: {error}"
+                )
+            })
         })
         .await?
         .into()
@@ -264,6 +272,7 @@ impl SessionPlan {
     ) -> Result<chat_app::ChatStart, String> {
         let thread_id = thread_id.to_owned();
         let message = message.to_owned();
+        let file_resources = host.file_resources.clone();
         with_kernel_blocking(host.kernel.clone(), move |kernel| {
             chat_app::prepare_chat_message_with_prompt_for_consumer(
                 kernel,
@@ -283,6 +292,7 @@ impl SessionPlan {
                 Duration::from_secs(self.agent_timeout_secs),
                 self.model_settings,
                 self.execution_engine,
+                Some(&file_resources),
                 self.consumer_app_id,
             )
         })

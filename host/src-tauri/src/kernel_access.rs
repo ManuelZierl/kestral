@@ -7,6 +7,7 @@ use app_host_kernel::kernel::{Kernel, PreparedInstall};
 use app_host_kernel::primitives::grant::GrantOrigin;
 
 use crate::command_error::CommandError;
+use crate::startup_grants::PermissionMemory;
 
 /// Kernel access for synchronous commands, which Tauri dispatches on the
 /// webview's main thread. Must never wait: the kernel mutex is held for the
@@ -44,6 +45,7 @@ pub(crate) async fn with_kernel_blocking<T: Send + 'static>(
 /// trusted chrome waits for the owner.
 pub(crate) async fn install_kernel_app_phased(
     kernel: Arc<Mutex<Kernel>>,
+    memory: Arc<PermissionMemory>,
     manifest: app_host_kernel::manifest::SealedManifest,
     handlers: std::collections::BTreeMap<app_host_kernel::ids::CapabilityName, CapabilityHandler>,
     origin: GrantOrigin,
@@ -70,7 +72,10 @@ pub(crate) async fn install_kernel_app_phased(
             }
         }
         match kernel.prepare_install_with_grant_origin(manifest, handlers, origin) {
-            Ok(prepared) => Ok(Some(prepared)),
+            Ok(mut prepared) => {
+                memory.defer_restored_prompts(kernel, &mut prepared)?;
+                Ok(Some(prepared))
+            }
             Err(app_host_kernel::KernelError::AppAlreadyInstalled(app_id)) => {
                 let installed = kernel
                     .installed_app(&app_id)

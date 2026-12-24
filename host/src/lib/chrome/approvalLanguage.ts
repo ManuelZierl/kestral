@@ -21,11 +21,11 @@ import { dataScopeLabel } from "$lib/system/dataScopeLabel";
 export function conditionSummary(condition: GrantCondition): string {
   switch (condition) {
     case "silent":
-      return "Runs without asking you again";
+      return "Don’t ask: it runs without asking or telling you";
     case "notify":
-      return "Notifies you on delegated use";
+      return "Tell me: it runs, and you get a notice";
     case "requires-approval":
-      return "Asks before delegated or higher-impact use";
+      return "Ask me every time: you approve each use";
   }
 }
 

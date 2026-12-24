@@ -9,6 +9,7 @@ use app_host_kernel::primitives::grant::GrantOrigin;
 use crate::config::{HostConfigService, McpExportProfileView};
 use crate::kernel_access::{install_kernel_app_phased, with_kernel_blocking};
 use crate::mcp_export;
+use crate::startup_grants::PermissionMemory;
 
 pub(crate) async fn upsert_profile(
     kernel: &Arc<Mutex<Kernel>>,
@@ -22,13 +23,26 @@ pub(crate) async fn upsert_profile(
     // let the pending install commit the stale snapshot, leaving the installed
     // principal's grants permanently disagreeing with the saved profile.
     let _transition_guard = transition.lock().await;
+    let saved = config
+        .lock()
+        .map_err(|_| "config lock poisoned".to_string())?
+        .mcp_export_profile(&profile.id);
+    // Saving what is already saved changes nothing, whether or not it is live.
+    if saved.as_ref() == Some(&profile.profile) {
+        return Ok(profile);
+    }
     let profile_id = profile.id.clone();
+    let next = profile.profile.clone();
     let installed = with_kernel_blocking(kernel.clone(), move |kernel| {
-        Ok(mcp_export::is_principal_installed(kernel, &profile_id))
+        let installed = mcp_export::is_principal_installed(kernel, &profile_id);
+        if !installed {
+            mcp_export::check_profile_change(kernel, saved.as_ref(), &next)?;
+        }
+        Ok(installed)
     })
     .await?;
     if installed {
-        return Err("disable an MCP export profile before editing it".into());
+        return Err("Disable this sharing profile before changing it.".into());
     }
     config
         .lock()
@@ -40,6 +54,7 @@ pub(crate) async fn set_enabled(
     kernel: &Arc<Mutex<Kernel>>,
     config: &Mutex<HostConfigService>,
     transition: &tokio::sync::Mutex<()>,
+    memory: Arc<PermissionMemory>,
     profile_id: String,
     enabled: bool,
 ) -> Result<(), String> {
@@ -67,8 +82,14 @@ pub(crate) async fn set_enabled(
             Ok(())
         } else {
             let (manifest, handlers) = mcp_export::principal_install_parts(&profile_id, &profile);
-            install_kernel_app_phased(kernel.clone(), manifest, handlers, GrantOrigin::McpExport)
-                .await
+            install_kernel_app_phased(
+                kernel.clone(),
+                memory,
+                manifest,
+                handlers,
+                GrantOrigin::McpExport,
+            )
+            .await
         }
     } else {
         let uninstall_id = profile_id.clone();

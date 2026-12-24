@@ -22,7 +22,103 @@ use app_host_kernel::kernel::Kernel;
 use app_host_kernel::manifest::{seal, AppManifest, GrantRequest};
 use app_host_kernel::primitives::grant::{DataScope, GrantCondition, GrantDuration, GrantScope};
 
-use crate::config::{McpExportInteraction, McpExportProfile};
+use crate::config::{McpExportInteraction, McpExportProfile, McpExportedCapability};
+use crate::tool_mapping::HOST_INPUT_ANNOTATION;
+use crate::tool_mapping::{MANAGED_DATA_EXPORT_ANNOTATION, MANAGED_DATA_PROPOSAL_ANNOTATION};
+
+#[cfg(test)]
+mod tests;
+
+/// Whether a remote caller can use a capability at all. A remote principal's
+/// grants carry no data scope and nothing fills in host-owned input, so an
+/// action that needs either would fail after it was approved.
+pub fn is_shareable(kernel: &Kernel, provider: &AppId, capability: &CapabilityName) -> bool {
+    // These bundled apps work on a thread, folder, artifact, model profile or
+    // host snapshot, none of which a sharing profile can name.
+    let host_bound = [
+        crate::chat_app::chat_app_id(),
+        crate::file_resources::file_broker_app_id(),
+        crate::artifacts_app::artifacts_app_id(),
+        crate::permissions_app::permissions_app_id(),
+        crate::llm_provider::llm_provider_app_id(),
+    ];
+    // Identity actions are for identities asking each other; an agent engine
+    // needs the caller's own model permissions.
+    if host_bound.contains(provider)
+        || provider.as_str().starts_with("identity.")
+        || capability.as_str() == crate::chat_app::CHAT_AGENT_ENGINE_CONTRACT
+    {
+        return false;
+    }
+    let Ok(app) = kernel.installed_app(provider) else {
+        return false;
+    };
+    let Some(declaration) = app
+        .manifest
+        .capabilities
+        .iter()
+        .find(|declaration| &declaration.name == capability)
+    else {
+        return false;
+    };
+    let schema = &declaration.input_schema;
+    let host_input = schema
+        .get("properties")
+        .and_then(serde_json::Value::as_object)
+        .is_some_and(|properties| {
+            properties
+                .values()
+                .any(|property| property.get(HOST_INPUT_ANNOTATION).is_some())
+        });
+    !host_input
+        && !crate::memory_contract::enabled(schema)
+        && !schema.contains_key(MANAGED_DATA_EXPORT_ANNOTATION)
+        && !schema.contains_key(MANAGED_DATA_PROPOSAL_ANNOTATION)
+}
+
+pub fn shareable_capabilities(kernel: &Kernel) -> Vec<McpExportedCapability> {
+    kernel
+        .installed_apps()
+        .flat_map(|app| {
+            let provider = &app.manifest.app_id;
+            app.manifest
+                .capabilities
+                .iter()
+                .filter(|declaration| is_shareable(kernel, provider, &declaration.name))
+                .map(|declaration| McpExportedCapability {
+                    provider: provider.to_string(),
+                    capability: declaration.name.to_string(),
+                })
+        })
+        .collect()
+}
+
+/// What a profile must satisfy when the owner changes it. Actions saved earlier
+/// are kept, so an older profile stays editable; only new ones are checked.
+pub fn check_profile_change(
+    kernel: &Kernel,
+    saved: Option<&McpExportProfile>,
+    next: &McpExportProfile,
+) -> Result<(), String> {
+    if next.capabilities.is_empty() {
+        return Err("Select at least one action to share.".into());
+    }
+    let refused = next.capabilities.iter().find(|exported| {
+        !saved.is_some_and(|saved| saved.capabilities.contains(exported))
+            && !is_shareable(
+                kernel,
+                &AppId::new(&exported.provider),
+                &CapabilityName::new(&exported.capability),
+            )
+    });
+    match refused {
+        Some(exported) => Err(format!(
+            "'{}/{}' cannot be shared with remote clients.",
+            exported.provider, exported.capability
+        )),
+        None => Ok(()),
+    }
+}
 
 pub fn principal_app_id(profile_id: &str) -> AppId {
     AppId::new(format!("mcp-export/{profile_id}"))

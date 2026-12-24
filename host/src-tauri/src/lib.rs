@@ -20,6 +20,8 @@ mod agent_worker_protocol;
 mod app_data;
 mod app_lifecycle;
 pub mod app_manager;
+mod approval_facts;
+mod approval_inbox;
 mod artifacts_app;
 mod atomic_json;
 pub mod chat_app;
@@ -65,6 +67,7 @@ pub mod publisher_trust;
 pub mod remote_api;
 mod remote_auth;
 mod routines;
+mod startup_grants;
 mod surface_actions;
 mod surface_state;
 pub mod surface_ui;
@@ -101,7 +104,7 @@ use app_host_kernel::ids::{
 use app_host_kernel::kernel::{CapabilityUseView, Kernel, SurfaceActionOutcome};
 use app_host_kernel::manifest::GrantRequest;
 use app_host_kernel::primitives::artifact::Artifact;
-use app_host_kernel::primitives::grant::{Grant, GrantOrigin, GrantStatus, GrantStatusView};
+use app_host_kernel::primitives::grant::{Grant, GrantStatus, GrantStatusView};
 use app_host_kernel::primitives::surface::ActionIntent;
 use app_host_kernel::schema::{validate_against_schema, SchemaViolation};
 use app_host_kernel::services::ledger::{LedgerEvent, LedgerRecord};
@@ -159,6 +162,7 @@ pub(crate) struct Host {
     notices: Arc<Mutex<TrustedNoticeStore>>,
     profiles: Arc<Mutex<ProfileRegistryService>>,
     startup: Startup,
+    permission_memory: Arc<startup_grants::PermissionMemory>,
     mcp_export_transition: tauri::async_runtime::Mutex<()>,
     mcp_connections: Arc<McpConnections>,
     mcp_gateway: Mutex<Option<RunningGateway>>,
@@ -184,6 +188,7 @@ pub(crate) struct Host {
     /// apps are not managed here.
     app_manager: Arc<Mutex<AppManager>>,
     managed_app_transition: Arc<tokio::sync::Mutex<()>>,
+    completed_reset: system_reset::CompletedReset,
     paths: HostPaths,
 }
 
@@ -216,10 +221,17 @@ struct SendChatMessageResult {
     thread: ChatThread,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum ChatStreamEventKind {
+    LlmStreamStart,
+    LlmStreamDelta,
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ChatStreamEvent {
-    kind: String,
+    kind: ChatStreamEventKind,
     content: String,
     reasoning: String,
 }
@@ -231,7 +243,6 @@ struct GrantView {
     grant: Grant,
     holder_display_name: String,
     status: GrantStatus,
-    origin: GrantOrigin,
 }
 
 enum HostState<'a> {
@@ -290,6 +301,29 @@ async fn create_routine(host: HostState<'_>, request: routines::RoutineSpec) -> 
 }
 
 #[tauri::command]
+async fn update_routine(
+    host: HostState<'_>,
+    id: String,
+    request: routines::RoutineSpec,
+) -> Result<(), String> {
+    routines::update(host.routines.clone(), id, request).await
+}
+
+#[tauri::command]
+async fn delete_routine(host: HostState<'_>, id: String) -> Result<(), String> {
+    let host = host.routines.clone();
+    routines::blocking(move || routines::delete(&host, &id)).await
+}
+
+#[tauri::command]
+async fn preview_routine(
+    host: HostState<'_>,
+    request: routines::RoutineSpec,
+) -> Result<routines::Preview, String> {
+    routines::preview(host.routines.clone(), request).await
+}
+
+#[tauri::command]
 async fn set_routine_paused(host: HostState<'_>, id: String, paused: bool) -> Result<(), String> {
     let host = host.routines.clone();
     routines::blocking(move || routines::pause(&host, &id, paused)).await
@@ -298,7 +332,7 @@ async fn set_routine_paused(host: HostState<'_>, id: String, paused: bool) -> Re
 #[tauri::command]
 async fn test_routine(host: HostState<'_>, id: String) -> Result<(), String> {
     let host = host.routines.clone();
-    routines::blocking(move || routines::fire(&host, &id, true)).await
+    routines::blocking(move || routines::test(&host, &id)).await
 }
 
 #[tauri::command]
@@ -396,6 +430,16 @@ async fn upsert_mcp_export_profile(
 }
 
 #[tauri::command]
+async fn list_mcp_shareable_capabilities(
+    host: HostState<'_>,
+) -> Result<Vec<config::McpExportedCapability>, String> {
+    with_kernel_blocking(host.kernel.clone(), |kernel| {
+        Ok(mcp_export::shareable_capabilities(kernel))
+    })
+    .await
+}
+
+#[tauri::command]
 async fn set_mcp_export_enabled(
     host: HostState<'_>,
     profile_id: String,
@@ -405,6 +449,7 @@ async fn set_mcp_export_enabled(
         &host.kernel,
         &host.config,
         &host.mcp_export_transition,
+        host.permission_memory.clone(),
         profile_id,
         enabled,
     )
@@ -527,14 +572,33 @@ fn request_system_reset<R: Runtime>(
 }
 
 #[tauri::command]
+fn get_system_reset_status(host: HostState<'_>) -> Result<system_reset::SystemResetStatus, String> {
+    system_reset::status(&host.paths, &host.completed_reset)
+}
+
+#[tauri::command]
+fn cancel_system_reset(host: HostState<'_>) -> Result<(), String> {
+    system_reset::cancel(&host.paths)
+}
+
+#[tauri::command]
+fn dismiss_system_reset_notice(host: HostState<'_>) {
+    host.completed_reset.dismiss();
+}
+
+#[tauri::command]
 async fn export_portable_profile(
     host: HostState<'_>,
     destination: String,
+    replace_existing: Option<bool>,
 ) -> Result<portable::PortableExportResult, String> {
     let paths = host.paths.clone();
-    tauri::async_runtime::spawn_blocking(move || portable::export(&paths, Path::new(&destination)))
-        .await
-        .map_err(|error| format!("portable export task failed: {error}"))?
+    let replace = replace_existing.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        portable::export(&paths, Path::new(&destination), replace)
+    })
+    .await
+    .map_err(|error| format!("portable export task failed: {error}"))?
 }
 
 #[tauri::command]
@@ -812,6 +876,23 @@ async fn put_secret(
         },
     )
     .await
+}
+
+/// A plain explanation when keys cannot be stored here, so it can be shown
+/// before anyone types one. The platform error goes to the log only.
+#[tauri::command]
+fn check_credential_store(host: HostState<'_>) -> Result<Option<String>, String> {
+    let config = host
+        .config
+        .lock()
+        .map_err(|_| "config lock poisoned".to_string())?;
+    Ok(config.probe_secret_storage().err().map(|error| {
+        eprintln!("credential store unavailable: {error}");
+        "This computer has no usable credential store, so Kestral cannot keep a key. On Linux, \
+         install and unlock a Secret Service provider such as GNOME Keyring or KWallet, then \
+         restart Kestral."
+            .to_string()
+    }))
 }
 
 #[tauri::command]
@@ -1121,17 +1202,13 @@ fn list_grants(host: HostState<'_>) -> Result<Vec<GrantView>, CommandError> {
         let mut grants = holders
             .iter()
             .flat_map(|holder| kernel.grant_statuses_for(holder))
-            .map(|GrantStatusView { grant, status }| {
-                let origin = grant.origin;
-                GrantView {
-                    holder_display_name: display_names
-                        .get(&grant.holder)
-                        .cloned()
-                        .unwrap_or_else(|| grant.holder.as_str().to_string()),
-                    grant,
-                    status,
-                    origin,
-                }
+            .map(|GrantStatusView { grant, status }| GrantView {
+                holder_display_name: display_names
+                    .get(&grant.holder)
+                    .cloned()
+                    .unwrap_or_else(|| grant.holder.as_str().to_string()),
+                grant,
+                status,
             })
             .collect::<Vec<_>>();
         grants.sort_by(|left, right| {
@@ -1311,6 +1388,8 @@ fn get_surface_ui(
     Ok(Some(surface_ui::surface_ui_view(route, document_url)))
 }
 
+/// Ask once, in one checklist, for the permissions an app's manifest requests
+/// and no active grant covers yet.
 #[tauri::command]
 async fn request_app_grants(host: HostState<'_>, app_id: AppId) -> Result<(), String> {
     grants::request_app_grants(&host.kernel, &host.identities.store, app_id).await
@@ -1323,6 +1402,38 @@ async fn request_manifest_grant(
     request: GrantRequest,
 ) -> Result<(), String> {
     grants::request_manifest_grant(&host.kernel, &host.identities.store, app_id, request).await
+}
+
+#[tauri::command]
+fn list_package_permission_requests(
+    host: HostState<'_>,
+) -> Result<Vec<app_manager::PackagePermissionRequest>, CommandError> {
+    Ok(host
+        .app_manager
+        .lock()
+        .map_err(|_| "app manager lock poisoned".to_string())?
+        .package_permission_requests())
+}
+
+#[tauri::command]
+async fn request_package_permission(
+    host: HostState<'_>,
+    app_id: AppId,
+    holder: AppId,
+    request: GrantRequest,
+) -> Result<(), String> {
+    // Only what an installed package itself declares can be asked for here.
+    let declared = host
+        .app_manager
+        .lock()
+        .map_err(|_| "app manager lock poisoned".to_string())?
+        .package_permission_requests()
+        .into_iter()
+        .any(|entry| entry.app_id == app_id && entry.holder == holder && entry.request == request);
+    if !declared {
+        return Err("permission is not declared by this app's package".into());
+    }
+    grants::issue_grant_phased(&host.kernel, &host.identities.store, holder, request).await
 }
 
 #[tauri::command]
@@ -1349,6 +1460,7 @@ async fn replace_grant(
         &host.kernel,
         &host.identities.store,
         &host.file_resources,
+        host.permission_memory.clone(),
         grant_id,
         request,
     )
@@ -1383,6 +1495,11 @@ fn list_mcp_servers(host: HostState<'_>) -> Result<Vec<McpServerStatusView>, Str
         .map(|server| {
             Ok(McpServerStatusView {
                 connected: host.mcp_connections.is_active(&server.id)?,
+                access: host
+                    .kernel
+                    .try_lock()
+                    .ok()
+                    .and_then(|kernel| mcp::tool_access(&kernel, &server.id)),
                 id: server.id,
                 display_name: server.display_name,
                 transport: server.transport,
@@ -1397,10 +1514,18 @@ fn upsert_mcp_server(
     server: McpServerConfigView,
 ) -> Result<McpServerConfigView, String> {
     let _reservation = host.mcp_connections.reserve(&server.id)?;
-    host.config
+    let mut config = host
+        .config
         .lock()
-        .map_err(|_| "config lock poisoned".to_string())?
-        .upsert_mcp_server(server)
+        .map_err(|_| "config lock poisoned".to_string())?;
+    let previous = config.mcp_server(&server.id);
+    let saved = config.upsert_mcp_server(server)?;
+    // A different command or address is a different server: whatever another
+    // app could do with the old one is not offered for it.
+    if previous.is_some_and(|previous| previous.transport != saved.transport) {
+        mcp::remembered_access::forget(host.paths.root(), &saved.id)?;
+    }
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -1409,7 +1534,8 @@ fn delete_mcp_server(host: HostState<'_>, server_id: String) -> Result<(), Strin
     host.config
         .lock()
         .map_err(|_| "config lock poisoned".to_string())?
-        .delete_mcp_server(&server_id)
+        .delete_mcp_server(&server_id)?;
+    mcp::remembered_access::forget(host.paths.root(), &server_id)
 }
 
 #[tauri::command]
@@ -1447,7 +1573,7 @@ async fn connect_mcp_server(
     host: HostState<'_>,
     server_id: String,
     allow_unsafe_stdio: bool,
-) -> Result<(), String> {
+) -> Result<(), CommandError> {
     mcp::lifecycle::connect(
         host.kernel.clone(),
         host.config.clone(),
@@ -1460,11 +1586,17 @@ async fn connect_mcp_server(
 }
 
 #[tauri::command]
+fn cancel_mcp_connect(host: HostState<'_>, server_id: String) -> Result<(), String> {
+    host.mcp_connections.cancel_connect(&server_id)
+}
+
+#[tauri::command]
 async fn disconnect_mcp_server(host: HostState<'_>, server_id: String) -> Result<(), String> {
     mcp::lifecycle::disconnect(
         host.kernel.clone(),
         host.mcp_connections.clone(),
         host.surface_ui.clone(),
+        host.paths.root().to_path_buf(),
         server_id,
     )
     .await
@@ -1598,20 +1730,29 @@ fn list_chat_threads(host: HostState<'_>) -> Result<Vec<ChatThreadSummary>, Stri
 
 #[tauri::command]
 fn get_chat_thread(host: HostState<'_>, thread_id: String) -> Result<ChatThread, String> {
-    host.chat_store
-        .lock()
-        .map_err(|_| "chat store lock poisoned".to_string())?
-        .get_thread(&thread_id)
+    host.chat_operations
+        .read_thread(&host.chat_store, &thread_id)
 }
 
 #[tauri::command]
-async fn create_chat_thread(host: HostState<'_>) -> Result<ChatThread, String> {
-    chat_threads::create_thread(&host.chat).await
+async fn create_chat_thread(
+    host: HostState<'_>,
+    agent_engine: Option<String>,
+) -> Result<ChatThread, String> {
+    chat_threads::create_thread(&host.chat, agent_engine).await
 }
 
 #[tauri::command]
-fn list_identities(host: HostState<'_>) -> Result<Vec<identities::Identity>, String> {
-    identities::list(&host.identities.store)
+async fn list_identities(host: HostState<'_>) -> Result<Vec<identities::IdentityView>, String> {
+    identities::list_views(&host.identities).await
+}
+
+#[tauri::command]
+async fn get_thread_identity(
+    host: HostState<'_>,
+    thread_id: String,
+) -> Result<identities::ThreadIdentityView, String> {
+    identities::thread_view(&host.chat, &thread_id).await
 }
 
 #[tauri::command]
@@ -1625,8 +1766,19 @@ async fn create_identity(
 }
 
 #[tauri::command]
+async fn update_identity(
+    host: HostState<'_>,
+    id: String,
+    request: identities::IdentitySpec,
+) -> Result<(), String> {
+    identities::update(host.identities.clone(), id, request)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
 async fn delete_identity(host: HostState<'_>, id: String) -> Result<(), String> {
-    identities::delete(host.identities.clone(), id).await
+    identities::delete(host.identities.clone(), host.routines.clone(), id).await
 }
 
 #[tauri::command]
@@ -1640,11 +1792,15 @@ fn bind_thread_identity(
     } else {
         Some(identities::get(&host.identities.store, &identity_id)?.id)
     };
-    host.chat_store
-        .lock()
-        .map_err(|_| "chat store lock poisoned".to_string())?
-        .bind_identity(&thread_id, identity)
-        .map(|_| ())
+    // A running send already chose its principal, but may still wait for an
+    // approval with no message stored.
+    host.chat_operations.without_send(&thread_id, || {
+        host.chat_store
+            .lock()
+            .map_err(|_| "chat store lock poisoned".to_string())?
+            .bind_identity(&thread_id, identity)
+            .map(|_| ())
+    })
 }
 
 #[tauri::command]
@@ -1698,6 +1854,18 @@ async fn cancel_chat_message(host: HostState<'_>, thread_id: String) -> Result<(
         Ok(())
     })
     .await
+}
+
+/// Lets a client that lost the response to a send follow it by request id.
+/// Read-only: it never starts or repeats a send.
+#[tauri::command]
+fn get_chat_request_status(
+    host: HostState<'_>,
+    thread_id: String,
+    request_id: String,
+) -> Result<chat_operations::ChatRequestStatus, String> {
+    host.chat_operations
+        .request_status(&host.chat_store, &thread_id, &request_id)
 }
 
 #[tauri::command]
@@ -1918,18 +2086,40 @@ async fn managed_data_request(
 
 #[tauri::command]
 async fn revoke_grant(host: HostState<'_>, grant_id: GrantId) -> Result<(), String> {
+    let memory = host.permission_memory.clone();
     with_kernel_blocking(host.kernel.clone(), move |kernel| {
-        kernel
-            .revoke_grant(&grant_id)
-            .map_err(|error| error.to_string())
+        memory.revoke(kernel, &grant_id)
     })
     .await
 }
 
 /// The user's answer to a trusted-chrome prompt.
 #[tauri::command]
-fn resolve_approval(host: HostState<'_>, request_id: u64, approved: bool) -> Result<(), String> {
-    host.pending.resolve(request_id, approved)
+fn resolve_approval(
+    host: HostState<'_>,
+    request_id: u64,
+    approved: bool,
+) -> Result<chrome::Resolution, String> {
+    let asked = host.pending.request(request_id);
+    let resolution = host.pending.resolve(request_id, approved)?;
+    if let Some(chrome::ChromeRequest::GrantIssuance { prompt, .. }) = asked {
+        if resolution == chrome::Resolution::Recorded {
+            host.permission_memory
+                .remember_answers([(prompt, approved)]);
+        }
+    }
+    Ok(resolution)
+}
+
+/// Permission requests that were denied because nobody answered in time.
+#[tauri::command]
+fn list_timed_out_requests(host: HostState<'_>) -> Vec<chrome::ChromeRequest> {
+    host.pending.timed_out()
+}
+
+#[tauri::command]
+fn dismiss_timed_out_request(host: HostState<'_>, request_id: u64) {
+    host.pending.dismiss_timed_out(request_id);
 }
 
 /// The user's answer to a batched install checklist: one decision per grant
@@ -1940,9 +2130,18 @@ fn resolve_install_approval(
     request_id: u64,
     event_approved: Option<bool>,
     grant_approvals: Vec<bool>,
-) -> Result<(), String> {
-    host.pending
-        .resolve_install(request_id, event_approved, grant_approvals)
+) -> Result<chrome::Resolution, String> {
+    let asked = host.pending.request(request_id);
+    let resolution =
+        host.pending
+            .resolve_install(request_id, event_approved, grant_approvals.clone())?;
+    if let Some(chrome::ChromeRequest::InstallApproval { prompt, .. }) = asked {
+        if resolution == chrome::Resolution::Recorded {
+            host.permission_memory
+                .remember_answers(prompt.grants.into_iter().zip(grant_approvals));
+        }
+    }
+    Ok(resolution)
 }
 
 #[tauri::command]
@@ -2092,6 +2291,11 @@ fn build_host_with_lock(
         })
         .collect();
     for app_id in stale_mcp_apps {
+        if let Some(server_id) = app_id.as_str().strip_prefix("mcp-") {
+            if let Err(error) = mcp::remembered_access::remember(paths.root(), &kernel, server_id) {
+                eprintln!("could not remember tool server access: {error}");
+            }
+        }
         kernel
             .uninstall(&app_id)
             .map_err(|error| format!("remove stale MCP app '{}': {error}", app_id))?;
@@ -2101,6 +2305,11 @@ fn build_host_with_lock(
     app_manager.set_app_config_source(&config);
     let kernel_invoker =
         agent_worker::KernelInvokerClient::spawn(kernel.clone(), Some(config.clone()));
+    kernel_invoker.use_file_resources(file_resources.clone());
+    let permission_memory = Arc::new(startup_grants::PermissionMemory::open(
+        paths.root().join("declined-permissions.json"),
+    )?);
+    let mcp_connections = Arc::new(McpConnections::default());
     let surface_ui = Arc::new(Mutex::new(SurfaceUiRegistry::new()));
     {
         let mut kernel_guard = kernel
@@ -2119,8 +2328,19 @@ fn build_host_with_lock(
     let identities = Arc::new(identities::IdentityHost {
         kernel: kernel.clone(),
         config: config.clone(),
+        kernel_invoker: kernel_invoker.clone(),
         store: identity_store.clone(),
+        permission_memory: permission_memory.clone(),
         managed_app_transition: managed_app_transition.clone(),
+    });
+    let routines = Arc::new(routines::RoutineHost {
+        store: Mutex::new(routines::Store::open(paths.root())?),
+        chrome,
+        kernel: kernel.clone(),
+        kernel_invoker: kernel_invoker.clone(),
+        config: config.clone(),
+        identities: identity_store.clone(),
+        permission_memory: permission_memory.clone(),
     });
     Ok(Arc::new(Host {
         chat: Arc::new(chat_runtime::ChatHost {
@@ -2129,15 +2349,10 @@ fn build_host_with_lock(
             config: config.clone(),
             chat_store: chat_store.clone(),
             chat_operations: chat_operations.clone(),
-            identities: identity_store.clone(),
-        }),
-        routines: Arc::new(routines::RoutineHost {
-            store: Mutex::new(routines::Store::open(paths.root())?),
-            chrome,
-            kernel: kernel.clone(),
-            config: config.clone(),
+            file_resources: file_resources.clone(),
             identities: identity_store,
         }),
+        routines: routines.clone(),
         dictation: Arc::new(dictation::DictationHost {
             kernel: kernel.clone(),
             active: Mutex::new(None),
@@ -2149,6 +2364,9 @@ fn build_host_with_lock(
             app_manager: app_manager.clone(),
             surface_ui: surface_ui.clone(),
             identities: identities.clone(),
+            routines,
+            mcp_connections: mcp_connections.clone(),
+            permission_memory: permission_memory.clone(),
             managed_app_transition: managed_app_transition.clone(),
         }),
         identities,
@@ -2164,7 +2382,8 @@ fn build_host_with_lock(
         startup: Startup::default(),
         file_resource_watcher: Mutex::new(None),
         mcp_export_transition: tauri::async_runtime::Mutex::new(()),
-        mcp_connections: Arc::new(McpConnections::default()),
+        mcp_connections,
+        permission_memory,
         mcp_gateway: Mutex::new(None),
         mcp_audit: Arc::new(AuditLog::new(Some(paths.mcp_audit_path().to_path_buf()))),
         surface_ui,
@@ -2177,6 +2396,7 @@ fn build_host_with_lock(
         ))),
         app_manager,
         managed_app_transition,
+        completed_reset: Default::default(),
         paths,
         file_resource_transition: tauri::async_runtime::Mutex::new(()),
     }))
@@ -2201,12 +2421,18 @@ fn setup_host(app: &tauri::App) -> Result<(), String> {
     )?;
     portable::apply_pending(&host_paths)?;
     profile_migration::run(&host_paths)?;
-    system_reset::apply_pending(&host_paths)?;
+    let reset_applied = system_reset::apply_pending(&host_paths)?;
     let notices = Arc::new(Mutex::new(
         TrustedNoticeStore::new(host_paths.notices_path().to_path_buf())
             .map_err(|error| error.to_string())?,
     ));
-    let shell_chrome = ShellChrome::new(app.handle().clone(), pending.clone(), notices.clone());
+    let sources = Arc::new(approval_facts::ApprovalSources::default());
+    let shell_chrome = ShellChrome::new(
+        app.handle().clone(),
+        pending.clone(),
+        notices.clone(),
+        sources.clone(),
+    );
     let host = build_host_with_lock(
         host_paths,
         profile_lock,
@@ -2214,6 +2440,8 @@ fn setup_host(app: &tauri::App) -> Result<(), String> {
         pending,
         notices,
     )?;
+    host.completed_reset.record(reset_applied);
+    sources.attach(host.file_resources.clone());
     let surface_server = surface_ui::RunningSurfaceServer::start(host.surface_ui.clone())?;
     *host
         .surface_server
@@ -2306,14 +2534,20 @@ pub fn run() {
             set_routine_paused,
             test_routine,
             list_routine_approvals,
+            update_routine,
+            delete_routine,
+            preview_routine,
             resolve_routine_approval,
             attach_chat_artifact,
             clear_secret,
             connect_mcp_server,
+            cancel_mcp_connect,
             create_chat_thread,
             list_identities,
+            get_thread_identity,
             create_identity,
             delete_identity,
+            update_identity,
             bind_thread_identity,
             create_kestral_profile,
             cancel_chat_message,
@@ -2330,6 +2564,7 @@ pub fn run() {
             disconnect_mcp_server,
             export_portable_profile,
             discover_connector_models_draft,
+            get_chat_request_status,
             get_chat_thread,
             get_chat_prompt_preview,
             list_chat_profiles,
@@ -2341,10 +2576,14 @@ pub fn run() {
             remove_chat_contribution,
             get_config_storage_info,
             get_active_kestral_profile,
+            get_system_reset_status,
+            cancel_system_reset,
+            dismiss_system_reset_notice,
             get_app_config,
             get_host_config,
             get_portable_recovery_status,
             has_secret,
+            check_credential_store,
             has_mcp_http_auth_secret,
             grant_artifact_access,
             grant_file_resource_access,
@@ -2390,6 +2629,8 @@ pub fn run() {
             put_surface_state,
             request_app_grants,
             request_manifest_grant,
+            list_package_permission_requests,
+            request_package_permission,
             submit_permission_proposal,
             request_system_reset,
             rename_chat_thread,
@@ -2400,6 +2641,8 @@ pub fn run() {
             issue_editor_grant,
             replace_grant,
             resolve_approval,
+            list_timed_out_requests,
+            dismiss_timed_out_request,
             resolve_install_approval,
             resolve_llm_oauth_prompt,
             register_file_resource,
@@ -2416,6 +2659,7 @@ pub fn run() {
             upsert_connector_config,
             upsert_mcp_server,
             upsert_mcp_export_profile,
+            list_mcp_shareable_capabilities,
             set_mcp_export_enabled,
             delete_mcp_export_profile,
             rotate_mcp_export_token,

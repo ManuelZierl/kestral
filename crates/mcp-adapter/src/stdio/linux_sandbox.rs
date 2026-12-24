@@ -3,10 +3,12 @@ use std::io::{self, Seek, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::{mpsc, OnceLock};
 use std::time::{Duration, Instant};
 
-use super::{build_command, McpError};
+use super::process::{build_command, SandboxLaunch, SandboxedProcess};
+use super::McpError;
 
 const LAUNCHER: &str = "/usr/bin/bwrap";
 const MISSING: &str = "install the distribution's Bubblewrap package (/usr/bin/bwrap)";
@@ -33,7 +35,7 @@ fn launcher() -> Result<Command, &'static str> {
     let mut cmd = build_command(LAUNCHER, &[]);
     cmd.env_clear()
         .current_dir("/")
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .args([
             "--unshare-user",
             "--disable-userns",
@@ -108,6 +110,7 @@ fn probe_launch() -> Result<(), &'static str> {
         .args(["--remount-ro", "/", "--", "/usr/bin/true"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn()
         .map_err(|_| UNAVAILABLE)?;
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -124,25 +127,59 @@ fn probe_launch() -> Result<(), &'static str> {
     }
 }
 
-pub(super) fn prepare(
-    command: &str,
-    args: &[&str],
-    payload_dir: &Path,
-    data_dir: &Path,
-) -> Result<Command, McpError> {
-    let payload = checked_dir(payload_dir)?;
-    let data = checked_dir(data_dir)?;
-    if overlaps(&payload, &data) {
-        return Err(McpError::Transport(
-            "sandbox payload and data directories must be separate".into(),
-        ));
+pub(super) fn launch(launch: &SandboxLaunch<'_>) -> Result<SandboxedProcess, McpError> {
+    let child = spawn_from_launcher_thread(prepare(launch)?).map_err(|error| {
+        McpError::Transport(format!("start Bubblewrap for {}: {error}", launch.owner))
+    })?;
+    Ok(SandboxedProcess::from_child(child, None))
+}
+
+/// `--die-with-parent` uses the parent-death signal, which Linux ties to the
+/// *thread* that forked, not to the process. Hosts launch from pooled blocking
+/// workers that exit when idle, which would kill a healthy backend. One thread
+/// that lives as long as the host therefore forks every sandbox.
+fn spawn_from_launcher_thread(command: Command) -> io::Result<Child> {
+    type Job = (Command, mpsc::Sender<io::Result<Child>>);
+    static LAUNCHER_THREAD: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
+
+    let stopped = || io::Error::other("sandbox launcher thread stopped");
+    let jobs = LAUNCHER_THREAD.get_or_init(|| {
+        let (sender, jobs) = mpsc::channel::<Job>();
+        std::thread::spawn(move || {
+            for (mut command, reply) in jobs {
+                if let Err(mpsc::SendError(Ok(mut orphan))) = reply.send(command.spawn()) {
+                    let _ = orphan.kill();
+                    let _ = orphan.wait();
+                }
+            }
+        });
+        sender
+    });
+    let (reply, result) = mpsc::channel();
+    jobs.send((command, reply)).map_err(|_| stopped())?;
+    result.recv().map_err(|_| stopped())?
+}
+
+fn prepare(launch: &SandboxLaunch<'_>) -> Result<Command, McpError> {
+    let payload = launch.payload_dir.map(checked_dir).transpose()?;
+    let data = launch.data_dir.map(checked_dir).transpose()?;
+    if let (Some(payload), Some(data)) = (&payload, &data) {
+        if overlaps(payload, data) {
+            return Err(McpError::Transport(
+                "sandbox payload and data directories must be separate".into(),
+            ));
+        }
     }
 
     let relocate = |value: &str| -> PathBuf {
         let path = Path::new(value);
-        for (source, canonical, mount) in
-            [(payload_dir, &payload, PAYLOAD), (data_dir, &data, DATA)]
-        {
+        for (source, canonical, mount) in [
+            (launch.payload_dir, &payload, PAYLOAD),
+            (launch.data_dir, &data, DATA),
+        ] {
+            let (Some(source), Some(canonical)) = (source, canonical) else {
+                continue;
+            };
             if let Ok(relative) = path
                 .strip_prefix(source)
                 .or_else(|_| path.strip_prefix(canonical))
@@ -154,93 +191,34 @@ pub(super) fn prepare(
     };
 
     let mut cmd = launcher().map_err(|reason| McpError::Transport(reason.into()))?;
-    cmd.arg("--ro-bind")
-        .arg(&payload)
-        .arg(PAYLOAD)
-        .arg("--bind")
-        .arg(&data)
-        .arg(DATA)
-        .args([
+    for file in launch.readable_files {
+        let source = fs::canonicalize(file)
+            .map_err(|error| McpError::Transport(format!("resolve sandbox file: {error}")))?;
+        cmd.arg("--ro-bind").arg(source).arg(file);
+    }
+    if let Some(payload) = &payload {
+        cmd.arg("--ro-bind").arg(payload).arg(PAYLOAD).args([
             "--setenv",
             "APP_HOST_PAYLOAD_DIR",
             PAYLOAD,
-            "--setenv",
-            "APP_HOST_DATA_DIR",
-            DATA,
-        ])
-        .args(["--chdir", DATA, "--remount-ro", "/", "--"])
-        .arg(relocate(command))
-        .args(args.iter().map(|arg| relocate(arg)));
-    Ok(cmd)
-}
-
-pub(super) fn prepare_stdio(
-    command: &str,
-    args: &[&str],
-    data_dir: &Path,
-) -> Result<Command, McpError> {
-    let data = checked_dir(data_dir)?;
-    let mut cmd = launcher().map_err(|reason| McpError::Transport(reason.into()))?;
-
-    // A configured server has no package payload to mount. Mount only the
-    // absolute files it names; bare commands resolve from the standard runtime
-    // directories already mounted by launcher().
-    for (target, source) in stdio_paths(command, args)? {
-        cmd.args([
-            "--ro-bind",
-            source.to_string_lossy().as_ref(),
-            target.to_string_lossy().as_ref(),
         ]);
     }
+    if let Some(data) = &data {
+        cmd.arg("--bind")
+            .arg(data)
+            .arg(DATA)
+            .args(["--setenv", "APP_HOST_DATA_DIR", DATA]);
+    }
     cmd.args([
-        "--bind",
-        data.to_string_lossy().as_ref(),
-        DATA,
-        "--setenv",
-        "APP_HOST_DATA_DIR",
-        DATA,
         "--chdir",
-        DATA,
+        if data.is_some() { DATA } else { "/tmp" },
         "--remount-ro",
         "/",
         "--",
     ])
-    .arg(command)
-    .args(args);
+    .arg(relocate(launch.command))
+    .args(launch.args.iter().map(|arg| relocate(arg)));
     Ok(cmd)
-}
-
-fn stdio_paths(command: &str, args: &[&str]) -> Result<Vec<(PathBuf, PathBuf)>, McpError> {
-    let mut paths = Vec::new();
-    let command_path = Path::new(command);
-    if command_path.is_absolute() {
-        paths.push((command_path.to_owned(), checked_stdio_path(command_path)?));
-    }
-    for argument in args {
-        let path = Path::new(argument);
-        if path.is_absolute() && path.exists() {
-            paths.push((path.to_owned(), checked_stdio_path(path)?));
-        } else if !path.is_absolute() && !argument.starts_with('-') {
-            return Err(McpError::Transport(
-                "sandboxed MCP stdio server requires absolute script and asset paths".into(),
-            ));
-        }
-    }
-    paths.sort_by(|left, right| left.0.cmp(&right.0));
-    paths.dedup_by(|left, right| left.0 == right.0);
-    Ok(paths)
-}
-
-fn checked_stdio_path(path: &Path) -> Result<PathBuf, McpError> {
-    let canonical = fs::canonicalize(path)
-        .map_err(|error| McpError::Transport(format!("resolve MCP stdio path: {error}")))?;
-    if !canonical.is_file() {
-        return Err(McpError::Transport(format!(
-            "sandboxed MCP stdio path is not a regular file: {}",
-            path.display()
-        )));
-    }
-    Ok(canonical)
 }
 
 fn checked_dir(path: &Path) -> Result<PathBuf, McpError> {

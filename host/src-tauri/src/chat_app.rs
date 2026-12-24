@@ -19,16 +19,17 @@ mod prompt;
 mod selection;
 mod session;
 pub use history::conversation_history;
+pub(crate) use history::INCOMPLETE_REPLY_PREFIX;
 pub use planning::{prepare_chat_message, ChatStart};
 pub(crate) use planning::{prepare_chat_message_with_prompt_for_consumer, ChatExecutionEngine};
 use prompt::compose_prompt;
+pub(crate) use prompt::current_prompt_preview_for;
 pub(crate) use prompt::hash_skill;
-pub use prompt::{
-    current_prompt_preview, current_prompt_preview_with_model_profile, system_prompt,
-};
+pub use prompt::{current_prompt_preview, system_prompt};
 use selection::compatible_granted_agent_engines;
 pub use selection::{
-    list_available_profiles, list_chat_agent_engines, resolve_chat_agent_engine_selection,
+    list_available_profiles, list_chat_agent_engines, new_chat_engine,
+    resolve_chat_agent_engine_selection,
 };
 pub(crate) use selection::{resolve_engine_for, resolve_live_profile, resolve_profile_selection};
 pub use session::{ChatSession, ChatStep, PreparedChatInvocation};
@@ -124,7 +125,7 @@ pub enum ChatPromptLayerKind {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct ChatPromptLayerView {
     pub id: String,
     pub kind: ChatPromptLayerKind,
@@ -144,7 +145,7 @@ pub enum ChatPromptSkillStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct ChatPromptSkillView {
     pub app_id: String,
     pub app_display_name: String,
@@ -158,7 +159,7 @@ pub struct ChatPromptSkillView {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct ChatPromptRuntimeView {
     pub host_version: String,
     pub mode: String,
@@ -169,7 +170,7 @@ pub struct ChatPromptRuntimeView {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct ChatPromptAppInventoryView {
     pub app_id: String,
     pub display_name: String,
@@ -177,7 +178,7 @@ pub struct ChatPromptAppInventoryView {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct ChatPromptConnectionDetailsView {
     pub connector_id: String,
     pub profile_id: String,
@@ -289,6 +290,8 @@ impl ChatPromptConfig {
             ));
         }
         if !content.is_empty() {
+            // Chat's own Kestral-default setting must not hide them.
+            self.use_default_instructions = false;
             self.custom_instructions = content;
         }
         Ok(self)
@@ -362,7 +365,7 @@ pub struct ChatPromptRuntimeInput {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct ChatPromptPreview {
     pub system_prompt: String,
     pub digest: String,
@@ -1166,6 +1169,23 @@ fn handle_message_with_history(
             let _ = kernel.end_run(&parent_run_id, terminal_state);
             Ok(reply)
         }
+    }
+}
+
+fn rejected_tool_call_note(label: &str, detail: &str, run_id: RunId) -> ChatMessage {
+    ChatMessage {
+        message_id: String::new(),
+        role: ChatMessageRole::ToolStatus,
+        reasoning: None,
+        status: Some(ChatMessageStatus::Failed),
+        text: format!(
+            "{label} was not run: the model sent arguments the tool does not accept.\nDetails: {detail}"
+        ),
+        run_id: Some(run_id.as_str().to_string()),
+        artifact_ids: vec![],
+        client_request_id: None,
+        created_at: chrono::Utc::now().to_rfc3339(),
+        completed_at: None,
     }
 }
 

@@ -10,7 +10,7 @@ use crate::chat_app::{self, ChatPromptPreview};
 use crate::chat_runtime::ChatHost;
 use crate::chat_store::{self, ChatThread};
 use crate::kernel_access::with_kernel_blocking;
-use crate::{chat_model_profiles, egress};
+use crate::{chat_model_profiles, egress, identities};
 
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(deny_unknown_fields)]
@@ -109,22 +109,18 @@ pub(crate) async fn attach_artifact(
     })
 }
 
-pub(crate) async fn prompt_preview(
+type ThreadModelSelection = (
+    Option<crate::config::LlmProfileRuntime>,
+    String,
+    Option<chat_model_profiles::ChatModelProfilePrompt>,
+);
+
+/// The model an unbound thread uses next: its model profile while that is
+/// still current, otherwise the default provider.
+pub(crate) async fn thread_model_selection(
     host: &Arc<ChatHost>,
-    candidate_config: Option<app_host_kernel::JsonObject>,
-    thread_id: Option<String>,
-) -> Result<ChatPromptPreview, String> {
-    let model_profile_receipt = thread_id
-        .as_deref()
-        .map(|thread_id| {
-            host.chat_store
-                .lock()
-                .map_err(|_| "chat store lock poisoned".to_string())?
-                .get_thread(thread_id)
-                .map(|thread| thread.model_profile_receipt)
-        })
-        .transpose()?
-        .flatten();
+    model_profile_receipt: Option<chat_model_profiles::ChatModelProfileReceipt>,
+) -> Result<ThreadModelSelection, String> {
     let source_app_version = if let Some(receipt) = &model_profile_receipt {
         let source_app_id = receipt.source_app_id.clone();
         with_kernel_blocking(host.kernel.clone(), move |kernel| {
@@ -138,37 +134,67 @@ pub(crate) async fn prompt_preview(
     } else {
         None
     };
-    let (llm_profile, model_id, selected_prompt) = {
-        let config = host
+    let config = host
+        .config
+        .lock()
+        .map_err(|_| "config lock poisoned".to_string())?;
+    let selected = match (&model_profile_receipt, source_app_version.as_deref()) {
+        (Some(receipt), Some(version))
+            if chat_model_profiles::profile_is_current(
+                &config.get_app_config(&receipt.source_app_id),
+                &receipt.source_app_id,
+                version,
+                receipt,
+            )? =>
+        {
+            config
+                .selectable_chat_llm_profile(&receipt.connector_id)
+                .ok()
+                .map(|profile| (Some(profile), receipt.model.clone(), receipt.prompt.clone()))
+        }
+        _ => None,
+    };
+    if let Some(selected) = selected {
+        return Ok(selected);
+    }
+    let profile = config.current_llm_profile()?;
+    let model = profile
+        .as_ref()
+        .map(|profile| profile.default_model.clone())
+        .unwrap_or_default();
+    Ok((profile, model, None))
+}
+
+pub(crate) async fn prompt_preview(
+    host: &Arc<ChatHost>,
+    candidate_config: Option<app_host_kernel::JsonObject>,
+    thread_id: Option<String>,
+) -> Result<ChatPromptPreview, String> {
+    let (model_profile_receipt, identity_id) = match thread_id {
+        Some(thread_id) => {
+            let thread = host
+                .chat_store
+                .lock()
+                .map_err(|_| "chat store lock poisoned".to_string())?
+                .get_thread(&thread_id)?;
+            (thread.model_profile_receipt, thread.identity_id)
+        }
+        None => (None, None),
+    };
+    // A bound thread sends its identity's pinned model and instructions.
+    let identity = identity_id
+        .map(|id| identities::get(&host.identities, &id))
+        .transpose()?;
+    let (llm_profile, model_id, selected_prompt) = if let Some(identity) = &identity {
+        let profile = host
             .config
             .lock()
-            .map_err(|_| "config lock poisoned".to_string())?;
-        let selected = match (&model_profile_receipt, source_app_version.as_deref()) {
-            (Some(receipt), Some(version))
-                if chat_model_profiles::profile_is_current(
-                    &config.get_app_config(&receipt.source_app_id),
-                    &receipt.source_app_id,
-                    version,
-                    receipt,
-                )? =>
-            {
-                config
-                    .selectable_chat_llm_profile(&receipt.connector_id)
-                    .ok()
-                    .map(|profile| (Some(profile), receipt.model.clone(), receipt.prompt.clone()))
-            }
-            _ => None,
-        };
-        if let Some(selected) = selected {
-            selected
-        } else {
-            let profile = config.current_llm_profile()?;
-            let model = profile
-                .as_ref()
-                .map(|profile| profile.default_model.clone())
-                .unwrap_or_default();
-            (profile, model, None)
-        }
+            .map_err(|_| "config lock poisoned".to_string())?
+            .llm_profile(&identity.spec.profile_id)?;
+        let model = profile.default_model.clone();
+        (Some(profile), model, None)
+    } else {
+        thread_model_selection(host, model_profile_receipt).await?
     };
     let config = if let Some(candidate_config) = candidate_config {
         let manifest = with_kernel_blocking(host.kernel.clone(), |kernel| {
@@ -223,11 +249,12 @@ pub(crate) async fn prompt_preview(
             .unwrap_or_default(),
     };
     with_kernel_blocking(host.kernel.clone(), move |kernel| {
-        chat_app::current_prompt_preview_with_model_profile(
+        chat_app::current_prompt_preview_for(
             kernel,
             &config,
             &runtime,
             selected_prompt.as_ref(),
+            identity.as_ref(),
         )
     })
     .await
@@ -508,16 +535,12 @@ pub(crate) async fn remove_contribution(
     Ok(thread)
 }
 
-pub(crate) async fn create_thread(host: &Arc<ChatHost>) -> Result<ChatThread, String> {
-    let selected_engine = with_kernel_blocking(host.kernel.clone(), |kernel| {
-        let engines = chat_app::list_chat_agent_engines(kernel)?;
-        if engines.len() == 1 && engines[0].available {
-            let engine_ref = engines[0].app_id.clone();
-            let receipt = chat_app::resolve_chat_agent_engine_selection(kernel, &engine_ref)?;
-            Ok(Some((engine_ref, receipt)))
-        } else {
-            Ok(None)
-        }
+pub(crate) async fn create_thread(
+    host: &Arc<ChatHost>,
+    agent_engine: Option<String>,
+) -> Result<ChatThread, String> {
+    let selected_engine = with_kernel_blocking(host.kernel.clone(), move |kernel| {
+        Ok(chat_app::new_chat_engine(kernel, agent_engine.as_deref()))
     })
     .await?;
     let thread = {

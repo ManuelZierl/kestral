@@ -1,0 +1,60 @@
+import { createServer } from "node:http";
+import { once } from "node:events";
+import type { AddressInfo } from "node:net";
+
+interface OpenReply {
+  write(content: string): void;
+  end(): void;
+}
+
+// A scripted OpenAI-compatible model on loopback. A reply starts at once and
+// stays open until `finish` when the prompt asks for "slow" work.
+export async function startFakeModel(replies: Record<string, string>) {
+  const prompts: string[] = [];
+  const open = new Set<OpenReply>();
+  const server = createServer(async (request, response) => {
+    if (request.url !== "/v1/chat/completions") {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ data: [{ id: "scripted" }] }));
+      return;
+    }
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    const prompt = (JSON.parse(body).messages as { role: string; content: string }[])
+      .findLast((message) => message.role === "user")!.content;
+    prompts.push(prompt);
+    const write = (delta: object, finish: string | null = null) =>
+      response.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
+    const answer: OpenReply = {
+      write: (content) => write({ content }),
+      end() {
+        open.delete(answer);
+        write({}, "stop");
+        response.end("data: [DONE]\n\n");
+      },
+    };
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    const reply = Object.entries(replies).find(([key]) => prompt.includes(key))?.[1] ?? `Answer to: ${prompt}.`;
+    write({ role: "assistant", content: reply });
+    if (!prompt.includes("slow")) return answer.end();
+    open.add(answer);
+    response.on("close", () => open.delete(answer));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return {
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
+    // Every request the model received, to prove that work ran once.
+    prompts,
+    say(text: string) {
+      for (const reply of open) reply.write(text);
+    },
+    finish() {
+      for (const reply of [...open]) reply.end();
+    },
+    async close() {
+      server.closeAllConnections();
+      server.close();
+    },
+  };
+}

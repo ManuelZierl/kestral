@@ -182,9 +182,15 @@ pub(crate) fn start_oauth_login(
                 }
             }
             Err(error) => {
-                let _ = oauth.publish(OAuthPublicEvent::Failed {
-                    session_id: task_session_id.clone(),
-                    message: bounded_public_error(error.to_string()),
+                let _ = oauth.publish(if oauth.was_cancelled(&task_session_id) {
+                    OAuthPublicEvent::Cancelled {
+                        session_id: task_session_id.clone(),
+                    }
+                } else {
+                    OAuthPublicEvent::Failed {
+                        session_id: task_session_id.clone(),
+                        message: bounded_public_error(error.to_string()),
+                    }
                 });
             }
         }

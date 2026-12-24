@@ -339,6 +339,21 @@ admission limits and failure policy. Separate grant-free topic subscribers
 receive bounded event metadata. The host starts the scheduler after app
 bootstrap. The kernel supplies child Run limits and durable parking of prepared
 approval requests; it does not interpret cron expressions or execute workflows.
+
+An approval needed below a routine Run, by an agent tool call or a named
+identity's release step, is parked like the routine's own action instead of
+asking live trusted chrome. The host recognizes these requests by Run lineage,
+not by a label the caller supplies. The thread that needs the answer waits
+without the kernel lock and without a dispatcher worker. A decision is recorded
+durably first and then handed to that thread. Expiry is its own ledger outcome,
+`approval-expired`, and the refused Run ends as `refused`.
+
+After a restart no thread waits. The kernel ends the parent Runs as
+`interrupted` and keeps only the parked child. If the owner approves it, the
+host dispatches that one stored request and does not reconstruct the agent
+loop. The approval is consumed durably before dispatch, so a second crash
+interrupts the step instead of repeating it.
+
 Invocation input and result bodies are not duplicated into audit history; the
 ledger retains their SHA-256 digests while artifacts hold durable content.
 `all-resources` exists only as a standing grant scope. Trusted chrome presents
@@ -391,12 +406,19 @@ the sandbox and capability boundaries.
 
 ## Package and protocol boundary
 
-External apps own their builds, tests, dependencies, and releases; core CI
-consumes their release evidence rather than their source or package bytes.
-The in-tree Daily Review authoring example under `examples/` and the creator's
-template are core-owned qualification inputs. They exercise public package
-contracts without being bundled, auto-installed, or special-cased by runtime
-app identity. The example's qualification is not an external-app release claim.
+Apps own their builds, tests, dependencies, and versions, wherever their source
+lives. The maintainer's own apps live in `apps/` of the Kestral repository; other
+authors keep theirs in their own repositories. The folder is a place to work, not
+a trust level. The dependency goes one way:
+
+- An app uses only Kestral's public contracts: the package format, the surface
+  bridge, and the worker protocols. It does not import Kestral source or another
+  app. CI copies each app to an empty directory and builds and tests it there.
+- Kestral's product code does not mention any app in `apps/`, neither by folder
+  nor by app ID. CI refuses it. The apps are not bundled and not installed
+  automatically. Kestral's tests may use them to check the public contracts.
+
+The creator's template in `packages/create-kestral-app` follows the same rules.
 
 ```text
 app.json -- host package reader --> generic manifest -- seal --> kernel
@@ -489,7 +511,8 @@ never waits for one while it holds a later one:
 
 The remaining stores are taken last, with no further host lock behind them: the
 conversation store, identities, file resources, dictation, MCP connection
-states, managed app data, surface state, trusted notices, and pending approvals.
+states, managed app data, surface state, remembered permission answers, trusted
+notices, and pending approvals.
 The MCP gateway slot and a profile's credential-refresh lock are taken before
 the configuration and never while another host lock is held.
 
@@ -542,14 +565,18 @@ a fresh process: a 10-second ready deadline, 120-second idle deadline, 2 MiB
 stdout-line cap, 16 KiB stderr cap, and one-second cancellation grace. The app's
 `max_duration_secs` config is constrained to 60-3600 seconds and defaults to
 600. Synchronous child invocations reset the idle deadline. The adapter excludes
-the engine itself and LLM Provider from model-visible tools, caps tool results
-at 32 KiB as explicitly untrusted data, and writes a kernel-stamped
-`agent-transcript` artifact. Host and worker protocol changes require a
+the engine itself and LLM Provider from model-visible tools, caps
+model-visible tool results at 32 KiB as explicitly untrusted data, and writes a
+kernel-stamped `agent-transcript` artifact. A worker that asks for it also
+receives each tool's declared contract, its structured result, and whether the
+provider was started. Host and worker protocol changes require a
 coordinated release; there is no compatibility fallback.
 
 Agent callbacks enter a bounded host dispatcher: eight workers, a bounded
 queue, and at most four outstanding requests per initiating app. Saturation is
-reported as an overload failure instead of spawning another OS thread. The
+reported as an overload failure instead of spawning another OS thread. A child
+that waits in the routine approval inbox releases its worker and its place in
+the limit; after approval it runs on the agent's own thread. The
 language-neutral protocol is documented for third-party agent packages in
 [Agent workers]({{ internal_link_prefix }}{% link agent-workers.md %}); Kestral Pi is its first external
 implementation, not a privileged runtime class.
@@ -587,9 +614,9 @@ is exposed; any prepared or executing invocation first receives a cancellation
 record. Recovery rejects impossible parent/child attribution, unmatched
 invocation outcomes, invalid grant lifetimes, and artifact provenance that does
 not agree with its Run, capability, and grant. Executable handlers are rebound
-only when recovered manifest bytes and seals match. Pending invocations, leases,
-surfaces, and event inboxes are session state and are not restored, so a crash
-cannot preserve lease authority.
+only when recovered manifest bytes and seals match. Pending invocations other
+than parked approvals, leases, surfaces, and event inboxes are session state and
+are not restored, so a crash cannot preserve lease authority.
 
 The host uses SQLite transactions for kernel state. Ordinary Run transitions
 append sequenced ledger rows and insert newly produced artifacts. Changes
@@ -643,10 +670,12 @@ validates their profile-scoped references instead.
 Executable handlers are not durable, but bundled declarations can evolve
 without destructive uninstall/reinstall. A declaration-only kernel upgrade
 allows version and top-level presentation changes and may append new extension
-points after the existing ones, while requiring every capability, schema,
-effect, surface, grant, connector, config, artifact, existing extension point,
-contribution, and subscription contract to remain identical. It preserves
-grants, revocations, Runs, ledger history, and artifacts atomically. A dormant
+points and capabilities after the existing ones, while requiring every existing
+capability, schema, effect, surface, grant, connector, config, artifact,
+extension point, contribution, and subscription contract to remain identical. It
+preserves grants, revocations, Runs, ledger history, and artifacts atomically.
+An appended capability starts without a grant: a provider-wide grant is replaced
+by exact grants for the capabilities it covered before. A dormant
 app restored at startup takes the same upgrade while it rebinds, and any of its
 manifest grants that has no active grant behind it is re-requested through
 trusted chrome, exactly as a plain rebind does.

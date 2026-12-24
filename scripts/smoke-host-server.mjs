@@ -110,7 +110,7 @@ try {
     signal: AbortSignal.timeout(5_000),
   });
   assert.equal(status.status, 200, "authentication status must be public at the trusted origin");
-  assert.deepEqual(await status.json(), { paired: false, authenticated: false });
+  assert.deepEqual(await status.json(), { paired: false, authenticated: false, origin: allowedOrigin });
 
   const apps = await fetch(`${baseUrl}/api/invoke/list_apps`, {
     method: "POST",

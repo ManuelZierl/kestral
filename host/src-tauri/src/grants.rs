@@ -6,27 +6,28 @@ use app_host_kernel::ids::{AppId, ArtifactId, GrantId};
 use app_host_kernel::kernel::{Kernel, PreparedGrant};
 use app_host_kernel::manifest::GrantRequest;
 use app_host_kernel::primitives::grant::{
-    DataScope, GrantCondition, GrantDuration, GrantScope, GrantStatus,
+    DataScope, GrantCondition, GrantDuration, GrantScope, GrantStatus, GrantStatusView,
 };
 use app_host_kernel::services::broker::{GrantCheck, IssueResult};
 use serde::Serialize;
 
 use crate::file_resources::FileResourceRegistryService;
 use crate::kernel_access::with_kernel_blocking;
-use crate::{artifacts_app, identities, llm_provider, permissions_app};
+use crate::startup_grants::{self, PermissionMemory};
+use crate::{artifacts_app, identities, permissions_app};
 
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct GrantEditorRequest {
-    holder: AppId,
-    scope: GrantScope,
-    data_scope: DataScope,
-    condition: GrantCondition,
-    duration: GrantDuration,
-    reason: String,
-    allow_all_provider_scope: bool,
+    pub(crate) holder: AppId,
+    pub(crate) scope: GrantScope,
+    pub(crate) data_scope: DataScope,
+    pub(crate) condition: GrantCondition,
+    pub(crate) duration: GrantDuration,
+    pub(crate) reason: String,
+    pub(crate) allow_all_provider_scope: bool,
     #[serde(default)]
-    acknowledge_less_interactive_mcp: bool,
+    pub(crate) acknowledge_less_interactive_mcp: bool,
 }
 
 impl GrantEditorRequest {
@@ -90,27 +91,7 @@ pub(crate) async fn issue_grant_phased_result(
     holder: AppId,
     request: GrantRequest,
 ) -> Result<IssueResult, String> {
-    if identities::valid_id(holder.as_str())
-        && request.scope.provider() == &llm_provider::llm_provider_app_id()
-    {
-        let identity = identities::get(identities, holder.as_str())?;
-        let pinned = DataScope::Resources {
-            resource_ids: vec![llm_provider::llm_profile_resource_id(
-                &identity.spec.profile_id,
-            )],
-        };
-        if request.data_scope != pinned {
-            return Err("Named identities can only use their pinned model profile".into());
-        }
-    }
-    if identities::valid_id(request.scope.provider().as_str())
-        && (!matches!(request.scope, GrantScope::ExactCapability { .. })
-            || request.condition != GrantCondition::RequiresApproval)
-    {
-        return Err(
-            "Identity handoffs require an exact capability and approval on each use".into(),
-        );
-    }
+    identities::validate_grant(identities, &holder, &request)?;
     let prepared = with_kernel_blocking(kernel.clone(), move |kernel| {
         kernel
             .prepare_grant(&holder, request)
@@ -189,25 +170,124 @@ pub(crate) async fn grant_artifact_access(
     .await
 }
 
+/// Ask for several of one holder's permissions in a single checklist.
+pub(crate) async fn issue_grant_group(
+    kernel: Arc<Mutex<Kernel>>,
+    holder: AppId,
+    requests: Vec<GrantRequest>,
+) -> Result<(), String> {
+    let prepared = with_kernel_blocking(kernel.clone(), move |kernel| {
+        requests
+            .into_iter()
+            .map(|request| {
+                kernel
+                    .prepare_grant(&holder, request)
+                    .map_err(|error| error.to_string())
+            })
+            .collect::<Result<Vec<_>, _>>()
+    })
+    .await?;
+    approve_grant_group(kernel, prepared).await
+}
+
+/// Ask for prepared permissions of one holder in a single checklist and issue
+/// the ones the owner allowed.
+pub(crate) async fn approve_grant_group(
+    kernel: Arc<Mutex<Kernel>>,
+    prepared: Vec<PreparedGrant>,
+) -> Result<(), String> {
+    let approvals = tauri::async_runtime::spawn_blocking(move || {
+        PreparedGrant::await_grouped_approvals(prepared).map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| format!("grant approval task failed: {error}"))??;
+    with_kernel_blocking(kernel, move |kernel| {
+        for approval in approvals {
+            kernel
+                .commit_grant(approval)
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// Ask once, in one checklist, for the permissions an app's manifest requests
+/// and no active grant covers yet.
 pub(crate) async fn request_app_grants(
     kernel: &Arc<Mutex<Kernel>>,
     identities: &Mutex<identities::Store>,
     app_id: AppId,
 ) -> Result<(), String> {
-    let lookup_app_id = app_id.clone();
+    let holder = app_id.clone();
     let requests = with_kernel_blocking(kernel.clone(), move |kernel| {
-        let manifest = kernel
-            .installed_app(&lookup_app_id)
+        let manifest = &kernel
+            .installed_app(&holder)
             .map_err(|error| error.to_string())?
-            .manifest
-            .clone();
-        Ok(manifest.grant_requests)
+            .manifest;
+        Ok(uncovered_grant_requests(
+            &holder,
+            &manifest.grant_requests,
+            &kernel.grant_statuses_for(&holder),
+        ))
     })
     .await?;
-    for request in requests {
-        issue_grant_phased(kernel, identities, app_id.clone(), request).await?;
+    for request in &requests {
+        identities::validate_grant(identities, &app_id, request)?;
     }
-    Ok(())
+    // One request that cannot be asked for (its provider is gone) must not
+    // hide the others.
+    let (prepared, failed) = with_kernel_blocking(kernel.clone(), move |kernel| {
+        let mut prepared = Vec::new();
+        let mut failed = None;
+        for request in requests {
+            match kernel.prepare_grant(&app_id, request) {
+                Ok(grant) => prepared.push(grant),
+                Err(error) => failed = Some(error.to_string()),
+            }
+        }
+        Ok((prepared, failed))
+    })
+    .await?;
+    if !prepared.is_empty() {
+        approve_grant_group(kernel.clone(), prepared).await?;
+    }
+    failed.map_or(Ok(()), Err)
+}
+
+/// The manifest requests worth asking `holder` for. A named identity's
+/// permission to release its own summaries is not one: it runs without it.
+fn uncovered_grant_requests(
+    holder: &AppId,
+    requests: &[GrantRequest],
+    grants: &[GrantStatusView],
+) -> Vec<GrantRequest> {
+    requests
+        .iter()
+        .filter(|request| {
+            !startup_grants::names_no_model(&request.scope, &request.data_scope)
+                && !(identities::valid_id(holder.as_str()) && request.scope.provider() == holder)
+                && !grants.iter().any(|view| {
+                    view.status == GrantStatus::Active
+                        && grant_scope_covers(&view.grant.scope, &request.scope)
+                        && view.grant.data_scope.covers(&request.data_scope)
+                })
+        })
+        .cloned()
+        .collect()
+}
+
+fn grant_scope_covers(granted: &GrantScope, requested: &GrantScope) -> bool {
+    match requested {
+        GrantScope::ExactCapability {
+            provider,
+            capability,
+        } => granted.covers(&app_host_kernel::primitives::capability::CapabilityRef {
+            provider: provider.clone(),
+            capability: capability.clone(),
+        }),
+        GrantScope::AllProviderCapabilities { .. } => granted == requested,
+    }
 }
 
 pub(crate) async fn request_manifest_grant(
@@ -272,6 +352,7 @@ pub(crate) async fn replace_grant(
     kernel: &Arc<Mutex<Kernel>>,
     identities: &Mutex<identities::Store>,
     file_resources: &Mutex<FileResourceRegistryService>,
+    memory: Arc<PermissionMemory>,
     grant_id: GrantId,
     request: GrantEditorRequest,
 ) -> Result<(), String> {
@@ -280,6 +361,8 @@ pub(crate) async fn replace_grant(
         .map_err(|_| "file resource registry lock poisoned".to_string())?
         .validate_grant_data_scope(&request.scope, &request.data_scope)?;
     let grant_request = request.grant_request()?;
+    // A request that can never be granted must not cost the existing grant.
+    identities::validate_grant(identities, &request.holder, &grant_request)?;
     let validated_request = grant_request.clone();
     let holder = request.holder.clone();
     with_kernel_blocking(kernel.clone(), move |kernel| {
@@ -296,10 +379,7 @@ pub(crate) async fn replace_grant(
             return Err("grant does not belong to the selected holder".into());
         }
         // Keep both immutable facts: a denied replacement leaves the revocation visible.
-        kernel
-            .revoke_grant(&grant_id)
-            .map_err(|error| error.to_string())?;
-        Ok(())
+        memory.revoke(kernel, &grant_id)
     })
     .await?;
     issue_grant_phased(kernel, identities, request.holder, grant_request).await

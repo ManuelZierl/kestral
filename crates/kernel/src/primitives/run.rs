@@ -53,6 +53,9 @@ pub enum RunTerminalState {
     Completed,
     Failed,
     Cancelled,
+    /// The action the Run existed for was never allowed to start: its owner
+    /// denied the parked approval or left it unanswered until it expired.
+    Refused,
     /// The host recovered a run that had no durable terminal event.
     Interrupted,
 }
@@ -95,6 +98,12 @@ pub enum InvocationRecord {
     /// deadline) before its result was committed. Distinct from `Refused`:
     /// the grant was valid, so no `DenialReason` applies.
     Cancelled {
+        capability: CapabilityRef,
+        data_scope: DataScope,
+    },
+    /// The parked approval deadline passed without an answer. No provider
+    /// code ran.
+    Expired {
         capability: CapabilityRef,
         data_scope: DataScope,
     },

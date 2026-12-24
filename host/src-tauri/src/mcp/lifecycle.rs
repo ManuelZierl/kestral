@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex};
 use app_host_kernel::kernel::Kernel;
 use app_host_kernel::primitives::grant::GrantOrigin;
 
-use crate::config::HostConfigService;
+use crate::command_error::CommandError;
+use crate::config::{HostConfigService, McpTransportConfig};
 use crate::kernel_access::with_kernel_blocking;
 use crate::mcp::{self, McpConnections};
 use crate::surface_ui::SurfaceUiRegistry;
@@ -18,7 +19,7 @@ pub(crate) async fn connect(
     profile_root: PathBuf,
     server_id: String,
     allow_unsafe_stdio: bool,
-) -> Result<(), String> {
+) -> Result<(), CommandError> {
     let reservation = connections.reserve(&server_id)?;
     let (server_config, http_auth_header) = {
         let config = config
@@ -33,30 +34,21 @@ pub(crate) async fn connect(
     }?;
 
     // Dial + handshake + tool discovery with no host lock held.
-    let dialed = {
+    let (client, tools) = {
         let server_config = server_config.clone();
         let stdio_data_dir = mcp::stdio_data_dir(&profile_root, &server_id);
+        let cancel = reservation.cancel_probe();
         tauri::async_runtime::spawn_blocking(move || {
             mcp::dial_server(
                 &stdio_data_dir,
                 &server_config,
                 http_auth_header,
                 allow_unsafe_stdio,
+                cancel,
             )
         })
         .await
-        .map_err(|error| format!("MCP dial task failed: {error}"))
-    };
-    let (client, tools) = match dialed {
-        Ok(Ok(dialed)) => dialed,
-        Ok(Err(error)) | Err(error) => {
-            if error.contains("HTTP 401") {
-                return Err(format!(
-                    "MCP HTTP authentication failed (401 Unauthorized). Add or update this server's authentication credential, then retry. Technical detail: {error}"
-                ));
-            }
-            return Err(error);
-        }
+        .map_err(|error| format!("MCP dial task failed: {error}"))??
     };
 
     // Prepare, prompt, and commit in separate phases so the kernel mutex is
@@ -74,16 +66,25 @@ pub(crate) async fn connect(
         .map_err(|error| format!("MCP approval task failed: {error}"))?;
     // Once dispatched the blocking job owns both the install and publication;
     // dropping the caller can no longer strand a handler without its client.
+    let unisolated =
+        allow_unsafe_stdio && matches!(server_config.transport, McpTransportConfig::Stdio { .. });
     with_kernel_blocking(kernel.clone(), move |kernel| {
-        reservation.install(kernel, approval, client)
+        reservation.install(kernel, approval, client, unisolated)
     })
-    .await
+    .await?;
+    // The server is connected either way; a failed offer is not a failed
+    // connection.
+    if let Err(error) = mcp::remembered_access::offer(kernel, &profile_root, server_id).await {
+        eprintln!("could not offer earlier tool server access again: {error}");
+    }
+    Ok(())
 }
 
 pub(crate) async fn disconnect(
     kernel: Arc<Mutex<Kernel>>,
     connections: Arc<McpConnections>,
     surface_ui: Arc<Mutex<SurfaceUiRegistry>>,
+    profile_root: PathBuf,
     server_id: String,
 ) -> Result<(), String> {
     let removed_app = mcp::app_id_for_server(&server_id);
@@ -92,7 +93,14 @@ pub(crate) async fn disconnect(
         let result = kernel
             .lock()
             .map_err(|_| "kernel lock poisoned".to_string())
-            .and_then(|mut kernel| mcp::uninstall_server(&mut kernel, &server_id));
+            .and_then(|mut kernel| {
+                if let Err(error) =
+                    mcp::remembered_access::remember(&profile_root, &kernel, &server_id)
+                {
+                    eprintln!("could not remember tool server access: {error}");
+                }
+                mcp::uninstall_server(&mut kernel, &server_id)
+            });
         // Uninstalling an app drops any custom surface UI it registered, so a
         // removed app leaves no bundle behind for a later app to inherit.
         if let Err(error) = result {

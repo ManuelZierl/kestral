@@ -2,7 +2,14 @@ import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import test from "node:test";
-import { clearAmbientEnvironment, refuseRedirects, supportsRuntime } from "../src/runtime.ts";
+import {
+  clearAmbientEnvironment,
+  observeProvider,
+  providerFailureCode,
+  refuseRedirects,
+  supportsRuntime,
+  type ProviderObservation,
+} from "../src/runtime.ts";
 
 test("enforces the pi-ai Node runtime floor", () => {
   assert.equal(supportsRuntime("22.18.0"), false);
@@ -58,4 +65,44 @@ test("refuses every redirect, whatever the caller asks for", async (t) => {
   await assert.rejects(target.fetch(`${providerUrl}/v1/chat`, { method: "POST", body: "prompt", redirect: "follow" }));
   await assert.rejects(target.fetch(new Request(`${providerUrl}/v1/models`, { redirect: "follow" })));
   assert.equal(elsewhereHits, 0);
+});
+
+test("names the cause of a failed provider request", async (t) => {
+  const provider = createServer((request, response) => {
+    const status = Number(request.url?.slice(1));
+    if (status === 307) return response.writeHead(307, { location: "http://127.0.0.1:1/" }).end();
+    if (request.url === "/page") return response.writeHead(200, { "content-type": "text/html" }).end("<html>");
+    if (request.url === "/garbage") return response.writeHead(200, { "content-type": "text/event-stream" }).end("data: {");
+    if (request.url === "/drop") {
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.write("data: {}\n\n", () => response.socket?.destroy());
+      return;
+    }
+    response.writeHead(status).end();
+  });
+  const url = await listen(provider);
+  t.after(() => provider.close());
+  const target = { fetch: globalThis.fetch };
+  refuseRedirects(target);
+
+  const cause = async (path: string): Promise<string> => {
+    const seen: ProviderObservation = {};
+    await observeProvider(seen, async () => {
+      try {
+        await (await target.fetch(path.startsWith("http") ? path : `${url}${path}`)).text();
+      } catch { /* the cause is what is under test */ }
+    });
+    return providerFailureCode(seen);
+  };
+
+  assert.equal(await cause("/401"), "provider_auth");
+  assert.equal(await cause("/429"), "provider_rate_limit");
+  assert.equal(await cause("/500"), "provider_server");
+  assert.equal(await cause("/404"), "provider_rejected");
+  assert.equal(await cause("/307"), "provider_redirect");
+  assert.equal(await cause("http://127.0.0.1:1/"), "provider_unreachable");
+  assert.equal(await cause("/drop"), "provider_disconnected");
+  assert.equal(await cause("/garbage"), "provider_invalid_response");
+  assert.equal(await cause("/page"), "provider_not_api");
+  assert.equal(providerFailureCode({}), "provider_error");
 });

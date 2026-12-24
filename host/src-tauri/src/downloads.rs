@@ -7,7 +7,7 @@ use serde::Serialize;
 use tauri::webview::DownloadEvent;
 use tauri::{Emitter, Manager, Runtime};
 
-const HOST_DOWNLOAD_EVENT: &str = "host-download:event";
+pub(crate) const HOST_DOWNLOAD_EVENT: &str = "host-download:event";
 
 #[derive(Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]

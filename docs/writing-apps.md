@@ -137,6 +137,29 @@ Optional `publisher`, SPDX `license`, and `icon` fields are host metadata, not
 authority. Publisher identity becomes meaningful only when a detached signature
 verifies against the local trust store.
 
+## Package signature
+
+`app.signature.json` holds four strings and no other fields:
+
+```json
+{
+  "algorithm": "ed25519",
+  "key_id": "ed25519:<sha256 of the 32 public key bytes, lowercase hex>",
+  "public_key": "<base64 of the 32 public key bytes>",
+  "signature": "<base64 of the 64 signature bytes>"
+}
+```
+
+The signed bytes are the UTF-8 text `kestral-signature-v1`, the app ID and the
+package digest, each followed by one line feed (`\n`).
+
+The package digest is `sha256-` followed by the lowercase hex SHA-256 over
+`app.json` and every path in `integrity.assets`, in byte order of the paths. For
+each file, hash in order: the path length in bytes as an unsigned 64-bit
+little-endian integer, the path, the file length in the same form, and the file
+bytes. The signature file itself is not part of the digest. The review shows
+the digest under **Technical package details**.
+
 ## App-owned data
 
 Every format-1 package declares whether it owns durable bytes. Host-owned app
@@ -674,7 +697,7 @@ The `manifest` can declare:
 | `artifacts.query` / `artifacts.read` | Read-only artifact access exposed by the bundled artifact browser app. Query returns metadata and provenance only; read returns bounded content for an exact authorized artifact ID. |
 | `extension_points` | Versioned contextual presentation seams exposed to other apps. |
 | `extension_contributions` | A declared surface contributed to another app's extension point without creating direct app RPC. |
-| `config_declarations` | One host-stored config section in the 0.1 series. The generic host editor supports scalar fields; apps with structured values edit them through a standalone dashboard. Packaged MCP backends receive the current value with each call (see [Backend kinds](#backend-kinds)). |
+| `config_declarations` | One host-stored config section in the 0.1 series. The generic host editor supports scalar fields, and shows a string `enum` as a menu; apps with structured values edit them through a standalone dashboard. Packaged MCP backends receive the current value with each call (see [Backend kinds](#backend-kinds)). |
 | `grant_requests` | Permissions the app needs; requests confer no authority. |
 | `event_subscriptions` | Limited minimized host event topics, not cross-app RPC. |
 
@@ -755,7 +778,8 @@ contributed surface kinds are treated as inline-only unless the app declares a
 separate, non-contributed standalone surface.
 
 Chat's `thread-actions` v1 extension point is for small actions on the visible
-conversation. Its context is `{ thread_id, resource_id, revision }`. The host
+conversation. Chat shows them beside the message box, in one row with the
+agent engine and dictation controls. Its context is `{ thread_id, resource_id, revision }`. The host
 remounts contributed surfaces when the active resource or observed revision
 changes, so the init context cannot silently refer to a previous conversation
 snapshot. A thread resource ID identifies the scope to request; it does not
@@ -1250,7 +1274,7 @@ destructive work as `local-write`.
 
 ## Scoped Memory v1
 
-The [Scoped Memory example](https://github.com/ManuelZierl/kestral/tree/develop/examples/scoped-memory)
+The [Scoped Memory app](https://github.com/ManuelZierl/kestral/tree/main/apps/scoped-memory)
 implements four package MCP tools. Opt in on each capability with
 `"x-kestral-memory-v1": true` at the root of its input schema. Use a closed
 object with required string `namespace` (1–128 ASCII letters, digits,
@@ -1272,7 +1296,7 @@ is the authorized artifact snapshot with content, provenance, class and
 derivation links. Purged, unknown and oversized sources fail. The backend
 must accept these additional host fields, never declare them as user inputs.
 
-The example's SQLite FTS5 index stores a copy per namespace and artifact.
+Its SQLite FTS5 index stores a copy per namespace and artifact.
 Repeated put replaces it. Searches match all 1–16 keyword tokens, returning
 up to eight ranked facts with `artifact_id`, `source_run`, `writer`,
 `indexed_run`, `excerpt` and `truncated`. Private namespaces must equal the
@@ -1293,25 +1317,48 @@ See [using memory]({{ internal_link_prefix }}{% link user-guide.md %}#scoped-mem
 See [Agent workers]({{ internal_link_prefix }}{% link agent-workers.md %}) for the complete version 1
 message contract, limits, callback mediation, progress, and cancellation rules.
 
-Native backend kinds declare `authority_mode`. On Linux x86-64 and ARM64,
-`"sandboxed"` is available for packaged `mcp-stdio` and `executable` backends
-and their app-data migration commands. The host requires the distribution's
-Bubblewrap 0.8 or newer at `/usr/bin/bwrap`, Linux 5.11 or newer, and a system
-policy that permits the required user namespaces and syscall filtering. Commands
-and their interpreters must be in the payload or available under `/usr/bin` or
-`/bin`; bring any runtime assets not
-present in the standard system binary/library directories in the payload. Use
-`APP_HOST_PAYLOAD_DIR` and `APP_HOST_DATA_DIR` for the read-only payload and
-writable app data (the working directory). `/tmp` is private scratch space.
-Do not rely on the host home directory, ambient credentials, or direct sockets,
-even for localhost. Missing sandbox support refuses activation, with no fallback.
-Production packages using `"unsandboxed"` still require the host's explicit
-unsafe-backend opt-in. Configured standalone stdio servers use the same Linux
-Bubblewrap policy by default; their command and script/asset paths must be
-absolute in sandboxed mode. An owner may explicitly choose the visible
-**Connect without isolation** action when that policy cannot run. Windows and
-other unsupported platforms do not claim OS isolation. Agent workers do not use
-the Linux sandbox in this release.
+Native backend kinds declare `authority_mode`. `"sandboxed"` is available for
+`mcp-stdio`, `executable`, and `agent-worker` backends and for app-data migration
+commands. The contract is the same on every platform:
+
+- The payload is readable at `APP_HOST_PAYLOAD_DIR`; nothing in it is writable.
+- App data is writable at `APP_HOST_DATA_DIR`, which is also the working
+  directory. An `agent-worker` has no app data: that variable is absent and the
+  process starts in its scratch space.
+- Scratch space is private and temporary. Use the platform's temporary
+  directory (`TMPDIR`, or `TEMP` on Windows; `os.tmpdir()` in Node.js).
+- There is no network, not even localhost, and no ambient environment, home
+  directory, or credentials. Child processes run inside the same sandbox.
+- Paths may be remapped. Use the variables above, not host paths.
+
+Runtime files that the payload does not contain must come from the locations a
+platform allows:
+
+| Platform | Requirements | Commands and runtimes outside the payload |
+|---|---|---|
+| Linux x86-64, ARM64 | Bubblewrap 0.8 or newer at `/usr/bin/bwrap`, Linux 5.11 or newer, and a policy that permits its user namespaces and syscall filter | Under `/usr/bin` or `/bin` |
+| Windows | An NTFS or ReFS volume and the running Windows Firewall services | The resolved command itself, plus files that Windows opens to all app packages, such as Program Files |
+| macOS | `/usr/bin/sandbox-exec` | The resolved command itself, `/usr/bin`, `/bin`, the command-line developer tools, `/Library/Frameworks`, and Homebrew's program directories |
+
+On Windows, parent directories of the payload cannot be inspected, so code that
+resolves its own real path fails. Kestral sets `NODE_PRESERVE_SYMLINKS` and
+`NODE_PRESERVE_SYMLINKS_MAIN` for Node.js. The `NUL` device is unavailable
+there, and Node.js cannot create the pipes that `child_process` uses by default:
+start child processes with `stdio: "inherit"`, because a piped call does not
+return and an ignored stream prevents the start. A payload or app-data directory
+that contains a symbolic link or junction is refused there.
+
+Kestral supplies the Node.js runtime for a sandboxed `agent-worker`. Bundle the
+worker's dependencies in the payload.
+
+If the sandbox is not available, activation or launch is refused with the
+reason; there is no fallback. Production packages using `"unsandboxed"` still
+require the host's explicit unsafe-backend opt-in. Configured standalone stdio
+servers use the same sandbox by default; their script and asset paths must be
+absolute. An owner may explicitly choose the visible **Connect without
+isolation** action when that policy cannot run. See
+[Backend sandbox]({{ internal_link_prefix }}{% link trust-model.md %}#backend-sandbox)
+for the exact boundary and its limits.
 
 At activation, MCP-backed packages must advertise tools matching their static
 capability declarations. A mismatch blocks activation.
@@ -1432,8 +1479,9 @@ Declare `event_subscriptions` in the manifest, for example
 Run topics are `run-started`, `run-ended`, `capability-invoked`,
 `capability-completed`, `capability-failed`, `invocation-refused`,
 `invocation-cancelled`, `approval-requested`, `approval-granted`,
-`approval-denied` and `artifact-produced`. These subscriptions can include
-other apps' activity. They do not authorize any capability or content read.
+`approval-denied`, `approval-expired` and `artifact-produced`. These
+subscriptions can include other apps' activity. They do not authorize any
+capability or content read.
 
 On desktop and in the remote browser shell, a subscribed custom surface uses
 the following `window.appHost` methods. The host checks the live binding;
@@ -1598,15 +1646,16 @@ empty) and the surface gets no network access at all.
 
 ## Build and test
 
-An app repository owns its compiler/runtime dependencies, lockfiles, tests,
+An app owns its compiler/runtime dependencies, lockfiles, tests,
 reproducible package build, notices, and release artifacts. It may consume a
 versioned Kestral crate, schema, or SDK through a normal package-manager or Git
-dependency. Do not resolve tools or source files from a Kestral checkout: the
-host and app repositories must be buildable and testable independently.
+dependency. Do not resolve tools or source files from a Kestral checkout: host
+and app must be buildable and testable independently. Kestral's own apps in
+`apps/` follow the same rule although they share the repository.
 
 The build output is an installable directory containing `app.json` and every
 integrity-listed asset. Install it through **Apps → Install an app**. Kestral
-does not install or start source-built examples in a normal profile.
+does not install or start apps from `apps/` by itself.
 
 Before distributing a package:
 
@@ -1620,16 +1669,16 @@ Before distributing a package:
    uninstall with both keep-data and purge-data choices.
 6. Verify the custom surface at 320 CSS pixels and keyboard-only operation.
 7. Inspect Runs and artifacts for correct attribution.
-8. Run these checks in the app repository's own CI from a clean immutable
+8. Run these checks in the app's own CI from a clean immutable
    commit. If the app is promoted for a Kestral release, publish a format-1
    evidence document matching
    `schemas/external-app-release-evidence.schema.json`. Pin the exact source
    commit, Kestral package digest, host commit/version, workflow, platforms, and
    concrete observation for every lifecycle check.
 
-Kestral's release record stores only the external repository, commit, package
-digest, evidence URL, and evidence SHA-256. Core CI validates those records and
-exact extension versions without resolving the app repository or package. A
+Kestral's release record stores only the repository, commit, package digest,
+evidence URL, and evidence SHA-256, and CI validates those records and exact
+extension versions. A
 normal app test may consume a versioned Kestral schema or SDK through a pinned
 Git or package-manager dependency; it must not depend on a developer's local
 Kestral checkout.
@@ -1641,7 +1690,8 @@ child Runs, consume minimized host events, or propose multiple independently
 typed artifacts through the child protocol. Build those behaviors through
 host-mediated capabilities rather than bypassing the boundary.
 
-Kestral 0.1 accepts package directories and public HTTPS Git repositories.
+Kestral 0.1 accepts package directories, public HTTPS Git repositories, and
+folders in them.
 The `.ahpkg` archive form is a reserved transport design, not an implemented
 install source. Runtime restart policies and a cross-platform native process
 sandbox are also outside the current package guarantee.

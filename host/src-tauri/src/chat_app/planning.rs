@@ -106,6 +106,7 @@ pub(crate) fn prepare_chat_message_with_prompt(
         agent_timeout,
         model_settings,
         execution_engine,
+        None,
         chat_app_id(),
     )
 }
@@ -129,6 +130,7 @@ pub(crate) fn prepare_chat_message_with_prompt_for_consumer(
     agent_timeout: Duration,
     model_settings: ChatModelSettings,
     execution_engine: ChatExecutionEngine,
+    file_resources: Option<&crate::file_resources::SharedFileResources>,
     consumer_app_id: AppId,
 ) -> Result<ChatStart, String> {
     let message = message.trim();
@@ -152,6 +154,7 @@ pub(crate) fn prepare_chat_message_with_prompt_for_consumer(
     available.retain(|view| view.capability.as_str() != crate::dictation::CAPABILITY);
     crate::permissions_app::contextualize_tools(kernel, &consumer_app_id, &mut available)?;
     crate::artifacts_app::contextualize_tools(kernel, &mut available);
+    crate::file_resources::name_tool_resources(file_resources, &mut available);
     let compatible_agent_engines = compatible_granted_agent_engines(kernel, &available);
     let has_granted_agent_engine = !compatible_agent_engines.is_empty();
     let agent_capability = match execution_engine {
@@ -171,10 +174,14 @@ pub(crate) fn prepare_chat_message_with_prompt_for_consumer(
         );
     }
     let agent_available = agent_capability.is_some();
-    let llm_available = available.iter().any(|view| {
-        view.provider_app_id == AppId::new(LLM_PROVIDER)
-            && view.capability == CapabilityName::new(LLM_GENERATE)
-    });
+    // Holding no model permission yet is not a missing path: the call is then
+    // refused with its reason by the kernel.
+    let llm_available = kernel
+        .capability_declaration(&CapabilityRef {
+            provider: AppId::new(LLM_PROVIDER),
+            capability: CapabilityName::new(LLM_GENERATE),
+        })
+        .is_ok();
     let has_installed_agent_engine = kernel.installed_apps().any(|app| {
         app.manifest
             .capabilities
@@ -285,6 +292,12 @@ pub(crate) fn prepare_chat_message_with_prompt_for_consumer(
                     .ok()
                     .map(|app| app.manifest.version.clone())
             }),
+            agent_engine_name: agent_capability
+                .as_ref()
+                .and_then(|capability| kernel.installed_app(&capability.provider).ok())
+                .map(|app| app.manifest.display_name.clone())
+                .unwrap_or_else(|| "The agent engine".into()),
+            rejected_tool_calls: vec![],
             agent_engine_features: agent_capability
                 .as_ref()
                 .and_then(|capability| {
@@ -298,6 +311,7 @@ pub(crate) fn prepare_chat_message_with_prompt_for_consumer(
             status_message,
             preparation_error: None,
             failed: false,
+            file_resources: file_resources.cloned(),
         }
     } else {
         let available_tools = plain_chat_tools(
@@ -333,11 +347,14 @@ pub(crate) fn prepare_chat_message_with_prompt_for_consumer(
             available_tool_refs,
             agent_engine_ref: None,
             agent_engine_version: None,
+            agent_engine_name: String::new(),
+            rejected_tool_calls: vec![],
             agent_engine_features: vec![],
             injected_context_receipt,
             status_message,
             preparation_error: None,
             failed: false,
+            file_resources: file_resources.cloned(),
         }
     };
 

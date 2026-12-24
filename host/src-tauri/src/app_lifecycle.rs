@@ -4,10 +4,11 @@
 //! Every write runs under the managed-app transition guard. The kernel, app
 //! manager and surface registry are locked only for short prepare and commit
 //! steps, never while a backend starts or trusted chrome waits for the owner.
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use app_host_kernel::ids::AppId;
-use app_host_kernel::kernel::Kernel;
+use app_host_kernel::kernel::{Kernel, PreparedGrant};
 
 use crate::app_manager::{
     AppManager, AppStatusView, ManagedAppOperation, ManagedAppTransitionPlan,
@@ -17,6 +18,9 @@ use crate::command_error::CommandError;
 use crate::config::HostConfigService;
 use crate::identities::IdentityHost;
 use crate::kernel_access::{with_kernel_blocking, with_kernel_now};
+use crate::mcp::McpConnections;
+use crate::routines::RoutineHost;
+use crate::startup_grants::PermissionMemory;
 use crate::surface_ui::SurfaceUiRegistry;
 use crate::{agent_worker, identities};
 
@@ -28,6 +32,9 @@ pub(crate) struct LifecycleHost {
     pub(crate) app_manager: Arc<Mutex<AppManager>>,
     pub(crate) surface_ui: Arc<Mutex<SurfaceUiRegistry>>,
     pub(crate) identities: Arc<IdentityHost>,
+    pub(crate) routines: Arc<RoutineHost>,
+    pub(crate) mcp_connections: Arc<McpConnections>,
+    pub(crate) permission_memory: Arc<PermissionMemory>,
     pub(crate) managed_app_transition: Arc<tokio::sync::Mutex<()>>,
 }
 
@@ -44,8 +51,13 @@ pub(crate) fn status_views_now(
         .surface_ui
         .lock()
         .map_err(|_| "surface UI registry lock poisoned".to_string())?;
+    let unisolated = host.mcp_connections.unisolated_app_ids()?;
     with_kernel_now(&host.kernel, |kernel| {
-        Ok(manager.status_views(kernel, &surface_ui))
+        let mut views = manager.status_views(kernel, &surface_ui);
+        for view in &mut views {
+            view.unsandboxed |= unisolated.iter().any(|app| app.as_str() == view.id);
+        }
+        Ok(views)
     })
 }
 
@@ -78,8 +90,10 @@ pub(crate) async fn activate_managed_app(
     host: Arc<LifecycleHost>,
     app_id: String,
     prepared: PreparedActivation,
+    at_startup: bool,
 ) -> Result<(), String> {
-    let result = activate_managed_app_checked(host.clone(), app_id.clone(), prepared).await;
+    let result =
+        activate_managed_app_checked(host.clone(), app_id.clone(), prepared, at_startup).await;
     if let Err(reason) = result {
         host.app_manager
             .lock()
@@ -93,17 +107,30 @@ async fn activate_managed_app_checked(
     host: Arc<LifecycleHost>,
     app_id: String,
     prepared: PreparedActivation,
+    at_startup: bool,
 ) -> Result<(), String> {
     let prepared_client = prepared.client();
     let manager = host.app_manager.clone();
     let prepare_app_id = app_id.clone();
+    let memory = host.permission_memory.clone();
     let activation = with_kernel_blocking(host.kernel.clone(), move |kernel| {
         let manager = manager
             .lock()
             .map_err(|_| "app manager lock poisoned".to_string())?;
-        manager
+        let mut activation = manager
             .prepare_kernel_activation(kernel, &prepare_app_id, prepared)
-            .map_err(|error| error.reason)
+            .map_err(|error| error.reason)?;
+        if at_startup {
+            memory.defer_restored_prompts(kernel, &mut activation.install)?;
+            let requests = std::mem::take(&mut activation.continuation.consumer_grant_requests);
+            memory.defer_requests(
+                kernel,
+                requests
+                    .into_iter()
+                    .map(|consumer| (consumer.holder, consumer.request)),
+            )?;
+        }
+        Ok(activation)
     })
     .await;
     let activation = match activation {
@@ -147,12 +174,22 @@ async fn activate_managed_app_checked(
     let activation_client = continuation.client.clone();
     let prepared_grants = {
         let manager = host.app_manager.clone();
-        let requests = continuation.consumer_grant_requests.clone();
+        // One checklist per app that would be allowed to use this one.
+        let mut by_holder = BTreeMap::<AppId, Vec<_>>::new();
+        for consumer in continuation.consumer_grant_requests.clone() {
+            by_holder
+                .entry(consumer.holder.clone())
+                .or_default()
+                .push(consumer);
+        }
         with_kernel_blocking(host.kernel.clone(), move |kernel| {
-            manager
+            let manager = manager
                 .lock()
-                .map_err(|_| "app manager lock poisoned".to_string())?
-                .prepare_consumer_grants(kernel, requests)
+                .map_err(|_| "app manager lock poisoned".to_string())?;
+            by_holder
+                .into_values()
+                .map(|requests| manager.prepare_consumer_grants(kernel, requests))
+                .collect::<Result<Vec<_>, _>>()
         })
         .await
     };
@@ -182,13 +219,16 @@ async fn activate_managed_app_checked(
         }
     };
     let grant_approvals = tauri::async_runtime::spawn_blocking(move || {
-        grant_plans
-            .into_iter()
-            .map(|grant| grant.await_approval())
-            .collect::<Vec<_>>()
+        let mut approvals = Vec::new();
+        for group in grant_plans {
+            approvals.extend(
+                PreparedGrant::await_grouped_approvals(group).map_err(|error| error.to_string())?,
+            );
+        }
+        Ok::<_, String>(approvals)
     })
     .await
-    .map_err(|error| format!("consumer grant approval task failed: {error}"))?;
+    .map_err(|error| format!("consumer grant approval task failed: {error}"))??;
 
     let surface_ui = host.surface_ui.clone();
     let manager = host.app_manager.clone();
@@ -263,7 +303,8 @@ async fn rollback_journaled_transition(
     let rollback_result =
         match prepare_journaled_activation(host, journal, &previous_revision_id).await {
             Ok(prepared) => {
-                activate_managed_app_checked(host.clone(), journal.app_id.clone(), prepared).await
+                activate_managed_app_checked(host.clone(), journal.app_id.clone(), prepared, false)
+                    .await
             }
             Err(error) => Err(error),
         };
@@ -354,7 +395,8 @@ async fn continue_journaled_transition(
     let target_result =
         match prepare_journaled_activation(host, &journal, &target_revision_id).await {
             Ok(prepared) => {
-                activate_managed_app_checked(host.clone(), journal.app_id.clone(), prepared).await
+                activate_managed_app_checked(host.clone(), journal.app_id.clone(), prepared, false)
+                    .await
             }
             Err(error) => Err(error),
         };
@@ -458,7 +500,7 @@ pub(crate) async fn install_app(
     };
 
     let record_id = record.id.clone();
-    activate_managed_app(host.clone(), record_id, prepared).await?;
+    activate_managed_app(host.clone(), record_id, prepared, false).await?;
     status_views_now(host).map_err(|error| error.message)
 }
 
@@ -476,8 +518,10 @@ pub(crate) async fn set_app_enabled(
             .map_err(|_| "app manager lock poisoned".to_string())?
             .set_enabled_state(&app_id, true)?;
         let installed_app_id = AppId::new(&app_id);
+        // A registered app whose backend did not start is not live; enabling
+        // it again is the retry, and keeps the permissions already granted.
         if with_kernel_blocking(host.kernel.clone(), move |kernel| {
-            Ok(kernel.installed_app(&installed_app_id).is_ok())
+            Ok(kernel.is_app_live(&installed_app_id))
         })
         .await?
         {
@@ -498,7 +542,8 @@ pub(crate) async fn set_app_enabled(
                     .record_failure(&app_id, reason);
             }
             Ok(prepared) => {
-                activate_managed_app(host.clone(), app_id.clone(), prepared).await?;
+                activate_managed_app(host.clone(), app_id.clone(), prepared, false).await?;
+                identities::restore_for_engine(&host.identities, &app_id).await?;
             }
         }
     } else {
@@ -534,7 +579,7 @@ pub(crate) async fn remove_agent_identities(
 ) -> Result<(), String> {
     for identity in identities::list(&host.identities.store)? {
         if identity.spec.agent_app_id == app_id {
-            identities::delete(host.identities.clone(), identity.id).await?;
+            identities::delete(host.identities.clone(), host.routines.clone(), identity.id).await?;
         }
     }
     Ok(())

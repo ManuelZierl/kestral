@@ -5,12 +5,15 @@ use crate::file_resources::{file_broker_handlers, file_broker_manifest};
 use crate::kernel_access::install_kernel_app_phased;
 use crate::startup::install_bundled_apps_phased;
 use app_host_kernel::ids::{ArtifactId, ArtifactTypeName, CapabilityName, ResourceId, RunId};
-use app_host_kernel::invocation::{CapabilityHandler, CapabilityOutcome};
+use app_host_kernel::invocation::{CapabilityHandler, CapabilityOutcome, InvocationRequest};
+use app_host_kernel::kernel::PrepareInvocation;
 use app_host_kernel::manifest::{seal, AppManifest};
 use app_host_kernel::primitives::capability::{
     CapabilityDeclaration, CapabilityEffect, CapabilityRef,
 };
-use app_host_kernel::primitives::grant::{DataScope, DenialReason, GrantScope};
+use app_host_kernel::primitives::grant::{
+    DataScope, DenialReason, GrantCondition, GrantDuration, GrantOrigin, GrantScope,
+};
 use app_host_kernel::primitives::run::{Initiator, RunTerminalState};
 use app_host_kernel::services::chrome::{
     ApprovalDecision, CapabilityApprovalPrompt, ChromeNotice, ChromeNoticeError,
@@ -21,6 +24,7 @@ use app_host_kernel::services::router::AppDataChangeKind;
 use chrono::Utc;
 use std::path::PathBuf;
 use uuid::Uuid;
+mod grounded_chat;
 
 mod provider_change;
 
@@ -110,6 +114,7 @@ fn existing_alpha_profile_upgrades_chat_when_a_presentation_point_is_added() {
     tauri::async_runtime::block_on(async {
         install_kernel_app_phased(
             host.kernel.clone(),
+            host.permission_memory.clone(),
             seal(llm_provider::llm_provider_manifest()),
             llm_provider::llm_provider_handlers(host.config.clone()),
             bundled,
@@ -118,6 +123,7 @@ fn existing_alpha_profile_upgrades_chat_when_a_presentation_point_is_added() {
         .unwrap();
         install_kernel_app_phased(
             host.kernel.clone(),
+            host.permission_memory.clone(),
             seal(artifacts_app::artifacts_manifest()),
             artifacts_app::artifacts_handlers(),
             bundled,
@@ -126,6 +132,7 @@ fn existing_alpha_profile_upgrades_chat_when_a_presentation_point_is_added() {
         .unwrap();
         install_kernel_app_phased(
             host.kernel.clone(),
+            host.permission_memory.clone(),
             seal(permissions_app::permissions_manifest()),
             permissions_app::permissions_handlers(),
             bundled,
@@ -134,6 +141,7 @@ fn existing_alpha_profile_upgrades_chat_when_a_presentation_point_is_added() {
         .unwrap();
         install_kernel_app_phased(
             host.kernel.clone(),
+            host.permission_memory.clone(),
             seal(file_broker_manifest()),
             file_broker_handlers(host.file_resources.clone()),
             bundled,
@@ -152,6 +160,7 @@ fn existing_alpha_profile_upgrades_chat_when_a_presentation_point_is_added() {
         .retain(|point| point.name.as_str() != "message-presentation");
     tauri::async_runtime::block_on(install_kernel_app_phased(
         host.kernel.clone(),
+        host.permission_memory.clone(),
         seal(released),
         chat_app::chat_handlers(host.chat_store.clone()),
         bundled,
@@ -227,12 +236,169 @@ fn existing_alpha_profile_upgrades_chat_when_a_presentation_point_is_added() {
 }
 
 #[test]
-fn alpha_profile_chat_keeps_llm_grant_when_provider_is_replaced_and_chat_upgrades() {
-    // Regression: on the first startup after an update, a replaced LLM
-    // Provider revokes every grant other apps held over it. Chat's own
-    // declaration changed compatibly in the same update; its in-place upgrade
-    // must still re-request the lost manifest grant like a rebind does, or
-    // Chat silently has no `llm.generate` until the next restart.
+fn alpha_profile_gains_ranged_reads_without_losing_or_widening_file_grants() {
+    // A v0.1.0-alpha.1 profile on disk: the File Broker declaration that release
+    // pinned by hash, with per-operation grants and one provider-wide grant.
+    let path = startup_test_dir("alpha-file-broker-ranged-read");
+    let host = build_test_host(path.clone()).unwrap();
+    let note = path.join("note.txt");
+    std::fs::write(&note, "note").unwrap();
+    let mut released = file_broker_manifest();
+    released.version = "0.1.0".into();
+    released.capabilities.truncate(4);
+    let released = seal(released);
+    let released_hash = "e1b9eb4163898ef0ff66a7c00b77e9e3f3de0bd6f29bf54a13b4b5e82c1f19f8";
+    assert_eq!(released.content_hash, released_hash);
+    let mut handlers = file_broker_handlers(host.file_resources.clone());
+    handlers.retain(|name, _| {
+        released
+            .manifest
+            .capabilities
+            .iter()
+            .any(|capability| capability.name == *name)
+    });
+    tauri::async_runtime::block_on(async {
+        // First, so that the normal startup below keeps this declaration.
+        install_kernel_app_phased(
+            host.kernel.clone(),
+            host.permission_memory.clone(),
+            released,
+            handlers,
+            GrantOrigin::SystemBundled,
+        )
+        .await
+        .unwrap();
+        install_kernel_app_phased(
+            host.kernel.clone(),
+            host.permission_memory.clone(),
+            seal(permissions_app::permissions_manifest()),
+            permissions_app::permissions_handlers(),
+            GrantOrigin::SystemBundled,
+        )
+        .await
+        .unwrap();
+    });
+    let resource = host
+        .file_resources
+        .lock()
+        .unwrap()
+        .register_resource(&note)
+        .unwrap()
+        .resource
+        .resource_id;
+    let holder = permissions_app::permissions_manifest().app_id;
+    let broker = file_resources::file_broker_app_id();
+    let data = DataScope::resources(vec![resource.clone()]).unwrap();
+    let (kept, wide) = {
+        let mut kernel = host.kernel.lock().unwrap();
+        for operation in [
+            FileResourceGrantOperation::Read,
+            FileResourceGrantOperation::Delete,
+        ] {
+            let request = file_resource_grant_request(holder.clone(), resource.clone(), operation);
+            kernel.issue_grant(&holder, &request).unwrap();
+        }
+        let kept: Vec<_> = kernel.grants_for(&holder).into_iter().cloned().collect();
+        assert_eq!(kept.len(), 2);
+        let mut request = file_resource_grant_request(
+            holder.clone(),
+            resource.clone(),
+            FileResourceGrantOperation::Read,
+        );
+        request.scope = GrantScope::AllProviderCapabilities {
+            provider: broker.clone(),
+        };
+        let wide = match kernel.issue_grant(&holder, &request).unwrap() {
+            app_host_kernel::services::broker::IssueResult::Issued(grant) => grant,
+            other => panic!("{other:?}"),
+        };
+        (kept, wide)
+    };
+    drop(host);
+
+    let mut installed_at = None;
+    for restart in 0..2 {
+        let host = build_test_host(path.clone()).unwrap();
+        let before = {
+            let kernel = host.kernel.lock().unwrap();
+            let installed = kernel.installed_app(&broker).unwrap();
+            if restart == 0 {
+                assert_eq!(installed.content_hash, released_hash);
+                installed_at = Some(installed.installed_at);
+            }
+            kernel.grants_for(&holder).len()
+        };
+        tauri::async_runtime::block_on(install_bundled_apps_phased(
+            host.clone(),
+            host.config.clone(),
+            host.file_resources.clone(),
+        ))
+        .unwrap();
+
+        let kernel = host.kernel.lock().unwrap();
+        let installed = kernel.installed_app(&broker).unwrap();
+        assert_eq!(installed.manifest, file_broker_manifest());
+        assert_eq!(Some(installed.installed_at), installed_at);
+        let grants = kernel.grants_for(&holder);
+        for grant in &kept {
+            assert!(grants.contains(&grant), "lost {grant:?}");
+        }
+        // The wide grant became one exact grant per capability it covered.
+        assert_eq!(grants.len(), kept.len() + 4);
+        assert_eq!(before, if restart == 0 { 3 } else { grants.len() });
+        assert!(grants.iter().all(|grant| {
+            grant.data_scope == data
+                && grant.condition == GrantCondition::RequiresApproval
+                && matches!(&grant.scope, GrantScope::ExactCapability { capability, .. }
+                    if capability.as_str() != "file.read-range")
+        }));
+        assert!(!grants.iter().any(|grant| grant.grant_id == wide.grant_id));
+        drop(kernel);
+
+        for (capability, granted) in [("file.read", true), ("file.read-range", false)] {
+            let mut kernel = host.kernel.lock().unwrap();
+            let run = kernel
+                .start_run(
+                    Initiator::App {
+                        app_id: holder.clone(),
+                        reason: "test".into(),
+                    },
+                    "read",
+                )
+                .unwrap();
+            let input = serde_json::json!({"resource_id": resource, "offset_bytes": 0});
+            let mut input = input.as_object().unwrap().clone();
+            if granted {
+                input.remove("offset_bytes");
+            }
+            let prepared = kernel
+                .prepare_invocation(
+                    &run,
+                    &CapabilityRef {
+                        provider: broker.clone(),
+                        capability: CapabilityName::new(capability),
+                    },
+                    InvocationRequest {
+                        input,
+                        data_scope: data.clone(),
+                    },
+                )
+                .unwrap();
+            assert_eq!(
+                matches!(prepared, PrepareInvocation::Prepared(_)),
+                granted,
+                "{capability}"
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(path);
+}
+
+#[test]
+fn restored_chat_is_asked_later_for_a_lost_grant_when_it_upgrades() {
+    // On the first startup after an update, a replaced LLM Provider and a
+    // compatibly changed Chat must not wait for an answer. A grant that went
+    // missing is kept as a question for after startup.
     let path = startup_test_dir("alpha-provider-replaced-chat-upgraded");
     let host = build_test_host(path.clone()).unwrap();
     let bundled = GrantOrigin::SystemBundled;
@@ -244,6 +410,7 @@ fn alpha_profile_chat_keeps_llm_grant_when_provider_is_replaced_and_chat_upgrade
     tauri::async_runtime::block_on(async {
         install_kernel_app_phased(
             host.kernel.clone(),
+            host.permission_memory.clone(),
             seal(released_llm),
             llm_provider::llm_provider_handlers(host.config.clone()),
             bundled,
@@ -252,6 +419,7 @@ fn alpha_profile_chat_keeps_llm_grant_when_provider_is_replaced_and_chat_upgrade
         .unwrap();
         install_kernel_app_phased(
             host.kernel.clone(),
+            host.permission_memory.clone(),
             seal(artifacts_app::artifacts_manifest()),
             artifacts_app::artifacts_handlers(),
             bundled,
@@ -260,6 +428,7 @@ fn alpha_profile_chat_keeps_llm_grant_when_provider_is_replaced_and_chat_upgrade
         .unwrap();
         install_kernel_app_phased(
             host.kernel.clone(),
+            host.permission_memory.clone(),
             seal(permissions_app::permissions_manifest()),
             permissions_app::permissions_handlers(),
             bundled,
@@ -268,6 +437,7 @@ fn alpha_profile_chat_keeps_llm_grant_when_provider_is_replaced_and_chat_upgrade
         .unwrap();
         install_kernel_app_phased(
             host.kernel.clone(),
+            host.permission_memory.clone(),
             seal(file_broker_manifest()),
             file_broker_handlers(host.file_resources.clone()),
             bundled,
@@ -285,6 +455,7 @@ fn alpha_profile_chat_keeps_llm_grant_when_provider_is_replaced_and_chat_upgrade
         .retain(|point| point.name.as_str() != "message-presentation");
     tauri::async_runtime::block_on(install_kernel_app_phased(
         host.kernel.clone(),
+        host.permission_memory.clone(),
         seal(released_chat),
         chat_app::chat_handlers(host.chat_store.clone()),
         bundled,
@@ -292,17 +463,24 @@ fn alpha_profile_chat_keeps_llm_grant_when_provider_is_replaced_and_chat_upgrade
     .unwrap();
 
     let chat = AppId::new("chat");
-    let llm_generate = GrantScope::ExactCapability {
-        provider: llm_provider::llm_provider_app_id(),
-        capability: CapabilityName::new("llm.generate"),
+    let list_active = GrantScope::ExactCapability {
+        provider: permissions_app::permissions_app_id(),
+        capability: CapabilityName::new(permissions_app::LIST_ACTIVE),
     };
     let other_grants_before: Vec<_> = {
-        let kernel = host.kernel.lock().unwrap();
-        let grants = kernel.grants_for(&chat);
-        assert!(grants.iter().any(|grant| grant.scope == llm_generate));
-        grants
+        let mut kernel = host.kernel.lock().unwrap();
+        let lost = kernel
+            .grants_for(&chat)
             .iter()
-            .filter(|grant| grant.scope != llm_generate)
+            .find(|grant| grant.scope == list_active)
+            .unwrap()
+            .grant_id
+            .clone();
+        // Lost without the owner's doing, so nothing remembers a refusal.
+        kernel.revoke_grant(&lost).unwrap();
+        kernel
+            .grants_for(&chat)
+            .iter()
             .map(|grant| grant.grant_id.clone())
             .collect()
     };
@@ -330,18 +508,29 @@ fn alpha_profile_chat_keeps_llm_grant_when_provider_is_replaced_and_chat_upgrade
             kernel.installed_app(&chat).unwrap().manifest.version,
             "0.7.1"
         );
-        let grants = kernel.grants_for(&chat);
-        assert!(
-            grants.iter().any(|grant| grant.scope == llm_generate),
-            "Chat must hold llm.generate on the first startup after the update"
-        );
-        let other_grants_after: Vec<_> = grants
+        let grants: Vec<_> = kernel
+            .grants_for(&chat)
             .iter()
-            .filter(|grant| grant.scope != llm_generate)
             .map(|grant| grant.grant_id.clone())
             .collect();
-        assert_eq!(other_grants_after, other_grants_before);
+        assert_eq!(grants, other_grants_before);
     }
+    let wanted = reopened.permission_memory.take_deferred().unwrap();
+    assert_eq!(wanted.len(), 1);
+    assert_eq!(wanted[0].1.scope, list_active);
+    tauri::async_runtime::block_on(crate::grants::issue_grant_group(
+        reopened.kernel.clone(),
+        chat.clone(),
+        vec![wanted[0].1.clone()],
+    ))
+    .unwrap();
+    assert!(reopened
+        .kernel
+        .lock()
+        .unwrap()
+        .grants_for(&chat)
+        .iter()
+        .any(|grant| grant.scope == list_active));
     drop(reopened);
     let _ = std::fs::remove_dir_all(path);
 }
@@ -1316,4 +1505,41 @@ fn surface_action_recording_failure_says_whether_the_action_ran() {
         drop(host);
         let _ = std::fs::remove_dir_all(path);
     }
+}
+
+#[test]
+fn a_revoked_permission_is_not_asked_for_again_after_a_restart() {
+    let path = startup_test_dir("revoked-stays-revoked");
+    let chat = AppId::new("chat");
+    let host = build_test_host(path.clone()).unwrap();
+    let install = |host: Arc<Host>| {
+        tauri::async_runtime::block_on(install_bundled_apps_phased(
+            host.clone(),
+            host.config.clone(),
+            host.file_resources.clone(),
+        ))
+        .unwrap();
+    };
+    install(host.clone());
+    let held = {
+        let mut kernel = host.kernel.lock().unwrap();
+        let grant = kernel.grants_for(&chat)[0].grant_id.clone();
+        host.permission_memory.revoke(&mut kernel, &grant).unwrap();
+        kernel.grants_for(&chat).len()
+    };
+    drop(host);
+
+    let reopened = build_test_host(path.clone()).unwrap();
+    install(reopened.clone());
+    assert!(reopened
+        .permission_memory
+        .take_deferred()
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        reopened.kernel.lock().unwrap().grants_for(&chat).len(),
+        held
+    );
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(path);
 }

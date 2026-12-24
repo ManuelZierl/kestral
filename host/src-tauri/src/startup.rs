@@ -13,7 +13,7 @@ use crate::file_resources::{
 use crate::kernel_access::{install_kernel_app_phased, with_kernel_blocking};
 use crate::{
     app_lifecycle, artifacts_app, chat_app, identities, llm_provider, mcp_export, permissions_app,
-    routines, Host,
+    routines, startup_grants, Host,
 };
 
 type StartupAttempt = tokio::sync::watch::Receiver<Option<Result<(), String>>>;
@@ -139,6 +139,7 @@ pub(super) async fn initialize(host: Arc<Host>) -> Result<(), String> {
             let (manifest, handlers) = mcp_export::principal_install_parts(&profile_id, &profile);
             install_kernel_app_phased(
                 bootstrap_host.kernel.clone(),
+                bootstrap_host.permission_memory.clone(),
                 manifest,
                 handlers,
                 GrantOrigin::McpExport,
@@ -210,6 +211,7 @@ pub(super) async fn initialize(host: Arc<Host>) -> Result<(), String> {
                         bootstrap_host.lifecycle.clone(),
                         id.clone(),
                         prepared,
+                        true,
                     )
                     .await?;
                 }
@@ -239,6 +241,10 @@ pub(super) async fn initialize(host: Arc<Host>) -> Result<(), String> {
         identities::rebind(host_state.identities.clone()).await?;
         start_file_resource_watcher(&host_state)?;
         routines::start(&host_state.routines)?;
+        startup_grants::ask_later(
+            host_state.kernel.clone(),
+            host_state.permission_memory.take_deferred()?,
+        );
     }
     result
 }
@@ -251,6 +257,7 @@ pub(crate) async fn install_bundled_apps_phased(
     let llm_manifest = app_host_kernel::manifest::seal(llm_provider::llm_provider_manifest());
     install_kernel_app_phased(
         host.kernel.clone(),
+        host.permission_memory.clone(),
         llm_manifest,
         llm_provider::llm_provider_handlers(config),
         GrantOrigin::SystemBundled,
@@ -260,6 +267,7 @@ pub(crate) async fn install_bundled_apps_phased(
     let artifacts_manifest = app_host_kernel::manifest::seal(artifacts_app::artifacts_manifest());
     install_kernel_app_phased(
         host.kernel.clone(),
+        host.permission_memory.clone(),
         artifacts_manifest,
         artifacts_app::artifacts_handlers(),
         GrantOrigin::SystemBundled,
@@ -273,6 +281,7 @@ pub(crate) async fn install_bundled_apps_phased(
         app_host_kernel::manifest::seal(permissions_app::permissions_manifest());
     install_kernel_app_phased(
         host.kernel.clone(),
+        host.permission_memory.clone(),
         permissions_manifest,
         permissions_app::permissions_handlers(),
         GrantOrigin::SystemBundled,
@@ -281,6 +290,7 @@ pub(crate) async fn install_bundled_apps_phased(
 
     install_kernel_app_phased(
         host.kernel.clone(),
+        host.permission_memory.clone(),
         file_broker_sealed,
         file_broker_handlers(file_resources.clone()),
         GrantOrigin::SystemBundled,
@@ -289,6 +299,7 @@ pub(crate) async fn install_bundled_apps_phased(
 
     install_kernel_app_phased(
         host.kernel.clone(),
+        host.permission_memory.clone(),
         app_host_kernel::manifest::seal(routines::manifest(None)),
         BTreeMap::new(),
         GrantOrigin::SystemBundled,
@@ -301,6 +312,7 @@ pub(crate) async fn install_bundled_apps_phased(
     let chat_handlers = chat_app::chat_handlers(host.chat_store.clone());
     install_kernel_app_phased(
         host.kernel.clone(),
+        host.permission_memory.clone(),
         chat_manifest,
         chat_handlers,
         GrantOrigin::SystemBundled,
