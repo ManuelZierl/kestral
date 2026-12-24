@@ -445,7 +445,12 @@ async fn dispatch(
                 .await
             )
         }
-        "create_chat_thread" => done!(crate::create_chat_thread(state!()).await),
+        "create_chat_thread" => {
+            done!(
+                crate::create_chat_thread(state!(), optional_argument(&arguments, "agentEngine")?)
+                    .await
+            )
+        }
         "list_identities" => done!(crate::list_identities(state!())),
         "create_identity" => {
             done!(crate::create_identity(state!(), argument(&arguments, "request")?).await)

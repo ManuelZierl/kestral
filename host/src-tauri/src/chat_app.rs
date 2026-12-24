@@ -24,7 +24,8 @@ pub use prompt::{
 };
 use selection::compatible_granted_agent_engines;
 pub use selection::{
-    list_available_profiles, list_chat_agent_engines, resolve_chat_agent_engine_selection,
+    list_available_profiles, list_chat_agent_engines, new_chat_engine,
+    resolve_chat_agent_engine_selection,
 };
 pub(crate) use selection::{resolve_engine_for, resolve_live_profile, resolve_profile_selection};
 

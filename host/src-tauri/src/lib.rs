@@ -3505,16 +3505,12 @@ fn get_chat_thread(host: HostState<'_>, thread_id: String) -> Result<ChatThread,
 }
 
 #[tauri::command]
-async fn create_chat_thread(host: HostState<'_>) -> Result<ChatThread, String> {
-    let selected_engine = with_kernel_blocking(host.inner().clone(), |kernel| {
-        let engines = chat_app::list_chat_agent_engines(kernel)?;
-        if engines.len() == 1 && engines[0].available {
-            let engine_ref = engines[0].app_id.clone();
-            let receipt = chat_app::resolve_chat_agent_engine_selection(kernel, &engine_ref)?;
-            Ok(Some((engine_ref, receipt)))
-        } else {
-            Ok(None)
-        }
+async fn create_chat_thread(
+    host: HostState<'_>,
+    agent_engine: Option<String>,
+) -> Result<ChatThread, String> {
+    let selected_engine = with_kernel_blocking(host.inner().clone(), move |kernel| {
+        Ok(chat_app::new_chat_engine(kernel, agent_engine.as_deref()))
     })
     .await?;
     let thread = {

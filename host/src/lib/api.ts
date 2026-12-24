@@ -1642,7 +1642,8 @@ export const removeChatContribution = (
 ) => invoke<ChatThread>("remove_chat_contribution", { threadId, sourceAppId, kind, itemId });
 export const attachChatArtifact = (threadId: string, artifactId: string, title: string) =>
   invoke<AttachChatArtifactResult>("attach_chat_artifact", { threadId, artifactId, title });
-export const createChatThread = () => invoke<ChatThread>("create_chat_thread");
+export const createChatThread = (agentEngine: string | null = null) =>
+  invoke<ChatThread>("create_chat_thread", { agentEngine });
 export const renameChatThread = (threadId: string, title: string) =>
   invoke<ChatThread>("rename_chat_thread", { threadId, title });
 export const deleteChatThread = (threadId: string) =>

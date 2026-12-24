@@ -139,6 +139,7 @@ import {
   chatDrafts,
   setChatDraftText,
 } from "$lib/stores/chatThreads";
+import { setNewChatEngine } from "./newChatEngine";
 
 describe("chatThreads store", () => {
   beforeEach(() => {
@@ -205,6 +206,17 @@ describe("chatThreads store", () => {
     expect(createChatThread).toHaveBeenCalledOnce();
     expect(backend.threads).toHaveLength(1);
     expect(get(chatThreads)).toHaveLength(1);
+  });
+
+  it("starts new chats with Plain LLM unless the person chose an engine for them", async () => {
+    await createNewChatThread();
+    expect(createChatThread).toHaveBeenLastCalledWith(null);
+
+    setNewChatEngine("com.example.agent");
+    // The untouched Plain LLM draft is not the chat that was asked for.
+    await createNewChatThread();
+    expect(createChatThread).toHaveBeenLastCalledWith("com.example.agent");
+    setNewChatEngine(null);
   });
 
   it("selects an inactive untouched draft instead of creating another", async () => {
