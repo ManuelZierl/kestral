@@ -1223,6 +1223,29 @@ async fn create_routine(host: HostState<'_>, request: routines::RoutineSpec) -> 
 }
 
 #[tauri::command]
+async fn update_routine(
+    host: HostState<'_>,
+    id: String,
+    request: routines::RoutineSpec,
+) -> Result<(), String> {
+    routines::update(host.inner().clone(), id, request).await
+}
+
+#[tauri::command]
+async fn delete_routine(host: HostState<'_>, id: String) -> Result<(), String> {
+    let host = host.inner().clone();
+    routines::blocking(move || routines::delete(&host, &id)).await
+}
+
+#[tauri::command]
+async fn preview_routine(
+    host: HostState<'_>,
+    request: routines::RoutineSpec,
+) -> Result<routines::Preview, String> {
+    routines::preview(host.inner().clone(), request).await
+}
+
+#[tauri::command]
 async fn set_routine_paused(host: HostState<'_>, id: String, paused: bool) -> Result<(), String> {
     let host = host.inner().clone();
     routines::blocking(move || routines::pause(&host, &id, paused)).await
@@ -4838,6 +4861,9 @@ pub fn run() {
             set_routine_paused,
             test_routine,
             list_routine_approvals,
+            update_routine,
+            delete_routine,
+            preview_routine,
             resolve_routine_approval,
             attach_chat_artifact,
             clear_secret,

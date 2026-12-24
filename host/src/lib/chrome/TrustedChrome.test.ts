@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
   listTimedOut: vi.fn(),
   remote: { value: false },
   dismissTimedOut: vi.fn(),
+  listRoutineApprovals: vi.fn(),
 }));
 
 vi.mock("$lib/hostTransport", () => ({
@@ -45,6 +46,10 @@ vi.mock("$lib/api", async (importOriginal) => {
     cancelLlmOAuth: mocks.cancelOAuth,
   };
 });
+vi.mock("$lib/routinesApi", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("$lib/routinesApi")>()),
+  listRoutineApprovals: mocks.listRoutineApprovals,
+}));
 
 function emit(event: LlmOAuthEvent) {
   mocks.handlers.get("trusted-chrome:oauth")?.(event);
@@ -59,6 +64,7 @@ beforeEach(() => {
   mocks.resolveApproval.mockResolvedValue(undefined);
   mocks.resolveInstallApproval.mockResolvedValue(undefined);
   mocks.listTimedOut.mockResolvedValue([]);
+  mocks.listRoutineApprovals.mockResolvedValue([]);
   mocks.remote.value = false;
   mocks.dismissTimedOut.mockResolvedValue(undefined);
   startedOAuthSessions.set([]);
@@ -510,5 +516,26 @@ describe("requests settled elsewhere", () => {
     await fireEvent.click(await screen.findByRole("button", { name: "Don't allow" }));
 
     expect(await screen.findByText("Already allowed in another window.")).toBeTruthy();
+  });
+});
+
+describe("TrustedChrome routine approvals", () => {
+  it("waits in a banner until the owner asks to review it", async () => {
+    mocks.listRoutineApprovals.mockResolvedValue([{
+      run_id: "run-1",
+      routine_name: "Morning",
+      capability: { provider: "p", capability: "c" },
+      input: {},
+      data_scope: { kind: "none" },
+      expires_at: "2099-01-01T00:00:00Z",
+      holder: "routines",
+      effect: "read-only",
+      description: "Reads things",
+    }]);
+    render(TrustedChrome, { onReady: vi.fn() });
+    const review = await screen.findByRole("button", { name: "Review pending approvals" });
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    await fireEvent.click(review);
+    expect(await screen.findByRole("button", { name: "Allow once" })).toBeTruthy();
   });
 });

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { routineReview } from "$lib/stores/routineReview";
   import { onMount, tick } from "svelte";
   import { get } from "svelte/store";
   import { isRemoteTransport, listenHostEvent, openExternalUrl } from "$lib/hostTransport";
@@ -88,6 +89,8 @@
   let routineApprovalError = $state<string | null>(null);
   let routinePoller: ReturnType<typeof setInterval> | null = null;
   let deferred = $state(false);
+  // A background routine never interrupts: its dialog opens only on request.
+  let reviewingRoutines = $state(false);
   let dialog = $state<HTMLElement | null>(null);
   let denyButton = $state<HTMLButtonElement | null>(null);
   let oauthCancelButton = $state<HTMLButtonElement | null>(null);
@@ -100,7 +103,9 @@
   const current = $derived(activeInteraction === "approval" ? queue[0] : undefined);
   const currentOAuth = $derived(activeInteraction === "oauth" ? oauthQueue[0] : undefined);
   const currentRoutineApproval = $derived(
-    !deferred && activeInteraction === null && !current && !currentOAuth ? routineApprovals[0] : undefined,
+    reviewingRoutines && !deferred && activeInteraction === null && !current && !currentOAuth
+      ? routineApprovals[0]
+      : undefined,
   );
   const scope = $derived(
     current?.kind === "grant-issuance" ? scopeSummary(current.prompt.scope) : null,
@@ -302,6 +307,9 @@
       void refreshRoutineApprovals();
       routinePoller = setInterval(() => void refreshRoutineApprovals(), 5000);
     });
+    const unsubscribeReview = routineReview.subscribe((runId) => {
+      if (runId !== null) void openRoutineApproval(runId);
+    });
     return () => {
       unlistenRequest.then((unlisten) => unlisten());
       unlistenNotice.then((unlisten) => unlisten());
@@ -311,6 +319,7 @@
       unlistenOAuth.then((unlisten) => unlisten());
       unlistenDownload.then((unlisten) => unlisten());
       unsubscribeStarted();
+      unsubscribeReview();
       if (routinePoller !== null) clearInterval(routinePoller);
     };
   });
@@ -325,7 +334,8 @@
       const previous = routineApprovals[0]?.run_id;
       const selected = pending.find((item) => item.run_id === previous);
       routineApprovals = selected ? [selected, ...pending.filter((item) => item !== selected)] : pending;
-      if (previous && !selected && !deferred && activeInteraction === null) {
+      if (pending.length === 0) reviewingRoutines = false;
+      if (previous && !selected && reviewingRoutines && !deferred && activeInteraction === null) {
         explainSettled("That routine request was answered elsewhere or has expired.");
         holdAnswers();
       }
@@ -348,6 +358,18 @@
   function reviewPending() {
     deferred = false;
     activeInteraction = queue.length > 0 ? "approval" : oauthQueue.length > 0 ? "oauth" : null;
+    if (activeInteraction === null) reviewingRoutines = true;
+  }
+
+  // The Routines page asks for one request; this dialog still does the asking.
+  async function openRoutineApproval(runId: string) {
+    routineReview.set(null);
+    await refreshRoutineApprovals();
+    const wanted = routineApprovals.find((item) => item.run_id === runId);
+    if (!wanted) return;
+    routineApprovals = [wanted, ...routineApprovals.filter((item) => item !== wanted)];
+    deferred = false;
+    reviewingRoutines = true;
   }
 
   async function decideRoutine(approved: boolean) {
@@ -359,6 +381,7 @@
     try {
       await resolveRoutineApproval(runId, approved);
       routineApprovals = routineApprovals.filter((item) => item.run_id !== runId);
+      if (routineApprovals.length === 0) reviewingRoutines = false;
     } catch (failure) {
       routineApprovalError = String(failure);
     } finally {
@@ -655,10 +678,16 @@
             {/if}
           </section>
         {:else if current.kind === "install-approval"}
-          <h2 id="chrome-title">Review requested permissions</h2>
-          <p>
-            Review the full request together. Uncheck anything you'd rather withhold.
-          </p>
+          {@const feedOnly = current.prompt.grants.length === 0 && current.prompt.app_id.startsWith("routines.feed.")}
+          {#if feedOnly}
+            <h2 id="chrome-title">Let routines react to events</h2>
+            <p>The routine you are saving starts when these events happen.</p>
+          {:else}
+            <h2 id="chrome-title">Review requested permissions</h2>
+            <p>
+              Review the full request together. Uncheck anything you'd rather withhold.
+            </p>
+          {/if}
           <ul class="grant-checklist">
             {#each current.prompt.grants as grant, index (index)}
               {@const grantScope = scopeSummary(grant.scope)}
@@ -688,7 +717,9 @@
           </ul>
           {#if current.prompt.event}
             <p class="detail event-note">
-              Installing also subscribes it to these host events (required to install):
+              {current.prompt.app_id.startsWith("routines.feed.")
+                ? "Routines will be told about these events:"
+                : "Installing also subscribes it to these host events (required to install):"}
             </p>
             <ul class="topic-list">
               {#each current.prompt.event.topics as topic}
@@ -774,7 +805,8 @@
   {/key}
 {/if}
 
-{#if deferred && (queue.length > 0 || oauthQueue.length > 0 || routineApprovals.length > 0)}
+{#if (deferred && (queue.length > 0 || oauthQueue.length > 0 || routineApprovals.length > 0))
+  || (!reviewingRoutines && activeInteraction === null && routineApprovals.length > 0)}
   <div class="pending-inbox" role="status" aria-live="polite">
     <span>
       {queue.length + oauthQueue.length + routineApprovals.length}
@@ -949,10 +981,13 @@
             </svg>
           </button>
       {:else if notice.notice.kind === "routine-status"}
-        <span>
+        {@const runId = notice.notice.run_id}
+        <span class="notice-text">
           <strong>{notice.notice.routine_name}</strong>: {notice.notice.message}
-          {#if notice.notice.run_id} <code>Run {notice.notice.run_id}</code>{/if}
         </span>
+        {#if runId}
+          <button type="button" class="notice-link notice-run" onclick={() => openActivity(runId)}>View run</button>
+        {/if}
       {:else}
         Lease conflict on {notice.notice.resource}
       {/if}
@@ -1304,6 +1339,16 @@
     border-radius: 0;
     background: transparent;
     color: inherit;
+  }
+  .notice-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 0.5rem 0.75rem;
+    overflow-wrap: anywhere;
+  }
+  .notice-link.notice-run {
+    flex: none;
+    border-left: 1px solid var(--color-chrome-panel-border);
   }
   .notice-link {
     flex: 1 1 auto;

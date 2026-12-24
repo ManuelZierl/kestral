@@ -44,38 +44,45 @@ does not give the caller a read grant for the source.
 
 ## Routines
 
-Open **Routines** and choose **Create routine**. Select the dedicated Routines
-app or a named identity. Supply an installed capability's provider, name, JSON
-input, and exact resource IDs if needed. The selected holder needs its own
-grants. A test is a real invocation and counts toward the budget.
+Open **Routines** and choose **Create routine**. Choose who the routine runs as,
+the app and its action, and fill in the inputs. A file or folder is chosen by
+name. **Edit inputs as JSON** shows the raw input. The holder needs its own
+grant: the form says when it is missing and offers **Grant permission…**, which
+asks you in Trusted Chrome for exactly that action and those resources.
 
-Choose **Interval** in seconds, **UTC cron** (five fields, for example
-`0 9 * * 1-5` for weekday mornings), or **Event**. An event **Topic** is a Run
-ledger event kind, such as `run-ended`, or `app-data-changed`. Run events from
-the routine's own holder never trigger it. For a watched directory, use
-`app-data-changed` and filter by the registered folder's resource ID.
-Each scan reports new files as `created` and removed files as `deleted`.
-Edits, renames and mixed changes in one scan are `updated`. With no
-**Change kinds** selected, every change triggers the routine, including a
-deletion. Select `created` to react only to new exports. Approve the topic
-subscription. The event triggers the configured input; it does not read or
-insert file contents. Events are bounded, may coalesce,
-and are lost on restart. Missed schedule ticks are not replayed individually.
+Under **Repeat**, choose an interval, **Every day** at your local time, **New
+files in a folder**, or, for advanced use, a five-field UTC cron schedule (such
+as `0 9 * * 1-5` for weekday mornings) or an event. A daily time is stored in
+UTC, so it moves by one hour when your zone changes to or from summer time.
 
-Set limits for starts per rolling window, simultaneous Runs, child Runs and
-consecutive failures. Each limit applies to one routine. The child Run limit
-counts every nested and delegated child below one routine Run. Reaching the
-start, child Run or failure limit pauses the routine and records a trusted
-notice with the reason. Across routines, one holder, the Routines app or a
-named identity, has at most eight active routine Runs. Further starts are
-skipped, and **Test now** is refused. There is no shared start, child Run or
-failure budget per identity. **Pause** cancels active work cooperatively.
-**Resume** resets the failure counter, not the rolling charges. Review routine
-history and trusted notices before resuming after a budget stop or interrupted
-Run.
+An event **Topic** is a Run ledger event kind, such as `run-ended`, or
+`app-data-changed`. Run events from the routine's own holder never trigger it.
+Folder events need a watched folder. Each scan reports new files as `created`
+and removed files as `deleted`. Edits, renames and mixed changes in one scan are
+`updated`. With no **Change kinds** selected, every change triggers the routine,
+including a deletion. The event triggers the configured input; it does not read
+or insert file contents. Events are bounded, may coalesce, and are lost on
+restart. Missed schedule ticks are not replayed individually.
 
-An action requiring approval waits in the **Routine approval inbox** until
-you approve, deny or the deadline passes. **Review later** defers the decision.
+A card shows the schedule, the next run, the last result with **View run** and
+links to its artifacts, and the history. History keeps a short excerpt of each
+result, at most 400 characters, in the routines file of your Kestral profile.
+**Edit** keeps the history and the runs already counted. **Delete** cancels an
+open run and removes the routine and its history. **Test now** is a real
+invocation and counts toward the limit. Successful runs raise no notice.
+
+Under **Limits**, set runs per period, runs at the same time, tool and model
+calls per run, and failures in a row. Each limit applies to one routine. Calls
+count every nested and delegated child below one routine Run. Reaching the run,
+call or failure limit pauses the routine and records a trusted notice with the
+reason; the card says when a run slot is free again. Across routines, one holder
+has at most eight active routine Runs. Further starts are skipped, and **Test
+now** is refused. **Pause** cancels active work cooperatively. **Resume** resets
+the failure counter, not the counted runs.
+
+A run that needs approval does not interrupt you. It appears under **Waiting
+for your approval** on the Routines page and in the pending approvals banner,
+and waits until you choose **Review…** and answer, or the wait time passes.
 The host must be running to trigger work. A running backend-only server can
 continue with the desktop closed; quitting the only host stops scheduling.
 Nested interactive actions still need a connected owner for live prompts.

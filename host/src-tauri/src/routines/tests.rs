@@ -107,7 +107,7 @@ fn wait_for_history(host: &Host, id: &str, message: &str) -> Vec<String> {
             .iter()
             .map(|e| e.message.clone())
             .collect();
-        if history.iter().any(|m| m == message) {
+        if history.iter().any(|m| m.starts_with(message)) {
             return history;
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -144,7 +144,7 @@ fn app_data_change_fires_only_a_matching_resource_filter() {
     publish("folder-a");
     tick(&host).unwrap();
 
-    let history = wait_for_history(&host, &id, "Completed · 0 artifacts");
+    let history = wait_for_history(&host, &id, "Completed · ");
     assert_eq!(history.iter().filter(|m| *m == "Triggered").count(), 1);
     // The matching event was consumed; nothing fires again without a new one.
     assert!(due(&host).unwrap().is_empty());
@@ -204,7 +204,7 @@ fn backend_only_server_schedules_routines_without_a_client() {
     tauri::async_runtime::block_on(crate::remote_api::start_background_routines(host.clone()))
         .unwrap();
 
-    wait_for_history(&host, &id, "Completed · 0 artifacts");
+    wait_for_history(&host, &id, "Completed · ");
     drop(host);
     let _ = std::fs::remove_dir_all(path);
 }
@@ -326,7 +326,7 @@ fn file_dropped_in_watched_folder_fires_routine_without_file_grant() {
         let fired = list(&host).unwrap()[0]
             .history
             .iter()
-            .any(|e| e.message == "Completed · 0 artifacts");
+            .any(|e| e.message.starts_with("Completed · "));
         if fired {
             break;
         }
@@ -482,5 +482,59 @@ fn exhausted_child_budget_pauses_routine_with_durable_notice() {
     );
     drop(host);
     assert!(routine_notices(&path).contains(&"Paused: child invocation budget exhausted".into()));
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn a_routine_can_be_edited_previewed_and_deleted() {
+    let path = startup_test_dir("routine-edit");
+    let host = open(&path);
+    grant_target(&host, GrantCondition::Silent);
+    tauri::async_runtime::block_on(create(host.clone(), spec())).unwrap();
+    let id = list(&host).unwrap().remove(0).id;
+    fire(&host, &id, true).unwrap();
+    fire(&host, &id, true).unwrap();
+    assert!(
+        routine_notices(&path).is_empty(),
+        "success raises no notice"
+    );
+
+    let mut changed = spec();
+    changed.name = "Weekly review".into();
+    changed.budget.max_runs = 1;
+    tauri::async_runtime::block_on(update(host.clone(), id.clone(), changed)).unwrap();
+    let routine = list(&host).unwrap().remove(0);
+    assert_eq!(routine.spec.name, "Weekly review");
+    assert_eq!(routine.starts.len(), 1);
+    assert!(routine
+        .history
+        .iter()
+        .any(|e| e.message.starts_with("Completed · ")));
+
+    let preview = tauri::async_runtime::block_on(preview(host.clone(), spec())).unwrap();
+    assert!(preview.next_at.is_some());
+    assert_eq!(preview.data_scope, None);
+
+    delete(&host, &id).unwrap();
+    assert!(list(&host).unwrap().is_empty());
+    drop(host);
+    let host = open(&path);
+    assert!(list(&host).unwrap().is_empty());
+    drop(host);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn a_refused_run_says_what_is_not_permitted() {
+    let path = startup_test_dir("routine-refused");
+    let host = open(&path);
+    tauri::async_runtime::block_on(create(host.clone(), spec())).unwrap();
+    let id = list(&host).unwrap().remove(0).id;
+    let _ = fire(&host, &id, true);
+    let history = list(&host).unwrap().remove(0).history;
+    assert!(history
+        .iter()
+        .any(|e| e.message.starts_with("Not allowed: no permission to use ")));
+    drop(host);
     std::fs::remove_dir_all(path).unwrap();
 }

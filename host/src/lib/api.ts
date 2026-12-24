@@ -538,6 +538,7 @@ export interface AppThemeColor {
 }
 
 export type KestralIconName =
+  | "clock"
   | "activity"
   | "app-grid"
   | "artifact-box"

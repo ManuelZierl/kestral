@@ -1,55 +1,42 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
-  import { dataScopeLabel } from "$lib/system/dataScopeLabel";
+  import { listFileResources, type FileResourceView } from "$lib/api";
+  import { humanName } from "$lib/apps/humanName";
+  import { dataScopeCovers, scopeCovers } from "$lib/apps/appMetadata";
+  import { apps } from "$lib/stores/apps";
+  import { artifacts } from "$lib/stores/artifacts";
+  import { grants } from "$lib/stores/grants";
+  import { openActivity, openArtifact } from "$lib/stores/navigation";
+  import { routineReview } from "$lib/stores/routineReview";
   import { capabilityLabel } from "$lib/system/capabilityLabel";
-  import type { AppDataChangeKind } from "$lib/api";
   import {
-    APP_DATA_CHANGE_KINDS,
     createRoutine,
+    deleteRoutine,
     listIdentities,
+    listRoutineApprovals,
     listRoutines,
-    RESOURCE_FILTER_TOPIC,
-    ROUTINE_EVENT_TOPICS,
     setRoutinePaused,
     testRoutine,
-    validateRoutineSpec,
+    updateRoutine,
+    type PendingRoutineApproval,
     type Routine,
     type RoutineIdentity,
-    type RoutineBudget,
     type RoutineSpec,
   } from "$lib/routinesApi";
+  import RoutineForm from "./RoutineForm.svelte";
+  import { budgetFreesAt, describeBudget, describeTrigger, localTime } from "./schedule";
 
   let routines = $state<Routine[]>([]);
   let identities = $state<RoutineIdentity[]>([]);
+  let pending = $state<PendingRoutineApproval[]>([]);
+  let resources = $state<FileResourceView[]>([]);
   let loading = $state(true);
   let error = $state<string | null>(null);
   let notice = $state<string | null>(null);
-  let showCreate = $state(false);
-  let creating = $state(false);
-  let name = $state("");
-  let identityId = $state<string | null>(null);
-  let provider = $state("");
-  let capability = $state("");
-  let inputText = $state("{}");
-  let scopeKind = $state<"none" | "resources">("none");
-  let resourceIdsText = $state("");
-  let triggerKind = $state<"interval" | "cron" | "event">("interval");
-  let intervalSeconds = $state(3600);
-  let cronExpression = $state("0 * * * *");
-  let eventTopic = $state<string>(RESOURCE_FILTER_TOPIC);
-  let eventResource = $state("");
-  let eventChangeKinds = $state<AppDataChangeKind[]>([]);
-  let approvalTtl = $state(300);
-  let formError = $state<string | null>(null);
-
-  let budget = $state<RoutineBudget>({
-    max_runs: 100,
-    window_seconds: 86400,
-    max_concurrent: 1,
-    max_children: 0,
-    max_failures: 5,
-  });
+  // null: no form; "new" or the edited routine.
+  let form = $state<"new" | Routine | null>(null);
+  let now = $state(Date.now());
   let loadingInFlight: Promise<void> | null = null;
   let poller: ReturnType<typeof setInterval> | null = null;
   // A plain Set inside $state is not reactive; buttons would stay "Working…".
@@ -59,9 +46,11 @@
     if (loadingInFlight) return loadingInFlight;
     loadingInFlight = (async () => {
       try {
-      routines = await listRoutines();
-      identities = await listIdentities();
-      error = null;
+        routines = await listRoutines();
+        identities = await listIdentities();
+        pending = (await listRoutineApprovals()) ?? [];
+        now = Date.now();
+        error = null;
       } catch (failure) {
         error = String(failure);
       } finally {
@@ -74,71 +63,28 @@
 
   onMount(() => {
     void load();
+    void listFileResources().then((next) => (resources = next ?? []), () => {});
     poller = setInterval(() => void load(), 5000);
     return () => {
       if (poller !== null) clearInterval(poller);
     };
   });
 
-  function parsedInput(): Record<string, unknown> | null {
-    try {
-      const value: unknown = JSON.parse(inputText);
-      return value !== null && typeof value === "object" && !Array.isArray(value)
-        ? value as Record<string, unknown>
-        : null;
-    } catch {
-      return null;
-    }
+  async function save(spec: RoutineSpec) {
+    const edited = form === "new" ? null : form;
+    if (edited) await updateRoutine(edited.id, spec);
+    else await createRoutine(spec);
+    form = null;
+    notice = edited ? "Routine saved." : "Routine created.";
+    await load();
   }
 
-  async function submit() {
-    const input = parsedInput();
-    if (!input) {
-      formError = "Inputs must be a JSON object.";
-      return;
-    }
-    const spec: RoutineSpec = {
-      name,
-      identity_id: identityId,
-      capability: { provider, capability },
-      input: input as RoutineSpec["input"],
-      data_scope: scopeKind === "none"
-        ? { kind: "none" }
-        : { kind: "resources", resource_ids: resourceIdsText.split(",").map((id) => id.trim()).filter(Boolean) },
-      trigger: triggerKind === "interval"
-        ? { kind: "interval", seconds: intervalSeconds }
-        : triggerKind === "cron"
-          ? { kind: "cron", expression: cronExpression }
-          : {
-            kind: "event",
-            topic: eventTopic,
-            resource_ref: eventTopic === RESOURCE_FILTER_TOPIC && eventResource.trim() ? eventResource.trim() : null,
-            change_kinds: eventTopic === RESOURCE_FILTER_TOPIC && eventChangeKinds.length > 0 ? eventChangeKinds : null,
-          },
-      budget,
-      approval_ttl_seconds: approvalTtl,
-    };
-    formError = validateRoutineSpec(spec);
-    if (formError) return;
-    creating = true;
-    try {
-      await createRoutine(spec);
-      showCreate = false;
-      name = "";
-      notice = "Routine created.";
-      await load();
-    } catch (failure) {
-      formError = String(failure);
-    } finally {
-      creating = false;
-    }
-  }
-
-  async function pause(routine: Routine) {
+  async function act(routine: Routine, action: () => Promise<void>) {
     if (actionBusy.has(routine.id)) return;
     actionBusy.add(routine.id);
+    error = null;
     try {
-      await setRoutinePaused(routine.id, !routine.paused);
+      await action();
       await load();
     } catch (failure) {
       error = String(failure);
@@ -147,6 +93,9 @@
     }
   }
 
+  const pause = (routine: Routine) => act(routine, () => setRoutinePaused(routine.id, !routine.paused));
+
+  // A test run lasts as long as its action; the poll shows how it went.
   async function test(routine: Routine) {
     if (routine.paused || actionBusy.has(routine.id)) return;
     actionBusy.add(routine.id);
@@ -158,118 +107,138 @@
     } finally {
       actionBusy.delete(routine.id);
     }
+    void load();
+  }
+
+  function remove(routine: Routine) {
+    if (!confirm(`Delete the routine ${routine.spec.name} and its history? A run still waiting is cancelled.`)) return;
+    void act(routine, async () => {
+      await deleteRoutine(routine.id);
+      if (form !== "new" && form?.id === routine.id) form = null;
+      notice = `Deleted ${routine.spec.name}.`;
+    });
+  }
+
+  function appName(appId: string): string {
+    return $apps.find((app) => app.manifest.app_id === appId)?.manifest.display_name ?? appId;
+  }
+
+  function holderName(routine: Routine): string {
+    const id = routine.spec.identity_id;
+    return id ? identities.find((identity) => identity.id === id)?.display_name ?? "a deleted identity" : "Routines";
+  }
+
+  function resourceName(id: string): string {
+    return resources.find((resource) => resource.resource_id === id)?.display_name ?? id;
+  }
+
+  function permitted(routine: Routine): boolean {
+    return $grants.some((grant) =>
+      grant.holder === (routine.spec.identity_id ?? "routines")
+      && grant.status === "active"
+      && scopeCovers({ kind: "exact-capability", ...routine.spec.capability }, grant.scope)
+      && dataScopeCovers(routine.spec.data_scope, grant.data_scope));
+  }
+
+  function schedule(routine: Routine): string {
+    const when = describeTrigger(routine.spec.trigger, resourceName);
+    if (routine.paused || !routine.next_at) return when;
+    return Date.parse(routine.next_at) <= now
+      ? `${when}, waiting for the current run`
+      : `${when}, next at ${localTime(routine.next_at)}`;
+  }
+
+  // The newest entry that says how a run went.
+  function lastResult(routine: Routine) {
+    return routine.history.find((entry) =>
+      entry.run_id && !["Triggered", "Test started"].includes(entry.message));
   }
 </script>
 
 <section class="routines">
   <header class="header">
-    <div>
-      <p class="eyebrow">Bundled app · routines</p>
-      <h2>Routines</h2>
-      <p class="intro">Run an approved capability on a schedule or event. Every run remains attributable and visible.</p>
-    </div>
-    <button class="primary" type="button" onclick={() => (showCreate = !showCreate)}>
-      {showCreate ? "Close" : "Create routine"}
+    <p class="intro">Run a permitted action on a schedule or when something changes. Every run is recorded.</p>
+    <button class="primary" type="button" onclick={() => (form = form ? null : "new")}>
+      {form ? "Close" : "Create routine"}
     </button>
   </header>
 
   {#if notice}<p class="notice" role="status">{notice}</p>{/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
 
-  {#if showCreate}
-    <form class="card form" onsubmit={(event) => { event.preventDefault(); void submit(); }}>
-      <h3>New routine</h3>
-      <label>Name <input bind:value={name} placeholder="Morning summary" /></label>
-      <label>Run as
-        <select
-          value={identityId ?? ""}
-          onchange={(event) => {
-            const value = (event.currentTarget as HTMLSelectElement).value;
-            identityId = value || null;
-          }}
-        >
-          <option value="">Dedicated routines app (ordinary grants)</option>
-          {#each identities as identity (identity.id)}
-            <option value={identity.id}>{identity.display_name} ({identity.zone})</option>
-          {/each}
-        </select>
-      </label>
-      <div class="two-col">
-        <label>Capability provider <input bind:value={provider} placeholder="notes" /></label>
-        <label>Capability name <input bind:value={capability} placeholder="list_notes" /></label>
-      </div>
-      <label>Exact inputs (JSON object)
-        <textarea bind:value={inputText} rows="4" spellcheck="false"></textarea>
-      </label>
-      <label>Data scope
-        <select bind:value={scopeKind}><option value="none">No registered resource</option><option value="resources">Exact resources</option></select>
-      </label>
-      {#if scopeKind === "resources"}
-        <label>Exact resource IDs (comma-separated)
-          <input bind:value={resourceIdsText} placeholder="resource-123, resource-456" />
-        </label>
-      {/if}
-      <div class="two-col">
-        <label>Trigger
-          <select bind:value={triggerKind}>
-            <option value="interval">Interval</option><option value="cron">UTC cron</option><option value="event">Event</option>
-          </select>
-        </label>
-        {#if triggerKind === "interval"}
-          <label>Seconds <input type="number" min="1" step="1" bind:value={intervalSeconds} /></label>
-        {:else if triggerKind === "cron"}
-          <label>Five UTC fields <input bind:value={cronExpression} placeholder="0 * * * *" /></label>
-        {:else}
-          <label>Topic
-            <select bind:value={eventTopic}>
-              {#each ROUTINE_EVENT_TOPICS as topic (topic)}<option value={topic}>{topic}</option>{/each}
-            </select>
-          </label>
-        {/if}
-      </div>
-      {#if triggerKind === "event" && eventTopic === RESOURCE_FILTER_TOPIC}
-        <label>Resource reference (optional) <input bind:value={eventResource} /></label>
-        <fieldset>
-          <legend>Change kinds (none selected: any change, including deletions)</legend>
-          <div class="kinds">
-            {#each APP_DATA_CHANGE_KINDS as kind (kind)}
-              <label class="kind"><input type="checkbox" value={kind} bind:group={eventChangeKinds} /> {kind}</label>
-            {/each}
-          </div>
-        </fieldset>
-      {/if}
-      <fieldset>
-        <legend>Run budget</legend>
-        <div class="budget-grid">
-          <label>Max runs <input type="number" min="1" max="1000" step="1" bind:value={budget.max_runs} /></label>
-          <label>Window seconds <input type="number" min="1" max="604800" step="1" bind:value={budget.window_seconds} /></label>
-          <label>Max concurrent <input type="number" min="1" max="8" step="1" bind:value={budget.max_concurrent} /></label>
-          <label>Max children <input type="number" min="0" max="100" step="1" bind:value={budget.max_children} /></label>
-          <label>Max failures <input type="number" min="1" max="100" step="1" bind:value={budget.max_failures} /></label>
-        </div>
-      </fieldset>
-      <label>Approval expiry (seconds) <input type="number" min="1" step="1" bind:value={approvalTtl} /></label>
-      {#if formError}<p class="error" role="alert">{formError}</p>{/if}
-      <button class="primary" type="submit" disabled={creating}>{creating ? "Creating…" : "Create routine"}</button>
-    </form>
+  {#if pending.length > 0}
+    <section class="card inbox" aria-labelledby="inbox-heading">
+      <h3 id="inbox-heading">Waiting for your approval ({pending.length})</h3>
+      <ul>
+        {#each pending as request (request.run_id)}
+          <li>
+            <span><strong>{request.routine_name}</strong> wants to use {humanName(request.capability.capability)}. Expires {localTime(request.expires_at)}.</span>
+            <button type="button" onclick={() => routineReview.set(request.run_id)}>Review…</button>
+          </li>
+        {/each}
+      </ul>
+    </section>
+  {/if}
+
+  {#if form}
+    {#key form === "new" ? "new" : form.id}
+      <RoutineForm {identities} routine={form === "new" ? null : form} {save} cancel={() => (form = null)} />
+    {/key}
   {/if}
 
   {#if loading}<p>Loading routines…</p>
-  {:else if routines.length === 0}<div class="card empty"><h3>No routines yet</h3><p>Create one to automate a recurring capability invocation.</p></div>
+  {:else if routines.length === 0}<div class="card empty"><h3>No routines yet</h3><p>Create one to repeat an action without starting it yourself.</p></div>
   {:else}
     <div class="routine-list">
       {#each routines as routine (routine.id)}
+        {@const last = lastResult(routine)}
+        {@const freesAt = budgetFreesAt(routine, now)}
         <article class="card routine" class:paused={routine.paused}>
-          <div class="routine-heading"><div><h3>{routine.spec.name}</h3><p class="muted">{capabilityLabel(routine.spec.capability)}</p></div><strong>{routine.paused ? "Paused" : "Active"}</strong></div>
-          <dl><div><dt>Target</dt><dd><code>{capabilityLabel(routine.spec.capability)}</code></dd></div><div><dt>Inputs</dt><dd><pre>{JSON.stringify(routine.spec.input, null, 2)}</pre></dd></div><div><dt>Scope</dt><dd>{dataScopeLabel(routine.spec.data_scope)}</dd></div></dl>
+          <div class="routine-heading">
+            <h3>{routine.spec.name}</h3>
+            <strong>{routine.paused ? "Paused" : "Active"}</strong>
+          </div>
+          <p class="schedule">{schedule(routine)}</p>
+          <p class="muted">{humanName(routine.spec.capability.capability)} ({appName(routine.spec.capability.provider)}), as {holderName(routine)}. {describeBudget(routine.spec.budget)}.</p>
           {#if routine.pause_reason}<p class="muted">Reason: {routine.pause_reason}</p>{/if}
+          {#if freesAt !== null}<p class="muted">The run limit is used up. A slot is free at {localTime(freesAt)}.</p>{/if}
+          {#if !permitted(routine)}
+            <p class="missing" role="status">
+              {holderName(routine)} may not use this yet. Edit the routine to grant it.
+            </p>
+          {/if}
+          {#if last}
+            <div class="result">
+              <p class="excerpt" title={last.message}><span class="muted">{localTime(last.at)}</span> {last.message}</p>
+              <p class="links">
+                <button type="button" class="link" onclick={() => openActivity(last.run_id!)}>View run</button>
+                {#each $artifacts.filter((artifact) => artifact.provenance.run_id === last.run_id) as artifact (artifact.artifact_id)}
+                  <button type="button" class="link" onclick={() => openArtifact(artifact.artifact_id)}>Open {artifact.title}</button>
+                {/each}
+              </p>
+            </div>
+          {/if}
           <div class="actions">
-            <button type="button" disabled={actionBusy.has(routine.id)} onclick={() => void pause(routine)}>
+            <button type="button" disabled={actionBusy.has(routine.id) || (routine.paused && freesAt !== null)} onclick={() => void pause(routine)}>
               {actionBusy.has(routine.id) ? "Working…" : routine.paused ? "Resume" : "Pause"}
             </button>
             <button type="button" disabled={routine.paused || actionBusy.has(routine.id)} onclick={() => void test(routine)}>Test now</button>
+            <button type="button" disabled={actionBusy.has(routine.id)} onclick={() => (form = routine)}>Edit</button>
+            <button type="button" class="danger" disabled={actionBusy.has(routine.id)} onclick={() => remove(routine)}>Delete</button>
           </div>
-          <details><summary>History ({routine.history.length})</summary><ul>{#each routine.history as entry (entry.at)}<li><time datetime={entry.at}>{entry.at}</time> — {entry.message}</li>{/each}</ul></details>
+          <details>
+            <summary>Inputs</summary>
+            <p class="muted">{capabilityLabel(routine.spec.capability)}</p>
+            <pre>{JSON.stringify(routine.spec.input, null, 2)}</pre>
+          </details>
+          <details>
+            <summary>History ({routine.history.length})</summary>
+            <ul>
+              {#each routine.history as entry (entry)}
+                <li><time datetime={entry.at}>{localTime(entry.at)}</time> — {entry.message}</li>
+              {/each}
+            </ul>
+          </details>
         </article>
       {/each}
     </div>
@@ -277,23 +246,30 @@
 </section>
 
 <style>
-  .routines { display: grid; gap: 1rem; max-width: 62rem; margin: 0 auto; width: 100%; }
-  .header, .card { background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 0.9rem; padding: 1rem; }
-  .header { display: flex; justify-content: space-between; gap: 1rem; align-items: flex-start; flex-wrap: wrap; }
-  h2, h3, p { margin: 0; } h2 { margin-top: .15rem; } h3 { font-size: 1.05rem; }
-  .eyebrow { color: var(--color-accent); font-size: .75rem; font-weight: 700; text-transform: uppercase; letter-spacing: .08em; }
-  .intro, .muted, dt { color: var(--color-text-muted); } .intro { margin-top: .4rem; line-height: 1.5; }
-  .form, .routine-list { display: grid; gap: .85rem; } label { display: grid; gap: .3rem; font-weight: 600; }
-  input, textarea, select { width: 100%; border: 1px solid var(--color-border-strong); border-radius: .45rem; padding: .55rem; background: var(--color-surface-raised); color: var(--color-text); font: inherit; }
-  .kinds { display: flex; flex-wrap: wrap; gap: .4rem 1rem; }
-  .kind { display: flex; align-items: center; gap: .4rem; font-weight: 400; }
-  .kind input { width: auto; }
-  .two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: .75rem; }
-  button { border: 1px solid var(--color-border-strong); border-radius: .45rem; padding: .55rem .8rem; background: var(--color-surface-raised); color: var(--color-text); font: inherit; }
+  .routines { box-sizing: border-box; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 1rem; max-width: 62rem; margin: 0 auto; width: 100%; padding: 1rem; }
+  .card { background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 0.9rem; padding: 1rem; }
+  .header { display: flex; justify-content: space-between; gap: 1rem; align-items: center; flex-wrap: wrap; }
+  h3, p { margin: 0; } h3 { font-size: 1.05rem; }
+  .intro, .muted { color: var(--color-text-muted); } .intro { flex: 1 1 16rem; line-height: 1.5; }
+  .routine-list, .routine { display: grid; grid-template-columns: minmax(0, 1fr); gap: .6rem; }
+  .routine-list { gap: .85rem; }
+  h3, .routine p, li { overflow-wrap: anywhere; }
+  .schedule { font-weight: 600; }
+  .excerpt { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
+  .result { border-left: 3px solid var(--color-border-strong); padding-left: .6rem; }
+  .missing { border: 1px solid var(--color-warning-border); border-radius: .5rem; padding: .5rem .7rem; background: var(--color-warning-soft); color: var(--color-warning-text); }
+  button { border: 1px solid var(--color-border-strong); border-radius: .45rem; padding: .55rem .8rem; background: var(--color-surface-raised); color: var(--color-text); font: inherit; cursor: pointer; }
+  button:disabled { cursor: default; opacity: .6; }
   button.primary { background: var(--color-accent); border-color: var(--color-accent); color: var(--color-accent-contrast); }
+  button.danger { color: var(--color-danger-text); }
+  button.link { border: none; background: transparent; color: var(--color-accent-text); padding: 0; min-height: 1.5rem; text-decoration: underline; }
+  .links { display: flex; flex-wrap: wrap; gap: .25rem 1rem; }
   .error { color: var(--color-danger-text); } .notice { color: var(--color-success-text); }
-  .routine-heading, .actions { display: flex; justify-content: space-between; gap: .75rem; align-items: center; flex-wrap: wrap; }
-  .paused { border-color: var(--color-warning-border); } dl { display: grid; gap: .55rem; margin: .8rem 0; } dt { font-size: .78rem; } dd { margin: .15rem 0 0; }
+  .routine-heading, .actions { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; }
+  .routine-heading { justify-content: space-between; }
+  .inbox ul { list-style: none; margin: .6rem 0 0; padding: 0; display: grid; gap: .5rem; }
+  .inbox li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .5rem; }
+  .paused { border-color: var(--color-warning-border); }
   pre { margin: 0; max-height: 10rem; overflow: auto; white-space: pre-wrap; font-size: .8rem; } details { border-top: 1px solid var(--color-border-subtle); padding-top: .7rem; } li { margin-top: .35rem; }
   @media (max-width: 40em) { .header > button, .actions button { flex: 1 1 9rem; } }
 </style>
