@@ -56,7 +56,7 @@ for (const colorScheme of ["light", "dark"] as const) {
         await expect(chat.getByRole("button", { name: "delete chat" }).first()).toBeVisible();
         await look("thread list");
         await chat.getByRole("button", { name: new RegExp(seededMessage) }).first().click();
-        await expect(chat.getByText("Here is a long answer.")).toBeVisible();
+        await expect(chat.getByText("Here is a long answer.", { exact: true })).toBeVisible();
         await look("long reply");
         await expectReachable(chat, "chat message");
         // Long code scrolls inside its own block.
@@ -64,7 +64,7 @@ for (const colorScheme of ["light", "dark"] as const) {
         expect(await code.evaluate((block) => block.scrollWidth > block.clientWidth)).toBe(true);
 
         await chat.getByRole("button", { name: "Tools" }).click();
-        await expect(chat.getByText("llm-provider/llm.generate")).toBeVisible();
+        await expect(chat.getByText("permissions.list_active", { exact: true })).toBeVisible();
         await look("tools");
         await chat.getByRole("button", { name: "Tools" }).click();
         await chat.getByRole("button", { name: "Model context" }).click();
@@ -72,7 +72,7 @@ for (const colorScheme of ["light", "dark"] as const) {
         await look("model context");
         await chat.getByRole("button", { name: "Model context" }).click();
 
-        for (const view of ["Apps", "Artifacts", "System"]) {
+        for (const view of ["Apps", "Artifacts", "System", "Routines"]) {
           await primary.getByRole("button", { name: view }).click();
           await expect(chat.locator(".topbar").getByRole("heading", { name: view })).toBeVisible();
           await look(view);
@@ -167,7 +167,8 @@ test("everything needed to chat works from a keyboard", async ({ chat }) => {
     await chat.keyboard.press("Tab");
     const stop = await focused();
     visited.push(stop.name);
-    expect.soft(stop.inside, `${stop.name} is on screen when focused`).toBe(true);
+    // The skip link slides into view.
+    await expect.poll(async () => (await focused()).inside, { message: `${stop.name} is on screen when focused` }).toBe(true);
     // The composer shows focus on its frame instead.
     if (stop.name !== "chat message") expect.soft(stop.ring, `${stop.name} shows focus`).toBe(true);
   }
@@ -181,7 +182,7 @@ test("everything needed to chat works from a keyboard", async ({ chat }) => {
   await chat.keyboard.press("Tab");
   expect((await focused()).name).toBe("send message");
   await chat.keyboard.press("Enter");
-  await expect(chat.getByText("Answer to: typed by hand.")).toBeVisible();
+  await expect(chat.getByText("Answer to: typed by hand.", { exact: true })).toBeVisible();
 
   const { answered } = await requestPermission(chat);
   for (let step = 0; step < 8; step += 1) {
@@ -189,8 +190,12 @@ test("everything needed to chat works from a keyboard", async ({ chat }) => {
     expect(await chat.evaluate(() => !!document.activeElement?.closest("[role=alertdialog]"))).toBe(true);
     expect((await focused()).ring).toBe(true);
   }
-  // Escape is the safe answer.
+  // Escape sets the request aside without answering it.
   await chat.keyboard.press("Escape");
+  await expect(chat.getByRole("alertdialog")).toBeHidden();
+  await chat.getByRole("button", { name: "Review pending approvals" }).press("Enter");
+  await expect(chat.getByRole("button", { name: "Don't allow" })).toBeFocused();
+  await chat.keyboard.press("Enter");
   await expect(chat.getByRole("alertdialog")).toBeHidden();
   await answered;
   expect(JSON.stringify(await command(chat, "list_grants"))).not.toContain("Browser test");

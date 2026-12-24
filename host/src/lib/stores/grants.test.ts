@@ -82,4 +82,21 @@ describe("grants store", () => {
     expect(listGrants).toHaveBeenCalledTimes(2);
     expect(get(grants)).toEqual([grant]);
   });
+
+  it("reads again when the next permission expires", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(listGrants).mockResolvedValue([
+        { ...grant, expires_at: new Date(Date.now() + 60_000).toISOString() },
+      ]);
+      await refreshGrants();
+      vi.mocked(listGrants).mockResolvedValue([{ ...grant, status: "expired" as never }]);
+
+      await vi.advanceTimersByTimeAsync(61_000);
+
+      expect(get(grants)[0]?.status).toBe("expired");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -2,17 +2,19 @@ import { HostUnreachableError, isKernelBusy } from "$lib/commandError";
 import { get, writable } from "svelte/store";
 import { bootstrapStartupApps, getActiveKestralProfile, ledgerRecords, type LedgerRecord } from "$lib/api";
 import { isRemoteTransport, listenHostEvent, reconnectRemoteEvents, remoteUrlDefault } from "$lib/hostTransport";
-import { ensureChatThread, reconcileSends, refreshChatThreads, resetChatThreads } from "$lib/stores/chatThreads";
+import { chatDrafts, ensureChatThread, reconcileSends, refreshChatThreads, resetChatThreads } from "$lib/stores/chatThreads";
+import { holdDrafts } from "$lib/stores/tabDrafts";
 import { refreshApps, resetApps } from "$lib/stores/apps";
 import { refreshArtifacts, resetArtifacts } from "$lib/stores/artifacts";
 import { refreshConfig, resetConfig } from "$lib/stores/config";
 import { refreshGrants, resetGrants } from "$lib/stores/grants";
 import { resetIdentities } from "$lib/stores/identities";
-import { bindWorkspaceStorage, endWorkspaceSession, workspaceSession } from "./workspace";
+import { refreshSystemReset, resetSystemResetStatus } from "./systemReset";
+import { bindWorkspaceStorage, endWorkspaceSession, workspaceSession, isWorkspaceBound } from "./workspace";
 import { fileResources, fileResourcesLoaded } from "./fileResources";
 import { trustedNotices } from "./trustedNotices";
 import { pendingChromeRequests, startedOAuthSessions, oauthSessionResults } from "./chromeState";
-import { activityTarget, appSettingsTarget, artifactTarget, permissionTarget } from "./navigation";
+import { activityTarget, appSettingsTarget, artifactTarget, permissionTarget, settingsSection } from "./navigation";
 
 export type Tab = "chat" | "apps" | "stuff" | "settings" | "system";
 
@@ -62,8 +64,9 @@ export function refreshRecords(): Promise<void> {
 }
 
 function reportRefreshError(error: unknown): void {
-  if (isKernelBusy(error)) return;
-  shellError.set(error instanceof HostUnreachableError ? error.message : String(error));
+  // A busy or unreachable host is shown by the connection status, if at all.
+  if (isKernelBusy(error) || error instanceof HostUnreachableError) return;
+  shellError.set(String(error));
 }
 
 async function refreshHostOnce(includeRecords: boolean) {
@@ -179,6 +182,9 @@ export async function initializeHost() {
     const profile = await getActiveKestralProfile();
     if (session !== workspaceSession()) return;
     bindWorkspaceStorage(host, profile.profile_id);
+    // Before any stored chat state is read, and without holding back startup.
+    await refreshSystemReset().catch((error) => console.error("Read reset status failed", error));
+    if (session !== workspaceSession()) return;
     await refreshConfig();
     if (session !== workspaceSession()) return;
     await bootstrapStartupApps();
@@ -238,6 +244,7 @@ export function stopPolling() {
 }
 
 export function disconnectWorkspace() {
+  if (isWorkspaceBound()) holdDrafts(get(chatDrafts));
   endWorkspaceSession();
   stopPolling();
   initialized = false;
@@ -247,6 +254,7 @@ export function disconnectWorkspace() {
   hostInitialized.set(false);
   bootstrapFailed.set(false);
   currentTab.set("chat");
+  settingsSection.set("general");
   activeAppId.set(null);
   shellError.set(null);
   records.set([]);
@@ -257,6 +265,7 @@ export function disconnectWorkspace() {
   resetGrants();
   resetConfig();
   resetIdentities();
+  resetSystemResetStatus();
   fileResources.set([]);
   fileResourcesLoaded.set(false);
   trustedNotices.set([]);

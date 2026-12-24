@@ -95,6 +95,6 @@ test("a backend restart is reported and never repeats the work", async ({ chat, 
   await expect(chat.getByRole("heading", { name: "Connect to your host" })).toBeVisible({ timeout: 30_000 });
   await kestral.signIn(chat);
   kestral.cookies = await context.cookies(`${kestral.origin}/api`);
-  await expect(chat.getByText("Kestral stopped before this reply finished.")).toBeVisible();
+  await expect(chat.getByRole("button", { name: "Send again" })).toBeVisible();
   expect(runs(kestral.model.prompts, "slow answer across a restart")).toBe(1);
 });

@@ -30,7 +30,7 @@ mod secret_store;
 
 pub(crate) use endpoint::runtime_base_url;
 use endpoint::{
-    active_llm_connector_id, cloud_profile_acknowledged, connector_is_cloud,
+    active_llm_connector_id, cloud_profile_acknowledged, connector_is_cloud, validate_base_url,
     validate_cloud_llm_activation_change, validate_connector_view,
 };
 use mcp::{
@@ -568,6 +568,7 @@ impl HostConfigService {
         acknowledge_data_egress: bool,
     ) -> Result<ConnectorConfigView, String> {
         validate_connector_view(&connector)?;
+        validate_base_url(&connector)?;
         // A secret ref is addressed by (owner, local_name); two connectors
         // sharing one would make rotating or clearing one silently change the
         // other. Reject creating that collision at upsert time. (Existing state
@@ -782,6 +783,11 @@ impl HostConfigService {
             name: SecretName::new(local_name),
         };
         self.secrets.clear(&ref_)
+    }
+
+    /// Whether protected credentials can be stored on this computer at all.
+    pub(crate) fn probe_secret_storage(&self) -> Result<(), String> {
+        self.secrets.probe()
     }
 
     pub fn has_secret(&self, owner: &AppId, local_name: &str) -> Result<bool, String> {

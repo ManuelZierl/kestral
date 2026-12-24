@@ -20,6 +20,7 @@ vi.mock("$lib/api", async (importOriginal) => {
     planManagedAppTransition: vi.fn(),
     applyManagedAppTransition: vi.fn(),
     setAppEnabled: vi.fn(),
+    listIdentities: vi.fn(async () => []),
     uninstallApp: vi.fn(),
   };
 });
@@ -58,6 +59,7 @@ function status(overrides: Partial<AppStatusView> = {}): AppStatusView {
     bundled: false,
     enabled: true,
     status: "active",
+    unsandboxed: false,
     status_detail: null,
     backend_kind: "none",
     signature: "unsigned",
@@ -105,7 +107,7 @@ function inspection(overrides: Partial<PackageInspection> = {}): PackageInspecti
     host_compatible: true,
     capabilities: [],
     grant_requests: [
-      { scope_label: "notes/create", data_scope_label: "All data", condition: "requires approval", reason: "make notes", duration_label: "does not expire" },
+      { scope_label: "notes/create", data_scope_label: "All data", condition: "Ask me every time", reason: "make notes", duration_label: "does not expire" },
     ],
     extension_contributions: [],
     surfaces: [],
@@ -151,7 +153,7 @@ function installedApp(id = "com.example.thing"): InstalledApp {
 async function openInstaller(user: ReturnType<typeof userEvent.setup>): Promise<void> {
   await screen.findByText(firstAppHeading);
   await user.click(screen.getByRole("button", { name: "Install an app" }));
-  await screen.findByLabelText("Package directory path");
+  await screen.findByLabelText("App folder on the Kestral host");
 }
 
 beforeEach(() => {
@@ -303,7 +305,7 @@ describe("Apps manager", () => {
     render(AppsPage);
 
     // The surface renders directly…
-    expect(await screen.findByText(/surfaces are reserved here/)).toBeTruthy();
+    expect(await screen.findByText(/no screen to show here/)).toBeTruthy();
     // …without the host repeating the app's identity around it: the top bar
     // already names the app, and the sidebar's Apps tab leads to management.
     expect(screen.queryByText("Thing manifest")).toBeNull();
@@ -330,8 +332,8 @@ describe("Apps manager", () => {
 
     render(AppsPage);
 
-    expect(await screen.findByText("dashboard surfaces are reserved here; richer renderers can slot in later.")).toBeTruthy();
-    expect(screen.queryByText("panel surfaces are reserved here; richer renderers can slot in later.")).toBeNull();
+    expect(await screen.findByRole("heading", { name: "Dashboard" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Inline action" })).toBeNull();
   });
 
   it("keeps a selected app open while its management refresh waits for the kernel", async () => {
@@ -349,7 +351,7 @@ describe("Apps manager", () => {
 
     render(AppsPage);
 
-    expect(await screen.findByText(/surfaces are reserved here/)).toBeTruthy();
+    expect(await screen.findByText(/no screen to show here/)).toBeTruthy();
     await vi.waitFor(() => {
       expect(screen.getByRole("status").textContent).toContain("Waiting for the host");
     });
@@ -357,7 +359,7 @@ describe("Apps manager", () => {
 
     await vi.advanceTimersByTimeAsync(1000);
     await vi.waitFor(() => expect(listInstalledApps).toHaveBeenCalledTimes(2));
-    expect(screen.getByText(/surfaces are reserved here/)).toBeTruthy();
+    expect(screen.getByText(/no screen to show here/)).toBeTruthy();
   });
 
   it("shows load failures without rendering stale manifests and retries explicitly", async () => {
@@ -418,7 +420,7 @@ describe("Apps manager", () => {
     render(AppsPage);
 
     await openInstaller(user);
-    await user.type(screen.getByLabelText("Package directory path"), "/pkgs/new-app");
+    await user.type(screen.getByLabelText("App folder on the Kestral host"), "/pkgs/new-app");
     await user.click(screen.getByRole("button", { name: "Review app" }));
 
     // Inspection shown; install NOT yet called (no code executed on inspect).
@@ -447,7 +449,7 @@ describe("Apps manager", () => {
       multiple: false,
       title: "Choose an app package",
     });
-    expect((screen.getByLabelText("Package directory path") as HTMLInputElement).value)
+    expect((screen.getByLabelText("App folder on the Kestral host") as HTMLInputElement).value)
       .toBe("C:\\apps\\example-app");
   });
 
@@ -476,11 +478,29 @@ describe("Apps manager", () => {
     render(AppsPage);
     await openInstaller(user);
 
-    await user.type(screen.getByLabelText("Package directory path"), "/pkgs/bad");
+    await user.type(screen.getByLabelText("App folder on the Kestral host"), "/pkgs/bad");
     await user.click(screen.getByRole("button", { name: "Review app" }));
     await screen.findByTestId("package-inspection");
 
     expect(screen.queryByRole("button", { name: "Install app" })).toBeNull();
+  });
+
+  it("names the identities that stop running before turning their engine off", async () => {
+    listInstalledApps.mockResolvedValue([status()]);
+    vi.mocked(api.listIdentities).mockResolvedValueOnce([
+      { display_name: "Researcher", agent_app_id: "com.example.thing" } as never,
+    ]);
+    const confirmed = vi.fn((_message: string) => false);
+    vi.stubGlobal("confirm", confirmed);
+    const user = userEvent.setup();
+    render(AppsPage);
+
+    await screen.findByText("Thing");
+    await user.click(screen.getByRole("button", { name: "Disable" }));
+    await waitFor(() => expect(confirmed).toHaveBeenCalled());
+    expect(confirmed.mock.calls[0][0]).toContain("Researcher");
+    expect(setAppEnabled).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
   });
 
   it("disables a managed app", async () => {

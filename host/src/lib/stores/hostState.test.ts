@@ -147,10 +147,10 @@ describe("initializeHost", () => {
     visibility.mockRestore();
   });
 
-  it("shows an unreachable host in plain words", async () => {
+  it("leaves an unreachable host to the connection status", async () => {
     vi.mocked(refreshApps).mockRejectedValueOnce(new HostUnreachableError("Kestral can't reach its host."));
     await refreshHost();
-    expect(get(shellError)).toBe("Kestral can't reach its host.");
+    expect(get(shellError)).toBeNull();
   });
 
   it("refreshes only state scopes named by a remote change event", async () => {

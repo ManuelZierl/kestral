@@ -1,10 +1,10 @@
 //! Verify a planned revision and establish its backend outside manager locks.
 use super::{
-    app_container_moniker, backend_policy_error, package, ActivationPreparation, AppId, Arc,
-    BTreeMap, Backend, CapabilityHandler, CapabilityName, HostConfigService, McpClient, Mutex,
-    Path, PathBuf, PreparedActivation, Weak,
+    backend_policy_error, package, ActivationPreparation, AppId, Arc, BTreeMap, Backend,
+    CapabilityHandler, CapabilityName, HostConfigService, McpClient, Mutex, Path, PathBuf,
+    PreparedActivation, Weak,
 };
-use crate::agent_worker::{self, PackageWorkerAgentEngine};
+use crate::agent_worker::{self, PackageWorkerAgentEngine, WorkerIsolation};
 use app_host_kernel::ids::ArtifactTypeName;
 use app_host_kernel::invocation::{CapabilityOutcome, HandlerFailure};
 use app_host_kernel::primitives::artifact::ArtifactDraft;
@@ -47,11 +47,25 @@ impl ActivationPreparation {
                 )?);
                 (handlers, None)
             }
-            Backend::AgentWorker { entry, .. } => {
+            Backend::AgentWorker {
+                authority_mode,
+                entry,
+                ..
+            } => {
                 let kernel_invoker = self.kernel_invoker.ok_or_else(|| {
                     "agent-worker activation requires the host invocation dispatcher".to_string()
                 })?;
-                let engine = Arc::new(PackageWorkerAgentEngine::new(payload_dir.join(entry))?);
+                let isolation = match authority_mode {
+                    package::BackendAuthorityMode::Sandboxed => WorkerIsolation::Sandboxed {
+                        app_id: translated.app_id.clone(),
+                        payload_dir: payload_dir.clone(),
+                    },
+                    package::BackendAuthorityMode::Unsandboxed => WorkerIsolation::Unsandboxed,
+                };
+                let engine = Arc::new(PackageWorkerAgentEngine::new(
+                    payload_dir.join(entry),
+                    isolation,
+                )?);
                 (
                     agent_worker::agent_worker_handlers(
                         translated.app_id.clone(),
@@ -72,13 +86,7 @@ impl ActivationPreparation {
                         &self.revision.installed_at,
                     )?,
                 };
-                let client = dial_backend(
-                    &payload_dir,
-                    &data_dir,
-                    &translated.app_id,
-                    &document.display_name,
-                    backend,
-                )?;
+                let client = dial_backend(&payload_dir, &data_dir, &translated.app_id, backend)?;
                 let artifact_type = document
                     .manifest
                     .artifact_types
@@ -118,7 +126,6 @@ fn dial_backend(
     payload_dir: &Path,
     data_dir: &Path,
     app_id: &AppId,
-    display_name: &str,
     backend: &Backend,
 ) -> Result<Arc<McpClient>, String> {
     std::fs::create_dir_all(data_dir)
@@ -133,7 +140,6 @@ fn dial_backend(
         ("APP_HOST_PAYLOAD_DIR", payload),
         ("APP_HOST_DATA_DIR", data),
     ];
-    let app_container_name = app_container_moniker(app_id.as_str());
     let transport: Box<dyn McpTransport> = match backend {
         Backend::None => return Err("no backend to dial".into()),
         Backend::McpStdio {
@@ -148,12 +154,11 @@ fn dial_backend(
                     let resolved_command = resolve_sandboxed_command(command, payload_dir)?;
                     Box::new(
                         StdioTransport::spawn_sandboxed(
-                            &app_container_name,
+                            app_id.as_str(),
                             &resolved_command,
                             &args,
                             payload_dir,
                             data_dir,
-                            &environment,
                         )
                         .map_err(|error| error.to_string())?,
                     )
@@ -183,12 +188,11 @@ fn dial_backend(
             match authority_mode {
                 package::BackendAuthorityMode::Sandboxed => Box::new(
                     StdioTransport::spawn_sandboxed(
-                        &app_container_name,
+                        app_id.as_str(),
                         &path,
                         &args,
                         payload_dir,
                         data_dir,
-                        &environment,
                     )
                     .map_err(|error| error.to_string())?,
                 ),
@@ -198,14 +202,8 @@ fn dial_backend(
                 ),
             }
         }
-        Backend::AgentWorker { authority_mode, .. } => {
-            let _ = display_name;
-            if matches!(authority_mode, package::BackendAuthorityMode::Unsandboxed)
-                && !cfg!(debug_assertions)
-            {
-                return Err("unsandboxed agent-worker backends require --allow-unsafe-native-backends, the user-level KESTRAL_ALLOW_UNSAFE_NATIVE_BACKENDS=true environment variable, or a debug build".into());
-            }
-            return Err("agent-worker backends use the agent adapter".into());
+        Backend::AgentWorker { .. } => {
+            return Err("agent-worker backends use the agent adapter".into())
         }
     };
     let client = Arc::new(McpClient::connect(transport).map_err(|error| error.to_string())?);

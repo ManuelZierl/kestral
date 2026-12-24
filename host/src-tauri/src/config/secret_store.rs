@@ -22,6 +22,10 @@ pub trait SecretStorage: Send {
     fn clear(&mut self, ref_: &SecretRef) -> Result<(), String>;
     /// Return all stored entries for bootstrap/rehydration.
     fn all(&self) -> Result<Vec<(SecretRef, String)>, String>;
+    /// Fail when no value could be stored, without storing one.
+    fn probe(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 pub(super) fn restore_secret_values(
@@ -227,6 +231,12 @@ impl OsProtectedSecretStore {
 }
 
 impl SecretStorage for OsProtectedSecretStore {
+    fn probe(&self) -> Result<(), String> {
+        self.backend
+            .read(&format!("{}:availability-probe", self.namespace))
+            .map(|_| ())
+    }
+
     fn read(&self, ref_: &SecretRef) -> Result<Option<String>, String> {
         if !self.refs.contains(ref_) {
             return Ok(None);

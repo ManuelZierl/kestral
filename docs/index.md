@@ -31,8 +31,8 @@ use. Read the
 
 {: .important }
 Installing an app is not blanket trust. Read the package inspection and each
-permission request. Native app backends run as the backend OS user in the 0.1
-series and are not isolated from that account's files or network by the kernel.
+permission request. Native app backends marked **unsandboxed** run as the
+backend OS user and are not isolated from that account's files or network.
 
 ## Start here
 

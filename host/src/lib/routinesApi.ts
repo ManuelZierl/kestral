@@ -15,6 +15,7 @@ export const ROUTINE_EVENT_TOPICS = [
   "approval-requested",
   "approval-granted",
   "approval-denied",
+  "approval-expired",
   "artifact-produced",
   "run-ended",
 ] as const;
@@ -63,6 +64,8 @@ export interface RoutineSpec {
 export interface RoutineIdentity {
   id: string;
   display_name: string;
+  profile_id?: string;
+  agent_app_id?: string;
   zone: "local" | "cloud";
 }
 
@@ -78,6 +81,15 @@ export interface Routine {
   paused: boolean;
   pause_reason: string | null;
   history: RoutineHistoryEntry[];
+  /** Null for event triggers. */
+  next_at?: string | null;
+  /** When the runs still counted against the budget started. */
+  starts?: string[];
+}
+
+export interface RoutinePreview {
+  data_scope: DataScope | null;
+  next_at: string | null;
 }
 
 export interface PendingRoutineApproval {
@@ -90,12 +102,20 @@ export interface PendingRoutineApproval {
   holder: string;
   effect: CapabilityEffect;
   description: string;
+  /** What approving continues: the routine's own action, a step of a waiting
+   * agent, or a step whose agent a restart interrupted. */
+  origin: "routine" | "step" | "interrupted-step";
 }
 
 export const listRoutines = () => invoke<Routine[]>("list_routines", {});
 export const listIdentities = () => invoke<RoutineIdentity[]>("list_identities", {});
 export const createRoutine = (request: RoutineSpec) =>
   invoke<void>("create_routine", { request });
+export const updateRoutine = (id: string, request: RoutineSpec) =>
+  invoke<void>("update_routine", { id, request });
+export const deleteRoutine = (id: string) => invoke<void>("delete_routine", { id });
+export const previewRoutine = (request: RoutineSpec) =>
+  invoke<RoutinePreview>("preview_routine", { request });
 export const setRoutinePaused = (id: string, paused: boolean) =>
   invoke<void>("set_routine_paused", { id, paused });
 export const testRoutine = (id: string) => invoke<void>("test_routine", { id });

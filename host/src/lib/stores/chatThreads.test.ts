@@ -116,8 +116,10 @@ vi.mock("$lib/api", () => ({
 }));
 
 import {
+  cancelChatMessage,
   createChatThread,
   getChatRequestStatus,
+  deleteChatThread,
   getChatThread,
   listArtifacts,
   listChatThreads,
@@ -129,6 +131,7 @@ import {
   activeChatThread,
   activeChatThreadId,
   chatThreads,
+  cancelAndDeleteChatThread,
   createNewChatThread,
   deleteExistingChatThread,
   ensureChatThread,
@@ -137,6 +140,7 @@ import {
   resetChatThreads,
   selectAssistantProfile,
   selectChatThread,
+  sendMessageAgain,
   sendMessageToActiveThread,
   chatDrafts,
   setChatDraftText,
@@ -148,6 +152,7 @@ import {
 } from "$lib/stores/chatThreads";
 import { HostUnreachableError } from "$lib/commandError";
 import { bindDraftSession, configureTabDrafts } from "./tabDrafts";
+import { setNewChatEngine } from "./newChatEngine";
 
 describe("chatThreads store", () => {
   beforeEach(() => {
@@ -214,6 +219,17 @@ describe("chatThreads store", () => {
     expect(createChatThread).toHaveBeenCalledOnce();
     expect(backend.threads).toHaveLength(1);
     expect(get(chatThreads)).toHaveLength(1);
+  });
+
+  it("starts new chats with Plain LLM unless the person chose an engine for them", async () => {
+    await createNewChatThread();
+    expect(createChatThread).toHaveBeenLastCalledWith(null);
+
+    setNewChatEngine("com.example.agent");
+    // The untouched Plain LLM draft is not the chat that was asked for.
+    await createNewChatThread();
+    expect(createChatThread).toHaveBeenLastCalledWith("com.example.agent");
+    setNewChatEngine(null);
   });
 
   it("selects an inactive untouched draft instead of creating another", async () => {
@@ -418,6 +434,17 @@ describe("chatThreads store", () => {
     expect(vi.mocked(sendChatMessage).mock.calls.at(-1)![2]).not.toBe(failedRequestId);
   });
 
+  it("uses a new request id when the owner explicitly sends an interrupted message again", async () => {
+    await createNewChatThread();
+    vi.mocked(sendChatMessage).mockRejectedValueOnce(new Error("transport lost"));
+    await expect(sendMessageToActiveThread("hello")).rejects.toThrow("transport lost");
+    const lostRequestId = vi.mocked(sendChatMessage).mock.calls.at(-1)![2];
+
+    await sendMessageAgain("hello");
+
+    expect(vi.mocked(sendChatMessage).mock.calls.at(-1)![2]).not.toBe(lostRequestId);
+  });
+
   it("restores a retry request id from local storage after module state is lost", async () => {
     await createNewChatThread();
     const threadId = get(activeChatThreadId)!;
@@ -574,7 +601,7 @@ describe("chatThreads store", () => {
 
   describe("sends whose response was lost", () => {
     const requestId = () => vi.mocked(sendChatMessage).mock.calls.at(-1)![2];
-    const record = (threadId: string, text: string, id: string, status: "pending" | "completed") => {
+    const record = (threadId: string, text: string, id: string, status: "pending" | "completed" | "interrupted") => {
       const thread = backend.threads.find((candidate) => candidate.id === threadId)!;
       thread.messages = [{
         id: "message-1", role: "user", text, run_id: null, artifact_ids: [], status,
@@ -661,9 +688,15 @@ describe("chatThreads store", () => {
 
     it("never repeats a send that the host started but did not finish", async () => {
       vi.mocked(sendChatMessage).mockRejectedValueOnce(new HostUnreachableError("cut"));
-      vi.mocked(getChatRequestStatus).mockResolvedValue({ state: "interrupted" });
-      await expect(sendMessageToActiveThread("hello")).rejects.toMatchObject({ outcome: "interrupted" });
+      vi.mocked(getChatRequestStatus).mockImplementationOnce(async (thread, id) => {
+        record(thread, "hello", id, "interrupted");
+        return { state: "interrupted" };
+      });
+      await sendMessageToActiveThread("hello");
       expect(sendChatMessage).toHaveBeenCalledOnce();
+      // The thread offers the resend, which is a new request.
+      expect(get(activeChatThread)?.messages[0].status).toBe("interrupted");
+      expect(get(chatSendNotices).size).toBe(0);
     });
 
     it("reattaches to a running send after the page was reloaded", async () => {
@@ -705,5 +738,40 @@ describe("chatThreads store", () => {
       expect(get(chatSendNotices).get(threadId)).toContain("back in the composer");
       expect(sendChatMessage).toHaveBeenCalledOnce();
     });
+  });
+});
+
+describe("a chat that is still replying", () => {
+  beforeEach(() => {
+    vi.stubGlobal("crypto", webcrypto);
+    resetChatThreads();
+    backend.threads = [];
+    activeChatThread.set(null);
+    activeChatThreadId.set(null);
+  });
+
+  it("can be left and opened again, and is stopped before it is deleted", async () => {
+    await createNewChatThread();
+    const running = get(activeChatThreadId)!;
+    let finish!: () => void;
+    const gate = new Promise<void>((resolve) => (finish = resolve));
+    vi.mocked(sendChatMessage).mockImplementationOnce(async () => {
+      await gate;
+      throw new Error("cancelled");
+    });
+    const send = sendMessageToActiveThread("slow question").catch(() => {});
+    await vi.waitFor(() => expect(sendChatMessage).toHaveBeenCalled());
+    backend.threads.unshift({ ...backend.threads[0], id: "other", messages: [] });
+    await selectChatThread("other");
+
+    await selectChatThread(running);
+    expect(get(activeChatThreadId)).toBe(running);
+
+    vi.mocked(cancelChatMessage).mockImplementationOnce(async () => finish());
+    await cancelAndDeleteChatThread(running);
+    await send;
+    expect(cancelChatMessage).toHaveBeenCalledWith(running);
+    expect(deleteChatThread).toHaveBeenCalledWith(running);
+    expect(get(activeChatThreadId)).toBe("other");
   });
 });

@@ -122,7 +122,7 @@ export const test = base.extend<{ chat: Page }, { kestral: Kestral }>({
       // The first send asks for the model permission. Later tests start past it.
       await send(page, seededMessage);
       await page.getByRole("button", { name: "Grant permission" }).click();
-      await expect(page.getByText("Here is a long answer.")).toBeVisible();
+      await expect(page.getByText("Here is a long answer.", { exact: true })).toBeVisible();
       await expect(page.getByRole("button", { name: "Cancel" })).toBeHidden();
       let passkeys = await storedPasskeys();
       const cookies = await context.cookies(`${origin}/api`);

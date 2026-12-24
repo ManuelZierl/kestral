@@ -1,13 +1,22 @@
 <script lang="ts">
-  import { onMount, tick } from "svelte";
-  import { listenHostEvent, openExternalUrl } from "$lib/hostTransport";
+  import { approvalsAnswered, routineReview } from "$lib/stores/routineReview";
+  import { onMount, tick, untrack } from "svelte";
+  import { get } from "svelte/store";
+  import { isRemoteTransport, listenHostEvent, openExternalUrl } from "$lib/hostTransport";
   import {
+    dismissTimedOutRequest,
+    listTimedOutRequests,
     cancelLlmOAuth,
     type LlmOAuthEvent,
     type TrustedNoticeRecord,
     resolveApproval,
     resolveInstallApproval,
     resolveLlmOAuthPrompt,
+    type ApprovalResolution,
+    listArtifacts,
+    listIdentities,
+    listInstalledApps,
+    listTrustedFileResources,
     type ChromeRequest,
   } from "$lib/api";
   import {
@@ -25,9 +34,10 @@
     recordOAuthSessionResult,
     setPendingChromeRequests,
     startedOAuthSessions,
+    oauthSessionResults,
   } from "$lib/stores/chromeState";
   import { appendTrustedNotice } from "$lib/stores/trustedNotices";
-  import { openActivity, openPermission } from "$lib/stores/navigation";
+  import { openAppPermissions, openActivity, openPermission } from "$lib/stores/navigation";
   import {
     applyOAuthEvent,
     registerOAuthSession,
@@ -38,8 +48,18 @@
     resolveRoutineApproval,
     type PendingRoutineApproval,
   } from "$lib/routinesApi";
-  import { capabilityLabel } from "$lib/system/capabilityLabel";
-  import { dataScopeLabel } from "$lib/system/dataScopeLabel";
+  import {
+    appSubject,
+    EMPTY_DIRECTORY,
+    firstSentence,
+    hostActionTitle,
+    mentionedSubjects,
+    scopeText,
+    sizeLabel,
+    type ApprovalDirectory,
+  } from "$lib/chrome/approvalSubjects";
+  import { artifacts } from "$lib/stores/artifacts";
+  import { identities } from "$lib/stores/identities";
 
   interface Props {
     onReady: () => void;
@@ -61,6 +81,14 @@
 
   let queue = $state<ChromeRequest[]>([]);
   let notices = $state<TrustedNoticeRecord[]>([]);
+  let timedOut = $state<ChromeRequest[]>([]);
+  let settledNotices = $state<{ id: number; message: string }[]>([]);
+  let nextSettledNoticeId = 0;
+  // Set briefly after the host swaps the dialog by itself, so that a click
+  // meant for the old request cannot answer the next one.
+  let settling = $state(false);
+  let decidingId: number | null = null;
+  let now = $state(Date.now());
   let downloadNotices = $state<DownloadNotice[]>([]);
   let nextDownloadNoticeId = 0;
   let deciding = $state(false);
@@ -75,6 +103,8 @@
   let routineApprovalError = $state<string | null>(null);
   let routinePoller: ReturnType<typeof setInterval> | null = null;
   let deferred = $state(false);
+  // A background routine never interrupts: its dialog opens only on request.
+  let reviewingRoutines = $state(false);
   let dialog = $state<HTMLElement | null>(null);
   let denyButton = $state<HTMLButtonElement | null>(null);
   let oauthCancelButton = $state<HTMLButtonElement | null>(null);
@@ -87,14 +117,143 @@
   const current = $derived(activeInteraction === "approval" ? queue[0] : undefined);
   const currentOAuth = $derived(activeInteraction === "oauth" ? oauthQueue[0] : undefined);
   const currentRoutineApproval = $derived(
-    !deferred && activeInteraction === null && !current && !currentOAuth ? routineApprovals[0] : undefined,
+    reviewingRoutines && !deferred && activeInteraction === null && !current && !currentOAuth
+      ? routineApprovals[0]
+      : undefined,
   );
+  // The host's records, used to name what a request is about.
+  let directory = $state<ApprovalDirectory>(EMPTY_DIRECTORY);
+
+  /** A list that cannot be read just now keeps what is already known. */
+  async function read<T>(load: () => Promise<T[]>, known: T[]): Promise<T[]> {
+    try {
+      return (await load()) ?? known;
+    } catch {
+      return known;
+    }
+  }
+
+  async function loadDirectory(known: ApprovalDirectory) {
+    const [apps, artifactList, resources, identityList] = await Promise.all([
+      read(() => listInstalledApps(), known.apps),
+      read(() => listArtifacts(), known.artifacts.length > 0 ? known.artifacts : get(artifacts)),
+      read(() => listTrustedFileResources(), known.resources),
+      read(() => listIdentities(), known.identities.length > 0 ? known.identities : get(identities)),
+    ]);
+    directory = { apps, artifacts: artifactList, resources, identities: identityList };
+  }
+
+  const subjectKey = $derived(current?.request_id ?? currentRoutineApproval?.run_id);
+  $effect(() => {
+    if (subjectKey !== undefined) void loadDirectory(untrack(() => directory));
+  });
+
   const scope = $derived(
     current?.kind === "grant-issuance" ? scopeSummary(current.prompt.scope) : null,
   );
   const dataScope = $derived(
     current?.kind === "grant-issuance" ? dataScopeSummary(current.prompt.data_scope) : null,
   );
+
+  async function loadTimedOut() {
+    try {
+      timedOut = (await listTimedOutRequests()) ?? [];
+    } catch {
+      // The notice is a reminder; the request itself was already denied.
+    }
+  }
+
+  async function dismissTimedOut(requestId: number) {
+    timedOut = timedOut.filter((request) => request.request_id !== requestId);
+    await dismissTimedOutRequest(requestId).catch(() => {});
+  }
+
+  function reviewTimedOut(request: ChromeRequest) {
+    openAppPermissions(request.prompt.app_id);
+    void dismissTimedOut(request.request_id);
+  }
+
+  const SETTLE_MS = 700;
+  const DEVICE_CODE = "device_code";
+
+  function optionLabel(label: string): string {
+    return isRemoteTransport() ? label.replace(/ \(default\)$/, "") : label;
+  }
+  const APPROVAL_SECONDS = 300;
+
+  function timeLeft(expiresAt: string): string {
+    const seconds = Math.ceil((Date.parse(expiresAt) - now) / 1000);
+    if (!Number.isFinite(seconds)) return "a few minutes";
+    const left = Math.min(APPROVAL_SECONDS, Math.max(0, seconds));
+    return `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+  }
+
+  function advance() {
+    activeInteraction = queue.length > 0 ? "approval" : oauthQueue.length > 0 ? "oauth" : null;
+  }
+
+  function explainSettled(message: string) {
+    const id = ++nextSettledNoticeId;
+    settledNotices = [...settledNotices, { id, message }].slice(-3);
+    setTimeout(() => {
+      settledNotices = settledNotices.filter((notice) => notice.id !== id);
+    }, 10_000);
+  }
+
+  function holdAnswers() {
+    settling = true;
+    setTimeout(() => (settling = false), SETTLE_MS);
+  }
+
+  function settledMessage(resolution: ApprovalResolution | "answered-allow" | "answered-deny"): string {
+    switch (resolution) {
+      case "already-allowed":
+      case "answered-allow":
+        return "Already allowed in another window.";
+      case "already-refused":
+      case "answered-deny":
+        return "Already refused in another window.";
+      default:
+        return "That request had already expired and was denied.";
+    }
+  }
+
+  function closeSettled(requestId: number, resolution: ApprovalResolution | "answered-allow" | "answered-deny") {
+    const index = queue.findIndex((request) => request.request_id === requestId);
+    if (index < 0) return;
+    queue = queue.filter((request) => request.request_id !== requestId);
+    explainSettled(settledMessage(resolution));
+    if (index === 0) holdAnswers();
+    advance();
+  }
+
+  // Where the keyboard was before a dialog opened, to hand it back afterwards.
+  let focusBefore: HTMLElement | null = null;
+  const dialogOpen = $derived(Boolean(current || currentOAuth || currentRoutineApproval));
+  $effect.pre(() => {
+    if (dialogOpen) {
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && active !== document.body && !active.closest(".chrome-backdrop")) {
+        focusBefore = active;
+      }
+      return;
+    }
+    const target = focusBefore;
+    focusBefore = null;
+    // A request set aside has a next place to go even when nothing had focus.
+    if (!target && !untrack(() => deferred)) return;
+    void tick().then(() => {
+      if (target?.isConnected && !target.matches(":disabled")) target.focus();
+      else document.querySelector<HTMLElement>(".pending-inbox button")?.focus();
+    });
+  });
+
+  // Keep the safe choice focused without scrolling the question out of view.
+  async function focusSafeChoice() {
+    await tick();
+    denyButton?.focus({ preventScroll: true });
+    if (dialog) dialog.scrollTop = 0;
+  }
 
   onMount(() => {
     const unlistenRequest = listenHostEvent<ChromeRequest>("trusted-chrome:request", (request) => {
@@ -112,9 +271,26 @@
     const unlistenExpired = listenHostEvent<number>("trusted-chrome:request-expired", (requestId) => {
       queue = queue.filter((request) => request.request_id !== requestId);
       activeInteraction = queue.length > 0 ? "approval" : oauthQueue.length > 0 ? "oauth" : null;
+      void loadTimedOut();
     });
+    const unlistenResolved = listenHostEvent<{ request_id: number; approved: boolean }>(
+      "trusted-chrome:request-resolved",
+      ({ request_id, approved }) => {
+        // This window's own answer is handled where it was given.
+        if (request_id === decidingId) return;
+        closeSettled(request_id, approved ? "answered-allow" : "answered-deny");
+      },
+    );
+    const clock = setInterval(() => (now = Date.now()), 1000);
+    void loadTimedOut();
     const unlistenOAuth = listenHostEvent<LlmOAuthEvent>("trusted-chrome:oauth", (event) => {
       oauthQueue = applyOAuthEvent(oauthQueue, event);
+      if (event.kind === "cancelled") {
+        recordOAuthSessionResult({ sessionId: event.session_id, status: "cancelled", message: null });
+        forgetStartedOAuthSession(event.session_id);
+        advance();
+        return;
+      }
       if (event.kind === "completed" || event.kind === "failed") {
         recordOAuthSessionResult({
           sessionId: event.session_id,
@@ -122,8 +298,10 @@
           message: event.kind === "failed" ? event.message : null,
         });
       }
-      activeInteraction ??= "oauth";
-      deferred = false;
+      if (oauthQueue.length > 0) {
+        activeInteraction ??= "oauth";
+        deferred = false;
+      }
     });
     const unlistenDownload = listenHostEvent<HostDownloadEvent>("host-download:event", (event) => {
       const id = ++nextDownloadNoticeId;
@@ -166,7 +344,16 @@
     });
     const unsubscribeStarted = startedOAuthSessions.subscribe((sessions) => {
       for (const sessionId of sessions) {
+        if (oauthQueue.some((session) => session.sessionId === sessionId)) continue;
+        // A sign-in can end before its start call has returned here.
+        const ended = get(oauthSessionResults).find((result) => result.sessionId === sessionId);
+        if (ended?.status === "cancelled") continue;
         oauthQueue = registerOAuthSession(oauthQueue, sessionId);
+        if (ended) {
+          oauthQueue = applyOAuthEvent(oauthQueue, ended.status === "completed"
+            ? { kind: "completed", session_id: sessionId }
+            : { kind: "failed", session_id: sessionId, message: ended.message ?? "" });
+        }
         activeInteraction ??= "oauth";
       }
     });
@@ -174,6 +361,7 @@
       unlistenRequest,
       unlistenNotice,
       unlistenExpired,
+      unlistenResolved,
       unlistenOAuth,
       unlistenDownload,
     ]).then(() => {
@@ -181,13 +369,19 @@
       void refreshRoutineApprovals();
       routinePoller = setInterval(() => void refreshRoutineApprovals(), 5000);
     });
+    const unsubscribeReview = routineReview.subscribe((runId) => {
+      if (runId !== null) void openRoutineApproval(runId);
+    });
     return () => {
       unlistenRequest.then((unlisten) => unlisten());
       unlistenNotice.then((unlisten) => unlisten());
       unlistenExpired.then((unlisten) => unlisten());
+      unlistenResolved.then((unlisten) => unlisten());
+      clearInterval(clock);
       unlistenOAuth.then((unlisten) => unlisten());
       unlistenDownload.then((unlisten) => unlisten());
       unsubscribeStarted();
+      unsubscribeReview();
       if (routinePoller !== null) clearInterval(routinePoller);
     };
   });
@@ -202,6 +396,11 @@
       const previous = routineApprovals[0]?.run_id;
       const selected = pending.find((item) => item.run_id === previous);
       routineApprovals = selected ? [selected, ...pending.filter((item) => item !== selected)] : pending;
+      if (pending.length === 0) reviewingRoutines = false;
+      if (previous && !selected && reviewingRoutines && !deferred && activeInteraction === null) {
+        explainSettled("That routine request was answered elsewhere or has expired.");
+        holdAnswers();
+      }
       if (!selected) routineApprovalError = null;
     } catch (failure) {
       if (version !== inboxVersion) return;
@@ -221,17 +420,31 @@
   function reviewPending() {
     deferred = false;
     activeInteraction = queue.length > 0 ? "approval" : oauthQueue.length > 0 ? "oauth" : null;
+    if (activeInteraction === null) reviewingRoutines = true;
+  }
+
+  // The Routines page asks for one request; this dialog still does the asking.
+  async function openRoutineApproval(runId: string) {
+    routineReview.set(null);
+    await refreshRoutineApprovals();
+    const wanted = routineApprovals.find((item) => item.run_id === runId);
+    if (!wanted) return;
+    routineApprovals = [wanted, ...routineApprovals.filter((item) => item !== wanted)];
+    deferred = false;
+    reviewingRoutines = true;
   }
 
   async function decideRoutine(approved: boolean) {
-    if (!currentRoutineApproval || routineApprovalBusy) return;
+    if (!currentRoutineApproval || routineApprovalBusy || settling) return;
     const runId = currentRoutineApproval.run_id;
     ++inboxVersion;
     routineApprovalBusy = true;
     routineApprovalError = null;
     try {
       await resolveRoutineApproval(runId, approved);
+      approvalsAnswered.update((count) => count + 1);
       routineApprovals = routineApprovals.filter((item) => item.run_id !== runId);
+      if (routineApprovals.length === 0) reviewingRoutines = false;
     } catch (failure) {
       routineApprovalError = String(failure);
     } finally {
@@ -239,52 +452,54 @@
     }
   }
 
-  async function decide(approved: boolean) {
-    if (!current || deciding) return;
+  // Send one answer and leave the queue only once it actually landed. A dropped
+  // Deny on a trust boundary must never look like it succeeded.
+  async function answer(requestId: number, send: () => Promise<ApprovalResolution>) {
     deciding = true;
+    decidingId = requestId;
     decisionError = null;
     try {
-      await resolveApproval(current.request_id, approved);
-      // Only advance once the decision actually landed. A dropped Deny on a
-      // trust boundary must never look like it succeeded.
-      queue = queue.slice(1);
-      activeInteraction = queue.length > 0 ? "approval" : oauthQueue.length > 0 ? "oauth" : null;
+      const resolution = await send();
+      approvalsAnswered.update((count) => count + 1);
+      if (resolution && resolution !== "recorded") {
+        closeSettled(requestId, resolution);
+        return;
+      }
+      queue = queue.filter((request) => request.request_id !== requestId);
+      advance();
     } catch (failure) {
       decisionError = String(failure);
     } finally {
       deciding = false;
+      decidingId = null;
     }
+  }
+
+  async function decide(approved: boolean) {
+    if (!current || deciding || settling) return;
+    const requestId = current.request_id;
+    await answer(requestId, () => resolveApproval(requestId, approved));
   }
 
   // Answer a batched install checklist in one decision. Approving issues the
   // grants the user left checked (the app installs with whatever it is given);
   // denying refuses everything, including the app's event feed.
   async function decideInstall(approve: boolean) {
-    if (!current || current.kind !== "install-approval" || deciding) return;
-    deciding = true;
-    decisionError = null;
-    try {
-      const grantApprovals = approve
-        ? current.prompt.grants.map((_, index) => installSelections[index] ?? false)
-        : current.prompt.grants.map(() => false);
-      const eventApproved = current.prompt.event ? approve : null;
-      await resolveInstallApproval(current.request_id, eventApproved, grantApprovals);
-      queue = queue.slice(1);
-      activeInteraction = queue.length > 0 ? "approval" : oauthQueue.length > 0 ? "oauth" : null;
-    } catch (failure) {
-      decisionError = String(failure);
-    } finally {
-      deciding = false;
-    }
+    if (!current || current.kind !== "install-approval" || deciding || settling) return;
+    const requestId = current.request_id;
+    const grantApprovals = approve
+      ? current.prompt.grants.map((_, index) => installSelections[index] ?? false)
+      : current.prompt.grants.map(() => false);
+    const eventApproved = current.prompt.event ? approve : null;
+    await answer(requestId, () => resolveInstallApproval(requestId, eventApproved, grantApprovals));
   }
 
-  // A request longer than the screen opens at its heading. Plain focus() would
-  // scroll straight to the buttons, past what is being decided.
-  async function focusDecision() {
-    await tick();
-    denyButton?.focus({ preventScroll: true });
-    if (dialog) dialog.scrollTop = 0;
-  }
+  // Granting an empty selection would do nothing and say nothing.
+  const nothingSelected = $derived(
+    current?.kind === "install-approval" &&
+      !current.prompt.event &&
+      !installSelections.some(Boolean),
+  );
 
   // A fresh request clears any stale error and moves focus to Deny (the safe
   // default), so keyboard users land inside the dialog on the non-committing
@@ -301,13 +516,13 @@
         (grant) => !scopeSummary(grant.scope).wildcard && !dataScopeIsBroad(grant.data_scope),
       );
     }
-    void focusDecision();
+    void focusSafeChoice();
   });
 
   $effect(() => {
     if (!currentRoutineApproval) return;
     currentRoutineApproval.run_id;
-    void focusDecision();
+    void focusSafeChoice();
   });
 
   $effect(() => {
@@ -317,8 +532,12 @@
   $effect(() => {
     if (!currentOAuth) return;
     currentOAuth.sessionId;
-    currentOAuth.prompt?.promptId;
-    oauthValue = "";
+    const prompt = currentOAuth.prompt?.value;
+    // A browser sign-in redirects to the host machine, which a remote browser is not on.
+    oauthValue = isRemoteTransport() && prompt?.type === "select"
+      && prompt.options.some((option) => option.id === DEVICE_CODE)
+      ? DEVICE_CODE
+      : "";
     oauthError = null;
     void tick().then(() => {
       const promptControl = oauthPrompt?.querySelector<HTMLInputElement>("input");
@@ -403,18 +622,13 @@
 
   function handleKeydown(event: KeyboardEvent) {
     if (event.key === "Escape") {
-      // Escape is an explicit, safe dismissal: it denies rather than leaving
-      // the request unresolved.
+      // Escape never answers: it sets the request aside, like "Review later",
+      // and the pending notice says that it is still waiting.
       event.preventDefault();
-      if (current) {
-        // Deny through the same path the buttons use: an install checklist
-        // answers on its own channel, so a plain decide(false) would hit the
-        // wrong backend receiver and leave the request wedged.
-        void (current.kind === "install-approval" ? decideInstall(false) : decide(false));
+      if (current || currentRoutineApproval) {
+        deferCurrent();
       } else if (currentOAuth?.status === "completed" || currentOAuth?.status === "failed") {
         closeOAuth(currentOAuth.sessionId);
-      } else if (currentRoutineApproval) {
-        void decideRoutine(false);
       } else {
         void cancelOAuth();
       }
@@ -447,6 +661,28 @@
   }
 </script>
 
+{#snippet origin(subject: ReturnType<typeof appSubject>)}
+  {#if subject.provenance || subject.selfNamed}
+    <p class="detail origin">
+      {subject.name}: {subject.provenance ?? "Not yet installed"}.{subject.selfNamed
+        ? " It chose this name itself."
+        : ""}
+    </p>
+  {/if}
+{/snippet}
+
+{#snippet exactIds(rows: [string, string][])}
+  <details class="approval-details">
+    <summary>Ids and details</summary>
+    <dl>
+      {#each rows as [label, value]}
+        <dt>{label}</dt>
+        <dd><code>{value}</code></dd>
+      {/each}
+    </dl>
+  </details>
+{/snippet}
+
 {#if current}
   <div class="chrome-backdrop">
     <div
@@ -467,16 +703,22 @@
       </div>
       <div id="chrome-body">
         {#if current.kind === "grant-issuance" && scope}
+          {@const holder = appSubject(current.prompt.app_id, current.prompt.app_display_name, directory)}
+          {@const provider = appSubject(current.prompt.scope.provider, current.prompt.scope.provider, directory)}
+          {@const title = current.prompt.scope.kind === "exact-capability"
+            ? hostActionTitle({ provider: current.prompt.scope.provider, capability: current.prompt.scope.capability })
+            : null}
+          {@const data = scopeText(current.prompt.data_scope, provider.id, directory)}
           <h2 id="chrome-title">Permission request</h2>
           <p>
-            <strong>{current.prompt.app_display_name}</strong> is asking for a standing
-            permission.
+            <strong>{holder.name}</strong> is asking for a permission that stays.
           </p>
+          {@render origin(holder)}
           <p class="grant-scope" class:wildcard={scope.wildcard || dataScopeIsBroad(current.prompt.data_scope)}>
-            {scope.text}
+            {title ?? scope.text}{provider.id === holder.id ? "" : ` · ${provider.name}`}
             <code>{scope.code}</code>
           </p>
-          <p class="detail">Data scope: {dataScope}</p>
+          <p class="detail">Data scope: {data.summary}</p>
           {#if scope.wildcard || dataScopeIsBroad(current.prompt.data_scope)}
             <p class="scope-warning">
               {scope.wildcard
@@ -486,67 +728,161 @@
           {/if}
           <p class="consequence">{conditionSummary(current.prompt.condition)}</p>
           <p class="consequence">{durationSummary(current.prompt.duration)}</p>
-          <p class="detail">Why: {current.prompt.reason}</p>
+          <p class="detail"><span class="attribution">Reason given:</span> {current.prompt.reason}</p>
+          {@render exactIds([["App", holder.id], ["Provided by", provider.id], ...data.ids.map((id): [string, string] => ["Resource", id])])}
         {:else if current.kind === "event-subscription"}
           <h2 id="chrome-title">Event subscription request</h2>
+          {@const holder = appSubject(current.prompt.app_id, current.prompt.app_display_name, directory)}
           <p>
-            <strong>{current.prompt.app_display_name}</strong> wants to be notified about
-            these host events:
+            <strong>{holder.name}</strong> wants to be notified about these host events:
           </p>
+          {@render origin(holder)}
           <ul class="topic-list">
             {#each current.prompt.topics as topic}
               <li><code>{topic}</code></li>
             {/each}
           </ul>
         {:else if current.kind === "capability-approval"}
+          {@const holder = appSubject(current.prompt.app_id, current.prompt.app_display_name, directory)}
+          {@const ref = current.prompt.capability}
+          {@const provider = appSubject(ref.provider, ref.provider, directory)}
+          {@const title = hostActionTitle(ref)}
+          {@const data = scopeText(current.prompt.data_scope, provider.id, directory)}
+          {@const facts = current.facts}
+          {@const binary = facts?.binary ?? []}
+          {@const mentioned = mentionedSubjects(current.prompt.input_summary, directory)}
           <h2 id="chrome-title">Allow this action once?</h2>
           <p>
-            <strong>{current.prompt.app_display_name}</strong> wants to run
-            <code>{current.prompt.capability.provider}/{current.prompt.capability.capability}</code>
+            <strong>{holder.name}</strong> wants to
+            {#if title}<strong>{title.toLowerCase()}</strong>{:else}run <code>{ref.capability}</code>{/if}{provider.id === holder.id ? "" : ` with ${provider.name}`},
             one time.
           </p>
-          <p class="detail">{current.prompt.capability_description}</p>
+          {@render origin(holder)}
+          {#if provider.id !== holder.id}{@render origin(provider)}{/if}
+          {#if facts?.file_write}
+            {@const write = facts.file_write}
+            <section class="approval-input" aria-label="File to be written">
+              <p class="consequence">
+                {write.replaces_existing === true
+                  ? "Replaces an existing file"
+                  : write.replaces_existing === false
+                    ? "Creates a new file"
+                    : "Kestral could not check whether this file already exists"}
+              </p>
+              <p>{write.relative_path ? "In folder" : "File"}: <strong>{write.resource_name}</strong></p>
+              {#if write.relative_path}<p>File name: <strong>{write.relative_path}</strong></p>{/if}
+              <strong>New content ({sizeLabel(write.bytes)})</strong>
+              {#if write.text === null}
+                <p class="detail">Not readable text.</p>
+              {:else}
+                <pre>{write.text}</pre>
+                {#if write.text_truncated}
+                  <p class="scope-warning">Only the beginning of the new content is shown.</p>
+                {/if}
+              {/if}
+            </section>
+          {/if}
+          {#each binary as item}
+            <p class="consequence">
+              Sends {sizeLabel(item.bytes)} of {item.media_type ?? "binary data"} to {provider.name}
+              (<code>{item.field}</code>).
+            </p>
+          {/each}
+          {#if facts?.model_request}
+            {@const request = facts.model_request}
+            <section class="approval-input" aria-label="Request summary">
+              {#if request.message !== null}
+                <strong>Message being sent</strong>
+                <pre>{request.message}{request.message_truncated ? "…" : ""}</pre>
+              {/if}
+              <p class="detail">
+                With {request.earlier_messages} earlier message{request.earlier_messages === 1 ? "" : "s"}
+                and {request.instruction_chars.toLocaleString("en-US")} characters of instructions.
+              </p>
+            </section>
+          {/if}
+          {#each mentioned.filter((subject) => !data.ids.includes(subject.id)) as subject (subject.id)}
+            <p class="detail">The input refers to: {subject.name}</p>
+          {/each}
           <p class="consequence">
             Provider-declared effect: {capabilityEffectSummary(current.prompt.effect)}
           </p>
-          <p class="detail">Data scope: {dataScopeSummary(current.prompt.data_scope)}</p>
-          <p class="detail"><span class="attribution">The app says:</span> {current.prompt.goal}</p>
-          <section
-            class="approval-input"
-            aria-label={current.prompt.input_summary_truncated
-              ? "Action input preview"
-              : "Exact action input"}
-          >
-            <strong>
-              {current.prompt.input_summary_truncated
-                ? "Action input preview (first 4 KB)"
+          <p class="detail">Data scope: {data.summary}</p>
+          {#if !title}
+            <p class="detail">
+              <span class="attribution">The app describes this action as:</span>
+              {firstSentence(current.prompt.capability_description)}
+            </p>
+          {/if}
+          {#if current.prompt.goal !== `Invoke ${ref.provider}/${ref.capability}`}
+            <p class="detail"><span class="attribution">The app says:</span> {current.prompt.goal}</p>
+          {/if}
+          {#if facts?.file_write || facts?.model_request || binary.length > 0}
+            <details class="approval-details">
+              <summary>Exact input as JSON{current.prompt.input_summary_truncated ? " (first 4 KB only)" : ""}</summary>
+              <pre>{current.prompt.input_summary}</pre>
+            </details>
+          {:else}
+            <section
+              class="approval-input"
+              aria-label={current.prompt.input_summary_truncated
+                ? "Action input preview"
                 : "Exact action input"}
-            </strong>
-            <pre>{current.prompt.input_summary}</pre>
-            {#if current.prompt.input_summary_truncated}
-              <p class="scope-warning">
-                This input is larger than the approval preview. Only its first 4 KB are shown.
-              </p>
-            {/if}
-          </section>
+            >
+              <strong>
+                {current.prompt.input_summary_truncated
+                  ? "Action input preview (first 4 KB)"
+                  : "Exact action input"}
+              </strong>
+              <pre>{current.prompt.input_summary}</pre>
+              {#if current.prompt.input_summary_truncated}
+                <p class="scope-warning">
+                  This input is larger than the approval preview. Only its first 4 KB are shown.
+                </p>
+              {/if}
+            </section>
+          {/if}
+          {@render exactIds([
+            ["App", holder.id],
+            ["Action", `${ref.provider}/${ref.capability}`],
+            ...(title || firstSentence(current.prompt.capability_description) === current.prompt.capability_description
+              ? []
+              : [["Full description", current.prompt.capability_description] as [string, string]]),
+            ...data.ids.map((id): [string, string] => ["Resource", id]),
+            ...mentioned
+              .filter((subject) => !data.ids.includes(subject.id))
+              .map((subject): [string, string] => [subject.name, subject.id]),
+          ])}
         {:else if current.kind === "install-approval"}
-          <h2 id="chrome-title">Review requested permissions</h2>
-          <p>
-            Review the full request together. Uncheck anything you'd rather withhold.
-          </p>
+          {@const feedOnly = current.prompt.grants.length === 0 && current.prompt.app_id.startsWith("routines.feed.")}
+          {#if feedOnly}
+            <h2 id="chrome-title">Let routines react to events</h2>
+            <p>The routine you are saving starts when these events happen.</p>
+          {:else}
+            <h2 id="chrome-title">Review requested permissions</h2>
+            <p>
+              Review the full request together. Uncheck anything you'd rather withhold.
+            </p>
+          {/if}
           <ul class="grant-checklist">
             {#each current.prompt.grants as grant, index (index)}
               {@const grantScope = scopeSummary(grant.scope)}
+              {@const holder = appSubject(grant.app_id, grant.app_display_name, directory)}
+              {@const provider = appSubject(grant.scope.provider, grant.scope.provider, directory)}
+              {@const title = grant.scope.kind === "exact-capability"
+                ? hostActionTitle({ provider: grant.scope.provider, capability: grant.scope.capability })
+                : null}
+              {@const data = scopeText(grant.data_scope, provider.id, directory)}
               <li class="grant-item" class:wildcard={grantScope.wildcard || dataScopeIsBroad(grant.data_scope)}>
                 <label>
                   <input type="checkbox" bind:checked={installSelections[index]} disabled={deciding} />
                   <span class="grant-body">
-                    <span class="grant-holder">For {grant.app_display_name}</span>
+                    <span class="grant-holder">For {holder.name}{holder.provenance ? ` · ${holder.provenance}` : ""}</span>
                     <span class="grant-headline">
-                      {grantScope.text}
+                      {title ?? grantScope.text}{provider.id === holder.id ? "" : ` · ${provider.name}`}
                       <code>{grantScope.code}</code>
                     </span>
-                    <span class="grant-datascope">Data scope: {dataScopeSummary(grant.data_scope)}</span>
+                    <span class="grant-datascope">Data scope: {data.summary}</span>
                     {#if grantScope.wildcard || dataScopeIsBroad(grant.data_scope)}
                       <span class="scope-warning">
                         {grantScope.wildcard
@@ -555,15 +891,24 @@
                       </span>
                     {/if}
                     <span class="grant-consequence">{conditionSummary(grant.condition)} · {durationSummary(grant.duration)}</span>
-                    <span class="detail">Why: {grant.reason}</span>
+                    <span class="detail">Reason given: {grant.reason}</span>
                   </span>
                 </label>
               </li>
             {/each}
           </ul>
+          {@render exactIds([
+            ["App", current.prompt.app_id],
+            ...current.prompt.grants.flatMap((grant): [string, string][] =>
+              grant.data_scope.kind === "resources"
+                ? grant.data_scope.resource_ids.map((id): [string, string] => ["Resource", id])
+                : []),
+          ])}
           {#if current.prompt.event}
             <p class="detail event-note">
-              Installing also subscribes it to these host events (required to install):
+              {current.prompt.app_id.startsWith("routines.feed.")
+                ? "Routines will be told about these events:"
+                : "Installing also subscribes it to these host events (required to install):"}
             </p>
             <ul class="topic-list">
               {#each current.prompt.event.topics as topic}
@@ -580,7 +925,13 @@
         </p>
       {/if}
 
-      <p class="timeout-note">Left unanswered, this is denied automatically after 5 minutes.</p>
+      {#if nothingSelected}
+        <p class="detail" id="chrome-nothing-selected">
+          Tick a permission to grant it, or choose “{denyLabel()}”.
+        </p>
+      {/if}
+
+      <p class="timeout-note">Left unanswered, this is denied automatically in {timeLeft(current.expires_at)}.</p>
 
       <div class="chrome-actions">
         <button class="defer" type="button" onclick={deferCurrent} disabled={deciding}>
@@ -597,7 +948,8 @@
         <button
           class="approve"
           onclick={() => (current?.kind === "install-approval" ? decideInstall(true) : decide(true))}
-          disabled={deciding}
+          disabled={deciding || nothingSelected}
+          aria-describedby={nothingSelected ? "chrome-nothing-selected" : undefined}
         >
           {deciding ? "Working…" : approveLabel(current.kind)}
         </button>
@@ -624,16 +976,34 @@
       </div>
       <div id="routine-approval-body">
         <h2 id="routine-approval-title">Allow this routine action?</h2>
-        <p><strong>{currentRoutineApproval.routine_name}</strong> wants to run <code>{capabilityLabel(currentRoutineApproval.capability)}</code>.</p>
-        <p class="detail">Permission holder: <code>{currentRoutineApproval.holder}</code></p>
-        <p class="detail">{currentRoutineApproval.description}</p>
+        {#if currentRoutineApproval}
+        {@const holder = appSubject(currentRoutineApproval.holder, currentRoutineApproval.holder, directory)}
+        {@const ref = currentRoutineApproval.capability}
+        {@const provider = appSubject(ref.provider, ref.provider, directory)}
+        {@const title = hostActionTitle(ref)}
+        <p><strong>{currentRoutineApproval.routine_name}</strong> wants to {#if title}<strong>{title.toLowerCase()}</strong>{:else}run <code>{ref.capability}</code>{/if} with {provider.name}.</p>
+        {@render origin(provider)}
+        {#if currentRoutineApproval.origin === "step"}
+          <p class="detail">This is one step of a running routine. The routine waits for your answer.</p>
+        {:else if currentRoutineApproval.origin === "interrupted-step"}
+          <p class="detail">Kestral restarted while this step was waiting. Allowing it runs only this step, once. The interrupted routine Run will not continue.</p>
+        {/if}
+        <p class="detail">Permission holder: {holder.name}</p>
+        {#if !title}
+          <p class="detail"><span class="attribution">The app describes this action as:</span> {firstSentence(currentRoutineApproval.description)}</p>
+        {/if}
         <p class="detail">Provider-declared effect: {capabilityEffectSummary(currentRoutineApproval.effect)}</p>
-        <p class="detail">Data scope: {dataScopeLabel(currentRoutineApproval.data_scope)}</p>
+        <p class="detail">Data scope: {scopeText(currentRoutineApproval.data_scope, provider.id, directory).summary}</p>
         <section class="approval-input" aria-label="Routine action input">
+          {#each mentionedSubjects(JSON.stringify(currentRoutineApproval.input), directory) as subject (subject.id)}
+            <p>Refers to {subject.name}</p>
+          {/each}
           <strong>Exact inputs</strong>
           <pre>{JSON.stringify(currentRoutineApproval.input, null, 2)}</pre>
         </section>
-        <p class="detail">Expires: <time datetime={currentRoutineApproval.expires_at}>{currentRoutineApproval.expires_at}</time></p>
+        {@render exactIds([["Permission holder", holder.id], ["Action", `${ref.provider}/${ref.capability}`]])}
+        {/if}
+        <p class="detail">Expires: <time datetime={currentRoutineApproval.expires_at}>{new Date(currentRoutineApproval.expires_at).toLocaleString()}</time></p>
         {#if routineApprovalError}<p class="decision-error" role="alert">{routineApprovalError}</p>{/if}
       </div>
       <p class="timeout-note">This request expires automatically if unanswered.</p>
@@ -649,12 +1019,18 @@
   {/key}
 {/if}
 
-{#if deferred && (queue.length > 0 || oauthQueue.length > 0 || routineApprovals.length > 0)}
+{#if (deferred && (queue.length > 0 || oauthQueue.length > 0 || routineApprovals.length > 0))
+  || (!reviewingRoutines && activeInteraction === null && routineApprovals.length > 0)}
   <div class="pending-inbox" role="status" aria-live="polite">
     <span>
       {queue.length + oauthQueue.length + routineApprovals.length}
       pending trusted approval{queue.length + oauthQueue.length + routineApprovals.length === 1 ? "" : "s"}
     </span>
+    {#if queue.length > 0}
+      <span class="pending-hint">
+        Whatever is waiting for this answer stays unavailable. Denied automatically in {timeLeft(queue[0].expires_at)}.
+      </span>
+    {/if}
     <button type="button" class="approve" onclick={reviewPending}>Review pending approvals</button>
   </div>
 {/if}
@@ -725,7 +1101,7 @@
                       bind:group={oauthValue}
                       disabled={oauthBusy}
                     />
-                    <span><strong>{option.label}</strong>{#if option.description}<small>{option.description}</small>{/if}</span>
+                    <span><strong>{optionLabel(option.label)}</strong>{#if option.description}<small>{option.description}</small>{/if}</span>
                   </label>
                 {/each}
               </fieldset>
@@ -775,8 +1151,25 @@
 {/if}
 
 <div class="notices" role="status" aria-live="polite">
+  {#each settledNotices as notice (notice.id)}
+    <div class="download-notice">{notice.message}</div>
+  {/each}
   {#each downloadNotices as notice (notice.id)}
     <div class="download-notice {notice.status}">{notice.message}</div>
+  {/each}
+  {#each timedOut as request (request.request_id)}
+    <div class="notice">
+      <span>
+        Nobody answered the permission request from
+        <strong>{request.prompt.app_display_name}</strong> in time, so it was denied.
+      </span>
+      <button type="button" class="notice-link" onclick={() => reviewTimedOut(request)}>
+        Open Permissions
+      </button>
+      <button type="button" class="notice-link" onclick={() => void dismissTimedOut(request.request_id)}>
+        Dismiss
+      </button>
+    </div>
   {/each}
   {#each notices as notice (notice.sequence)}
     <div class="notice">
@@ -802,10 +1195,13 @@
             </svg>
           </button>
       {:else if notice.notice.kind === "routine-status"}
-        <span>
+        {@const runId = notice.notice.run_id}
+        <span class="notice-text">
           <strong>{notice.notice.routine_name}</strong>: {notice.notice.message}
-          {#if notice.notice.run_id} <code>Run {notice.notice.run_id}</code>{/if}
         </span>
+        {#if runId}
+          <button type="button" class="notice-link notice-run" onclick={() => openActivity(runId)}>View run</button>
+        {/if}
       {:else}
         Lease conflict on {notice.notice.resource}
       {/if}
@@ -898,6 +1294,24 @@
   }
   .attribution {
     font-style: italic;
+  }
+  .approval-details summary {
+    cursor: pointer;
+    min-height: 1.5rem;
+  }
+  .approval-details pre,
+  .approval-details dd {
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+  }
+  .approval-details dl {
+    margin: 0.5em 0;
+  }
+  .approval-details dt {
+    font-weight: 600;
+  }
+  .approval-details dd {
+    margin: 0 0 0.5em;
   }
   .approval-input {
     margin: 0.75rem 0;
@@ -1007,6 +1421,15 @@
     gap: 0.75rem;
     margin-top: 1rem;
   }
+  /* The answers stay in view however far the question scrolls. */
+  .chrome-dialog > .chrome-actions {
+    position: sticky;
+    bottom: -1.25rem;
+    margin-bottom: -1.25rem;
+    padding: 0.75rem 0 1.25rem;
+    border-top: 1px solid var(--color-chrome-panel-border);
+    background: var(--color-chrome-bg);
+  }
   button {
     padding: 0.45rem 1rem;
     border-radius: 8px;
@@ -1029,19 +1452,21 @@
     color: var(--color-chrome-text);
     border: 1px solid var(--color-chrome-panel-border);
   }
+  .pending-hint {
+    min-width: 0;
+    text-align: center;
+    font-size: 0.78rem;
+  }
+  /* In the page flow, above the shell, so it never covers the message box. */
   .pending-inbox {
-    position: fixed;
-    right: 1rem;
-    bottom: 1rem;
-    z-index: 910;
+    flex-shrink: 0;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
+    justify-content: center;
     gap: 0.75rem;
-    max-width: calc(100vw - 2rem);
-    padding: 0.75rem 1rem;
-    border: 1px solid var(--color-chrome-panel-border);
-    border-radius: 8px;
+    padding: 0.5rem 1rem;
+    border-bottom: 1px solid var(--color-chrome-panel-border);
     background: var(--color-chrome-panel-bg);
     color: var(--color-chrome-text);
   }
@@ -1049,13 +1474,14 @@
     outline: 2px solid var(--color-chrome-text);
     outline-offset: 2px;
   }
+  /* Short-lived, at the top: the message box is at the bottom. */
   .notices {
     position: fixed;
     right: 1rem;
-    bottom: 1rem;
+    top: 1rem;
     max-width: calc(100vw - 2rem);
-    max-height: calc(100vh - 2rem);
-    max-height: calc(100dvh - 2rem);
+    max-height: 40vh;
+    max-height: 40dvh;
     display: flex;
     flex-direction: column;
     gap: 0.5rem;
@@ -1153,6 +1579,16 @@
     border-radius: 0;
     background: transparent;
     color: inherit;
+  }
+  .notice-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 0.5rem 0.75rem;
+    overflow-wrap: anywhere;
+  }
+  .notice-link.notice-run {
+    flex: none;
+    border-left: 1px solid var(--color-chrome-panel-border);
   }
   .notice-link {
     flex: 1 1 auto;

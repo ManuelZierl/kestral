@@ -154,3 +154,94 @@ fn stdio_data_dirs_stay_inside_the_profile_and_never_collide() {
             .all(|part| part != std::path::Component::ParentDir));
     }
 }
+
+fn stdio_config(command: &str, args: Vec<String>) -> crate::config::McpServerConfig {
+    crate::config::McpServerConfig {
+        display_name: "Local".into(),
+        transport: crate::config::McpTransportConfig::Stdio {
+            command: command.into(),
+            args,
+        },
+    }
+}
+
+fn dial_error(config: &crate::config::McpServerConfig, without_isolation: bool) -> String {
+    let data = crate::tests::startup_test_dir("mcp-dial");
+    let error = super::dial_server(&data, config, None, without_isolation, Arc::new(|| false))
+        .err()
+        .expect("dial fails");
+    let _ = std::fs::remove_dir_all(data);
+    error
+}
+
+#[test]
+fn a_missing_command_is_not_reported_as_missing_isolation() {
+    for command in ["kestral-no-such-program", "/nowhere/server"] {
+        let error = dial_error(&stdio_config(command, vec![]), false);
+
+        assert!(error.contains("was not found"), "{error}");
+        assert!(!error.contains(super::SANDBOX_UNAVAILABLE), "{error}");
+        assert!(!error.contains("isolat"), "{error}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failing_server_is_reported_with_its_last_output() {
+    let error = dial_error(
+        &stdio_config("sh", vec!["-c".into(), "echo boom >&2; exit 3".into()]),
+        true,
+    );
+
+    assert!(error.contains("ran without isolation"), "{error}");
+    assert!(error.contains("boom"), "{error}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failing_isolated_server_says_that_it_ran_isolated() {
+    if !mcp_adapter::stdio::native_backend_sandbox_support().supports_sandboxed_execution() {
+        return;
+    }
+    let dir = crate::tests::startup_test_dir("mcp-script");
+    let script = dir.join("crash.sh");
+    std::fs::write(&script, "echo cannot reach the network >&2\nexit 1\n").unwrap();
+
+    let error = dial_error(
+        &stdio_config("/bin/sh", vec![script.to_string_lossy().into_owned()]),
+        false,
+    );
+
+    assert!(error.starts_with(super::FAILED_ISOLATED), "{error}");
+    assert!(error.contains("cannot reach the network"), "{error}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_connect_to_a_silent_server_can_be_cancelled() {
+    let connections = Arc::new(McpConnections::default());
+    let reservation = connections.reserve("silent").unwrap();
+    let probe = reservation.cancel_probe();
+    let canceller = connections.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        canceller.cancel_connect("silent").unwrap();
+    });
+    let data = crate::tests::startup_test_dir("mcp-cancel");
+    let started = std::time::Instant::now();
+
+    let error = super::dial_server(
+        &data,
+        &stdio_config("sleep", vec!["30".into()]),
+        None,
+        true,
+        probe,
+    )
+    .err()
+    .expect("cancelled");
+
+    assert_eq!(error, super::CANCELLED);
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    let _ = std::fs::remove_dir_all(data);
+}

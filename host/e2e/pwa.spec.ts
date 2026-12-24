@@ -27,7 +27,7 @@ test("nothing keeps Chat data or credentials in the browser", async ({ page, kes
   await kestral.signIn(page);
   await page.getByRole("button", { name: "New chat" }).click();
   await send(page, "a private sentence");
-  await expect(page.getByText("Answer to: a private sentence.")).toBeVisible();
+  await expect(page.getByText("Answer to: a private sentence.", { exact: true })).toBeVisible();
   await composer(page).fill("an unsent private sentence");
 
   const stored = () => page.evaluate(async () => ({
@@ -47,6 +47,7 @@ test("nothing keeps Chat data or credentials in the browser", async ({ page, kes
   expect(responses.length).toBeGreaterThan(10);
   expect(responses.filter((response) => !response.cache?.includes("no-store"))).toEqual([]);
 
+  page.once("dialog", (dialog) => void dialog.accept()); // Signing out loses the unsent text.
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(page.getByRole("heading", { name: "Connect to your host" })).toBeVisible();
   await page.goBack().catch(() => null);

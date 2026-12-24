@@ -48,3 +48,5 @@ APP_RUNTIME_TRUST_AND_MANAGED_DATA.md
 .notes/
 .claude/
 /examples/action-script/target/
+/examples/action-script/dist/
+/examples/action-script/evaluation/__pycache__/

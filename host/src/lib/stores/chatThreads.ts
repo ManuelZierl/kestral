@@ -19,13 +19,13 @@ import { HostUnreachableError } from "$lib/commandError";
 import {
   ChatSendOutcomeError,
   deleteThreadAndChooseNext,
-  interruptedSend,
   unreceivedSend,
   upsertThreadSummary,
 } from "$lib/chat/chatThreadsModel";
 import type { ChatContribution, ChatProfileReceipt } from "$lib/api";
 import { synchronizeArtifactReferences } from "$lib/stores/artifacts";
 import { writable, get } from "svelte/store";
+import { newChatEngine } from "./newChatEngine";
 import { workspaceKey, workspaceSession } from "./workspace";
 import { recoverText, rememberText } from "./tabDrafts";
 
@@ -81,6 +81,7 @@ export function resetChatThreads() {
   sendsInFlight.clear();
   reattaching.clear();
   settledRequests.clear();
+  chatSendStartedAt.clear();
 }
 
 function beginThreadMutation(threadId: string): () => void {
@@ -161,7 +162,12 @@ function setSendNotice(threadId: string, notice: string | null) {
   });
 }
 
-function markThreadSending(threadId: string, sending: boolean) {
+/// When each running send began, for the elapsed time shown beside Cancel.
+export const chatSendStartedAt = new Map<string, number>();
+
+function markThreadSending(threadId: string, sending: boolean, startedAt = Date.now()) {
+  if (sending) chatSendStartedAt.set(threadId, startedAt);
+  else chatSendStartedAt.delete(threadId);
   sendingChatThreadIds.update((current) => {
     const next = new Set(current);
     if (sending) {
@@ -235,10 +241,12 @@ export async function selectChatThread(threadId: string) {
     // store remains not-loaded, so the UI does not mislabel unresolved ids as
     // removed or inconsistent.
   }
+  // While a change is in flight, a re-read of the open thread would undo what
+  // the view already shows. Opening that thread from elsewhere must still work.
   if (
     requestId !== selectRequestSequence ||
     mutationEpoch !== (threadMutationEpochs.get(threadId) ?? 0) ||
-    threadMutationsInFlight.has(threadId)
+    (threadMutationsInFlight.has(threadId) && get(activeChatThreadId) === threadId)
   ) {
     return;
   }
@@ -256,10 +264,9 @@ export async function selectChatThread(threadId: string) {
   });
   // The thread itself shows a send that is still open, including one made from
   // another device. Before the host has recorded it, only this browser knows.
-  const open = thread.messages.findLast((message) =>
-    message.status === "pending" && message.client_request_id
-  )?.client_request_id ?? pendingSend(threadId)?.requestId;
-  if (open) void reattachSend(threadId, open);
+  const open = thread.messages.findLast((message) => message.status === "pending" && message.client_request_id);
+  const openRequest = open?.client_request_id ?? pendingSend(threadId)?.requestId;
+  if (openRequest) void reattachSend(threadId, openRequest, open?.created_at);
 }
 
 let ensureChatThreadInFlight: Promise<void> | null = null;
@@ -303,6 +310,7 @@ export function ensureChatThread(): Promise<void> {
 function isUntouchedChatDraft(thread: ChatThread): boolean {
   const draft = get(chatDrafts).get(thread.id);
   return thread.revision === 0
+    && (thread.chat_agent_engine_ref ?? null) === newChatEngine()
     && thread.messages.length === 0
     && !draft?.text
     && (draft?.contributions.length ?? 0) === 0;
@@ -329,7 +337,7 @@ async function createNewChatThreadOnce(): Promise<ChatThread> {
     if (selected && isUntouchedChatDraft(selected)) return selected;
   }
 
-  const thread = await createChatThread();
+  const thread = await createChatThread(newChatEngine());
   requireCurrentSession();
   selectRequestSequence += 1;
   activeChatThread.set(thread);
@@ -366,6 +374,25 @@ async function mutateThread(threadId: string, updateDraft: boolean, mutate: () =
 
 export function renameExistingChatThread(threadId: string, title: string) {
   return mutateThread(threadId, false, () => renameChatThread(threadId, title));
+}
+
+/// Stop the running reply, wait for it to end, then delete the conversation.
+export async function cancelAndDeleteChatThread(threadId: string) {
+  const session = workspaceSession();
+  await cancelChatMessage(threadId);
+  await new Promise<void>((resolve) => {
+    let unsubscribe: (() => void) | null = null;
+    let done = false;
+    unsubscribe = sendingChatThreadIds.subscribe((sending) => {
+      if (done || sending.has(threadId)) return;
+      done = true;
+      unsubscribe?.();
+      resolve();
+    });
+    if (done) unsubscribe();
+  });
+  if (session !== workspaceSession()) return;
+  await deleteExistingChatThread(threadId);
 }
 
 export async function deleteExistingChatThread(threadId: string) {
@@ -480,8 +507,8 @@ async function followSend(
     try {
       const status = await getChatRequestStatus(threadId, requestId);
       if (!options.active()) break;
-      if (status.state === "completed") return await getChatThread(threadId);
-      if (status.state === "interrupted") throw interruptedSend();
+      // An interrupted message is recorded too, and its thread offers a resend.
+      if (status.state === "completed" || status.state === "interrupted") return await getChatThread(threadId);
       if (status.state === "running") {
         unknown = 0;
         options.onRunning({ text: status.text, reasoning: status.reasoning });
@@ -543,7 +570,7 @@ export function reconcileSends() {
 
 /// Pick up a send that this page did not start or no longer remembers, for
 /// example after the browser discarded and reloaded the tab.
-async function reattachSend(threadId: string, requestId: string): Promise<void> {
+async function reattachSend(threadId: string, requestId: string, startedAt?: string): Promise<void> {
   if (settledRequests.has(requestId) || reattaching.has(requestId) || get(sendingChatThreadIds).has(threadId)) return;
   const session = workspaceSession();
   let shown = false;
@@ -552,8 +579,8 @@ async function reattachSend(threadId: string, requestId: string): Promise<void> 
     const thread = await followSend(threadId, requestId, {
       active: () => session === workspaceSession() && (shown || !get(sendingChatThreadIds).has(threadId)),
       onRunning: (reply) => {
+        if (!shown) markThreadSending(threadId, true, startedAt ? Date.parse(startedAt) : Date.now());
         shown = true;
-        markThreadSending(threadId, true);
         updateStreamingReply(threadId, reply);
       },
       unreceived: (seen) => seen >= UNKNOWN_ANSWERS_AFTER_RELOAD,
@@ -572,11 +599,6 @@ async function reattachSend(threadId: string, requestId: string): Promise<void> 
     settledRequests.add(requestId);
     const text = recoverText(submittedTextKey(threadId));
     rememberText(submittedTextKey(threadId), "");
-    if (error.outcome === "interrupted") {
-      // The message itself is recorded and visible in the thread.
-      setSendNotice(threadId, error.message);
-      return;
-    }
     if (text) {
       const draft = get(chatDrafts).get(threadId)?.text ?? recoverText(threadId);
       setChatDraftText(threadId, [text, draft].filter(Boolean).join("\n\n"));
@@ -589,6 +611,13 @@ async function reattachSend(threadId: string, requestId: string): Promise<void> 
       markThreadSending(threadId, false);
     }
   }
+}
+
+/// An explicit resend is a new request, never a retry of the interrupted one.
+export async function sendMessageAgain(message: string) {
+  const threadId = get(activeChatThreadId);
+  if (threadId) persistPendingSend(threadId, null);
+  await sendMessageToActiveThread(message);
 }
 
 export async function sendMessageToActiveThread(

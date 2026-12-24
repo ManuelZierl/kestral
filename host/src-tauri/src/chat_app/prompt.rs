@@ -300,18 +300,26 @@ pub fn current_prompt_preview(
     app_config: &JsonObject,
     runtime: &ChatPromptRuntimeInput,
 ) -> Result<ChatPromptPreview, String> {
-    current_prompt_preview_with_model_profile(kernel, app_config, runtime, None)
+    current_prompt_preview_for(kernel, app_config, runtime, None, None)
 }
 
-pub fn current_prompt_preview_with_model_profile(
+pub(crate) fn current_prompt_preview_for(
     kernel: &Kernel,
     app_config: &JsonObject,
     runtime: &ChatPromptRuntimeInput,
     prompt_override: Option<&crate::chat_model_profiles::ChatModelProfilePrompt>,
+    identity: Option<&crate::identities::Identity>,
 ) -> Result<ChatPromptPreview, String> {
     let config = ChatPromptConfig::parse(app_config)?;
+    let (config, holder) = match identity {
+        Some(identity) => (
+            config.with_identity_context(&identity.spec.instructions, &identity.spec.skills)?,
+            crate::identities::identity_app_id(&identity.id),
+        ),
+        None => (config, chat_app_id()),
+    };
     let available = kernel
-        .available_capabilities_for(&chat_app_id())
+        .available_capabilities_for(&holder)
         .map_err(|error| format!("capability introspection failed: {error}"))?;
     let mut runtime = runtime.clone();
     runtime.mode = if compatible_granted_agent_engines(kernel, &available).len() == 1 {
