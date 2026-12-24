@@ -1224,6 +1224,29 @@ async fn create_routine(host: HostState<'_>, request: routines::RoutineSpec) -> 
 }
 
 #[tauri::command]
+async fn update_routine(
+    host: HostState<'_>,
+    id: String,
+    request: routines::RoutineSpec,
+) -> Result<(), String> {
+    routines::update(host.inner().clone(), id, request).await
+}
+
+#[tauri::command]
+async fn delete_routine(host: HostState<'_>, id: String) -> Result<(), String> {
+    let host = host.inner().clone();
+    routines::blocking(move || routines::delete(&host, &id)).await
+}
+
+#[tauri::command]
+async fn preview_routine(
+    host: HostState<'_>,
+    request: routines::RoutineSpec,
+) -> Result<routines::Preview, String> {
+    routines::preview(host.inner().clone(), request).await
+}
+
+#[tauri::command]
 async fn set_routine_paused(host: HostState<'_>, id: String, paused: bool) -> Result<(), String> {
     let host = host.inner().clone();
     routines::blocking(move || routines::pause(&host, &id, paused)).await
@@ -3570,6 +3593,7 @@ async fn set_app_enabled(
             }
             Ok(prepared) => {
                 activate_managed_app(host.inner().clone(), app_id.clone(), prepared, false).await?;
+                identities::restore_for_engine(host.inner(), &app_id).await?;
             }
         }
     } else {
@@ -3763,6 +3787,17 @@ async fn create_identity(
     request: identities::IdentitySpec,
 ) -> Result<(), String> {
     identities::create(host.inner().clone(), request)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+async fn update_identity(
+    host: HostState<'_>,
+    id: String,
+    request: identities::IdentitySpec,
+) -> Result<(), String> {
+    identities::update(host.inner().clone(), id, request)
         .await
         .map(|_| ())
 }
@@ -4510,6 +4545,7 @@ fn build_host_with_lock(
     app_manager.set_app_config_source(&config);
     let kernel_invoker =
         agent_worker::KernelInvokerClient::spawn(kernel.clone(), Some(config.clone()));
+    kernel_invoker.use_file_resources(file_resources.clone());
     let surface_ui = Arc::new(Mutex::new(SurfaceUiRegistry::new()));
     {
         let mut kernel_guard = kernel
@@ -4870,6 +4906,9 @@ pub fn run() {
             set_routine_paused,
             test_routine,
             list_routine_approvals,
+            update_routine,
+            delete_routine,
+            preview_routine,
             resolve_routine_approval,
             attach_chat_artifact,
             clear_secret,
@@ -4879,6 +4918,7 @@ pub fn run() {
             list_identities,
             create_identity,
             delete_identity,
+            update_identity,
             bind_thread_identity,
             create_kestral_profile,
             cancel_chat_message,

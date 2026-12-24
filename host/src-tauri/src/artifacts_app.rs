@@ -11,6 +11,7 @@ use app_host_kernel::primitives::capability::{
 };
 use app_host_kernel::primitives::grant::{DataScope, GrantCondition, GrantDuration, GrantScope};
 use app_host_kernel::JsonObject;
+use app_host_kernel::PrepareInvocation;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -153,21 +154,30 @@ fn is_purged(kernel: &Kernel, artifact_id: &str) -> bool {
         .any(|artifact| artifact.artifact_id.as_str() == artifact_id && artifact.purge.is_some())
 }
 
-/// Why a call can only fail, so that nobody is asked to approve it first.
-pub fn refusal_before_approval(
+/// Refuses a call that can only fail before anyone is asked to approve it.
+/// It takes the result of `prepare_invocation`, so only a holder whose grant
+/// already covers this artifact learns anything about it.
+pub(crate) fn refuse_accepted_call(
     kernel: &Kernel,
     capability: &CapabilityRef,
     input: &JsonObject,
-) -> Option<String> {
-    if capability.provider != artifacts_app_id()
-        || capability.capability != CapabilityName::new(ARTIFACTS_READ)
+    prepared: PrepareInvocation,
+) -> Result<PrepareInvocation, String> {
+    let PrepareInvocation::Prepared(token) = prepared else {
+        return Ok(prepared);
+    };
+    if capability.provider == artifacts_app_id()
+        && capability.capability == CapabilityName::new(ARTIFACTS_READ)
     {
-        return None;
+        if let Some(artifact_id) = input.get("artifact_id").and_then(serde_json::Value::as_str) {
+            if is_purged(kernel, artifact_id) {
+                return Err(format!(
+                    "The content of artifact '{artifact_id}' was purged and can no longer be read."
+                ));
+            }
+        }
     }
-    let artifact_id = input.get("artifact_id")?.as_str()?;
-    is_purged(kernel, artifact_id).then(|| {
-        format!("The content of artifact '{artifact_id}' was purged and can no longer be read.")
-    })
+    Ok(PrepareInvocation::Prepared(token))
 }
 
 pub fn contextualize_tools(kernel: &Kernel, available: &mut Vec<CapabilityUseView>) {

@@ -93,7 +93,7 @@
       kind: "app",
       appId: app.manifest.app_id,
       label: app.manifest.display_name,
-      icon: app.icon,
+      icon: app.icon ?? (app.manifest.app_id === "routines" ? { kind: "kestral", name: "clock" } : null),
     })),
   ]);
   const orderedDestinations = $derived(arrangeSidebarDestinations(destinations, $sidebarLayout));

@@ -8,6 +8,7 @@
     type InstalledApp,
   } from "$lib/api";
   import { apps as installedApps, refreshApps } from "$lib/stores/apps";
+  import { isInternalPrincipal } from "$lib/identities/principals";
   import { refreshGrants } from "$lib/stores/grants";
   import { refreshHost } from "$lib/stores/hostState";
   import AppManagerCard from "$lib/apps/AppManagerCard.svelte";
@@ -59,7 +60,7 @@
     try {
       const statuses = await listInstalledApps();
       await refreshApps();
-      managedApps = statuses;
+      managedApps = statuses.filter((app) => !isInternalPrincipal(app.id));
       loaded = true;
     } catch (failure) {
       const message = String(failure);
@@ -91,7 +92,7 @@
   }
 
   async function onChanged(next: AppStatusView[]) {
-    managedApps = next;
+    managedApps = next.filter((app) => !isInternalPrincipal(app.id));
     busy = true;
     waitingForKernel = false;
     busyMessage = "Updating apps…";
@@ -144,6 +145,9 @@
       : undefined,
   );
   const activeSurfaces = $derived(activeApp ? standaloneSurfaces(activeApp.manifest) : []);
+  // While a surface names the permission it was refused, the general line would
+  // only say the same thing again.
+  let refusalNotices = $state(0);
   const missing = $derived(activeApp ? missingRequestedCapabilities(activeApp.manifest, $grants) : []);
 </script>
 
@@ -155,7 +159,7 @@
     {#if error}
       <p class="load-error" role="alert">Could not load apps: {error}</p>
     {/if}
-    {#if missing.length > 0}
+    {#if missing.length > 0 && refusalNotices === 0}
       <p class="permissions-warning" role="status">
         {missing.length} permission{missing.length === 1 ? "" : "s"} needed — review this app under Apps.
       </p>
@@ -164,7 +168,13 @@
       <RoutinesSurface />
     {:else}
       {#each activeSurfaces as surface (surface.name)}
-        <SurfaceRenderer app={activeApp} {surface} fill onOutcome={refreshHost} />
+        <SurfaceRenderer
+          app={activeApp}
+          {surface}
+          fill
+          onOutcome={refreshHost}
+          onRefusal={(shown) => (refusalNotices += shown ? 1 : -1)}
+        />
       {/each}
     {/if}
   </section>

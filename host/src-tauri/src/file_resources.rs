@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use app_host_kernel::ids::{AppId, CapabilityName, ResourceId};
 use app_host_kernel::invocation::{CapabilityHandler, CapabilityOutcome, HandlerFailure};
-use app_host_kernel::kernel::Kernel;
+use app_host_kernel::kernel::{CapabilityUseView, Kernel, PrepareInvocation};
 use app_host_kernel::manifest::{AppManifest, GrantRequest};
 use app_host_kernel::primitives::capability::{
     CapabilityDeclaration, CapabilityEffect, CapabilityRef,
@@ -55,7 +55,12 @@ pub enum FileEntryKind {
 pub enum FileResourceStatus {
     Active,
     Removing,
+    /// The registered file or folder is no longer at its path.
+    Missing,
 }
+
+/// The registry as shared between the host, the broker's handlers and Chat.
+pub type SharedFileResources = Arc<Mutex<FileResourceRegistryService>>;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -525,6 +530,54 @@ impl FileResourceRegistryService {
         Ok(resource)
     }
 
+    /// Fails when a call on this target cannot succeed: the registered item is
+    /// gone, or the file to read, list or delete is not there.
+    pub fn check_target(
+        &self,
+        resource_id: &ResourceId,
+        relative_path: Option<&str>,
+        write: bool,
+    ) -> Result<(), String> {
+        let resource = self.active_resource(resource_id)?;
+        let root = Path::new(&resource.canonical_path);
+        if !root.exists() {
+            return Err(format!(
+                "'{}' is missing: it was moved or deleted after it was added.",
+                resource.display_name
+            ));
+        }
+        if write {
+            return Ok(());
+        }
+        resolve_target(root, resource.kind, relative_path, false)
+            .map(drop)
+            .map_err(|_| {
+                format!(
+                    "'{}' has no file '{}'.",
+                    resource.display_name,
+                    relative_path.unwrap_or_default()
+                )
+            })
+    }
+
+    /// Replaces host paths in an error with the resource's name. Errors reach
+    /// the model and the app, which only ever know names and relative paths.
+    pub fn without_host_paths(&self, resource_id: &ResourceId, message: &str) -> String {
+        let Some(resource) = self.resource(resource_id) else {
+            return message.to_string();
+        };
+        let root = Path::new(&resource.canonical_path);
+        let message = message.replace(&resource.canonical_path, &resource.display_name);
+        match root.parent().filter(|parent| parent.parent().is_some()) {
+            // Temporary files of a single-file resource sit beside it.
+            Some(parent) => message.replace(
+                &format!("{}{}", parent.display(), std::path::MAIN_SEPARATOR),
+                "",
+            ),
+            None => message,
+        }
+    }
+
     pub fn register_resource(&mut self, path: &Path) -> Result<TrustedFileResourceView, String> {
         let metadata = fs::symlink_metadata(path).map_err(|error| {
             format!("inspect selected path '{}' failed: {error}", path.display())
@@ -905,6 +958,8 @@ impl FileResourceRegistryService {
                 .contains(&resource.resource_id)
             {
                 FileResourceStatus::Removing
+            } else if !Path::new(&resource.canonical_path).exists() {
+                FileResourceStatus::Missing
             } else {
                 FileResourceStatus::Active
             },
@@ -1179,16 +1234,109 @@ enum FileOperation {
     Delete,
 }
 
-fn boxed_handler(
-    registry: Arc<Mutex<FileResourceRegistryService>>,
-    operation: FileOperation,
-) -> CapabilityHandler {
-    Box::new(move |input, context| match operation {
-        FileOperation::List => handle_list(&registry, input, context),
-        FileOperation::Read => handle_read(&registry, input, context),
-        FileOperation::Write => handle_write(&registry, input, context),
-        FileOperation::Delete => handle_delete(&registry, input, context),
+fn boxed_handler(registry: SharedFileResources, operation: FileOperation) -> CapabilityHandler {
+    Box::new(move |input, context| {
+        let result = match operation {
+            FileOperation::List => handle_list(&registry, input, context),
+            FileOperation::Read => handle_read(&registry, input, context),
+            FileOperation::Write => handle_write(&registry, input, context),
+            FileOperation::Delete => handle_delete(&registry, input, context),
+        };
+        result.map_err(|HandlerFailure(message)| {
+            match (input_resource_id(input), registry.lock()) {
+                (Some(id), Ok(registry)) => {
+                    HandlerFailure(registry.without_host_paths(&id, &message))
+                }
+                _ => HandlerFailure(message),
+            }
+        })
     })
+}
+
+fn input_resource_id(input: &JsonObject) -> Option<ResourceId> {
+    input
+        .get("resource_id")
+        .and_then(serde_json::Value::as_str)
+        .map(ResourceId::new)
+}
+
+/// Refuses a file call that can only fail before anyone is asked to approve it.
+/// It takes the result of `prepare_invocation`, so only a holder whose grant
+/// already covers the resource learns anything about it.
+pub(crate) fn refuse_accepted_call(
+    registry: Option<&SharedFileResources>,
+    capability: &CapabilityRef,
+    input: &JsonObject,
+    prepared: PrepareInvocation,
+) -> Result<PrepareInvocation, String> {
+    let PrepareInvocation::Prepared(token) = prepared else {
+        return Ok(prepared);
+    };
+    if capability.provider == file_broker_app_id() {
+        if let (Some(registry), Some(id)) = (registry, input_resource_id(input)) {
+            let registry = registry
+                .lock()
+                .map_err(|_| "file resource registry lock poisoned".to_string())?;
+            registry.check_target(
+                &id,
+                input
+                    .get("relative_path")
+                    .and_then(serde_json::Value::as_str),
+                capability.capability.as_str() == "file.create-or-replace",
+            )?;
+        }
+    }
+    Ok(PrepareInvocation::Prepared(token))
+}
+
+/// Tells the model which file or folder each authorized id stands for, so it
+/// does not have to guess. Host paths are never included.
+pub(crate) fn name_tool_resources(
+    registry: Option<&SharedFileResources>,
+    available: &mut [CapabilityUseView],
+) {
+    let Some(Ok(registry)) = registry.map(|registry| registry.lock()) else {
+        return;
+    };
+    for view in available {
+        if view.provider_app_id != file_broker_app_id() {
+            continue;
+        }
+        let ids = view
+            .authorizations
+            .iter()
+            .filter_map(|authorization| match &authorization.data_scope {
+                DataScope::Resources { resource_ids } => Some(resource_ids),
+                DataScope::None | DataScope::AllResources => None,
+            })
+            .flatten()
+            .collect::<std::collections::BTreeSet<_>>();
+        let names = ids
+            .into_iter()
+            .filter_map(|id| {
+                let resource = registry.view_for(registry.resource(id)?);
+                let kind = match resource.kind {
+                    FileResourceKind::File => "file",
+                    FileResourceKind::Directory => "folder",
+                };
+                let missing = match resource.status {
+                    FileResourceStatus::Missing => ", missing",
+                    _ => "",
+                };
+                Some(format!(
+                    "{id} is the {kind} {}{missing}",
+                    serde_json::Value::String(resource.display_name)
+                ))
+            })
+            .collect::<Vec<_>>();
+        if !names.is_empty() {
+            view.description = format!(
+                "{}. Registered resources: {}.",
+                view.description,
+                names.join("; ")
+            );
+        }
+    }
 }
 
 fn handle_list(
@@ -1473,11 +1621,8 @@ fn ensure_within_root(root: &Path, target: &Path) -> Result<(), String> {
     if target.starts_with(root) {
         Ok(())
     } else {
-        Err(format!(
-            "path '{}' escapes resource root '{}'",
-            target.display(),
-            root.display()
-        ))
+        // The target lies elsewhere on the host, so it is not named.
+        Err("path escapes resource root".into())
     }
 }
 

@@ -26,6 +26,7 @@ export function upsertThreadSummary(
     created_at: thread.created_at,
     updated_at: thread.updated_at,
     message_count: thread.messages.length,
+    identity_id: thread.identity_id,
   };
   return sortByLatest([nextSummary, ...threadSummaries.filter((item) => item.id !== thread.id)]);
 }

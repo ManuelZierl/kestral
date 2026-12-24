@@ -266,7 +266,7 @@ schedule, create a
 for the Routines app that calls `apply_retention` from Hindsight Memory with
 input `{"namespace": "personal"}` on a UTC cron such as `0 3 * * *`. Grant the
 Routines app `apply_retention` in **Settings → Permissions**. With
-**Requires approval**, each run waits in the routine approval inbox. The app
+**Requires approval**, each run waits in the routine approval inbox on the Routines page. The app
 itself has no scheduler, so retention does not run while Kestral is closed.
 
 ## Data and recovery

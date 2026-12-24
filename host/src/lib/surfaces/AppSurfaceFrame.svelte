@@ -1,6 +1,6 @@
 <script lang="ts">
   import { isKernelBusy } from "$lib/commandError";
-  import { onDestroy, onMount } from "svelte";
+  import { onDestroy, onMount, untrack } from "svelte";
   import { get } from "svelte/store";
   import { scopeCovers } from "$lib/apps/appMetadata";
   import { grants, requestManifestGrantAndRefresh } from "$lib/stores/grants";
@@ -67,13 +67,15 @@
     /// `ready` handshake, `error` after a failed load or a hang. Extension
     /// owners use this to honour slot state only from a frame that is live.
     onStatus?: (status: "loading" | "ready" | "error") => void;
+    /** The host's own notice about a missing permission appeared or went away. */
+    onRefusal?: (shown: boolean) => void;
     /// How long to wait for the frame's `ready` before declaring it hung. A
     /// frame that never responds is isolated as an error — it never blocks or
     /// crashes the host.
     handshakeTimeoutMs?: number;
   }
 
-  let { app, surface, bundle, extensionContext = {}, fill = false, onOutcome, onExtensionState, onStatus, handshakeTimeoutMs = 10000 }: Props = $props();
+  let { app, surface, bundle, extensionContext = {}, fill = false, onOutcome, onExtensionState, onStatus, onRefusal, handshakeTimeoutMs = 10000 }: Props = $props();
 
   let status = $state<"loading" | "ready" | "error">("loading");
   $effect(() => {
@@ -103,6 +105,12 @@
           scopeCovers({ kind: "exact-capability", ...refused! }, request.scope)) ?? null
       : null,
   );
+  // Lets the surrounding page drop its own, vaguer permission line.
+  $effect(() => {
+    if (!refused) return;
+    untrack(() => onRefusal?.(true));
+    return () => untrack(() => onRefusal?.(false));
+  });
   // Refusal codes the app repeats are not words; the notice above explains them.
   const visibleNotice = $derived(
     appNotice?.replace(/\b(no-grant|grant-expired|grant-revoked)\b/g, "permission missing") ?? null,

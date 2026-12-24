@@ -415,6 +415,7 @@ pub(crate) async fn send_chat_message_with_progress(
         let history = history.clone();
         let trimmed = trimmed.clone();
         let current_thread_id = thread_id.clone();
+        let file_resources = host.file_resources.clone();
         let model_contributions = contribution_receipt.clone();
         move |kernel| {
             chat_app::prepare_chat_message_with_prompt_for_consumer(
@@ -435,6 +436,7 @@ pub(crate) async fn send_chat_message_with_progress(
                 Duration::from_secs(agent_timeout_secs),
                 model_settings,
                 execution_engine.clone(),
+                Some(&file_resources),
                 consumer_app_id,
             )
         }

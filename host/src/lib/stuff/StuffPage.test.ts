@@ -126,6 +126,15 @@ describe("StuffPage artifact access", () => {
     expect(screen.getByText("The answer", { selector: "p.preview" })).toBeTruthy();
   });
 
+  it("says there are only model replies, and speaks of filters only when one is set", async () => {
+    artifacts.set([{ ...artifact, artifact_type: "llm-response", content: { message: { content: "Hi" } } }]);
+    render(StuffPage);
+    expect(screen.getByText("Only model replies so far")).toBeTruthy();
+    expect(screen.queryByText("No matching artifacts")).toBeNull();
+    await fireEvent.input(screen.getByRole("searchbox"), { target: { value: "nothing" } });
+    expect(screen.getByText("No matching artifacts")).toBeTruthy();
+  });
+
   it("lets the user allow one artifact without entering a resource id", async () => {
     render(StuffPage);
 

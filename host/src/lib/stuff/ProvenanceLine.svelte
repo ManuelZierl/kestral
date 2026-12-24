@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Artifact } from "$lib/api";
   import { apps } from "$lib/stores/apps";
+  import { appName } from "$lib/stuff/appName";
   import { openActivity } from "$lib/stores/navigation";
   import { capabilityLabel } from "$lib/system/capabilityLabel";
 
@@ -10,10 +11,7 @@
 
   let { artifact }: Props = $props();
 
-  const producer = $derived(
-    $apps.find((app) => app.manifest.app_id === artifact.provenance.produced_by)?.manifest.display_name
-      ?? artifact.provenance.produced_by,
-  );
+  const producer = $derived(appName($apps, artifact.provenance.produced_by));
 </script>
 
 <p class="provenance">

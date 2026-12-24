@@ -1035,8 +1035,6 @@ impl AppManager {
 
     // -- status --------------------------------------------------------------
 
-    /// The full manager list: bundled apps (read-only) plus every managed app,
-    /// active or not.
     /// Permissions an enabled package asks for on behalf of another app (Chat
     /// using its actions, for example), which that app's manifest does not list.
     pub fn package_permission_requests(&self) -> Vec<PackagePermissionRequest> {
@@ -1061,6 +1059,8 @@ impl AppManager {
             .collect()
     }
 
+    /// The full manager list: bundled apps (read-only) plus every managed app,
+    /// active or not.
     pub fn status_views(
         &self,
         kernel: &Kernel,

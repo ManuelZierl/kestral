@@ -51,11 +51,14 @@ impl Trigger {
             Self::Cron { expression }
                 if expression.len() <= 128 && expression.split_whitespace().count() == 5 =>
             {
+                const INVALID: &str =
+                    "That cron schedule is not valid. Use five fields: minute, hour, \
+                    day, month and weekday, for example 0 9 * * 1-5.";
                 Cron::from_str(expression)
-                    .map_err(|e| e.to_string())?
+                    .map_err(|_| INVALID)?
                     .find_next_occurrence(&now, false)
                     .map(Some)
-                    .map_err(|e| e.to_string())
+                    .map_err(|_| INVALID.into())
             }
             Self::Event {
                 topic,
@@ -203,6 +206,20 @@ impl Routine {
         self.record(None, reason);
     }
 
+    pub fn redefine(&mut self, spec: RoutineSpec) -> Result<(), String> {
+        if !self.active.is_empty() {
+            return Err("A run is still open. Pause the routine, then edit it".into());
+        }
+        self.next_at = spec.trigger.next(Utc::now())?;
+        // The stored runs must fit the new limit; the newest ones count.
+        let excess = self.starts.len().saturating_sub(spec.budget.max_runs);
+        self.starts.drain(..excess);
+        self.spec = spec;
+        self.failures = 0;
+        self.record(None, "Edited");
+        Ok(())
+    }
+
     pub fn resume(&mut self) -> Result<(), String> {
         self.next_at = self.spec.trigger.next(Utc::now())?;
         self.paused = false;
@@ -312,6 +329,12 @@ impl Store {
         }
         let mut candidate = self.document.clone();
         candidate.routines.push(routine);
+        self.commit(candidate)
+    }
+
+    pub fn remove(&mut self, id: &str) -> Result<(), String> {
+        let mut candidate = self.document.clone();
+        candidate.routines.retain(|r| r.id != id);
         self.commit(candidate)
     }
 

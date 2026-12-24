@@ -399,6 +399,20 @@ async fn dispatch(
         "create_routine" => {
             done!(crate::create_routine(state!(), argument(&arguments, "request")?).await)
         }
+        "update_routine" => done!(
+            crate::update_routine(
+                state!(),
+                argument(&arguments, "id")?,
+                argument(&arguments, "request")?
+            )
+            .await
+        ),
+        "delete_routine" => {
+            done!(crate::delete_routine(state!(), argument(&arguments, "id")?).await)
+        }
+        "preview_routine" => {
+            done!(crate::preview_routine(state!(), argument(&arguments, "request")?).await)
+        }
         "set_routine_paused" => done!(
             crate::set_routine_paused(
                 state!(),
@@ -494,6 +508,16 @@ async fn dispatch(
             )
         }
         "list_identities" => done!(crate::list_identities(state!())),
+        "update_identity" => {
+            done!(
+                crate::update_identity(
+                    state!(),
+                    argument(&arguments, "id")?,
+                    argument(&arguments, "request")?
+                )
+                .await
+            )
+        }
         "create_identity" => {
             done!(crate::create_identity(state!(), argument(&arguments, "request")?).await)
         }
@@ -1060,14 +1084,15 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "set_chat_thread_profile"
         | "set_chat_agent_engine"
         | "remove_chat_contribution" => Some(&["chat"]),
-        "create_identity" | "delete_identity" | "bind_thread_identity" => {
+        "create_identity" | "update_identity" | "delete_identity" | "bind_thread_identity" => {
             Some(&["chat", "config", "grants", "records"])
         }
         // A send may issue the chosen model's permission.
         "send_chat_message" => Some(&["artifacts", "chat", "grants", "records"]),
         "cancel_chat_message" => Some(&["artifacts", "chat", "records"]),
         // An event-triggered routine installs its host subscription app.
-        "create_routine" => Some(&["apps", "grants", "records"]),
+        "create_routine" | "update_routine" => Some(&["apps", "grants", "records"]),
+        "delete_routine" => Some(&["records"]),
         "test_routine" | "resolve_routine_approval" => Some(&["artifacts", "records"]),
         "transcribe_chat_audio" | "cancel_chat_audio" => Some(&["artifacts", "records"]),
         "update_host_config"
@@ -1161,6 +1186,7 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "list_publisher_trust"
         | "list_routine_approvals"
         | "list_routines"
+        | "preview_routine"
         | "list_trusted_file_resources"
         | "list_trusted_notices"
         | "managed_data_request"
