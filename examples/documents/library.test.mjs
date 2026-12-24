@@ -14,7 +14,7 @@ function dashboard(appHost, file) {
     return controls.get(selector);
   }
   querySelector("#file").files = file ? [file] : [];
-  runInNewContext(script, { document: { querySelector }, window: { appHost: { getConfig: async () => ({}), ...appHost } }, btoa, crypto });
+  runInNewContext(script, { document: { querySelector }, window: { appHost: { getConfig: async () => ({}), ready() {}, ...appHost } }, btoa, crypto });
   querySelector("#resource").value = "fixture";
   return querySelector;
 }

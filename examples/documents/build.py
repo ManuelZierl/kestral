@@ -62,7 +62,7 @@ for name, data in {
     assets[name] = "sha256-" + hashlib.sha256(data).hexdigest()
 
 (dest / "app.json").write_text(json.dumps({
-    "format_version": 1, "id": app, "version": "0.2.0", "display_name": "Documents",
+    "format_version": 1, "id": app, "version": "0.2.1", "display_name": "Documents",
     "description": f"Local document search for {owner}.", "license": "MIT", "min_host_version": "0.1.0-alpha.1",
     "manifest": {"capabilities": capabilities, "grant_requests": grants,
                  "artifact_types": [{"name": "document-evidence", "description": "Document operation receipt or evidence",

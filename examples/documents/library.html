@@ -138,4 +138,6 @@ $("#remove").onclick = () => {
   if (!ref.resource_id) return statusText("Enter a Resource ID or choose a file.");
   return change("remove", ref, ref);
 };
+// The host shows the surface only after this handshake; without it the frame is stopped.
+window.appHost.ready();
 </script></html>

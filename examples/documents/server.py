@@ -231,7 +231,7 @@ if __name__ == "__main__":
         method, params = request["method"], request.get("params", {})
         if method == "initialize":
             response = {"protocolVersion": params["protocolVersion"], "capabilities": {"tools": {}},
-                        "serverInfo": {"name": "documents", "version": "0.2.0"}}
+                        "serverInfo": {"name": "documents", "version": "0.2.1"}}
         elif method == "tools/list":
             response = {"tools": config["tools"]}
         elif method == "ping":
