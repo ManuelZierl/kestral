@@ -142,6 +142,13 @@ In split mode, the Ubuntu machine owns all data, files, workers, MCP connections
 grants, Runs, artifacts, and secrets. The browser has no access to the client
 machine's filesystem and needs no Tauri executable.
 
+The exact `v0.1.0-alpha.1` archives were qualified on two separate Ubuntu
+virtual machines over HTTPS: pairing, owner views, a custom-app action, sign-out,
+rejection of the former session, and file access limited to the backend machine.
+The record with topology, hashes and limits is
+`release/qualification/v0.1.0-alpha.1/split-deployment.json`. That release needs
+[documented exceptions]({{ internal_link_prefix }}{% link lan-access.md %}#exceptions-for-the-published-v010-alpha1).
+
 The browser is a paired trusted owner console. SSH bootstraps a WebAuthn passkey,
 and its short-lived authenticated session authorizes the complete remote owner
 command surface. Use only HTTPS, a VPN, encrypted tunnel, or equivalent secure

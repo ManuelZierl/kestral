@@ -94,22 +94,57 @@ guest Wi-Fi, and VPN peers are not inherently trusted.
 
 ## 3. Run the backend on loopback
 
-Extract the **server** release archive using the
-[split deployment instructions]({{ internal_link_prefix }}{% link deployment-modes.md %}#run-an-ubuntu-backend).
-Start `host-server` as an unprivileged account, with a persistent data directory:
+Create an unprivileged account for the backend and extract the **server**
+release archive. The account can run these files but not change them:
 
 ~~~sh
-export HOST_REMOTE_BIND="127.0.0.1:4310"
-export HOST_REMOTE_ORIGIN="https://kestral.home.arpa"
-export HOST_RESOURCE_DIR="$PWD"
-export KESTRAL_DATA_DIR="$HOME/.local/share/kestral-alpha"
-./host-server
+sudo adduser --disabled-password --gecos "" kestral
+sudo mkdir -p /opt/kestral
+sudo tar -xzf kestral-0.1.0-alpha.1-linux-x86_64-server.tar.gz \
+  -C /opt/kestral --strip-components=1 --no-same-owner
 ~~~
+
+The [split deployment page]({{ internal_link_prefix }}{% link deployment-modes.md %}#run-an-ubuntu-backend)
+describes the archive and its runtime requirements. A backend started in an SSH
+session stops when that session ends, so run it as a service. Save this unit as
+`/etc/systemd/system/kestral.service`:
+
+~~~ini
+[Unit]
+Description=Kestral backend
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=kestral
+WorkingDirectory=/opt/kestral
+Environment=HOST_REMOTE_BIND=127.0.0.1:4310
+Environment=HOST_REMOTE_ORIGIN=https://kestral.home.arpa
+Environment=HOST_RESOURCE_DIR=/opt/kestral
+Environment=KESTRAL_DATA_DIR=/home/kestral/.local/share/kestral-alpha
+ExecStart=/opt/kestral/host-server
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+~~~
+
+Start it now and at every boot, then check its log:
+
+~~~sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now kestral
+journalctl -u kestral
+~~~
+
+A service like this has no unlocked Secret Service, so **Settings → Model
+providers** cannot store an API key: saving one fails instead of falling back
+to plain text. Model servers that need no key, such as Ollama, work without it.
 
 The exact browser origin (scheme, hostname, **and port**) must be fixed before
 the first passkey registration. Do **not** set
 `HOST_REMOTE_ALLOW_INSECURE_HTTP` or bind the backend to `0.0.0.0`.
-Retain the same `KESTRAL_DATA_DIR` for later pairing/recovery commands.
+Use the same account and `KESTRAL_DATA_DIR` for later pairing/recovery commands.
 
 ## 4. Serve the same origin with HTTPS
 
@@ -191,13 +226,51 @@ remove the client trust entry if the CA key is compromised. With local-CA
 deployment, avoid enabling long-lived HSTS until certificate trust and recovery
 are working on every device.
 
+### Exceptions for the published v0.1.0-alpha.1
+
+Later builds need none of these. For that release only:
+
+- Its browser client starts from an inline script, which the policy above
+  blocks: the page stays blank. Change `script-src 'self'` to
+  `script-src 'self' 'sha256-D8bhNsZir4wRA7LRO7RLMcYPhFB1BSSItE4OHmKGJgI='`,
+  the hash of that one script. Never use `'unsafe-inline'` for `script-src`.
+- Its backend closes some connections without telling the proxy, so an action
+  can fail with HTTP 502. Replace the `reverse_proxy` line with:
+
+  ~~~caddy
+  reverse_proxy 127.0.0.1:4310 {
+      transport http {
+          keepalive off
+      }
+  }
+  ~~~
+
+- Its browser client loses requests when more than six run at once, which
+  HTTP/2 allows. A chat message can then fail with "Couldn't send your message".
+  Limit the proxy to HTTP/1.1 by adding this to the global options block, next to
+  `auto_https`:
+
+  ~~~caddy-global
+  servers {
+      protocols h1
+  }
+  ~~~
+
+- When a session ended while a page was open, for example because the backend
+  restarted, reload the page after signing in again. Otherwise the old error
+  stays visible.
+- It requires an API key for every model server, even a local one that ignores
+  it. Without an unlocked Secret Service it cannot save one.
+
 ## 5. Pair and verify on a second device
 
-From SSH on Ubuntu, under the **same account and data directory**, run:
+From SSH on Ubuntu, under the **same account and data directory** as the
+service, run:
 
 ~~~sh
+sudo -iu kestral
 export KESTRAL_DATA_DIR="$HOME/.local/share/kestral-alpha"
-./host-server owner pair
+/opt/kestral/host-server owner pair
 ~~~
 
 The pairing code expires in ten minutes and is consumed when registration
@@ -224,9 +297,10 @@ From a **different device on the intended LAN**:
 Record the OS/browser, hostname, DNS result, certificate issuer and trust
 method, LAN/firewall topology, exact release artifact hashes, pairing result,
 one authenticated app action, sign-out/revocation, and any failures.
-**This is a manual acceptance procedure, not a claim that cross-device
-qualification has already been completed.** See issue #15 for the distinct
-cross-machine release qualification.
+**This is a manual acceptance procedure for your own network.** The automated
+[cross-machine qualification]({{ internal_link_prefix }}{% link contributing.md %}#cross-machine-qualification)
+uses two virtual machines and a virtual passkey. No physical second device or
+router has been qualified.
 
 ## Troubleshooting and recovery
 
@@ -244,8 +318,8 @@ cross-machine release qualification.
 **Changing hostname, scheme, port or relying-party ID is a passkey migration, not
 just a DNS edit.** Kestral refuses to load an existing owner auth document with
 a different configured origin/RP ID. Preserve a backup of the profile, stop the
-backend, then run `./host-server owner reset --confirm` using the **same
-`KESTRAL_DATA_DIR`**. This revokes *all* owner passkeys (not app data).
+backend, then run `/opt/kestral/host-server owner reset --confirm` with the **same
+account and `KESTRAL_DATA_DIR`**. This revokes *all* owner passkeys (not app data).
 Start with the new stable `HOST_REMOTE_ORIGIN`, generate a fresh pairing code,
 and re-pair each device. Do not delete the entire profile to fix auth.
 

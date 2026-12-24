@@ -154,6 +154,9 @@ These limits apply to the optional Documents app (`apps/documents`).
 - Outbound MCP uses bearer-token profiles. OAuth protected-resource and
   audience validation are not implemented.
 - Backend/client split mode is single-owner and has no tenant isolation.
+- Split mode is qualified between two virtual machines with Chromium, a virtual
+  passkey and a scripted model, not with a physical second device, a home
+  router, other browsers or a hardware passkey.
 - A passkey-authenticated browser session authorizes the full owner command
   surface. There is no narrower read-only remote role; capability-scoped
   integrations must use MCP export profiles. Sessions are in-memory and a
