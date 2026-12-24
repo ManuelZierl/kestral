@@ -2971,6 +2971,38 @@ async fn request_manifest_grant(
 }
 
 #[tauri::command]
+fn list_package_permission_requests(
+    host: HostState<'_>,
+) -> Result<Vec<app_manager::PackagePermissionRequest>, CommandError> {
+    Ok(host
+        .app_manager
+        .lock()
+        .map_err(|_| "app manager lock poisoned".to_string())?
+        .package_permission_requests())
+}
+
+#[tauri::command]
+async fn request_package_permission(
+    host: HostState<'_>,
+    app_id: AppId,
+    holder: AppId,
+    request: GrantRequest,
+) -> Result<(), String> {
+    // Only what an installed package itself declares can be asked for here.
+    let declared = host
+        .app_manager
+        .lock()
+        .map_err(|_| "app manager lock poisoned".to_string())?
+        .package_permission_requests()
+        .into_iter()
+        .any(|entry| entry.app_id == app_id && entry.holder == holder && entry.request == request);
+    if !declared {
+        return Err("permission is not declared by this app's package".into());
+    }
+    issue_grant_phased(host.inner().clone(), holder, request).await
+}
+
+#[tauri::command]
 async fn issue_editor_grant(
     host: HostState<'_>,
     request: GrantEditorRequest,
@@ -4923,6 +4955,8 @@ pub fn run() {
             put_surface_state,
             request_app_grants,
             request_manifest_grant,
+            list_package_permission_requests,
+            request_package_permission,
             submit_permission_proposal,
             request_system_reset,
             rename_chat_thread,

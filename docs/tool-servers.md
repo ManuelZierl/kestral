@@ -126,7 +126,7 @@ not expose the MCP tools themselves as callable until their grants exist.
 Review the proposal card in Chat and choose **Review and grant**. Kestral
 revalidates the connected provider and capability, then shows the exact grant in
 trusted chrome. Approval gives the requesting app access to that capability
-with **Approval for delegated/high-impact use** as the default policy, so the
+with **Ask me every time** as the default policy, so the
 later tool call still requires its own decision.
 
 The saved Kestral documentation shortcut follows this same flow. Connecting it

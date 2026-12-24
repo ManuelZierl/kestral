@@ -623,6 +623,13 @@ request answered in one window closes in the others and says whether it was
 allowed or refused. An answer that arrives after that changes nothing. A
 permission that expires stops showing as active without a reload.
 
+**Settings → Permissions** lists what each app holds and, as **Requested, not
+granted**, what an app or its package asked for and does not have, with a
+**Grant** button. A permission runs as **Ask me every time**, **Tell me** or
+**Don't ask**. Under **Add permission** you tick files, artifacts or models by
+name. A permission about something that no longer exists cannot be granted
+again.
+
 Kestral remembers a permission you refused, revoked or changed and does not ask
 for it again when it restarts; grant it under **Settings → Permissions** when you
 want it. Restarting never waits for an answer: a question still open about an

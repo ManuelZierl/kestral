@@ -109,7 +109,7 @@ export function namedResource(id: string, directory: ApprovalDirectory): Named |
   }
   const identity = directory.identities.find((entry) => entry.id === id);
   if (identity) return { id, name: `Identity “${identity.display_name}”` };
-  if (id.startsWith("llm-profile:")) return { id, name: `Model provider “${id.slice("llm-profile:".length)}”` };
+  if (id.startsWith("llm-profile:")) return { id, name: `Model provider “${id.slice("llm-profile:".length).replace(/^llm-provider\//, "")}”` };
   if (id === "llm-zone:local") return { id, name: "Models on this computer" };
   if (id === "llm-zone:cloud") return { id, name: "Cloud models" };
   return null;

@@ -1906,6 +1906,20 @@ export const requestAppGrants = (appId: string) =>
   invoke<void>("request_app_grants", { appId });
 export const requestManifestGrant = (appId: string, request: GrantRequest) =>
   invoke<void>("request_manifest_grant", { appId, request });
+export interface PackagePermissionRequest {
+  /** The app whose package declares the request. */
+  app_id: string;
+  holder: string;
+  request: GrantRequest;
+}
+export const listPackagePermissionRequests = () =>
+  invoke<PackagePermissionRequest[]>("list_package_permission_requests");
+export const requestPackagePermission = (entry: PackagePermissionRequest) =>
+  invoke<void>("request_package_permission", {
+    appId: entry.app_id,
+    holder: entry.holder,
+    request: entry.request,
+  });
 export const submitPermissionProposal = (artifactId: string) =>
   invoke<PermissionProposalSubmission>("submit_permission_proposal", { artifactId });
 export const issueEditorGrant = (request: GrantEditorRequest) =>

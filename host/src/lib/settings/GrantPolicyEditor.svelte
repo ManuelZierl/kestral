@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, tick } from "svelte";
+  import { onDestroy, onMount, tick } from "svelte";
   import type {
     GrantCondition,
     GrantDuration,
@@ -7,7 +7,9 @@
     GrantRequest,
     GrantScope,
     GrantView,
+    PackagePermissionRequest,
   } from "$lib/api";
+  import { listPackagePermissionRequests } from "$lib/api";
   import GrantTable from "$lib/grants/GrantTable.svelte";
   import LoadingIndicator from "$lib/shell/LoadingIndicator.svelte";
   import { apps, appsLoaded } from "$lib/stores/apps";
@@ -16,6 +18,7 @@
     issueEditorGrantAndRefresh,
     replaceGrantAndRefresh,
     requestManifestGrantAndRefresh,
+    requestPackagePermissionAndRefresh,
     revokeGrantAndRefresh,
   } from "$lib/stores/grants";
   import { dataScopeLabel } from "$lib/system/dataScopeLabel";
@@ -23,16 +26,70 @@
     conditionLabel,
     groupPermissions,
     scopeKey,
+    unavailable,
     type PermissionEntry,
   } from "$lib/settings/permissionsModel";
   import { parseExpiry, secondsToExpiry, type ExpiryUnit } from "$lib/settings/grantExpiry";
   import { permissionTarget } from "$lib/stores/navigation";
   import { scrollTargetIntoView } from "$lib/a11y/scroll";
+  import { EMPTY_DIRECTORY, namedResource } from "$lib/chrome/approvalSubjects";
   import ActionIcon from "$lib/settings/ActionIcon.svelte";
+  import ResourcePicker from "$lib/settings/ResourcePicker.svelte";
+  import { artifacts } from "$lib/stores/artifacts";
+  import { fileResources, fileResourcesLoaded, refreshFileResources } from "$lib/stores/fileResources";
+  import { hostConfig } from "$lib/stores/config";
 
   const ARTIFACTS_APP_ID = "com.ma-zierl.kestral-artifacts";
 
-  const groups = $derived(groupPermissions($grants, $apps));
+  let packageRequests = $state<PackagePermissionRequest[]>([]);
+  onMount(() => {
+    void (async () => {
+      try {
+        packageRequests = (await listPackagePermissionRequests()) ?? [];
+      } catch {
+        // The manifests' own requests are still listed.
+      }
+    })();
+    if (!$fileResourcesLoaded) void refreshFileResources()?.catch(() => {});
+  });
+
+  const world = $derived({
+    apps: $apps,
+    files: $fileResourcesLoaded ? $fileResources.map((entry) => entry.resource_id) : null,
+    providers: $hostConfig ? Object.keys($hostConfig.connectors) : null,
+  });
+  const groups = $derived(
+    groupPermissions($grants, $apps, packageRequests)
+      .map((group) => ({
+        ...group,
+        entries: group.entries.filter(
+          (entry) => entry.current.status === "active" || !unavailable(entry, world)?.remove,
+        ),
+      }))
+      .filter((group) => group.entries.length > 0 || group.neverGranted.length > 0),
+  );
+  /** Set when a link asked about an app that has nothing to show. */
+  let nothingFor = $state<string | null>(null);
+
+  /** The package asking on `holder`'s behalf, if the manifest itself does not. */
+  function packageRequest(holder: string, request: GrantRequest): PackagePermissionRequest | null {
+    const key = scopeKey(request.scope, request.data_scope);
+    const matches = (other: GrantRequest) => scopeKey(other.scope, other.data_scope) === key;
+    const own = $apps.find((app) => app.manifest.app_id === holder)?.manifest.grant_requests;
+    if (own?.some(matches)) return null;
+    return packageRequests.find((entry) => entry.holder === holder && matches(entry.request)) ?? null;
+  }
+
+  function appName(appId: string): string {
+    return $apps.find((app) => app.manifest.app_id === appId)?.manifest.display_name ?? appId;
+  }
+
+  function requestPermission(holder: string, request: GrantRequest): Promise<void> {
+    const fromPackage = packageRequest(holder, request);
+    return fromPackage
+      ? requestPackagePermissionAndRefresh(fromPackage)
+      : requestManifestGrantAndRefresh(holder, request);
+  }
   let handledTargetRequest = 0;
   let highlightedGrantId = $state<string | null>(null);
   let highlightedAppId = $state<string | null>(null);
@@ -85,19 +142,35 @@
         .flatMap((group) => group.entries)
         .find((entry) => entryGrantIds(entry).includes(target.grantId));
       if (!match) return;
-    } else if (!groups.some((group) => group.appId === target.appId)) {
-      return;
     }
+    // An app's permissions include those other apps would hold to use it.
+    let appIds: string[] = [];
+    if (target.kind === "app") {
+      if (!$appsLoaded || !$grantsLoaded) return;
+      appIds = [
+        target.appId,
+        ...packageRequests.filter((entry) => entry.app_id === target.appId).map((entry) => entry.holder),
+      ].filter((appId) => groups.some((group) => group.appId === appId));
+      if (appIds.length === 0) {
+        nothingFor = appName(target.appId);
+        return;
+      }
+    }
+    nothingFor = null;
 
     handledTargetRequest = target.request;
     highlightedGrantId = target.kind === "grant" ? target.grantId : null;
-    highlightedAppId = target.kind === "app" ? target.appId : null;
+    highlightedAppId = appIds[0] ?? null;
     if (highlightTimer) clearTimeout(highlightTimer);
     void tick().then(() => {
       const row = target.kind === "grant" ? grantRows.get(target.grantId) : undefined;
       const group = target.kind === "app"
-        ? appGroups.get(target.appId)
+        ? appGroups.get(appIds[0])
         : row?.closest("details");
+      for (const appId of appIds) {
+        const other = appGroups.get(appId);
+        if (other) other.open = true;
+      }
       if (group) group.open = true;
       const focusTarget = row ?? group ?? null;
       focusTarget?.focus({ preventScroll: true });
@@ -133,7 +206,13 @@
   }
 
   function dataAccessLabel(provider: string, scope: GrantView["data_scope"]): string {
-    if (provider !== ARTIFACTS_APP_ID) return dataScopeLabel(scope);
+    if (provider !== ARTIFACTS_APP_ID) {
+      if (scope.kind !== "resources") return dataScopeLabel(scope);
+      const directory = { ...EMPTY_DIRECTORY, resources: $fileResources, artifacts: $artifacts };
+      return scope.resource_ids
+        .map((id) => namedResource(id, directory)?.name ?? dataScopeLabel({ kind: "resources", resource_ids: [id] }))
+        .join(", ");
+    }
     if (scope.kind === "none") return "No artifact access";
     if (scope.kind === "all-resources") return "All current and future artifacts";
     return `${scope.resource_ids.length} selected ${scope.resource_ids.length === 1 ? "artifact" : "artifacts"}`;
@@ -170,7 +249,7 @@
   let editExpiryValue = $state("");
   let editExpiryUnit = $state<ExpiryUnit>("hours");
   let editAllArtifacts = $state(false);
-  let editResourceIds = $state("");
+  let editResourceIds = $state<string[]>([]);
 
   // Revoke is destructive (the app loses access immediately), so it goes
   // through the same lightweight inline confirm as other one-click destructive
@@ -198,8 +277,8 @@
     editMcpAcknowledged = false;
     editAllArtifacts = entry.current.data_scope.kind === "all-resources";
     editResourceIds = entry.current.data_scope.kind === "resources"
-      ? entry.current.data_scope.resource_ids.join(", ")
-      : "";
+      ? [...entry.current.data_scope.resource_ids]
+      : [];
     if (entry.current.status === "active" && entry.current.expires_at) {
       const seconds = Math.max(
         1,
@@ -261,14 +340,11 @@
       ? { kind: "all-resources" as const }
       : entry.current.data_scope;
     const scopedLlm = entry.scope.provider === "llm-provider";
-    const editedLlmScope = scopedLlm && editResourceIds.trim()
-      ? {
-          kind: "resources" as const,
-          resource_ids: editResourceIds.split(",").map((id) => id.trim()).filter(Boolean),
-        }
-      : scopedLlm && editResourceIds.trim() === ""
-        ? { kind: "none" as const }
-        : dataScope;
+    const editedLlmScope = !scopedLlm
+      ? dataScope
+      : editResourceIds.length > 0
+        ? { kind: "resources" as const, resource_ids: [...editResourceIds] }
+        : { kind: "none" as const };
     if (entry.scope.provider === ARTIFACTS_APP_ID && dataScope.kind === "none") {
       rowError = {
         key,
@@ -306,7 +382,7 @@
   async function grantAgain(appId: string, entry: PermissionEntry) {
     if (entry.declared) {
       await runRowAction(entryKey(appId, entry), () =>
-        requestManifestGrantAndRefresh(appId, entry.declared as GrantRequest),
+        requestPermission(appId, entry.declared as GrantRequest),
       );
     } else {
       openEditor(appId, entry, "regrant");
@@ -315,7 +391,7 @@
 
   async function grantDeclared(appId: string, request: GrantRequest) {
     await runRowAction(`${appId}::declared::${scopeKey(request.scope, request.data_scope)}`, () =>
-      requestManifestGrantAndRefresh(appId, request),
+      requestPermission(appId, request),
     );
   }
 
@@ -331,7 +407,11 @@
   let customReason = $state("");
   let customAllProvider = $state(false);
   let customAllArtifacts = $state(false);
-  let customResourceIds = $state("");
+  let customResourceIds = $state<string[]>([]);
+  let customNamespaceIds = $state("");
+  let resourceError = $state("");
+  let expiryError = $state("");
+  let customSaved = $state("");
   let customError = $state("");
 
   $effect(() => {
@@ -352,8 +432,32 @@
   });
   $effect(() => {
     if (customProvider !== ARTIFACTS_APP_ID) customAllArtifacts = false;
-    customResourceIds = "";
+    customResourceIds = [];
+    resourceError = "";
   });
+  // A memory permission is about the holder's own namespace.
+  $effect(() => {
+    customNamespaceIds = scopedMemory ? `memory-ns:${customHolder}` : "";
+  });
+
+  const modelOptions = $derived([
+    { id: "llm-zone:local", label: "Models on this computer" },
+    { id: "llm-zone:cloud", label: "Cloud models" },
+    ...Object.keys($hostConfig?.connectors ?? {}).map((id) => ({
+      id: `llm-profile:${id}`,
+      label: `Model provider “${id.replace(/^llm-provider\//, "")}”`,
+    })),
+  ]);
+  const resourceOptions = $derived(
+    customProvider === "llm-provider"
+      ? modelOptions
+      : customProvider === ARTIFACTS_APP_ID
+        ? $artifacts.map((entry) => ({ id: entry.artifact_id, label: entry.title }))
+        : $fileResources.map((entry) => ({
+            id: entry.resource_id,
+            label: `${entry.kind === "file" ? "File" : "Folder"} “${entry.display_name}”`,
+          })),
+  );
 
   async function submitCustom() {
     const parsed = parseExpiry(customExpiryValue, customExpiryUnit);
@@ -363,27 +467,35 @@
         : parsed.kind === "seconds"
           ? { kind: "expires-after", seconds: parsed.seconds }
           : null;
-    const ids = customResourceIds.split(",").map((id) => id.trim()).filter(Boolean);
-    if (scopedProvider && !customAllArtifacts && !ids.length) {
-      customError = customProvider === ARTIFACTS_APP_ID
-        ? "Choose access to all artifacts, or enter individual artifact IDs."
-        : "Enter at least one resource ID.";
-      return;
+    const ids = scopedMemory
+      ? customNamespaceIds.split(",").map((id) => id.trim()).filter(Boolean)
+      : [...customResourceIds];
+    customError = "";
+    customSaved = "";
+    resourceError = "";
+    expiryError = duration ? "" : "Enter a whole number, or leave empty for no expiry.";
+    if (scopedMemory) {
+      const own = `memory-ns:${customHolder}`;
+      const stranger = ids.find((id) => id.startsWith("memory-ns:") && id !== own);
+      if (stranger || !ids.includes(own)) {
+        resourceError = stranger
+          ? `“${stranger}” is not this app's memory. Use ${own}.`
+          : `Include the app's own memory, ${own}.`;
+      }
+    } else if (scopedProvider && !customAllArtifacts && !ids.length) {
+      resourceError = customProvider === ARTIFACTS_APP_ID
+        ? "Choose access to all artifacts, or tick individual artifacts."
+        : "Tick at least one.";
     }
-    if (
-      !customHolder ||
-      !customProvider ||
-      (!customAllProvider && !customCapability) ||
-      !duration
-    ) {
-      customError = "Choose installed apps, an exact capability, and a valid expiry.";
+    if (resourceError || !duration) return;
+    if (!customHolder || !customProvider || (!customAllProvider && !customCapability)) {
+      customError = "Choose installed apps and an action.";
       return;
     }
     const scope: GrantScope = customAllProvider
       ? { kind: "all-provider-capabilities", provider: customProvider }
       : { kind: "exact-capability", provider: customProvider, capability: customCapability };
     customBusy = true;
-    customError = "";
     try {
       await issueEditorGrantAndRefresh({
         holder: customHolder,
@@ -396,8 +508,9 @@
         allow_all_provider_scope: customAllProvider,
         acknowledge_less_interactive_mcp: customMcpAcknowledged,
       });
+      customSaved = `Permission added for ${appName(customHolder)}: ${actionTitle(scope)}.`;
       customReason = "";
-      customResourceIds = "";
+      customResourceIds = [];
       customExpiryValue = "";
       customAllProvider = false;
       customAllArtifacts = false;
@@ -415,6 +528,9 @@
   {#if !$appsLoaded || !$grantsLoaded}
     <LoadingIndicator fill label="Loading permissions…" />
   {:else}
+  {#if nothingFor}
+    <p role="status">{nothingFor} holds no permissions and is not asking for any.</p>
+  {/if}
   {#each groups as group (group.appId)}
     {@const activeCount = group.entries.filter((entry) => entry.current.status === "active").length}
     {@const totalCount = group.entries.length + group.neverGranted.length}
@@ -498,6 +614,8 @@
                       aria-label={`Revoke ${permissionActionTitle(entry)} for ${group.displayName}`}
                     >Revoke</button>
                   {/if}
+                {:else if unavailable(entry, world)}
+                  <span class="muted">{unavailable(entry, world)?.reason}</span>
                 {:else}
                   <button
                     type="button"
@@ -534,18 +652,13 @@
                   </label>
                 {/if}
                 {#if entry.scope.provider === "llm-provider"}
-                  <label>
-                    LLM resources
-                    <input
-                      bind:value={editResourceIds}
-                      placeholder="llm-zone:local, llm-profile:llm-provider/local"
-                      disabled={busyKeys.has(key)}
-                      aria-describedby={`llm-scope-help-${key}`}
-                    />
-                    <span class="muted" id={`llm-scope-help-${key}`}>
-                      Enter exact model zones or profile IDs, separated by commas. Leave empty for no LLM resource access.
-                    </span>
-                  </label>
+                  <ResourcePicker
+                    legend="Models it may use (none ticked: no model)"
+                    options={modelOptions}
+                    bind:selected={editResourceIds}
+                    empty="No model providers yet."
+                    disabled={busyKeys.has(key)}
+                  />
                 {/if}
                 <label>
                   Approval
@@ -626,9 +739,12 @@
               <div class="what">
                 <strong>{actionTitle(request.scope)}</strong>
                 <span class="muted">{request.reason}</span>
+                {#if packageRequest(group.appId, request)}
+                  <span class="muted">Asked for by {appName(packageRequest(group.appId, request)!.app_id)}</span>
+                {/if}
               </div>
               <div class="how">
-                <span class="badge off">Not granted</span>
+                <span class="badge off">Requested, not granted</span>
                 <span class="muted">Would be: {conditionLabel(request.condition)}</span>
                 <span class="muted">{dataAccessLabel(request.scope.provider, request.data_scope)}</span>
               </div>
@@ -685,15 +801,29 @@
             <strong>All current and future capabilities</strong>
           </div>
         {/if}
-        {#if scopedProvider && !customAllArtifacts}
-          {#if scopedMemory}
-            <p class="muted">Private namespace: <code>memory-ns:{customHolder}</code>.
-              For memory.put, include each approved artifact ID. This allows the provider to copy its contents.</p>
-          {/if}
-          <label>Exact resource IDs (comma-separated)
-            <input bind:value={customResourceIds} disabled={customBusy}
-              placeholder={customProvider === "llm-provider" ? "llm-zone:local or llm-profile:llm-provider/local" : "Resource ID"} />
+        {#if scopedMemory}
+          <label>Memory and artifact ids (comma-separated)
+            <input
+              bind:value={customNamespaceIds}
+              disabled={customBusy}
+              aria-invalid={resourceError ? "true" : undefined}
+            />
+            <span class="muted">The app's own memory is filled in. For memory.put, add each approved artifact id; the provider may then copy its contents.</span>
+            {#if resourceError}<span class="error" role="alert">{resourceError}</span>{/if}
           </label>
+        {:else if scopedProvider && !customAllArtifacts}
+          <ResourcePicker
+            legend={customProvider === "llm-provider"
+              ? "Models"
+              : customProvider === ARTIFACTS_APP_ID ? "Artifacts" : "Files and folders"}
+            options={resourceOptions}
+            bind:selected={customResourceIds}
+            empty={customProvider === ARTIFACTS_APP_ID
+              ? "There are no artifacts yet."
+              : "Nothing is registered yet. Add files under Settings → Files."}
+            disabled={customBusy}
+            error={resourceError}
+          />
         {/if}
         {#if customProvider === ARTIFACTS_APP_ID}
           <label class="artifact-access">
@@ -730,6 +860,7 @@
               placeholder="Never"
               disabled={customBusy}
               aria-label="expiry amount"
+              aria-invalid={expiryError ? "true" : undefined}
             />
             <select bind:value={customExpiryUnit} disabled={customBusy} aria-label="expiry unit">
               <option value="minutes">minutes</option>
@@ -737,6 +868,7 @@
               <option value="days">days</option>
             </select>
           </span>
+          {#if expiryError}<span class="error" role="alert">{expiryError}</span>{/if}
         </label>
         <label>Reason (optional)
           <input
@@ -755,6 +887,7 @@
         </span>
       </label>
       {#if customError}<p class="error" role="alert">{customError}</p>{/if}
+      {#if customSaved}<p role="status">{customSaved}</p>{/if}
       <div class="actions">
         <button
           type="submit"
@@ -777,6 +910,8 @@
 <style>
   .permissions {
     display: grid;
+    /* Wide content scrolls in its own box instead of widening the page. */
+    grid-template-columns: minmax(0, 1fr);
     gap: 1rem;
   }
   .muted {
@@ -1002,6 +1137,7 @@
   }
   .form-grid {
     display: grid;
+    align-items: start;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
     gap: 0.75rem;
   }

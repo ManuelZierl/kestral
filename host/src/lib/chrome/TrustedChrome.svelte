@@ -686,7 +686,7 @@
           {@const data = scopeText(current.prompt.data_scope, provider.id, directory)}
           <h2 id="chrome-title">Permission request</h2>
           <p>
-            <strong>{holder.name}</strong> is asking for a standing permission.
+            <strong>{holder.name}</strong> is asking for a permission that stays.
           </p>
           {@render origin(holder)}
           <p class="grant-scope" class:wildcard={scope.wildcard || dataScopeIsBroad(current.prompt.data_scope)}>

@@ -965,6 +965,18 @@ async fn dispatch(
         "request_app_grants" => {
             done!(crate::request_app_grants(state!(), argument(&arguments, "appId")?).await)
         }
+        "list_package_permission_requests" => {
+            done!(crate::list_package_permission_requests(state!()))
+        }
+        "request_package_permission" => done!(
+            crate::request_package_permission(
+                state!(),
+                argument(&arguments, "appId")?,
+                argument(&arguments, "holder")?,
+                argument(&arguments, "request")?,
+            )
+            .await
+        ),
         "request_manifest_grant" => done!(
             crate::request_manifest_grant(
                 state!(),
@@ -1080,6 +1092,7 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         "revoke_grant"
         | "request_app_grants"
         | "request_manifest_grant"
+        | "request_package_permission"
         | "submit_permission_proposal"
         | "issue_editor_grant"
         | "replace_grant" => Some(&["grants", "records"]),
@@ -1139,6 +1152,7 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "list_grants"
         | "list_identities"
         | "list_installed_apps"
+        | "list_package_permission_requests"
         | "list_kestral_profiles"
         | "list_managed_app_revisions"
         | "list_mcp_export_profiles"
