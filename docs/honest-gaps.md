@@ -70,7 +70,7 @@ hidden fallback behavior.
 - In the Windows sandbox, a Node.js backend can start child processes only with
   inherited `stdio`. A piped call hangs, and the `NUL` device is unavailable.
 - Existing packages keep the mode they declare. The packages under
-  `apps/` still declare `unsandboxed`, except Documents on Windows and macOS.
+  `apps/` and `examples/` still declare `unsandboxed`, except Documents on Windows and macOS.
 - Configured stdio servers with relative script/asset paths require an explicit
   owner choice to run without isolation.
 - Release builds require a user-level opt-in before any unsandboxed native app

@@ -33,6 +33,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
       - name: Formatting
         run: cargo fmt --manifest-path examples/action-script/Cargo.toml -- --check
       - name: Clippy
@@ -41,6 +45,11 @@ jobs:
       - name: Tests
         if: always()
         run: cargo test --locked --manifest-path examples/action-script/Cargo.toml
+      - name: Package and worker
+        if: always()
+        run: |
+          node examples/action-script/build.mjs
+          node --test examples/action-script/test/package.test.mjs examples/action-script/test/runs.test.mjs
       - name: Dependency audit
         if: always()
         run: |
@@ -270,6 +279,13 @@ jobs:
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - name: Rust test matrix
         run: cargo test --all-features
+      - name: Run action scripts through the real host and an MCP server
+        shell: bash
+        run: |
+          rustup target add wasm32-unknown-unknown
+          node examples/action-script/build.mjs
+          node --test examples/action-script/test/package.test.mjs examples/action-script/test/runs.test.mjs
+          cargo test -p host --all-features --lib action_script -- --ignored
       - name: Rust dependency audit
         run: |
           cargo install cargo-audit --version 0.22.2 --locked
@@ -369,6 +385,13 @@ jobs:
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - name: Rust test matrix
         run: cargo test --all-features
+      - name: Run action scripts through the real host and an MCP server
+        shell: bash
+        run: |
+          rustup target add wasm32-unknown-unknown
+          node examples/action-script/build.mjs
+          node --test examples/action-script/test/package.test.mjs examples/action-script/test/runs.test.mjs
+          cargo test -p host --all-features --lib action_script -- --ignored
       - name: Native Windows credential integration
         run: cargo test -p host --test os_credentials -- --ignored --exact native_credential_round_trip_keeps_json_status_only
       - name: Build Windows backend

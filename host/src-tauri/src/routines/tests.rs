@@ -612,7 +612,7 @@ impl AgentEngine for CreatingAgent {
                 Duration::from_secs(5),
                 &|| cancellation.is_cancelled(),
             );
-            let (answer, completed) = match outcome {
+            let (answer, completed) = match outcome.map(|invocation| invocation.outcome) {
                 Ok(ToolInvocationOutcome::Completed(_)) => ("completed".into(), true),
                 Ok(ToolInvocationOutcome::Refused(message)) => (message, false),
                 Ok(ToolInvocationOutcome::Failed(message)) | Err(message) => (message, false),

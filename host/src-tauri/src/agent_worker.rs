@@ -1,7 +1,7 @@
 //! Generic agent-worker adapter and kernel-mediated invocation dispatcher.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::thread;
@@ -10,17 +10,19 @@ use std::time::{Duration, Instant};
 use app_host_kernel::ids::{AppId, ArtifactTypeName, CapabilityName, RunId};
 use app_host_kernel::invocation::{
     CancellationHandle, CapabilityHandler, CapabilityOutcome, HandlerFailure, InvocationResult,
-    ProgressReporter,
+    ProgressReporter, RefusalReason,
 };
 use app_host_kernel::kernel::{Kernel, PrepareInvocation};
 use app_host_kernel::primitives::artifact::ArtifactDraft;
-use app_host_kernel::primitives::capability::CapabilityRef;
+use app_host_kernel::primitives::capability::{CapabilityEffect, CapabilityRef};
+use app_host_kernel::primitives::grant::GrantCondition;
 use app_host_kernel::primitives::run::{Initiator, RunTerminalState};
 use app_host_kernel::{AuthorizedInvocation, ExecutedInvocation, JsonObject};
 use serde_json::Value;
 
 use crate::agent_worker_protocol::{
-    self, AgentHostBridge, AgentJob, AgentLlmRequest, AgentResult, ToolInvocationOutcome,
+    self, AgentHostBridge, AgentJob, AgentLlmRequest, AgentResult, ToolContract, ToolInvocation,
+    ToolInvocationOutcome,
 };
 use crate::approval_inbox::{Approval, ApprovalInbox, ParkedStep};
 use crate::llm_client::{ChatMessage, LlmResponse};
@@ -32,6 +34,9 @@ const LLM_PROVIDER: &str = "llm-provider";
 const LLM_GENERATE: &str = "llm.generate";
 const TRANSCRIPT_ARTIFACT: &str = "agent-transcript";
 const MAX_TOOL_RESULT_CHARS: usize = 32 * 1024;
+/// Largest structured result handed to a worker that asked for tool contracts.
+const MAX_TOOL_VALUE_BYTES: usize = 1024 * 1024;
+const INVOKER_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const INVOKER_WORKERS: usize = 8;
 const INVOKER_QUEUE_CAPACITY: usize = 32;
 const MAX_OUTSTANDING_INVOCATIONS_PER_APP: usize = 4;
@@ -298,12 +303,79 @@ impl Drop for InvokerPermit {
 enum InvokerRequest {
     Available {
         app_id: AppId,
-        reply: Sender<Result<Vec<app_host_kernel::kernel::CapabilityUseView>, String>>,
+        reply: Sender<Result<Vec<AvailableTool>, String>>,
     },
     Invoke {
         request: ChildInvocation,
         reply: Sender<Result<ChildOutcome, String>>,
     },
+}
+
+struct AvailableTool {
+    view: app_host_kernel::kernel::CapabilityUseView,
+    effect: CapabilityEffect,
+    output_schema: Option<JsonObject>,
+}
+
+impl AvailableTool {
+    fn contract(&self) -> ToolContract {
+        let conditions = || self.view.authorizations.iter().map(|grant| grant.condition);
+        let least = [GrantCondition::Silent, GrantCondition::Notify]
+            .into_iter()
+            .find(|condition| conditions().any(|actual| actual == *condition));
+        ToolContract {
+            provider: self.view.provider_app_id.clone(),
+            capability: self.view.capability.clone(),
+            effect: self.effect,
+            condition: least.unwrap_or(GrantCondition::RequiresApproval),
+            output_schema: self.output_schema.clone(),
+        }
+    }
+}
+
+/// Decides once whether a child invocation reaches provider code or is given
+/// up by its agent, so that "not dispatched" is certain and not a guess.
+#[derive(Clone, Default)]
+struct DispatchGate(Arc<AtomicU8>);
+
+impl DispatchGate {
+    const WAITING: u8 = 0;
+    const PARKED: u8 = 1;
+    const DISPATCHED: u8 = 2;
+    const ABANDONED: u8 = 3;
+
+    fn settle(&self, state: u8, from: &[u8]) -> bool {
+        self.0
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |now| {
+                from.contains(&now).then_some(state)
+            })
+            .is_ok()
+    }
+
+    /// Announce that the child is about to be handed back to its agent, which
+    /// then waits for it. `false` when the agent already stopped waiting.
+    fn park(&self) -> bool {
+        self.settle(Self::PARKED, &[Self::WAITING])
+    }
+
+    /// `false` when the agent already stopped waiting.
+    fn dispatch(&self) -> bool {
+        self.settle(Self::DISPATCHED, &[Self::WAITING, Self::PARKED])
+    }
+
+    /// `false` when provider code may already run, or the child is parked and
+    /// its own wait ends it.
+    fn abandon(&self) -> bool {
+        self.settle(Self::ABANDONED, &[Self::WAITING])
+    }
+
+    fn is_abandoned(&self) -> bool {
+        self.0.load(Ordering::Acquire) == Self::ABANDONED
+    }
+
+    fn is_dispatched(&self) -> bool {
+        self.0.load(Ordering::Acquire) == Self::DISPATCHED
+    }
 }
 
 /// What a dispatcher worker hands back. A step waiting in the routine approval
@@ -316,9 +388,7 @@ enum ChildOutcome {
 struct ParkedChild {
     step: ParkedStep,
     run_id: RunId,
-    timeout: Duration,
-    progress: ProgressReporter,
-    cancellation: CancellationHandle,
+    control: ChildControl,
 }
 
 impl ParkedChild {
@@ -340,15 +410,8 @@ impl ParkedChild {
             decision,
             RunTerminalState::Refused,
             |authorized| {
-                let (executed, waited_below) = execute_child(
-                    kernel,
-                    approvals,
-                    &self.run_id,
-                    authorized,
-                    self.timeout,
-                    self.progress,
-                    &self.cancellation,
-                );
+                let (executed, waited_below) =
+                    execute_child(kernel, approvals, &self.run_id, authorized, self.control);
                 waited += waited_below;
                 executed
             },
@@ -364,9 +427,15 @@ struct ChildInvocation {
     parent_run_id: RunId,
     capability: CapabilityRef,
     input: JsonObject,
+    control: ChildControl,
+}
+
+/// How one child is limited, observed and stopped by its agent.
+struct ChildControl {
     timeout: Duration,
     progress: ProgressReporter,
     cancellation: CancellationHandle,
+    gate: DispatchGate,
 }
 
 impl KernelInvokerClient {
@@ -478,10 +547,7 @@ impl KernelInvokerClient {
         }
     }
 
-    fn available(
-        &self,
-        app_id: AppId,
-    ) -> Result<Vec<app_host_kernel::kernel::CapabilityUseView>, String> {
+    fn available(&self, app_id: AppId) -> Result<Vec<AvailableTool>, String> {
         let (reply, result) = mpsc::channel();
         self.enqueue(
             &app_id,
@@ -499,34 +565,49 @@ impl KernelInvokerClient {
         }
     }
 
-    /// Invoke one child capability. `approval_wait` accumulates the time spent
-    /// in the routine approval inbox.
+    /// Wait for one child. When the agent is cancelled or nobody approved in
+    /// time, a child that has not started is given up and reported as
+    /// cancelled; a later answer to its prompt no longer starts it.
+    /// `approval_wait` accumulates the time spent in the routine approval
+    /// inbox, where a child waits as long as the routine allows.
     fn invoke(
         &self,
         request: ChildInvocation,
         approval_wait: &AtomicU64,
     ) -> Result<InvocationResult, String> {
-        let response_timeout = request.timeout + Duration::from_secs(5);
+        let deadline = Instant::now() + request.control.timeout + Duration::from_secs(5);
+        let gate = request.control.gate.clone();
+        let cancellation = request.control.cancellation.clone();
         let app_id = request.app_id.clone();
-        let cancellation = request.cancellation.clone();
         let (reply, result) = mpsc::channel();
         self.enqueue(&app_id, InvokerRequest::Invoke { request, reply })?;
-        match result.recv_timeout(response_timeout) {
-            Ok(Ok(ChildOutcome::Done(result))) => Ok(result),
-            Ok(Ok(ChildOutcome::Parked(child))) => {
-                let kernel = upgrade_kernel(&self.kernel)?;
-                let (result, waited) =
-                    child.finish(&kernel, &self.approvals, &|| cancellation.is_cancelled());
-                approval_wait.fetch_add(
-                    u64::try_from(waited.as_millis()).unwrap_or(u64::MAX),
-                    Ordering::Relaxed,
-                );
-                result
+        loop {
+            match result.recv_timeout(INVOKER_POLL_INTERVAL) {
+                Ok(Ok(ChildOutcome::Done(result))) => return Ok(result),
+                Ok(Ok(ChildOutcome::Parked(child))) => {
+                    let kernel = upgrade_kernel(&self.kernel)?;
+                    let (result, waited) =
+                        child.finish(&kernel, &self.approvals, &|| cancellation.is_cancelled());
+                    approval_wait.fetch_add(
+                        u64::try_from(waited.as_millis()).unwrap_or(u64::MAX),
+                        Ordering::Relaxed,
+                    );
+                    return result;
+                }
+                Ok(Err(error)) => return Err(error),
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err("agent kernel dispatcher stopped".into());
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
-            Ok(Err(error)) => Err(error),
-            Err(mpsc::RecvTimeoutError::Timeout) => Err("agent kernel dispatcher timed out".into()),
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                Err("agent kernel dispatcher stopped".into())
+            let expired = Instant::now() >= deadline;
+            if (expired || cancellation.is_cancelled()) && gate.abandon() {
+                return Ok(InvocationResult::Refused {
+                    reason: RefusalReason::Cancelled,
+                });
+            }
+            if expired && gate.is_dispatched() {
+                return Err("agent kernel dispatcher timed out".into());
             }
         }
     }
@@ -577,18 +658,40 @@ fn handle_request(
                 crate::permissions_app::contextualize_tools(&guard, &app_id, &mut available)?;
                 crate::artifacts_app::contextualize_tools(&guard, &mut available);
                 crate::file_resources::name_tool_resources(file_resources, &mut available);
-                Ok(available)
+                available
+                    .into_iter()
+                    .map(|view| {
+                        let capability = CapabilityRef {
+                            provider: view.provider_app_id.clone(),
+                            capability: view.capability.clone(),
+                        };
+                        let declaration = guard
+                            .capability_declaration(&capability)
+                            .map_err(|error| error.to_string())?;
+                        Ok(AvailableTool {
+                            effect: declaration.effect,
+                            output_schema: declaration.output_schema.clone(),
+                            view,
+                        })
+                    })
+                    .collect()
             });
             let _ = reply.send(result);
         }
+        InvokerRequest::Invoke { request, .. } if request.control.gate.is_abandoned() => {}
         InvokerRequest::Invoke { request, reply } => {
             let result = upgrade_kernel(kernel).and_then(|kernel| {
                 dispatch_invocation(&kernel, approvals, host_config, file_resources, request)
             });
-            // The agent stopped listening: withdraw the request it left.
-            if let Err(mpsc::SendError(Ok(ChildOutcome::Parked(child)))) = reply.send(result) {
-                if let Ok(kernel) = upgrade_kernel(kernel) {
-                    let _ = child.finish(&kernel, approvals, &|| true);
+            match result {
+                // The agent stopped waiting: withdraw the request it left.
+                Ok(ChildOutcome::Parked(child)) if !child.control.gate.park() => {
+                    if let Ok(kernel) = upgrade_kernel(kernel) {
+                        let _ = child.finish(&kernel, approvals, &|| true);
+                    }
+                }
+                result => {
+                    let _ = reply.send(result);
                 }
             }
         }
@@ -607,9 +710,7 @@ fn dispatch_invocation(
         parent_run_id,
         capability,
         input,
-        timeout,
-        progress,
-        cancellation,
+        control,
     } = request;
     reject_composer_only(&capability)?;
     // The agent runtime is only an execution adapter. Child work belongs to
@@ -660,9 +761,9 @@ fn dispatch_invocation(
         )
         .map_err(|error| error.to_string())?;
     let prepared = (|| {
-        if cancellation.is_cancelled() {
+        if control.cancellation.is_cancelled() {
             return Ok(PrepareInvocation::Refused(InvocationResult::Refused {
-                reason: app_host_kernel::invocation::RefusalReason::Cancelled,
+                reason: RefusalReason::Cancelled,
             }));
         }
         {
@@ -688,7 +789,7 @@ fn dispatch_invocation(
                         data_scope,
                         input: input.clone(),
                     },
-                    timeout,
+                    control.timeout,
                 )
                 .map_err(|error| error.to_string())?;
             crate::artifacts_app::refuse_accepted_call(&kernel, &capability, &input, prepared)
@@ -710,9 +811,7 @@ fn dispatch_invocation(
                     return Ok(ChildOutcome::Parked(Box::new(ParkedChild {
                         step,
                         run_id: child_run_id,
-                        timeout,
-                        progress,
-                        cancellation,
+                        control,
                     })));
                 }
                 Err(error) => Err(error),
@@ -725,35 +824,28 @@ fn dispatch_invocation(
         &child_run_id,
         prepared,
         RunTerminalState::Failed,
-        |authorized| {
-            execute_child(
-                kernel,
-                approvals,
-                &child_run_id,
-                authorized,
-                timeout,
-                progress,
-                &cancellation,
-            )
-            .0
-        },
+        |authorized| execute_child(kernel, approvals, &child_run_id, authorized, control).0,
     )
     .map(|outcome| ChildOutcome::Done(outcome.result))
     .map_err(crate::invocation_executor::Failure::message)
 }
 
 /// Run one authorized child while watching its agent. The child stops when the
-/// agent stops or when it used up `limit`. Time its own steps spend waiting
+/// agent stops or when it used up its timeout. Time its own steps spend waiting
 /// for the owner does not count and is returned.
 fn execute_child(
     kernel: &Arc<Mutex<Kernel>>,
     approvals: &Arc<ApprovalInbox>,
     run_id: &RunId,
     authorized: AuthorizedInvocation,
-    limit: Duration,
-    progress: ProgressReporter,
-    cancellation: &CancellationHandle,
+    control: ChildControl,
 ) -> (ExecutedInvocation, Duration) {
+    let ChildControl {
+        timeout: limit,
+        progress,
+        cancellation,
+        gate,
+    } = control;
     let cancel = {
         let kernel = kernel.clone();
         let run_id = run_id.clone();
@@ -763,7 +855,7 @@ fn execute_child(
             }
         }
     };
-    if cancellation.is_cancelled() {
+    if !gate.dispatch() || cancellation.is_cancelled() {
         cancel();
     }
     let monitor_done = Arc::new(AtomicBool::new(false));
@@ -856,9 +948,12 @@ impl AgentHostBridge for JobBridge {
                 capability: CapabilityName::new(LLM_GENERATE),
             },
             input,
-            timeout,
-            progress: self.progress.clone(),
-            cancellation: self.cancellation.clone(),
+            control: ChildControl {
+                timeout,
+                progress: self.progress.clone(),
+                cancellation: self.cancellation.clone(),
+                gate: DispatchGate::default(),
+            },
         };
         let result = self.invoker.invoke(request, &self.approval_wait_ms)?;
         match result {
@@ -875,23 +970,33 @@ impl AgentHostBridge for JobBridge {
         arguments: JsonObject,
         timeout: Duration,
         _is_cancelled: &dyn Fn() -> bool,
-    ) -> Result<ToolInvocationOutcome, String> {
+    ) -> Result<ToolInvocation, String> {
         let binding = self
             .tools
             .get(tool_name)
             .cloned()
             .ok_or_else(|| format!("unknown agent tool: {tool_name}"))?;
+        let gate = DispatchGate::default();
         let request = ChildInvocation {
             app_id: self.app_id.clone(),
             parent_run_id: self.parent_run_id.clone(),
             capability: binding.capability.clone(),
             input: binding.bind(arguments),
-            timeout,
-            progress: ProgressReporter::default(),
-            cancellation: self.cancellation.clone(),
+            control: ChildControl {
+                timeout,
+                progress: ProgressReporter::default(),
+                cancellation: self.cancellation.clone(),
+                gate: gate.clone(),
+            },
         };
         let result = self.invoker.invoke(request, &self.approval_wait_ms)?;
-        Ok(match result {
+        let value = match &result {
+            InvocationResult::Completed { result, .. } => {
+                Some(result.clone()).filter(|value| value.to_string().len() <= MAX_TOOL_VALUE_BYTES)
+            }
+            _ => None,
+        };
+        let outcome = match result {
             InvocationResult::Completed { result, .. } => {
                 ToolInvocationOutcome::Completed(bounded_tool_result(tool_name, &result))
             }
@@ -899,6 +1004,11 @@ impl AgentHostBridge for JobBridge {
                 ToolInvocationOutcome::Refused(format!("tool refused: {reason:?}"))
             }
             InvocationResult::Failed { error } => ToolInvocationOutcome::Failed(error),
+        };
+        Ok(ToolInvocation {
+            outcome,
+            value,
+            dispatched: gate.is_dispatched(),
         })
     }
 }
@@ -941,7 +1051,8 @@ pub(crate) fn agent_worker_handlers(
             .available(context.invoked_by.clone())
             .map_err(HandlerFailure)?
             .into_iter()
-            .filter(|view| {
+            .filter(|tool| {
+                let view = &tool.view;
                 let provider = view.provider_app_id.as_str();
                 provider != engine_app_id.as_str()
                     && provider != LLM_PROVIDER
@@ -957,7 +1068,9 @@ pub(crate) fn agent_worker_handlers(
             .map_err(HandlerFailure)?;
         let mut reverse = HashMap::new();
         let mut tools = Vec::with_capacity(views.len());
-        for view in &views {
+        let mut tool_contracts = BTreeMap::new();
+        for available in &views {
+            let view = &available.view;
             let capability = CapabilityRef {
                 provider: view.provider_app_id.clone(),
                 capability: view.capability.clone(),
@@ -978,6 +1091,7 @@ pub(crate) fn agent_worker_handlers(
                 continue;
             };
             tools.push(tool.definition);
+            tool_contracts.insert(name.clone(), available.contract());
             reverse.insert(name, tool.binding);
         }
         let bridge = JobBridge {
@@ -1010,6 +1124,7 @@ pub(crate) fn agent_worker_handlers(
                         .map(str::to_string),
                     messages,
                     tools,
+                    tool_contracts,
                     model: input
                         .get("model")
                         .and_then(Value::as_str)

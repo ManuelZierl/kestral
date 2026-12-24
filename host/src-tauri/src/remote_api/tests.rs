@@ -10,6 +10,8 @@ use app_host_kernel::primitives::grant::{
 use futures_util::StreamExt;
 use uuid::Uuid;
 
+mod action_script;
+
 /// Command names registered with `tauri::generate_handler!` in `lib.rs`.
 fn tauri_command_handlers() -> Vec<String> {
     let source = include_str!("../lib.rs");

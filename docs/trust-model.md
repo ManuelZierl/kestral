@@ -203,7 +203,8 @@ authority. A sandboxed app surface does not sandbox its backend.
   silently overwriting another Run's work.
 - **Agent mediation:** agent model and tool callbacks become child Runs under
   the original initiating app's grants. The agent worker has no kernel handle,
-  credentials, or direct capability path.
+  credentials, or direct capability path. A callback that its agent stopped
+  waiting for never starts, even if its approval prompt is answered later.
 - **Prompt transparency:** the host's Chat system prompt is assembled from a
   visible immutable protocol layer, assistant instructions, explicit skills,
   and optional runtime context. Skills are descriptive only; they never confer

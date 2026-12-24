@@ -105,8 +105,9 @@ reproduce the committed `dist/`. When a package changes, raise the version in
 with the same version. Never change an app ID, because installed apps and their
 data are bound to it.
 
-`examples/action-script` is a prototype, not an installable app. The template in
-`packages/create-kestral-app` is tested on its own.
+`examples/action-script` is an experiment that you can install. Its engine tests
+use the kernel crate, so it is not one of the independent apps in `apps/`. The
+template in `packages/create-kestral-app` is tested on its own.
 
 Architecture-boundary changes must preserve focused evidence for these failure
 and recovery cases:

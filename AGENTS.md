@@ -266,7 +266,7 @@ kernel/
 │   └── demo-mcp-server/server.mjs  # ~100-line zero-dep Node MCP server, test-only for mcp-adapter stdio conformance
 │
 ├── apps/                   # the maintainer's installable apps; each one builds and tests on its own
-├── examples/action-script  # prototype of a restricted script runner; not an installable app
+├── examples/action-script  # experimental script runner; its engine tests use the kernel crate, so it is not in apps/
 │
 ├── schemas/app.schema.json # JSON Schema for the installable app package manifest (docs/writing-apps.md)
 ├── scripts/check-release-version.mjs  # read-only version/tag consistency gate used by release.yml

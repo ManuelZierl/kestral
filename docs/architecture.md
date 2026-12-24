@@ -534,9 +534,11 @@ a fresh process: a 10-second ready deadline, 120-second idle deadline, 2 MiB
 stdout-line cap, 16 KiB stderr cap, and one-second cancellation grace. The app's
 `max_duration_secs` config is constrained to 60-3600 seconds and defaults to
 600. Synchronous child invocations reset the idle deadline. The adapter excludes
-the engine itself and LLM Provider from model-visible tools, caps tool results
-at 32 KiB as explicitly untrusted data, and writes a kernel-stamped
-`agent-transcript` artifact. Host and worker protocol changes require a
+the engine itself and LLM Provider from model-visible tools, caps
+model-visible tool results at 32 KiB as explicitly untrusted data, and writes a
+kernel-stamped `agent-transcript` artifact. A worker that asks for it also
+receives each tool's declared contract, its structured result, and whether the
+provider was started. Host and worker protocol changes require a
 coordinated release; there is no compatibility fallback.
 
 Agent callbacks enter a bounded host dispatcher: eight workers, a bounded
