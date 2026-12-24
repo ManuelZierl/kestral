@@ -44,6 +44,7 @@ fn missing_input_schema_is_rejected() {
 #[test]
 fn invalid_advertised_schema_is_rejected_before_install() {
     let tools = vec![McpToolDefinition {
+        title: None,
         name: "broken".into(),
         description: String::new(),
         input_schema: object(json!({"type": "no-such-type"})),
@@ -58,6 +59,7 @@ fn invalid_advertised_schema_is_rejected_before_install() {
 #[test]
 fn non_object_tool_schema_roots_are_rejected() {
     let tools = vec![McpToolDefinition {
+        title: None,
         name: "broken".into(),
         description: String::new(),
         input_schema: object(json!({"type": "string"})),
@@ -72,6 +74,7 @@ fn non_object_tool_schema_roots_are_rejected() {
 #[test]
 fn duplicate_tool_names_are_rejected() {
     let tool = McpToolDefinition {
+        title: None,
         name: "twice".into(),
         description: String::new(),
         input_schema: object(json!({"type": "object"})),

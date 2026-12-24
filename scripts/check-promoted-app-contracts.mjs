@@ -98,7 +98,6 @@ export function validatePromotionDocument(document, contractDocument, hostVersio
 
   const contracts = providerContracts(contractDocument);
   const ids = new Set();
-  const repositories = new Set();
   for (const [index, app] of document.apps.entries()) {
     const label = `promoted apps[${index}]`;
     exactKeys(app, [
@@ -130,9 +129,7 @@ export function validatePromotionDocument(document, contractDocument, hostVersio
       contributionKeys.add(key);
     });
     if (ids.has(app.id)) throw new Error(`duplicate promoted app id ${app.id}`);
-    if (repositories.has(app.repository)) throw new Error(`duplicate promoted app repository ${app.repository}`);
     ids.add(app.id);
-    repositories.add(app.repository);
 
     const hasEvidenceUrl = app.evidence_url !== null;
     const hasEvidenceDigest = app.evidence_sha256 !== null;

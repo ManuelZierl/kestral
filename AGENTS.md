@@ -21,8 +21,8 @@ provenance. Apps live in userland.
 Users choose which apps to install. Installation is not blanket mediated
 authority: the host enforces manifests, grants, trusted chrome, sandboxed
 intent-only surfaces, Runs, and provenance for actions routed through Kestral.
-Native backends remain OS-powerful until process, filesystem, and network
-isolation exists, so their direct behavior lies outside that grant boundary.
+Unsandboxed native backends remain OS-powerful, so their direct behavior lies
+outside that grant boundary; the OS backend sandbox is separate from grants.
 
 The self-contained product and architecture documentation lives under `docs/`.
 Read `docs/architecture.md` and `docs/trust-model.md` before changing system
@@ -66,16 +66,20 @@ Before adding host behavior, ask:
   contextual AI actions, and grant-mediated composition are first-class.
 - Notes is userland.
 - LLM Provider is userland.
-- Agent Engine (`com.ma-zierl.kestral-pi`) is an external installable app,
+- Agent Engine (`com.ma-zierl.kestral-pi`) is an optional app in `apps/pi`,
   headless, and holds zero grants.
-- External app repositories own their dependencies, tests, notices, builds, and
-  releases. Core source, tests, CI, and release tooling never resolve app source
-  paths or package artifacts. Apps may consume versioned Kestral crates,
-  schemas, or SDK packages through normal external dependency mechanisms.
-- In-tree authoring examples under `examples/` and the creator's template are
-  core-owned qualification inputs, not external app releases. CI may build and
-  inspect them; production runtime and bundles must never depend on them or
-  special-case their app identities.
+- The maintainer's own apps live in `apps/`, one folder per app. Other authors
+  keep theirs in their own repositories. The folder gives no special rights.
+- Every app in `apps/` stands alone: it owns its dependencies, lockfile, license,
+  tests, notices, version, and package, uses only public Kestral contracts, and
+  never imports Kestral source or another app. `scripts/check-app.mjs` proves it
+  by building each app outside the repository.
+- Kestral never depends on an app in `apps/`: product source, bundles, and
+  packaging must not mention its folder or app ID
+  (`scripts/check-app-isolation.mjs`). Kestral's tests and CI may use the apps
+  and the creator's template to check the public contracts.
+- App IDs never change. A changed package needs a new version and a committed
+  `dist/`.
 - MCP servers are bridged into userland apps.
 - MCP is an adapter protocol, not the internal ontology: the kernel is
   protocol-agnostic and receives only generic manifests, schemas, handlers,
@@ -194,11 +198,12 @@ kernel/
 │   │   ├── protocol.rs     # versions, tool defs (input+output schemas), result extraction
 │   │   ├── transport.rs    # McpTransport trait: request/notify/shutdown, timeout+cancel
 │   │   ├── stdio.rs        # child-process stdio transport (newline JSON-RPC)
+│   │   ├── stdio/          # process launch + one OS sandbox launcher per platform
 │   │   ├── http.rs         # MCP Streamable HTTP: sessions, version headers, JSON+SSE
 │   │   ├── client.rs       # session: initialize handshake, paginated tools/list, calls
 │   │   ├── bridge.rs       # degraded-mode bridge: tools → sealed manifest + handlers
 │   │   └── errors.rs       # McpError; all remote failures contained as invocation failures
-│   └── tests/              # bridge tests (criterion 5) + stdio/HTTP conformance suites
+│   └── tests/              # bridge tests (criterion 5), stdio/HTTP conformance, adversarial sandbox suites
 │
 ├── host/                   # Tauri 2 + SvelteKit shell
 │   ├── package.json        # npm scripts: dev, build, check, test (vitest)
@@ -260,8 +265,13 @@ kernel/
 │   ├── provider-worker/    # bundled pi-ai Node worker: checksum-verified runtime, no ambient auth
 │   └── demo-mcp-server/server.mjs  # ~100-line zero-dep Node MCP server, test-only for mcp-adapter stdio conformance
 │
+├── apps/                   # the maintainer's installable apps; each one builds and tests on its own
+├── examples/action-script  # experimental script runner; its engine tests use the kernel crate, so it is not in apps/
+│
 ├── schemas/app.schema.json # JSON Schema for the installable app package manifest (docs/writing-apps.md)
 ├── scripts/check-release-version.mjs  # read-only version/tag consistency gate used by release.yml
+├── scripts/check-app.mjs              # builds and tests apps from apps/ outside the repository
+├── scripts/check-app-isolation.mjs    # refuses product code that names an app from apps/
 │
 └── .claude/skills/         # project skills: code-style (Manuel's preference profile), good-code,
                             # human-centered-interface-design, minimal-clean-code, responsive-design
@@ -282,6 +292,9 @@ cargo test -p mcp-adapter
 #  node scripts/generate-third-party-notices.mjs)
 cargo check -p host
 cargo test -p host
+
+# Apps in apps/: build and test one (or, without a name, all) outside the repository
+node scripts/check-app.mjs chat-export
 
 # Frontend type-check and unit tests (Vitest)
 cd host && npm run check
@@ -465,7 +478,7 @@ The Tauri 2 shell. Depends on `app-host-kernel` and `mcp-adapter`. Contributes:
   ambient environment/file auth, and is packaged with a checksum-verified Node
   runtime. See `docs/architecture.md` and `docs/trust-model.md`.
 
-- **Agent engine**: `kestral-pi` builds an ordinary external package with the
+- **Agent engine**: `apps/pi` builds an ordinary app package with the
   `com.ma-zierl.kestral-pi` identity and a versioned `agent-worker` backend. The
   credential-free invocation worker round-trips model and tool requests over a
   channel to `KernelInvokerClient`; the dispatcher creates caller-attributed
@@ -710,8 +723,9 @@ settings, trusted chrome, and shell behavior.
   lossy app inbox with status, drain and wake-ups (`services/router.rs`,
   `AppSurfaceFrame.svelte`); there is no headless wake-up.
 - Kernel declaration-only app upgrades preserve authority and history only when
-  version/top-level presentation metadata changed, new extension points were
-  only appended, and every other behavioral contract is identical
+  version/top-level presentation metadata changed, new extension points and
+  capabilities were only appended, and every other behavioral contract is
+  identical; provider-wide grants are pinned to the earlier capabilities
   (`manifest.rs`, `services/registry.rs`). Dormant apps take that upgrade
   through `prepare_install`, which also re-requests missing manifest grants. Managed package updates remain a
   separate journaled host-level transition (`app_manager.rs`,

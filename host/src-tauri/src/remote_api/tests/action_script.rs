@@ -60,27 +60,31 @@ impl Owner {
                 let mut seen = HashSet::new();
                 while !stop.load(Ordering::Relaxed) {
                     for request in pending.pending_requests() {
-                        let _ = match request {
+                        match request {
                             ChromeRequest::GrantIssuance { request_id, .. }
                             | ChromeRequest::EventSubscription { request_id, .. } => {
-                                pending.resolve(request_id, true)
+                                let _ = pending.resolve(request_id, true);
                             }
-                            ChromeRequest::InstallApproval { request_id, prompt } => pending
-                                .resolve_install(
+                            ChromeRequest::InstallApproval {
+                                request_id, prompt, ..
+                            } => {
+                                let _ = pending.resolve_install(
                                     request_id,
                                     prompt.event.map(|_| true),
                                     vec![true; prompt.grants.len()],
-                                ),
-                            ChromeRequest::CapabilityApproval { request_id, prompt } => {
+                                );
+                            }
+                            ChromeRequest::CapabilityApproval {
+                                request_id, prompt, ..
+                            } => {
                                 if seen.insert(request_id) {
                                     prompts.lock().unwrap().push(prompt);
                                 }
-                                match answers.lock().unwrap().pop_front() {
-                                    Some(answer) => pending.resolve(request_id, answer),
-                                    None => Ok(()),
+                                if let Some(answer) = answers.lock().unwrap().pop_front() {
+                                    let _ = pending.resolve(request_id, answer);
                                 }
                             }
-                        };
+                        }
                     }
                     std::thread::sleep(Duration::from_millis(10));
                 }
@@ -161,6 +165,7 @@ impl Fixture {
             TrustedNoticeStore::new(profile.join("trusted-notices.json")).unwrap(),
         ));
         let chrome = Arc::new(RemoteChrome {
+            sources: Default::default(),
             pending: pending.clone(),
             notices: notices.clone(),
             events: events.clone(),

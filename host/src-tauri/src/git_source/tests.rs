@@ -1,13 +1,79 @@
 use super::*;
 
+fn folder_of(address: &str) -> (String, Option<(String, String)>) {
+    let parsed = parse_app_address(address).unwrap();
+    (
+        parsed.repository.to_string(),
+        parsed.folder.map(|folder| (folder.revision, folder.path)),
+    )
+}
+
+#[test]
+fn a_folder_address_names_repository_revision_and_folder() {
+    let folder = Some(("main".to_string(), "apps/chat-export".to_string()));
+    for address in [
+        "https://github.com/owner/repo/tree/main/apps/chat-export",
+        "https://github.com/owner/repo/tree/main/apps/chat-export/?tab=readme#use",
+    ] {
+        assert_eq!(
+            folder_of(address),
+            ("https://github.com/owner/repo".into(), folder.clone())
+        );
+    }
+    assert_eq!(
+        folder_of("https://gitlab.com/group/team/repo/-/tree/main/apps/chat-export"),
+        ("https://gitlab.com/group/team/repo".into(), folder)
+    );
+    assert_eq!(
+        folder_of("https://github.com/owner/repo/tree/v1.0"),
+        (
+            "https://github.com/owner/repo".into(),
+            Some(("v1.0".into(), String::new()))
+        )
+    );
+}
+
+#[test]
+fn a_repository_address_is_left_unchanged() {
+    for address in [
+        "https://github.com/owner/repo.git",
+        "https://github.com/owner/repo",
+        "https://github.com/owner/tree",
+    ] {
+        assert_eq!(folder_of(address), (address.to_string(), None));
+    }
+}
+
+#[test]
+fn a_folder_address_cannot_carry_git_syntax() {
+    for address in [
+        "https://github.com/owner/repo/tree/--upload-pack=x/apps",
+        "https://github.com/owner/repo/tree/main:x/apps",
+        "https://github.com/owner/repo/tree/main/apps/%2e%2e%2fsecret",
+        "https://github.com/owner/repo/tree/main/.github",
+        "https://github.com/owner/repo/tree/a..b/apps",
+    ] {
+        assert!(
+            parse_app_address(address)
+                .unwrap_err()
+                .contains("the folder address contains"),
+            "{address}"
+        );
+    }
+    assert!(parse_app_address("https://github.com/owner/repo/tree")
+        .unwrap_err()
+        .contains("must name a branch or tag"));
+}
+
 #[test]
 fn public_url_rejects_non_https_and_credentials() {
     assert_eq!(
-        validate_public_git_url("http://example.com/app.git").unwrap_err(),
+        validate_public_git_url(Url::parse("http://example.com/app.git").unwrap()).unwrap_err(),
         "public Git URLs must use HTTPS"
     );
     assert_eq!(
-        validate_public_git_url("https://user:secret@example.com/app.git").unwrap_err(),
+        validate_public_git_url(Url::parse("https://user:secret@example.com/app.git").unwrap())
+            .unwrap_err(),
         "public Git URLs must not contain credentials"
     );
 }
@@ -15,7 +81,7 @@ fn public_url_rejects_non_https_and_credentials() {
 #[test]
 fn public_url_rejects_loopback_hosts() {
     assert_eq!(
-        validate_public_git_url("https://127.0.0.1/app.git").unwrap_err(),
+        validate_public_git_url(Url::parse("https://127.0.0.1/app.git").unwrap()).unwrap_err(),
         "Git URL host must resolve only to public network addresses"
     );
 }

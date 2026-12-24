@@ -5,7 +5,7 @@ export const startedOAuthSessions = writable<string[]>([]);
 
 export interface OAuthSessionResult {
   sessionId: string;
-  status: "completed" | "failed";
+  status: "completed" | "failed" | "cancelled";
   message: string | null;
 }
 

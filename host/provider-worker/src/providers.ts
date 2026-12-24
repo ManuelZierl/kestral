@@ -28,6 +28,10 @@ function conservativeModel(provider: Provider, id: string, baseUrl?: string): Mo
   return { id, name: id, api: template.api, provider: provider.id, baseUrl: baseUrl ?? provider.baseUrl ?? template.baseUrl, reasoning: false, input: ["text"], cost: ZERO_COST, contextWindow: 0, maxTokens: 4_096 };
 }
 
+// Local servers such as Ollama need no key, but pi-ai refuses to send a request
+// without one. A request that carries the profile's own key overrides this.
+const KEYLESS_API_KEY = "unused";
+
 function customOpenAiProvider(config: ProviderConfig, modelId: string): Provider<"openai-completions"> {
   const baseUrl = config.base_url ?? (config.kind === "ollama" ? "http://127.0.0.1:11434/v1" : undefined);
   if (!baseUrl) throw new Error("open-ai-compatible requires provider.base_url");
@@ -41,7 +45,7 @@ function customOpenAiProvider(config: ProviderConfig, modelId: string): Provider
     models: [model],
     refreshModels: async () => discoverOpenAiCompatibleModels(config, model),
     api: openAICompletionsApi(),
-    auth: { apiKey: { name: "Request API key", resolve: async ({ credential }) => ({ auth: { apiKey: credential?.key } }) } },
+    auth: { apiKey: { name: "Request API key", resolve: async () => ({ auth: { apiKey: KEYLESS_API_KEY } }) } },
   });
 }
 

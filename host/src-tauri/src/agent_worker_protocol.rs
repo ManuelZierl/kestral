@@ -10,10 +10,12 @@ use app_host_kernel::invocation::ProgressReporter;
 use app_host_kernel::primitives::capability::CapabilityEffect;
 use app_host_kernel::primitives::grant::GrantCondition;
 use app_host_kernel::JsonObject;
+use mcp_adapter::stdio::SandboxedProcess;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+use crate::agent_worker::WorkerIsolation;
 use crate::llm_client::{ChatMessage, LlmResponse, ToolDefinition};
 use crate::node_worker::{NodeWorkerProcess, WorkerPaths};
 
@@ -250,7 +252,8 @@ enum AcknowledgedCommand {
 }
 
 pub(crate) fn run_agent_job_with_paths(
-    paths: WorkerPaths,
+    paths: &WorkerPaths,
+    isolation: &WorkerIsolation,
     job: AgentJob,
     bridge: &dyn AgentHostBridge,
     progress: &ProgressReporter,
@@ -258,7 +261,7 @@ pub(crate) fn run_agent_job_with_paths(
 ) -> Result<AgentResult, String> {
     let started = Instant::now();
     let deadline = || started + job.max_duration + bridge.approval_wait();
-    let mut worker = NodeWorkerProcess::<AgentWorkerEvent>::spawn(&paths, "agent worker")?;
+    let mut worker = spawn_worker(paths, isolation)?;
     let wants_contracts = match worker.recv(READY_TIMEOUT)? {
         AgentWorkerEvent::Ready {
             protocol_version: PROTOCOL_VERSION,
@@ -442,6 +445,29 @@ pub(crate) fn run_agent_job_with_paths(
                 ..
             } if target == request_id => {}
             _ => return Err("agent worker emitted an unexpected event".into()),
+        }
+    }
+}
+
+fn spawn_worker(
+    paths: &WorkerPaths,
+    isolation: &WorkerIsolation,
+) -> Result<NodeWorkerProcess<AgentWorkerEvent>, String> {
+    const DISPLAY_NAME: &str = "agent worker";
+    match isolation {
+        WorkerIsolation::Unsandboxed => NodeWorkerProcess::spawn(paths, DISPLAY_NAME),
+        WorkerIsolation::Sandboxed {
+            app_id,
+            payload_dir,
+        } => {
+            let process = SandboxedProcess::spawn_worker(
+                app_id.as_str(),
+                &paths.node,
+                &paths.worker,
+                payload_dir,
+            )
+            .map_err(|error| format!("failed to start sandboxed {DISPLAY_NAME}: {error}"))?;
+            NodeWorkerProcess::from_sandboxed(process, DISPLAY_NAME)
         }
     }
 }

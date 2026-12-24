@@ -1840,3 +1840,28 @@ fn indeterminate_connector_delete_adopts_candidate_without_restoring_secret() {
     let raw = std::fs::read_to_string(path).unwrap();
     assert!(!raw.contains("work-openai"));
 }
+
+#[test]
+fn saving_a_profile_refuses_an_address_no_request_could_use() {
+    let mut config = HostConfigService::default();
+    for address in [
+        "not a url",
+        "localhost:11434",
+        "ftp://example.test",
+        "http://",
+    ] {
+        let error = config
+            .upsert_connector_config(ConnectorConfigView {
+                id: "llm-provider/typo".into(),
+                kind: ConnectorKind::OpenAiCompatible,
+                base_url: address.into(),
+                default_model: "model".into(),
+                default_variant: None,
+                default_text_verbosity: None,
+                secret_refs: Default::default(),
+            })
+            .unwrap_err();
+        assert!(error.contains("full web address"), "{address}: {error}");
+    }
+    assert!(config.list_connector_configs().is_empty());
+}

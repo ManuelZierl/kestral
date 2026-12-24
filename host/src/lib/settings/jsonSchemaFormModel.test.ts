@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   coerceFieldValue,
   collectJsonObject,
+  schemaFields,
   parseJsonObjectInput,
   supportsJsonSchemaForm,
 } from "$lib/settings/jsonSchemaFormModel";
@@ -76,7 +77,7 @@ describe("jsonSchemaFormModel", () => {
     })).toBe(false);
     expect(supportsJsonSchemaForm({
       type: "object",
-      properties: { mode: { type: "string", enum: ["safe", "fast"] } },
+      properties: { mode: { type: "integer", enum: [1, 2] } },
     })).toBe(false);
     expect(supportsJsonSchemaForm({
       type: "object",
@@ -179,5 +180,16 @@ describe("jsonSchemaFormModel", () => {
       .toThrow("must be a finite number");
     expect(() => coerceFieldValue("number", "9007199254740992"))
       .toThrow("must be within JavaScript's safe integer range");
+  });
+});
+
+describe("string choices", () => {
+  const schema = { type: "object", properties: { mode: { type: "string", enum: ["safe", "fast"] } } };
+
+  it("offers a string enum as a menu and refuses other values", () => {
+    expect(supportsJsonSchemaForm(schema)).toBe(true);
+    expect(schemaFields(schema)[0].options).toEqual(["safe", "fast"]);
+    expect(collectJsonObject(schema, { mode: "fast" })).toEqual({ mode: "fast" });
+    expect(() => collectJsonObject(schema, { mode: "quick" })).toThrow("must be one of safe, fast");
   });
 });

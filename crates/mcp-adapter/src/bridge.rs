@@ -63,6 +63,19 @@ fn result_card_schema() -> JsonObject {
     }
 }
 
+/// The server's own title for a tool, or its name written as words.
+fn tool_title(tool: &McpToolDefinition) -> String {
+    if let Some(title) = &tool.title {
+        return title.clone();
+    }
+    let words = tool.name.replace(['.', '_', '-'], " ");
+    let mut characters = words.trim().chars();
+    match characters.next() {
+        Some(first) => first.to_uppercase().chain(characters).collect(),
+        None => tool.name.clone(),
+    }
+}
+
 /// Derive a full, sealed app manifest from bare MCP tool declarations.
 /// Callers must hand in tools that passed [`crate::protocol::validate_tools`]
 /// (the client's `list_tools` already guarantees this).
@@ -94,8 +107,8 @@ pub fn manifest_for_mcp_server(
         .map(|tool| SurfaceDeclaration {
             name: SurfaceName::new(format!("{}-form", tool.name)),
             kind: SurfaceKind::Form,
-            title: format!("{} input", tool.name),
-            description: format!("Auto-rendered form for the '{}' tool schema", tool.name),
+            title: tool_title(tool),
+            description: tool.description.clone(),
             intents: vec![CapabilityRef {
                 provider: server_id.clone(),
                 capability: CapabilityName::new(&tool.name),

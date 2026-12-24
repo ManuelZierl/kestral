@@ -5,6 +5,8 @@ parent: Extending Kestral
 nav_order: 2
 ---
 
+{% assign internal_link_prefix = "" %}{% assign jekyll_major = jekyll.version | split: "." | first %}{% if jekyll_major == "3" %}{% assign internal_link_prefix = site.baseurl %}{% endif %}
+
 # Agent worker protocol
 {: .no_toc }
 
@@ -44,9 +46,26 @@ that policy to the initiating app's live grant-aware capability catalog before
 starting the worker. The worker receives only the resulting tool definitions;
 neither policy field can add authority.
 
+## Process isolation
+
+With `authority_mode: "sandboxed"` the worker runs in the operating system's
+[backend sandbox]({{ internal_link_prefix }}{% link trust-model.md %}#backend-sandbox).
+It can read its payload, write scratch space that is discarded when it ends, and
+use neither the network nor any other host file. That is sufficient for this
+protocol, because models and tools are reached through the callbacks above. The
+sandbox is established again for every invocation, and an invocation fails if
+that is not possible. On Windows, concurrent invocations of the same package
+share one scratch space.
+
+With `"unsandboxed"` the worker keeps the operating-system account's file and
+network authority and needs the owner's
+[unsafe native backend opt-in]({{ internal_link_prefix }}{% link getting-started.md %}#agent-engine-opt-in).
+A worker that starts an external command-line agent, as the example below does,
+needs that mode.
+
 ## Optional Antigravity ACP example
 
-The [Antigravity example](https://github.com/ManuelZierl/kestral/tree/develop/examples/antigravity)
+The [Antigravity app](https://github.com/ManuelZierl/kestral/tree/main/apps/antigravity)
 delegates a task to the official CLI using
 [Google's ACP interface](https://antigravity.google/docs/ide/extensions/acp/).
 It is an external agent. The Google AI connector remains a separately
@@ -59,7 +78,7 @@ entitlement for direct Google AI Ultra inference.
    overages and paid provider overrides if you require plan-only usage.
    [Google's plans](https://antigravity.google/docs/plans/) govern quota,
    model availability and any overages.
-2. From `examples/antigravity` run `node build.mjs /absolute/path/to/agy`
+2. From `apps/antigravity` run `node build.mjs /absolute/path/to/agy`
    using Node.js 22+. On Windows use the absolute path to the executable.
    Inspect the generated `dist` package. It pins the path, not the CLI bytes.
 3. Use **Apps → Install an app** with that directory. The unsigned

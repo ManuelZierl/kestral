@@ -56,8 +56,8 @@ The package is unsigned, and two builds may differ, because the module contains
 paths of the machine that built it.
 
 1. Install it under **Apps → Install an app**. A release build needs the opt-in
-   for unsandboxed native backends, because agent workers have no operating
-   system sandbox yet. The WebAssembly module cannot reach your system, but the
+   for unsandboxed native backends, because this package does not use Kestral's
+   operating system sandbox yet. The WebAssembly module cannot reach your system, but the
    Node.js process around it could, so the warning applies.
 2. Under **Settings → Permissions**, give **Action Scripts** each tool that a
    script may use. Choose **Requires approval** for everything that can change

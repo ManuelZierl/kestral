@@ -39,7 +39,7 @@ use crate::invocation::{
     CancellationHandle, CapabilityHandler, CapabilityOutcome, HandlerFailure, InvocationContext,
     InvocationRequest, InvocationResult, ProgressReporter, RefusalReason,
 };
-use crate::manifest::{GrantRequest, SealedManifest};
+use crate::manifest::{seal, GrantRequest, SealedManifest};
 use crate::primitives::artifact::{Artifact, ArtifactDataClass, ArtifactDraft, Provenance};
 use crate::primitives::capability::{CapabilityDeclaration, CapabilityRef};
 use crate::primitives::grant::{
@@ -275,6 +275,25 @@ pub struct GrantApproval {
 }
 
 impl PreparedInstall {
+    /// Whether this restores an app that is already registered, keeping its
+    /// grants, rather than installing or replacing one.
+    pub fn restores_registered_app(&self) -> bool {
+        matches!(self.mode, InstallMode::Rebind | InstallMode::Upgrade { .. })
+    }
+
+    /// Remove questions the shell does not want trusted chrome to ask now and
+    /// return them. Nothing is ever issued for a removed request.
+    pub fn withhold_grant_prompts(
+        &mut self,
+        mut withhold: impl FnMut(&GrantIssuancePrompt) -> bool,
+    ) -> Vec<GrantIssuancePrompt> {
+        let (withheld, asked) = std::mem::take(&mut self.grant_prompts)
+            .into_iter()
+            .partition(|prompt| withhold(prompt));
+        self.grant_prompts = asked;
+        withheld
+    }
+
     /// Wait for all install prompts without a kernel reference or mutex.
     pub fn await_approval(self) -> InstallApproval {
         let prompt = InstallApprovalPrompt {
@@ -1047,9 +1066,7 @@ impl Kernel {
 
                 // Stage the declaration swap and the rebind-style grant
                 // reconciliation together, then commit both exactly once.
-                let mut registry = self.registry.clone();
-                registry.upgrade(sealed_manifest)?;
-                let mut broker = self.broker.clone();
+                let (registry, mut broker) = self.stage_declaration_upgrade(sealed_manifest)?;
                 let (results, _) = Self::reconcile_manifest_grants(
                     &mut broker,
                     &app_id,
@@ -1123,10 +1140,12 @@ impl Kernel {
 
     /// Atomically replace a live app's sealed declaration and handlers when its
     /// authority and behavioral contract are unchanged, except for append-only
-    /// declarations of new extension points. Version and top-level
-    /// presentation text may also change. No capability, grant, or existing
-    /// extension contract may change. Grants, history, runs, artifacts,
-    /// surfaces, and subscriptions are preserved.
+    /// declarations of new extension points and capabilities. Version and
+    /// top-level presentation text may also change. No existing capability,
+    /// grant request, or extension contract may change. Grants, history, runs,
+    /// artifacts, surfaces, and subscriptions are preserved. An appended
+    /// capability starts without any grant: a provider-wide grant is narrowed
+    /// to the capabilities it covered before.
     ///
     /// This does not reconcile manifest grants. A dormant app restored from
     /// durable state must go through [`Kernel::prepare_install`] instead: a
@@ -1155,9 +1174,8 @@ impl Kernel {
             });
         }
 
-        let mut registry = self.registry.clone();
         self.validate_grant_requests(manifest, AbsentProvider::Tolerate)?;
-        registry.upgrade(sealed_manifest)?;
+        let (registry, broker) = self.stage_declaration_upgrade(sealed_manifest)?;
 
         let mut bound_handlers = self.handlers.clone();
         bound_handlers.insert(
@@ -1168,10 +1186,37 @@ impl Kernel {
                 .collect(),
         );
 
-        self.commit_parts(&registry, &self.ledger, &self.broker, &self.artifacts)?;
+        self.commit_parts(&registry, &self.ledger, &broker, &self.artifacts)?;
         self.registry = registry;
+        self.broker = broker;
         self.handlers = bound_handlers;
         Ok(())
+    }
+
+    /// Stage a compatible declaration change together with the grant facts
+    /// that keep it from widening authority. Appended capabilities start
+    /// without any grant, including for holders of provider-wide access.
+    fn stage_declaration_upgrade(
+        &self,
+        sealed_manifest: SealedManifest,
+    ) -> KernelResult<(Registry, PermissionBroker)> {
+        let provider = sealed_manifest.manifest.app_id.clone();
+        let declared = sealed_manifest.manifest.capabilities.len();
+        let previous: Vec<CapabilityName> = self
+            .registry
+            .app(&provider)?
+            .manifest
+            .capabilities
+            .iter()
+            .map(|capability| capability.name.clone())
+            .collect();
+        let mut registry = self.registry.clone();
+        registry.upgrade(sealed_manifest)?;
+        let mut broker = self.broker.clone();
+        if declared > previous.len() {
+            broker.pin_provider_wide_grants(&provider, &previous);
+        }
+        Ok((registry, broker))
     }
 
     /// Replace an app recovered from durable state whose code (manifest) has
@@ -1630,6 +1675,9 @@ impl Kernel {
                 grant_id: grant.grant_id.clone(),
                 run_id: run_id.clone(),
                 goal: run.goal.clone(),
+                // Filled in below for the live prompt only, so the stored
+                // copy of a parked approval holds the input once.
+                input: Default::default(),
             };
             self.record(LedgerEvent::ApprovalRequested {
                 run_id: run_id.clone(),
@@ -1676,6 +1724,10 @@ impl Kernel {
         );
         // The handler and context leave the trusted core only after approval
         // and authority revalidation in authorize_invocation.
+        let approval = approval.map(|mut prompt| {
+            prompt.input = self.pending_invocations[&id].input.clone();
+            prompt
+        });
         Ok(PrepareInvocation::Prepared(PreparedInvocation {
             id,
             approval,
@@ -2770,6 +2822,19 @@ impl Kernel {
     /// state; late handler output cannot commit after this flag is set.
     pub fn cancel_pending_invocations_for_run(&mut self, run_id: &RunId) {
         self.cancel_pending_for_run(run_id);
+    }
+
+    /// Change the name trusted chrome and records show for an installed app.
+    /// Nothing else in its declaration moves, so grants and handlers stay.
+    pub fn rename_app(&mut self, app_id: &AppId, display_name: &str) -> KernelResult<()> {
+        let mut manifest = self.registry.app(app_id)?.manifest.clone();
+        manifest.display_name = display_name.into();
+        manifest.require_consistent()?;
+        let mut registry = self.registry.clone();
+        registry.upgrade(seal(manifest))?;
+        self.commit_parts(&registry, &self.ledger, &self.broker, &self.artifacts)?;
+        self.registry = registry;
+        Ok(())
     }
 
     // -- read views ------------------------------------------------------------

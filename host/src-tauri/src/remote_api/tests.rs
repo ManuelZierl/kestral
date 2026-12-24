@@ -229,6 +229,7 @@ fn remote_create_chat_thread_does_not_nest_async_runtimes() {
         TrustedNoticeStore::new(path.join("trusted-notices.json")).unwrap(),
     ));
     let chrome = Arc::new(RemoteChrome {
+        sources: Default::default(),
         pending: pending.clone(),
         notices: notices.clone(),
         events: events.clone(),
@@ -277,6 +278,80 @@ fn remote_create_chat_thread_does_not_nest_async_runtimes() {
 }
 
 #[test]
+fn a_response_that_leaves_the_request_body_unread_closes_the_connection_openly() {
+    use std::io::{Read, Write};
+
+    let path = std::env::temp_dir().join(format!("remote-unread-body-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&path).unwrap();
+    let events = Arc::new(RemoteEventHub::default());
+    let pending = Arc::new(PendingApprovals::default());
+    let notices = Arc::new(Mutex::new(
+        TrustedNoticeStore::new(path.join("trusted-notices.json")).unwrap(),
+    ));
+    let chrome = Arc::new(RemoteChrome {
+        sources: Default::default(),
+        pending: pending.clone(),
+        notices: notices.clone(),
+        events: events.clone(),
+        next_request_id: AtomicU64::new(0),
+    });
+    let paths =
+        HostPaths::resolve_startup_from(path.clone(), std::iter::empty::<OsString>(), |_| None)
+            .unwrap();
+    let auth = RemoteOwnerAuth::open(
+        paths.remote_owner_auth_path(),
+        paths.remote_owner_pairing_path(),
+        "https://kestral.example",
+        None,
+    )
+    .unwrap();
+    let state = Arc::new(ServerState {
+        host: build_host(paths, chrome, pending, notices).unwrap(),
+        events,
+        auth: Mutex::new(auth),
+        auth_revision: tokio::sync::watch::channel(0).0,
+        allowed_origin: "https://kestral.example".into(),
+        active_commands: AtomicUsize::new(0),
+    });
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let listener = runtime
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let address = listener.local_addr().unwrap();
+    let app = Router::new().fallback(handle_request).with_state(state);
+    let server = runtime.spawn(async move { axum::serve(listener, app).await });
+
+    let respond = |path: &str, length: usize, sent: &str| {
+        let mut connection = std::net::TcpStream::connect(address).unwrap();
+        connection
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        write!(
+            connection,
+            "POST {path} HTTP/1.1\r\nHost: kestral.example\r\nOrigin: https://kestral.example\r\nContent-Length: {length}\r\n\r\n{sent}"
+        )
+        .unwrap();
+        let mut response = vec![0; 4096];
+        let length = connection.read(&mut response).unwrap();
+        String::from_utf8_lossy(&response[..length]).to_ascii_lowercase()
+    };
+
+    // A proxy may forward the headers first, so the refusal overtakes the body.
+    let unread = respond("/api/invoke/list_apps", 2, "");
+    assert!(unread.starts_with("http/1.1 401"), "{unread}");
+    assert!(unread.contains("connection: close\r\n"), "{unread}");
+
+    let body = r#"{"pairing_code":"wrong"}"#;
+    let read = respond("/api/auth/register/start", body.len(), body);
+    assert!(read.starts_with("http/1.1 401"), "{read}");
+    assert!(!read.contains("connection: close"), "{read}");
+
+    server.abort();
+    drop(runtime);
+    let _ = std::fs::remove_dir_all(path);
+}
+
+#[test]
 fn remote_compare_and_update_app_config_refuses_a_stale_write() {
     let path = std::env::temp_dir().join(format!("remote-config-cas-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&path).unwrap();
@@ -286,6 +361,7 @@ fn remote_compare_and_update_app_config_refuses_a_stale_write() {
         TrustedNoticeStore::new(path.join("trusted-notices.json")).unwrap(),
     ));
     let chrome = Arc::new(RemoteChrome {
+        sources: Default::default(),
         pending: pending.clone(),
         notices: notices.clone(),
         events: events.clone(),
@@ -359,6 +435,7 @@ fn remote_mcp_server_save_does_not_nest_async_runtimes_or_poison_config() {
         TrustedNoticeStore::new(path.join("trusted-notices.json")).unwrap(),
     ));
     let chrome = Arc::new(RemoteChrome {
+        sources: Default::default(),
         pending: pending.clone(),
         notices: notices.clone(),
         events: events.clone(),
@@ -521,7 +598,7 @@ fn state_change_notifications_exclude_read_commands() {
     assert_eq!(state_change_scopes("list_artifacts"), None);
     assert_eq!(
         state_change_scopes("send_chat_message"),
-        Some(&["artifacts", "chat", "records"][..])
+        Some(&["artifacts", "chat", "grants", "records"][..])
     );
     assert!(state_change_scopes("update_host_config")
         .unwrap()
@@ -553,6 +630,17 @@ fn state_change_notifications_exclude_read_commands() {
         state_change_scopes("rotate_mcp_export_token"),
         Some(&["mcp-export"][..])
     );
+    for command in [
+        "request_system_reset",
+        "cancel_system_reset",
+        "dismiss_system_reset_notice",
+    ] {
+        assert_eq!(
+            state_change_scopes(command),
+            Some(&["system-reset"][..]),
+            "{command}"
+        );
+    }
     assert_eq!(
         state_change_scopes("create_kestral_profile"),
         Some(&["profiles"][..])
@@ -564,6 +652,7 @@ fn remote_chrome_groups_one_apps_permissions_into_one_install_request() {
     let pending = Arc::new(PendingApprovals::default());
     let notice_path = std::env::temp_dir().join(format!("remote-notices-{}.json", Uuid::new_v4()));
     let chrome = Arc::new(RemoteChrome {
+        sources: Default::default(),
         pending: pending.clone(),
         notices: Arc::new(Mutex::new(
             TrustedNoticeStore::new(notice_path.clone()).unwrap(),
@@ -600,7 +689,9 @@ fn remote_chrome_groups_one_apps_permissions_into_one_install_request() {
             request
         })
         .map(|request| match request {
-            ChromeRequest::InstallApproval { request_id, prompt } => {
+            ChromeRequest::InstallApproval {
+                request_id, prompt, ..
+            } => {
                 assert_eq!(prompt.app_id, AppId::new("notes"));
                 assert_eq!(prompt.grants.len(), 2);
                 request_id
@@ -627,6 +718,7 @@ fn remote_chrome_replay_retains_only_a_capability_approval_wake_up_id() {
     let notice_path =
         std::env::temp_dir().join(format!("remote-capability-notices-{}.json", Uuid::new_v4()));
     let chrome = Arc::new(RemoteChrome {
+        sources: Default::default(),
         pending: pending.clone(),
         notices: Arc::new(Mutex::new(
             TrustedNoticeStore::new(notice_path.clone()).unwrap(),
@@ -649,6 +741,7 @@ fn remote_chrome_replay_retains_only_a_capability_approval_wake_up_id() {
         grant_id: GrantId::new("grant-1"),
         run_id: RunId::new("run-1"),
         goal: "Save a note".into(),
+        input: Default::default(),
     };
 
     let approval = std::thread::spawn(move || chrome.approve_capability(prompt));
@@ -694,4 +787,23 @@ fn remote_chrome_replay_retains_only_a_capability_approval_wake_up_id() {
     pending.resolve(request_id, false).unwrap();
     assert_eq!(approval.join().unwrap(), ApprovalDecision::Denied);
     let _ = std::fs::remove_file(notice_path);
+}
+
+#[test]
+fn a_finished_sign_in_is_not_replayed() {
+    let events = RemoteEventHub::default();
+    for (session, kind) in [("one", "progress"), ("two", "progress")] {
+        events
+            .publish(
+                CHROME_OAUTH_EVENT,
+                &json!({ "kind": kind, "session_id": session }),
+            )
+            .unwrap();
+    }
+
+    events.forget_oauth_session("one").unwrap();
+
+    let replay = events.since(0).unwrap().events;
+    assert_eq!(replay.len(), 1);
+    assert_eq!(replay[0].payload["session_id"], "two");
 }

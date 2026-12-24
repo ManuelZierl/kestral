@@ -1,6 +1,10 @@
 <script lang="ts">
   import { isKernelBusy } from "$lib/commandError";
-  import { onDestroy, onMount } from "svelte";
+  import { onDestroy, onMount, untrack } from "svelte";
+  import { get } from "svelte/store";
+  import { scopeCovers } from "$lib/apps/appMetadata";
+  import { grants, requestManifestGrantAndRefresh } from "$lib/stores/grants";
+  import { openAppPermissions } from "$lib/stores/navigation";
   import { surfaceLifecycle } from "./surfaceLifecycle";
 
   import {
@@ -63,13 +67,15 @@
     /// `ready` handshake, `error` after a failed load or a hang. Extension
     /// owners use this to honour slot state only from a frame that is live.
     onStatus?: (status: "loading" | "ready" | "error") => void;
+    /** The host's own notice about a missing permission appeared or went away. */
+    onRefusal?: (shown: boolean) => void;
     /// How long to wait for the frame's `ready` before declaring it hung. A
     /// frame that never responds is isolated as an error — it never blocks or
     /// crashes the host.
     handshakeTimeoutMs?: number;
   }
 
-  let { app, surface, bundle, extensionContext = {}, fill = false, onOutcome, onExtensionState, onStatus, handshakeTimeoutMs = 10000 }: Props = $props();
+  let { app, surface, bundle, extensionContext = {}, fill = false, onOutcome, onExtensionState, onStatus, onRefusal, handshakeTimeoutMs = 10000 }: Props = $props();
 
   let status = $state<"loading" | "ready" | "error">("loading");
   $effect(() => {
@@ -77,6 +83,9 @@
   });
   let errorMessage = $state<string | null>(null);
   let appNotice = $state<string | null>(null);
+  // Set when the host refused this surface's action for lack of a permission.
+  let refused = $state<CapabilityRef | null>(null);
+  let granting = $state(false);
   let documentUrl = $state<string>("");
   let iframeEl = $state<HTMLIFrameElement | null>(null);
   let pendingAttestation = $state<ActionIntent | null>(null);
@@ -88,6 +97,53 @@
   const MAX_SURFACE_HEIGHT = 20000;
 
   const appId = $derived(app.manifest.app_id);
+  const PERMISSION_REFUSALS = ["no-grant", "grant-expired", "grant-revoked"];
+  // The permission the app itself asks for that would cover the refused action.
+  const refusedRequest = $derived(
+    refused
+      ? app.manifest.grant_requests.find((request) =>
+          scopeCovers({ kind: "exact-capability", ...refused! }, request.scope)) ?? null
+      : null,
+  );
+  // Lets the surrounding page drop its own, vaguer permission line.
+  $effect(() => {
+    if (!refused) return;
+    untrack(() => onRefusal?.(true));
+    return () => untrack(() => onRefusal?.(false));
+  });
+  // Refusal codes the app repeats are not words; the notice above explains them.
+  const visibleNotice = $derived(
+    appNotice?.replace(/\b(no-grant|grant-expired|grant-revoked)\b/g, "permission missing") ?? null,
+  );
+
+  function noteOutcome(capability: CapabilityRef, outcome: SurfaceActionOutcome): void {
+    if (outcome.result.kind === "completed") {
+      appNotice = null;
+      if (refused?.provider === capability.provider && refused.capability === capability.capability) {
+        refused = null;
+      }
+    } else if (outcome.result.kind === "refused" && PERMISSION_REFUSALS.includes(outcome.result.reason)) {
+      refused = capability;
+    }
+  }
+
+  async function grantRefused(): Promise<void> {
+    if (!refusedRequest) return;
+    granting = true;
+    try {
+      // Trusted chrome asks the person; this only requests the declared grant.
+      await requestManifestGrantAndRefresh(appId, refusedRequest);
+      if (get(grants).some((grant) => grant.holder === appId && grant.status === "active"
+        && scopeCovers({ kind: "exact-capability", ...refused! }, grant.scope))) {
+        refused = null;
+        appNotice = null;
+      }
+    } catch (failure) {
+      appNotice = `Could not ask for the permission: ${String(failure)}`;
+    } finally {
+      granting = false;
+    }
+  }
   const appThemeColors = $derived(app.theme_colors ?? []);
   const declaredIntents = $derived<CapabilityRef[]>(surface.intents);
   const pendingDeclaration = $derived(
@@ -278,7 +334,10 @@
             throw new Error("Action cancelled before execution.");
           }
           const outcome = await submitAction(openedBinding, intent, onProgress);
-          if (lifecycle.current(openedBinding)) onOutcome?.(outcome);
+          if (lifecycle.current(openedBinding)) {
+            noteOutcome(intent.capability, outcome);
+            onOutcome?.(outcome);
+          }
           // The frame receives this action's result as the invoke return value
           // and updates from it directly. Do NOT echo an `event` back here: a
           // frame that refreshes on `onEvent` (e.g. the Tasks surface) would
@@ -349,6 +408,7 @@
     documentUrl = "";
     contentHeight = null;
     appNotice = null;
+    refused = null;
     errorMessage = null;
     status = "loading";
     void start();
@@ -452,8 +512,18 @@
         {#if status !== "ready"}<span class="loading">· loading…</span>{/if}
       </div>
     {/if}
-    {#if appNotice}
-      <p class="app-notice" role="status">{appNotice}</p>
+    {#if refused}
+      <div class="app-notice" role="status">
+        <span>{app.manifest.display_name} is not allowed to use <code>{refused.provider}/{refused.capability}</code>.</span>
+        {#if refusedRequest}
+          <button type="button" onclick={() => void grantRefused()} disabled={granting}>Grant permission…</button>
+        {:else}
+          <button type="button" onclick={() => openAppPermissions(appId)}>Review permissions</button>
+        {/if}
+      </div>
+    {/if}
+    {#if visibleNotice}
+      <p class="app-notice" role="status">{visibleNotice}</p>
     {/if}
     {#if status === "loading"}
       <LoadingIndicator
@@ -627,6 +697,21 @@
   }
   .dot.ready {
     background: var(--color-success-text);
+  }
+  div.app-notice {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    overflow-wrap: anywhere;
+  }
+  div.app-notice button {
+    border: 1px solid var(--color-border-strong);
+    border-radius: 8px;
+    background: var(--color-surface);
+    color: var(--color-text);
+    padding: 0.3rem 0.7rem;
+    cursor: pointer;
   }
   .app-notice {
     margin: 0;

@@ -162,7 +162,8 @@ fn only_a_worker_that_asks_receives_contracts_and_structured_results() {
     let run = |ready: &str| -> Vec<Value> {
         let fixture = WorkerFixture::with_source(&ECHO_WORKER.replace("READY", ready));
         let result = run_agent_job_with_paths(
-            fixture.paths.clone(),
+            &fixture.paths,
+            &WorkerIsolation::Unsandboxed,
             AgentJob {
                 system_prompt: None,
                 messages: vec![],
@@ -274,7 +275,8 @@ impl Drop for WorkerFixture {
 fn agent_worker_protocol_round_trips_model_calls_without_credentials() {
     let fixture = WorkerFixture::new();
     let result = run_agent_job_with_paths(
-        fixture.paths.clone(),
+        &fixture.paths,
+        &WorkerIsolation::Unsandboxed,
         AgentJob {
             system_prompt: Some("Reply briefly".into()),
             messages: vec![ChatMessage {
@@ -305,7 +307,8 @@ fn agent_worker_protocol_round_trips_model_calls_without_credentials() {
 fn agent_worker_protocol_does_not_receive_host_only_usage() {
     let fixture = WorkerFixture::new();
     let result = run_agent_job_with_paths(
-        fixture.paths.clone(),
+        &fixture.paths,
+        &WorkerIsolation::Unsandboxed,
         AgentJob {
             system_prompt: None,
             messages: vec![ChatMessage {
@@ -329,6 +332,115 @@ fn agent_worker_protocol_does_not_receive_host_only_usage() {
     .unwrap();
 
     assert_eq!(result.text, "usage stays host-side");
+}
+
+/// A worker that tries to leave its sandbox before it answers.
+const HOSTILE_WORKER: &str = r#"import { createInterface } from "node:readline";
+import { readFileSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
+const works = (action) => {
+  try { action(); return true; } catch { return false; }
+};
+const connects = (port) => new Promise((resolve) => {
+  const socket = connect({ host: "127.0.0.1", port });
+  const finish = (connected) => { socket.destroy(); resolve(connected); };
+  socket.setTimeout(3000, () => finish(false));
+  socket.once("connect", () => finish(true));
+  socket.once("error", () => finish(false));
+});
+
+send({ type: "ready", protocol_version: 1 });
+createInterface({ input: process.stdin }).on("line", async (line) => {
+  const command = JSON.parse(line);
+  if (command.command === "agent-run") {
+    const { outside, port } = JSON.parse(command.messages[0].content);
+    send({
+      type: "completed",
+      request_id: command.request_id,
+      text: JSON.stringify({
+        scratch_write: works(() => writeFileSync(join(tmpdir(), "scratch"), "x")),
+        outside_read: works(() => readFileSync(outside)),
+        payload_write: works(() => writeFileSync(new URL("./unexpected", import.meta.url), "x")),
+        network: await connects(port),
+      }),
+      reasoning: null,
+      finish_reason: "stop",
+      turns: 1,
+      transcript: [],
+    });
+  } else if (command.command === "shutdown") {
+    send({ type: "acknowledged", request_id: command.request_id, command: "shutdown" });
+    process.exit(0);
+  }
+});
+"#;
+
+fn hostile_worker_report(isolation: impl FnOnce(&Path) -> WorkerIsolation) -> serde_json::Value {
+    let root = env::temp_dir().join(format!("hostile-agent-worker-{}", Uuid::new_v4()));
+    let payload = root.join("payload");
+    std::fs::create_dir_all(&payload).unwrap();
+    let worker = payload.join("worker.mjs");
+    std::fs::write(&worker, HOSTILE_WORKER).unwrap();
+    let outside = root.join("outside.txt");
+    std::fs::write(&outside, "synthetic private data").unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    let result = run_agent_job_with_paths(
+        &resolve_package_agent_worker_paths(worker).unwrap(),
+        &isolation(&payload),
+        AgentJob {
+            system_prompt: None,
+            messages: vec![ChatMessage {
+                role: "user".into(),
+                content: json!({"outside": outside, "port": port}).to_string(),
+                tool_calls: None,
+                tool_call_id: None,
+                name: None,
+            }],
+            tools: vec![],
+            tool_contracts: BTreeMap::new(),
+            model: None,
+            reasoning: None,
+            max_turns: 1,
+            max_duration: Duration::from_secs(60),
+        },
+        &FakeBridge,
+        &ProgressReporter::default(),
+        &|| false,
+    );
+    std::fs::remove_dir_all(root).unwrap();
+    serde_json::from_str(&result.unwrap().text).unwrap()
+}
+
+#[test]
+fn sandboxed_agent_worker_answers_without_ambient_files_or_network() {
+    // The same worker succeeds at everything when it is not confined.
+    assert_eq!(
+        hostile_worker_report(|_| WorkerIsolation::Unsandboxed),
+        json!({"scratch_write": true, "outside_read": true, "payload_write": true, "network": true})
+    );
+
+    let support = mcp_adapter::stdio::native_backend_sandbox_support();
+    if !support.supports_sandboxed_execution() {
+        assert!(
+            env::var_os("KESTRAL_REQUIRE_SANDBOX_TEST").is_none(),
+            "sandbox required: {support:?}"
+        );
+        eprintln!("agent-worker sandbox not exercised: {support:?}");
+        return;
+    }
+    assert_eq!(
+        hostile_worker_report(|payload| WorkerIsolation::Sandboxed {
+            app_id: app_host_kernel::ids::AppId::new("com.example.hostile-agent"),
+            payload_dir: payload.to_owned(),
+        }),
+        json!({"scratch_write": true, "outside_read": false, "payload_write": false, "network": false})
+    );
 }
 
 /// Takes longer than the whole job may, all of it waiting for the owner.
@@ -366,12 +478,13 @@ impl AgentHostBridge for WaitingBridge {
 fn waiting_for_the_owner_does_not_use_up_the_agents_time() {
     let fixture = WorkerFixture::new();
     let result = run_agent_job_with_paths(
-        fixture.paths.clone(),
+        &fixture.paths,
+        &WorkerIsolation::Unsandboxed,
         AgentJob {
             system_prompt: None,
             messages: vec![],
             tools: vec![],
-            tool_contracts: Default::default(),
+            tool_contracts: BTreeMap::new(),
             model: None,
             reasoning: None,
             max_turns: 2,

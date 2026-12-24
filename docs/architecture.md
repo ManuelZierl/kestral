@@ -406,12 +406,19 @@ the sandbox and capability boundaries.
 
 ## Package and protocol boundary
 
-External apps own their builds, tests, dependencies, and releases; core CI
-consumes their release evidence rather than their source or package bytes.
-The in-tree Daily Review authoring example under `examples/` and the creator's
-template are core-owned qualification inputs. They exercise public package
-contracts without being bundled, auto-installed, or special-cased by runtime
-app identity. The example's qualification is not an external-app release claim.
+Apps own their builds, tests, dependencies, and versions, wherever their source
+lives. The maintainer's own apps live in `apps/` of the Kestral repository; other
+authors keep theirs in their own repositories. The folder is a place to work, not
+a trust level. The dependency goes one way:
+
+- An app uses only Kestral's public contracts: the package format, the surface
+  bridge, and the worker protocols. It does not import Kestral source or another
+  app. CI copies each app to an empty directory and builds and tests it there.
+- Kestral's product code does not mention any app in `apps/`, neither by folder
+  nor by app ID. CI refuses it. The apps are not bundled and not installed
+  automatically. Kestral's tests may use them to check the public contracts.
+
+The creator's template in `packages/create-kestral-app` follows the same rules.
 
 ```text
 app.json -- host package reader --> generic manifest -- seal --> kernel
@@ -632,10 +639,12 @@ validates their profile-scoped references instead.
 Executable handlers are not durable, but bundled declarations can evolve
 without destructive uninstall/reinstall. A declaration-only kernel upgrade
 allows version and top-level presentation changes and may append new extension
-points after the existing ones, while requiring every capability, schema,
-effect, surface, grant, connector, config, artifact, existing extension point,
-contribution, and subscription contract to remain identical. It preserves
-grants, revocations, Runs, ledger history, and artifacts atomically. A dormant
+points and capabilities after the existing ones, while requiring every existing
+capability, schema, effect, surface, grant, connector, config, artifact,
+extension point, contribution, and subscription contract to remain identical. It
+preserves grants, revocations, Runs, ledger history, and artifacts atomically.
+An appended capability starts without a grant: a provider-wide grant is replaced
+by exact grants for the capabilities it covered before. A dormant
 app restored at startup takes the same upgrade while it rebinds, and any of its
 manifest grants that has no active grant behind it is re-requested through
 trusted chrome, exactly as a plain rebind does.
