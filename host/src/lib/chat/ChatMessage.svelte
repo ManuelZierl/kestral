@@ -78,6 +78,8 @@
     };
     /// The agent engine that produced an assistant reply, when one did.
     authorName?: string | null;
+    /** Why this reply stopped part-way; shown as part of it. */
+    incompleteNote?: string | null;
   }
 
   let {
@@ -90,6 +92,7 @@
     showThinking = false,
     onSendAgain,
     onRetryPlain,
+    incompleteNote = null,
     readingObservation,
   }: Props = $props();
 
@@ -654,6 +657,10 @@
         </dialog>
       {/if}
 
+      {#if incompleteNote}
+        <p class="incomplete-note">{incompleteNote}</p>
+      {/if}
+
       {#if message.role === "user" && message.status === "interrupted"}
         <p class="interrupted-note">
           Kestral stopped before a reply was saved. This was not sent again, because it may already
@@ -1098,6 +1105,7 @@
     background: var(--color-warning-soft);
     color: var(--color-warning-text);
   }
+  .incomplete-note,
   .interrupted-note {
     margin: 0.35rem 0;
     font-size: 0.85rem;

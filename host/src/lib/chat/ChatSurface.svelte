@@ -28,7 +28,8 @@
     getChatContentVersion,
     isNearBottomPosition,
   } from "$lib/chat/chatScroll";
-  import { currentTab } from "$lib/stores/hostState";
+  import { incompleteReplyNote, isIncompleteReplyNote } from "$lib/chat/partialReply";
+  import { currentTab, records } from "$lib/stores/hostState";
   import { describeChatActionError } from "$lib/chat/chatThreadsModel";
   import ChatExtensionSlot from "$lib/chat/ChatExtensionSlot.svelte";
   import KestralMark from "$lib/shell/KestralMark.svelte";
@@ -348,6 +349,14 @@
     if (decision.shouldScrollToBottom) {
       void scrollToBottom();
     }
+  });
+
+  // A reply's actions (remedies, "View activity in System") depend on the
+  // ledger and appear after the reply itself. A reader who was at the end stays
+  // there; one who scrolled up is left alone.
+  $effect(() => {
+    $records;
+    if (untrack(() => userPinnedToBottom)) void scrollToBottom();
   });
 
   $effect(() => {
@@ -1232,7 +1241,8 @@
         {:else}
           <div class="messages">
             {#each ($activeChatThread?.messages ?? []) as message, messageIndex (message.id)}
-              {#if showMetadata || message.role !== "tool-status"}
+              {#if (showMetadata || message.role !== "tool-status") && !isIncompleteReplyNote($activeChatThread?.messages ?? [], messageIndex)}
+                {@const note = incompleteReplyNote($activeChatThread?.messages ?? [], messageIndex)}
                 <div class="message-stack">
                   <ChatMessage
                     message={message}
@@ -1243,12 +1253,13 @@
                     {showMetadata}
                     {showThinking}
                     {readingObservation}
+                    incompleteNote={note}
                     onSendAgain={!activeThreadWorking && chatInstalled && messageIndex === lastUserMessageIndex
                       ? sendAgain
                       : undefined}
                     onRetryPlain={!activeThreadWorking
                       && !$activeChatThread?.identity_id
-                      && messageIndex === ($activeChatThread?.messages.length ?? 0) - 1
+                      && messageIndex + (note === null ? 0 : 1) === ($activeChatThread?.messages.length ?? 0) - 1
                       && lastUserMessageIndex >= 0
                       ? retryWithPlainLlm
                       : undefined}

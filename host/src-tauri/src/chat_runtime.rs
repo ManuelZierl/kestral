@@ -606,7 +606,11 @@ fn keep_partial_reply(messages: &mut Vec<ChatMessage>, partial: &PartialReply) {
     shown.text = partial.text.clone();
     shown.reasoning = Some(partial.reasoning.clone()).filter(|text| !text.is_empty());
     shown.artifact_ids = vec![];
-    messages[index].text = format!("The reply above is incomplete. {}", messages[index].text);
+    messages[index].text = format!(
+        "{} {}",
+        chat_app::INCOMPLETE_REPLY_PREFIX,
+        messages[index].text
+    );
     messages.insert(index, shown);
 }
 

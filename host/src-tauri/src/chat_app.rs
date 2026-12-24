@@ -17,6 +17,7 @@ mod history;
 mod prompt;
 mod selection;
 pub use history::conversation_history;
+pub(crate) use history::INCOMPLETE_REPLY_PREFIX;
 use prompt::compose_prompt;
 pub(crate) use prompt::hash_skill;
 pub use prompt::{
