@@ -171,7 +171,12 @@ authority. A sandboxed app surface does not sandbox its backend.
   At startup a dormant app takes this upgrade while it rebinds; a manifest
   grant that is missing (for example, revoked because its provider was
   replaced in the same startup) is re-requested through trusted chrome, never
-  reissued silently.
+  reissued silently. At host startup these re-requests are asked after apps and
+  routines have started, and the host omits the ones the owner refused, revoked
+  or replaced (`declined-permissions.json`). That memory only suppresses a
+  question: it issues nothing and removes no grant, and Settings, Permissions
+  can still grant the permission. A model request that names no profile or
+  egress zone could authorize nothing and is never asked.
 - **Bounded event feed:** apps receive minimized host event views, not the raw
   trusted ledger and not cross-app RPC. `run-event` and `app-data-changed` are
   tagged envelopes with bounded, lossy delivery semantics; inbox overflow drops
@@ -286,7 +291,8 @@ product data under their documented lifecycle.
 
 System reset is host-owner administration, not an app capability. Sandboxed app
 surfaces cannot call Tauri or the remote owner API; a paired remote console has
-full owner authority and can schedule the same reset. The host requires an exact
+full owner authority and can schedule the same reset, or cancel one that has not
+run yet. The host requires an exact
 profile-specific confirmation phrase at the backend boundary, applies deletion
 before profile stores open on restart, clears indexed OS-vault credentials, and
 fails visibly while retaining the reset request if complete deletion cannot be

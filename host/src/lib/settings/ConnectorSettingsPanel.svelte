@@ -6,7 +6,10 @@
     CHATGPT_CODEX_DEFAULT_MODEL,
     connectorEndpointKind,
     connectorCredentialLabel,
+    connectorDestination,
+    connectorIdForName,
     connectorIsCloud,
+    connectorModelPlaceholder,
     connectorKindSemantics,
     connectorProfileName,
     connectorUsesOAuth,
@@ -29,13 +32,20 @@
      *  model profiles can select it without making it the Chat default. */
     offersCloudAcceptance?: boolean;
     onAcceptCloud?: () => void;
+    /** Present when this accepted, non-default profile can be withdrawn. */
+    onWithdrawCloud?: () => void;
+    /** This card asked to become the Chat default and awaits acceptance. */
+    pendingDefault?: boolean;
+    onAcceptDefault?: () => void;
+    onKeepDefault?: () => void;
+    cloudAccepted?: boolean;
     onBeginEdit: () => void;
     onDraftChange: (draft: ConnectorConfigView) => void;
-    onSave: (makeDefault: boolean) => void;
-    onAcceptCloudSave: (makeDefault: boolean) => void;
+    onSave: (makeDefault: boolean, apiKey: string) => void;
+    onAcceptCloudSave: (makeDefault: boolean, apiKey: string) => void;
     onCancel: () => void;
     onDiscoverModels: () => void;
-    onTest: () => void;
+    onTest: (makeDefault: boolean, apiKey: string) => void;
     onSignIn: () => void;
     onDisconnect: () => void;
     onDelete: () => void;
@@ -47,6 +57,11 @@
     requiresCloudAcceptance,
     offersCloudAcceptance = false,
     onAcceptCloud = () => {},
+    onWithdrawCloud,
+    pendingDefault = false,
+    onAcceptDefault = () => {},
+    onKeepDefault = () => {},
+    cloudAccepted = false,
     onBeginEdit,
     onDraftChange,
     onSave,
@@ -101,6 +116,15 @@
   let confirmingDelete = $state(false);
   let confirmingDisconnect = $state(false);
   let makeDefault = $state(false);
+  // Held only while editing, so Save stores it with the profile.
+  let apiKey = $state("");
+  $effect(() => {
+    if (!card.editing) apiKey = "";
+  });
+  const takesKey = $derived(card.draft.kind !== "ollama" && !usesOAuth);
+  const typedKey = $derived(takesKey ? apiKey : "");
+  const unnamed = $derived(connectorProfileName(card.draft.id).trim() === "");
+  const destination = $derived(connectorDestination(card.draft));
 
   // Focuses the safe ("Keep") choice when the inline delete confirm appears,
   // without the `autofocus` attribute (flagged by svelte-check's a11y rule).
@@ -140,13 +164,15 @@
   {#if card.editing}
   <div class="row">
     <label>
-      Profile id
+      Name
       <input
-        value={card.draft.id}
+        value={connectorProfileName(card.draft.id)}
+        placeholder="For example, Home server"
+        maxlength="64"
         oninput={(event) =>
           updateDraft({
             ...card.draft,
-            id: event.currentTarget.value,
+            id: connectorIdForName(event.currentTarget.value),
           })}
         disabled={isPersisted || !card.editing || card.busy}
       />
@@ -191,10 +217,6 @@
     </label>
   </div>
 
-  {#if card.editing && !isPersisted && card.draft.kind !== "ollama" && !card.draft.secret_refs.api_key && !usesOAuth}
-    <p class="hint">Set the profile ID before entering its credential.</p>
-  {/if}
-
   <div class="row">
     <label>
       Base URL
@@ -214,7 +236,7 @@
       Default model
       <input
         value={card.draft.default_model}
-        placeholder="llama3.1"
+        placeholder={connectorModelPlaceholder(card.draft.kind)}
         oninput={(event) =>
           updateDraft({
             ...card.draft,
@@ -228,9 +250,17 @@
   </div>
 
   <div class="model-tools">
-    <button type="button" class="secondary" onclick={onDiscoverModels} disabled={card.busy}>
+    <button
+      type="button"
+      class="secondary"
+      onclick={onDiscoverModels}
+      disabled={card.busy || typedKey !== ""}
+    >
       Discover models
     </button>
+    {#if typedKey !== ""}
+      <span class="hint">Select Save key first so discovery can use it.</span>
+    {/if}
     {#if card.discoveredModels.length > 0}
       <label class="model-picker">
         Discovered models
@@ -310,12 +340,14 @@
   </div>
   {#if card.draft.kind !== "ollama"}
     {#if isCloudProfile}
-      <p class="warning">
-        Cloud profile: chat content and tool results may leave this device.
+      <div class="sharing">
+        <p>
+        Chat content and tool results will be sent to <strong>{destination}</strong>.
         {#if requiresCloudAcceptance}
           To change the current default from local to cloud, explicitly accept this data sharing.
         {/if}
-      </p>
+        </p>
+      </div>
     {/if}
 
     {#if usesOAuth}
@@ -334,7 +366,18 @@
         </details>
       </div>
     {:else}
-      <SecretInput owner="llm-provider" secretName={secretName} label={credentialLabel} />
+      <SecretInput
+        owner="llm-provider"
+        secretName={secretName}
+        label={credentialLabel}
+        bind:value={apiKey}
+        saveBlocked={unnamed}
+        onStored={() => updateDraft({
+          ...card.draft,
+          // Keep pointing at the entry just written, even if the name changes.
+          secret_refs: { ...card.draft.secret_refs, api_key: secretName },
+        })}
+      />
 
       <details class="advanced-secret">
         <summary>Advanced: where this credential is stored</summary>
@@ -342,7 +385,7 @@
           Credential storage name
           <input
             value={card.draft.secret_refs.api_key ?? ""}
-            placeholder={defaultApiKeySecretName(card.draft.id)}
+            placeholder={unnamed ? "Set from the name" : defaultApiKeySecretName(card.draft.id)}
             oninput={(event) =>
               updateDraft({
                 ...card.draft,
@@ -416,24 +459,41 @@
         {/if}
       </div>
     {/if}
-    {#if isCloudProfile}
-      <p class="warning">Cloud profile: chat content and tool results may leave this device.</p>
-    {/if}
   {/if}
 
-  {#if !card.editing && offersCloudAcceptance}
-    <p class="warning">
-      Cloud profile: chat content and tool results may leave this device. Accept this data sharing
-      before a model profile can use it without making it the Chat default.
-    </p>
+  {#if !card.editing && isCloudProfile}
+    <div class="sharing" class:attention={pendingDefault}>
+      {#if pendingDefault}
+        <p role="alert">
+          Chat content and tool results will be sent to <strong>{destination}</strong>.
+        </p>
+        <button type="button" onclick={onAcceptDefault} disabled={card.busy}>Accept and make default</button>
+        <button type="button" class="secondary" onclick={onKeepDefault}>Keep current default</button>
+      {:else if cloudAccepted}
+        <p>
+          Data sharing accepted: chat content and tool results may be sent to
+          <strong>{destination}</strong>.
+          {#if isDefault}Choose another default before withdrawing this.{/if}
+        </p>
+        {#if onWithdrawCloud}
+          <button type="button" class="secondary" onclick={onWithdrawCloud} disabled={card.busy}>
+            Withdraw data sharing
+          </button>
+        {/if}
+      {:else}
+        <p>
+          Chat content and tool results will be sent to <strong>{destination}</strong> once you accept.
+        </p>
+        {#if offersCloudAcceptance}
+          <button type="button" class="secondary" onclick={onAcceptCloud} disabled={card.busy}>
+            Accept data sharing
+          </button>
+        {/if}
+      {/if}
+    </div>
   {/if}
 
   <div class="actions">
-    {#if !card.editing && offersCloudAcceptance}
-      <button type="button" class="secondary" onclick={onAcceptCloud} disabled={card.busy}>
-        Accept data sharing
-      </button>
-    {/if}
     {#if card.editing}
     {#if !isPersisted}
       <label class="default-after-save">
@@ -441,20 +501,27 @@
         Use as Chat default
       </label>
     {/if}
-    <button type="button" onclick={() => onSave(makeDefault)} disabled={card.busy || requiresCloudAcceptance}>Save</button>
+    <button type="button" onclick={() => onSave(makeDefault, typedKey)} disabled={card.busy || requiresCloudAcceptance}>Save</button>
     {#if requiresCloudAcceptance}
-      <button type="button" onclick={() => onAcceptCloudSave(makeDefault)} disabled={card.busy}>
+      <button type="button" onclick={() => onAcceptCloudSave(makeDefault, typedKey)} disabled={card.busy}>
         Accept data sharing and save
       </button>
     {/if}
     <button type="button" class="secondary" onclick={onCancel} disabled={card.busy}>Cancel</button>
     {/if}
     {#if !usesOAuth}
-      <button type="button" class="secondary" onclick={onTest} disabled={card.busy || requiresCloudAcceptance}>
+      <button
+        type="button"
+        class="secondary"
+        onclick={() => onTest(makeDefault, typedKey)}
+        disabled={card.busy || requiresCloudAcceptance}
+      >
         {card.editing ? "Save & test" : "Test connection"}
       </button>
     {/if}
-    {#if confirmingDelete}
+    {#if !isPersisted}
+      <!-- An unsaved draft is discarded with Cancel. -->
+    {:else if confirmingDelete}
       <span class="confirm-inline">
         Delete this profile?
         <button
@@ -546,14 +613,26 @@
     border-radius: 10px;
     padding: 0.6rem 0.7rem;
   }
-  .warning {
+  .sharing {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
     margin: 0;
-    color: var(--color-warning-text);
-    background: var(--color-warning-soft);
-    border: 1px solid var(--color-warning-border);
+    color: var(--color-text);
+    background: var(--color-surface-raised);
+    border: 1px solid var(--color-border-strong);
     border-radius: 10px;
     padding: 0.75rem;
     overflow-wrap: anywhere;
+  }
+  .sharing p {
+    flex: 1 1 100%;
+    margin: 0;
+  }
+  .sharing.attention {
+    background: var(--color-warning-soft);
+    border-color: var(--color-warning-border);
   }
   .summary {
     margin: 0;

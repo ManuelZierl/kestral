@@ -93,8 +93,19 @@ profiles use **Add another provider**. **Add ChatGPT account** creates a Codex
 subscription profile with the ChatGPT backend and a model from the pinned
 pi-ai catalog. **Default for Chat** selects the saved profile and configured
 model Chat will use, so provider setup and default selection stay on one page.
-While creating a profile, select **Use as Chat default** to apply it immediately
-after saving. Cloud profiles still require the visible data-sharing confirmation.
+Give each profile a **Name**; the name is how it appears everywhere and cannot
+be changed after the first save. **Base URL** must be a full `http://` or
+`https://` address. **Save** also stores an API key typed in the same form;
+**Save key** stores or replaces the key alone, which **Discover models** needs
+first. If the computer has no usable credential store, the form says so and
+does not accept a key.
+
+While creating a profile, select **Use as Chat default** to apply it with
+**Save** or **Save & test**. A cloud profile shows one notice naming where chat
+content and tool results go: **Accept and make default** applies it, and **Keep
+current default** leaves the default unchanged. An accepted profile keeps saying
+so; **Withdraw data sharing** takes the acceptance back once another profile, or
+none, is the default.
 Model requests, model discovery, connection tests, and provider sign-in never
 follow HTTP redirects, so enter the provider's final API address; an endpoint
 that answers with a redirect fails. Account sign-in and credential refresh use
@@ -149,12 +160,28 @@ remains a draft and is not saved; choosing **New chat** again reuses that draft.
 Enter sends a message; use Shift+Enter for a line break. A running send can be cancelled, although
 blocking network work may finish before cancellation takes effect. Late results
 from a cancelled Run are not committed.
+While a reply runs, one bar above the conversation shows what it is waiting
+for, the elapsed time and **Cancel**. You can leave the chat and open it again
+to watch the same reply. Deleting a chat that is still replying offers **Cancel
+and delete**.
 
 Chat serializes sends within each thread and records a durable request identity
 and lifecycle state before model work begins. If Kestral stops while a request
-is pending, the request remains visibly interrupted and is not replayed on
-restart; ambiguous work is never reported as completed. Retrying creates a new
-request rather than risking duplicate tool side effects.
+is pending, or the request is lost before an outcome is stored, the message
+stays in the chat marked **Interrupted** and the chat remains usable. It is
+never replayed automatically, because what it already did is unknown; ambiguous
+work is never reported as completed. **Send again** on the latest interrupted
+message is your explicit choice to send it as a new request.
+A cancelled or failed reply keeps the text that had already arrived, followed by
+a note that it is incomplete.
+A failed reply says what went wrong: a refused key, a rate limit, a provider
+error, a redirect, an unreachable or interrupted connection, or an address that
+does not answer like a model API. It links to **Model providers** or
+**Permissions** where one of them can fix it, and to the recorded activity. An
+agent engine's own error is shown with its name, with **Retry with Plain LLM**.
+A selected engine that cannot run is announced above the send button before you
+send. When a model calls a tool with arguments the tool does not accept, the
+model gets the error and can correct itself within the step limit.
 If a model or tool call may have run but Kestral could not record it, the
 reply says so. Restart Kestral and check **System** before sending again.
 
@@ -235,7 +262,11 @@ it itself.
 
 The **Tools** disclosure shows capabilities active for the current model
 profile. Which tools can appear depends on installed apps and active grants, not
-merely on what an app advertises. Chat can use those tools with its plain model
+merely on what an app advertises. It shows one row per tool with a short
+description and whether a use runs without asking, notifies you, or asks first;
+**Details** holds the identifier and the full description. Model generation and
+agent runs, which Chat starts itself, are not listed. **Tools** and **Model
+context** open one at a time, and Escape closes the open one. Chat can use those tools with its plain model
 path or through an installed Agent Engine. Tool status, MCP result cards, detailed
 run metadata, and provider thinking are hidden by default. **Settings → Chat →
 Conversation details → Show activity details** enables tool status, run details,
@@ -565,8 +596,24 @@ Before approving, verify:
 - whether calls are silent, notified, or require approval;
 - the grant duration and stated reason.
 
-Closing or timing out a request denies it. Permissions can be changed later
-under **Settings → Permissions**.
+Closing or timing out a request denies it. A permission request that nobody
+answered in time leaves a notice with **Open Permissions** until you dismiss it
+or Kestral restarts. Permissions can be changed later under **Settings →
+Permissions**.
+
+A dialog shows the time left, and so does the pending-approval notice after
+**Review later**; whatever waits for the answer stays unavailable meanwhile. A
+request answered in one window closes in the others and says whether it was
+allowed or refused. An answer that arrives after that changes nothing. A
+permission that expires stops showing as active without a reload.
+
+Kestral remembers a permission you refused, revoked or changed and does not ask
+for it again when it restarts; grant it under **Settings → Permissions** when you
+want it. Restarting never waits for an answer: a question still open about an
+installed app appears after routines and apps have started.
+
+Model access is asked once, for the model you chose, when Chat first sends to
+it.
 
 Selecting a notified-action notice opens its matching Run under **System →
 Activity**. Its cog button opens **Settings → Permissions**, scrolls to the
@@ -582,6 +629,14 @@ registrations, remote-owner credentials, and Kestral audit and update logs. The
 desktop host restarts automatically to apply the reset before opening any store.
 In backend-only mode, stop and restart the backend after scheduling the reset;
 the remote console must pair again.
+
+While a reset is scheduled, every page shows **Reset pending** with a **Cancel
+reset** button, and **System → System reset** offers **Keep my data**. Either
+one withdraws the reset: nothing is deleted at the next start. After a reset has
+run, Kestral shows **System reset finished** until you choose **Dismiss** or the
+backend restarts again. Browser-side settings such as custom themes and the
+sidebar layout are removed when the console first sees that the reset finished,
+not when it is scheduled.
 
 The action is deliberately difficult to trigger by accident. Open the review,
 read the scope, and type the exact profile-specific phrase shown by Kestral

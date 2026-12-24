@@ -8,6 +8,7 @@ import { refreshArtifacts, resetArtifacts } from "$lib/stores/artifacts";
 import { refreshConfig, resetConfig } from "$lib/stores/config";
 import { refreshGrants, resetGrants } from "$lib/stores/grants";
 import { resetIdentities } from "$lib/stores/identities";
+import { refreshSystemReset, resetSystemResetStatus } from "./systemReset";
 import { bindWorkspaceStorage, endWorkspaceSession, workspaceSession } from "./workspace";
 import { fileResources, fileResourcesLoaded } from "./fileResources";
 import { trustedNotices } from "./trustedNotices";
@@ -167,6 +168,9 @@ export async function initializeHost() {
     const profile = await getActiveKestralProfile();
     if (session !== workspaceSession()) return;
     bindWorkspaceStorage(host, profile.profile_id);
+    // Before any stored chat state is read, and without holding back startup.
+    await refreshSystemReset().catch((error) => console.error("Read reset status failed", error));
+    if (session !== workspaceSession()) return;
     await refreshConfig();
     if (session !== workspaceSession()) return;
     await bootstrapStartupApps();
@@ -243,6 +247,7 @@ export function disconnectWorkspace() {
   resetGrants();
   resetConfig();
   resetIdentities();
+  resetSystemResetStatus();
   fileResources.set([]);
   fileResourcesLoaded.set(false);
   trustedNotices.set([]);

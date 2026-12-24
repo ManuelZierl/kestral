@@ -22,9 +22,28 @@ interface RefreshBatch {
 }
 
 let refreshBatch: RefreshBatch | null = null;
+let expiryTimer: ReturnType<typeof setTimeout> | null = null;
+
+// Nothing announces that a permission ran out, so read again when the next one does.
+function refreshAtNextExpiry(current: GrantView[]) {
+  if (expiryTimer !== null) clearTimeout(expiryTimer);
+  expiryTimer = null;
+  const times = current
+    .filter((grant) => grant.status === "active" && grant.expires_at)
+    .map((grant) => Date.parse(grant.expires_at as string))
+    .filter(Number.isFinite);
+  if (times.length === 0) return;
+  // The floor keeps a skewed browser clock from polling in a loop.
+  const wait = Math.min(Math.max(Math.min(...times) - Date.now() + 500, 5_000), 2_147_000_000);
+  expiryTimer = setTimeout(() => {
+    expiryTimer = null;
+    void refreshGrants().catch(() => refreshAtNextExpiry(get(grants)));
+  }, wait);
+}
 
 export function resetGrants() {
   refreshBatch = null;
+  refreshAtNextExpiry([]);
   grants.set([]);
   grantsLoaded.set(false);
   grantsRevision.set(0);
@@ -73,6 +92,7 @@ export function refreshGrants(forceRevision = false): Promise<void> {
       if (changed) grants.set(next);
       if (changed || batch.forceRevision) grantsRevision.update((value) => value + 1);
       grantsLoaded.set(true);
+      refreshAtNextExpiry(next);
     } finally {
       if (refreshBatch === batch) refreshBatch = null;
     }

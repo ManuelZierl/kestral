@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dataScopeCovers } from "$lib/apps/appMetadata";
+import { dataScopeCovers, missingRequestedCapabilities } from "$lib/apps/appMetadata";
 import { conditionLabel, groupPermissions, scopeKey } from "$lib/settings/permissionsModel";
 import type { DataScope, GrantRequest, GrantView, InstalledApp } from "$lib/api";
 
@@ -225,5 +225,18 @@ describe("conditionLabel", () => {
     expect(conditionLabel("requires-approval")).toBe(
       "Approval for delegated/high-impact use",
     );
+  });
+});
+
+describe("a model request that names no profile", () => {
+  it("is never offered, because granting it would authorize nothing", () => {
+    const unscoped: GrantRequest = {
+      ...createRequest,
+      scope: { kind: "exact-capability", provider: "llm-provider", capability: "llm.generate" },
+    };
+    const chat = app("chat", "Chat", [unscoped]);
+
+    expect(groupPermissions([], [chat, app("llm-provider", "LLM Provider", [])])).toEqual([]);
+    expect(missingRequestedCapabilities(chat.manifest, [])).toEqual([]);
   });
 });

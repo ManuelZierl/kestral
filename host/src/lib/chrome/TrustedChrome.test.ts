@@ -19,6 +19,9 @@ const mocks = vi.hoisted(() => ({
   cancelOAuth: vi.fn(),
   resolveApproval: vi.fn(),
   resolveInstallApproval: vi.fn(),
+  listTimedOut: vi.fn(),
+  remote: { value: false },
+  dismissTimedOut: vi.fn(),
 }));
 
 vi.mock("$lib/hostTransport", () => ({
@@ -27,6 +30,7 @@ vi.mock("$lib/hostTransport", () => ({
     return () => mocks.handlers.delete(event);
   }),
   openExternalUrl: mocks.openUrl,
+  isRemoteTransport: () => mocks.remote.value,
 }));
 
 vi.mock("$lib/api", async (importOriginal) => {
@@ -34,6 +38,8 @@ vi.mock("$lib/api", async (importOriginal) => {
   return {
     ...actual,
     resolveApproval: mocks.resolveApproval,
+    listTimedOutRequests: mocks.listTimedOut,
+    dismissTimedOutRequest: mocks.dismissTimedOut,
     resolveInstallApproval: mocks.resolveInstallApproval,
     resolveLlmOAuthPrompt: mocks.resolvePrompt,
     cancelLlmOAuth: mocks.cancelOAuth,
@@ -52,6 +58,9 @@ beforeEach(() => {
   mocks.cancelOAuth.mockResolvedValue(undefined);
   mocks.resolveApproval.mockResolvedValue(undefined);
   mocks.resolveInstallApproval.mockResolvedValue(undefined);
+  mocks.listTimedOut.mockResolvedValue([]);
+  mocks.remote.value = false;
+  mocks.dismissTimedOut.mockResolvedValue(undefined);
   startedOAuthSessions.set([]);
   oauthSessionResults.set([]);
   currentTab.set("chat");
@@ -60,6 +69,24 @@ beforeEach(() => {
 });
 
 describe("TrustedChrome notices", () => {
+  it("keeps a timed-out request visible with a way to Permissions", async () => {
+    mocks.listTimedOut.mockResolvedValue([
+      {
+        kind: "install-approval",
+        request_id: 4,
+        prompt: { app_id: "chat", app_display_name: "Chat", event: null, grants: [] },
+      },
+    ]);
+    render(TrustedChrome, { onReady: vi.fn() });
+
+    expect(await screen.findByText(/Nobody answered the permission request/)).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "Open Permissions" }));
+
+    expect(get(permissionTarget)).toMatchObject({ kind: "app", appId: "chat" });
+    expect(mocks.dismissTimedOut).toHaveBeenCalledWith(4);
+    expect(screen.queryByText(/Nobody answered the permission request/)).toBeNull();
+  });
+
   it("opens the matching activity and exact permission from a grant-use notice", async () => {
     render(TrustedChrome, { onReady: vi.fn() });
     await waitFor(() => expect(mocks.handlers.has("trusted-chrome:notice")).toBe(true));
@@ -381,14 +408,107 @@ describe("TrustedChrome OAuth", () => {
   it("announces completion and keeps terminal failures closable", async () => {
     render(TrustedChrome, { onReady: vi.fn() });
     await waitFor(() => expect(mocks.handlers.has("trusted-chrome:oauth")).toBe(true));
+    emit({ kind: "progress", session_id: "complete-session", message: "Working" });
     emit({ kind: "completed", session_id: "complete-session" });
 
     const completion = await screen.findByText(/model account is connected/);
     expect(completion.getAttribute("aria-live")).toBe("assertive");
     await fireEvent.click(screen.getByRole("button", { name: "Close" }));
 
+    emit({ kind: "progress", session_id: "failed-session", message: "Working" });
     emit({ kind: "failed", session_id: "failed-session", message: "Provider rejected sign-in" });
     expect((await screen.findByRole("alert")).textContent).toContain("Provider rejected sign-in");
     expect(screen.getByRole("button", { name: "Close" })).toBeTruthy();
+  });
+
+  it("does not bring back a sign-in that already ended", async () => {
+    render(TrustedChrome, { onReady: vi.fn() });
+    await waitFor(() => expect(mocks.handlers.has("trusted-chrome:oauth")).toBe(true));
+
+    emit({ kind: "failed", session_id: "old-session", message: "request cancelled" });
+
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(get(pendingChromeRequests)).toBe(0);
+  });
+
+  it("closes quietly when a sign-in is cancelled", async () => {
+    render(TrustedChrome, { onReady: vi.fn() });
+    await waitFor(() => expect(mocks.handlers.has("trusted-chrome:oauth")).toBe(true));
+    emit({ kind: "progress", session_id: "session", message: "Working" });
+    await screen.findByRole("alertdialog");
+
+    emit({ kind: "cancelled", session_id: "session" });
+
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(screen.queryByText(/Sign-in failed/)).toBeNull();
+  });
+
+  it("preselects the device code on a remote host", async () => {
+    mocks.remote.value = true;
+    render(TrustedChrome, { onReady: vi.fn() });
+    await waitFor(() => expect(mocks.handlers.has("trusted-chrome:oauth")).toBe(true));
+
+    emit({
+      kind: "prompt",
+      session_id: "session",
+      prompt_id: "method",
+      prompt: {
+        type: "select",
+        message: "Choose how to sign in",
+        options: [
+          { id: "browser", label: "Browser login (default)", description: null },
+          { id: "device_code", label: "Device code login (headless)", description: null },
+        ],
+      },
+    });
+
+    const device = await screen.findByRole("radio", { name: "Device code login (headless)" });
+    await waitFor(() => expect((device as HTMLInputElement).checked).toBe(true));
+    expect(screen.getByRole("radio", { name: "Browser login" })).toBeTruthy();
+  });
+});
+
+describe("requests settled elsewhere", () => {
+  const request = (request_id: number) => ({
+    kind: "capability-approval",
+    request_id,
+    expires_at: new Date(Date.now() + 252_000).toISOString(),
+    prompt: {
+      app_id: "notes",
+      app_display_name: "Notes",
+      capability: { provider: "files", capability: "write" },
+      capability_description: `Request ${request_id}`,
+      effect: "external-write",
+      input_summary: "{}",
+      input_summary_truncated: false,
+      data_scope: { kind: "none" },
+      grant_id: "grant-1",
+      run_id: "run-1",
+      goal: "Save a note",
+    },
+  });
+
+  it("closes a request answered in another window and says how", async () => {
+    render(TrustedChrome, { onReady: vi.fn() });
+    await waitFor(() => expect(mocks.handlers.has("trusted-chrome:request-resolved")).toBe(true));
+    mocks.handlers.get("trusted-chrome:request")?.(request(7));
+    expect(await screen.findByText(/denied automatically in 4:1/)).toBeTruthy();
+
+    mocks.handlers.get("trusted-chrome:request-resolved")?.({ request_id: 7, approved: true });
+
+    await waitFor(() => expect(screen.queryByText("Request 7")).toBeNull());
+    expect(screen.getByText("Already allowed in another window.")).toBeTruthy();
+    expect(get(pendingChromeRequests)).toBe(0);
+  });
+
+  it("does not report a refusal that did not count", async () => {
+    mocks.resolveApproval.mockResolvedValue("already-allowed");
+    render(TrustedChrome, { onReady: vi.fn() });
+    await waitFor(() => expect(mocks.handlers.has("trusted-chrome:request")).toBe(true));
+    mocks.handlers.get("trusted-chrome:request")?.(request(8));
+
+    await fireEvent.click(await screen.findByRole("button", { name: "Don't allow" }));
+
+    expect(await screen.findByText("Already allowed in another window.")).toBeTruthy();
   });
 });

@@ -269,6 +269,25 @@ pub struct GrantApproval {
 }
 
 impl PreparedInstall {
+    /// Whether this restores an app that is already registered, keeping its
+    /// grants, rather than installing or replacing one.
+    pub fn restores_registered_app(&self) -> bool {
+        matches!(self.mode, InstallMode::Rebind | InstallMode::Upgrade { .. })
+    }
+
+    /// Remove questions the shell does not want trusted chrome to ask now and
+    /// return them. Nothing is ever issued for a removed request.
+    pub fn withhold_grant_prompts(
+        &mut self,
+        mut withhold: impl FnMut(&GrantIssuancePrompt) -> bool,
+    ) -> Vec<GrantIssuancePrompt> {
+        let (withheld, asked) = std::mem::take(&mut self.grant_prompts)
+            .into_iter()
+            .partition(|prompt| withhold(prompt));
+        self.grant_prompts = asked;
+        withheld
+    }
+
     /// Wait for all install prompts without a kernel reference or mutex.
     pub fn await_approval(self) -> InstallApproval {
         let prompt = InstallApprovalPrompt {

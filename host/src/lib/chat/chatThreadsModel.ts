@@ -1,4 +1,4 @@
-import { isKernelBusy } from "$lib/commandError";
+import { CommandError, isKernelBusy } from "$lib/commandError";
 import type { ChatThread, ChatThreadSummary } from "$lib/api";
 
 export interface ChatWorkspaceState {
@@ -80,6 +80,11 @@ export function describeChatActionError(action: ChatThreadAction, error: unknown
                 : action === "engine"
                   ? "Couldn't change the agent engine."
                   : "Couldn't send your message.";
-  const busy = isKernelBusy(error);
-  return busy ? `${failure} The host is busy — try again.` : `${failure} Try again.`;
+  if (isKernelBusy(error)) return `${failure} The host is busy — try again.`;
+  // A rejected command carries the host's own explanation. Anything else, such
+  // as a lost connection, has none worth showing.
+  const reason = error instanceof CommandError ? error.message : typeof error === "string" ? error : "";
+  if (!reason) return `${failure} Try again.`;
+  const sentence = reason.charAt(0).toUpperCase() + reason.slice(1);
+  return `${failure} ${/[.!?]$/.test(sentence) ? sentence : `${sentence}.`}`;
 }
