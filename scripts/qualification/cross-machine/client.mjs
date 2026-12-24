@@ -93,6 +93,8 @@ export class Client {
   }
 
   async signOut() {
+    // Later builds ask before they erase unsent text; v0.1.0-alpha.1 does not.
+    this.page.once("dialog", (dialog) => dialog.accept());
     await this.button("Sign out").click();
     await this.signInButton().waitFor();
   }
@@ -108,10 +110,14 @@ export class Client {
     const request = (await dialog.innerText()).replace(/\s+/g, " ").trim();
     assert.match(request, expected, "unexpected approval request");
     await dialog.getByRole("button", { name: button, exact: true }).click();
-    // The dialog can be replaced by the next request, so wait for this text to go.
+    // The dialog can be replaced by the next request, so wait for this text to
+    // go. The countdown and the button's "Working…" below it change earlier.
     await this.page.waitForFunction(
-      (text) => (document.querySelector("[role=alertdialog]")?.innerText ?? "").replace(/\s+/g, " ").trim() !== text,
-      request,
+      (text) => {
+        const shown = (document.querySelector("[role=alertdialog]")?.innerText ?? "").replace(/\s+/g, " ").trim();
+        return shown.split("Left unanswered")[0] !== text;
+      },
+      request.split("Left unanswered")[0],
     );
     return request;
   }
