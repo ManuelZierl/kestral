@@ -1448,21 +1448,6 @@ impl ChatSession {
                         &tool_call.arguments,
                     );
                     tool_call.data_scope = data_scope.clone();
-                    if let Some(message) = crate::artifacts_app::refusal_before_approval(
-                        kernel,
-                        &tool_call.capability,
-                        &tool_call.arguments,
-                    ) {
-                        let _ = kernel.end_run(&child_run_id, RunTerminalState::Failed);
-                        state.transcript.push(LlmChatMessage {
-                            role: "tool".into(),
-                            content: message,
-                            tool_calls: None,
-                            tool_call_id: Some(tool_call.tool_call_id),
-                            name: Some(tool_call.tool_name),
-                        });
-                        return Ok(ChatStep::Continue);
-                    }
                     let prepared = match kernel.prepare_invocation_with_timeout(
                         &child_run_id,
                         &tool_call.capability,
@@ -1480,7 +1465,27 @@ impl ChatSession {
                                 error.to_string(),
                             )));
                         }
-                        Ok(PrepareInvocation::Prepared(prepared)) => prepared,
+                        Ok(PrepareInvocation::Prepared(prepared)) => {
+                            match crate::artifacts_app::refuse_accepted_call(
+                                kernel,
+                                &tool_call.capability,
+                                &tool_call.arguments,
+                                PrepareInvocation::Prepared(prepared),
+                            ) {
+                                Ok(PrepareInvocation::Prepared(prepared)) => prepared,
+                                refused => {
+                                    let _ = kernel.end_run(&child_run_id, RunTerminalState::Failed);
+                                    state.transcript.push(LlmChatMessage {
+                                        role: "tool".into(),
+                                        content: refused.err().unwrap_or_default(),
+                                        tool_calls: None,
+                                        tool_call_id: Some(tool_call.tool_call_id),
+                                        name: Some(tool_call.tool_name),
+                                    });
+                                    return Ok(ChatStep::Continue);
+                                }
+                            }
+                        }
                         Ok(PrepareInvocation::Refused(result)) => {
                             let terminal_state = match &result {
                                 InvocationResult::Completed { .. } => RunTerminalState::Completed,

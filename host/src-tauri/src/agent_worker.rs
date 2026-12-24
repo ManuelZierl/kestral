@@ -550,19 +550,18 @@ fn dispatch_invocation(
             } else {
                 crate::tool_mapping::invocation_data_scope(&kernel, &app_id, &capability, &input)
             };
-            if let Some(message) =
-                crate::artifacts_app::refusal_before_approval(&kernel, &capability, &input)
-            {
-                return Err(message);
-            }
-            kernel
+            let prepared = kernel
                 .prepare_invocation_with_timeout(
                     &child_run_id,
                     &capability,
-                    app_host_kernel::invocation::InvocationRequest { data_scope, input },
+                    app_host_kernel::invocation::InvocationRequest {
+                        data_scope,
+                        input: input.clone(),
+                    },
                     timeout,
                 )
-                .map_err(|error| error.to_string())
+                .map_err(|error| error.to_string())?;
+            crate::artifacts_app::refuse_accepted_call(&kernel, &capability, &input, prepared)
         }
     })();
     crate::invocation_executor::execute(

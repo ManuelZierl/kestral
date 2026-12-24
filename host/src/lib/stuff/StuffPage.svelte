@@ -12,6 +12,7 @@
   import { artifactTarget } from "$lib/stores/navigation";
   import ArtifactCard from "$lib/stuff/ArtifactCard.svelte";
   import { artifactPreview, artifactTitle, isModelReply } from "$lib/stuff/artifactRenderer";
+  import { appName } from "$lib/stuff/appName";
   import { apps } from "$lib/stores/apps";
   import EmptyState from "$lib/shell/EmptyState.svelte";
   import LoadingIndicator from "$lib/shell/LoadingIndicator.svelte";
@@ -86,7 +87,7 @@
   ));
   const modelReplyCount = $derived($artifacts.filter(isModelReply).length);
   function producerName(appId: string): string {
-    return $apps.find((app) => app.manifest.app_id === appId)?.manifest.display_name ?? appId;
+    return appName($apps, appId);
   }
   const filteredArtifacts = $derived.by(() => {
     const needle = query.trim().toLocaleLowerCase();
@@ -253,7 +254,11 @@
         onGrantChat={() => void allowChat({ kind: "artifact", artifact_id: artifact.artifact_id })}
       />
     {:else}
-      <EmptyState title="No matching artifacts" message="Change or clear the filters to see more results." />
+      {#if query.trim() || selectedType || selectedProducer}
+        <EmptyState title="No matching artifacts" message="Change or clear the filters to see more results." />
+      {:else}
+        <EmptyState title="Only model replies so far" message="Select “Show model replies” above to see them." />
+      {/if}
     {/each}
     {#if pageCount > 1}
       <nav class="pages" aria-label="Artifact pages">

@@ -465,7 +465,8 @@ describe("AppSurfaceFrame guards", () => {
 describe("AppSurfaceFrame permission refusals", () => {
   it("says which permission is missing and clears the notice after a success", async () => {
     vi.mocked(api.submitAction).mockResolvedValueOnce({ run_id: "run-1", result: { kind: "refused", reason: "no-grant" } });
-    render(AppSurfaceFrame, props());
+    const onRefusal = vi.fn();
+    render(AppSurfaceFrame, { ...props(), onRefusal });
     const iframe = await frame();
     window.dispatchEvent(readyEventFrom(iframe.contentWindow));
     const invoke = (requestId: number) => window.dispatchEvent(requestEventFrom(iframe.contentWindow, requestId, {
@@ -480,7 +481,11 @@ describe("AppSurfaceFrame permission refusals", () => {
     expect(await screen.findByText("weather/get_forecast")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Review permissions" })).toBeTruthy();
 
+    // The page around the surface is told, so it can drop its vaguer line.
+    expect(onRefusal.mock.calls).toEqual([[true]]);
+
     invoke(2);
     await waitFor(() => expect(screen.queryByText("weather/get_forecast")).toBeNull());
+    expect(onRefusal.mock.calls).toEqual([[true], [false]]);
   });
 });

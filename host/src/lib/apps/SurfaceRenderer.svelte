@@ -11,9 +11,10 @@
     /** Standalone mode: the surface owns the workspace and fills its height. */
     fill?: boolean;
     onOutcome: () => void;
+    onRefusal?: (shown: boolean) => void;
   }
 
-  let { app, surface, fill = false, onOutcome }: Props = $props();
+  let { app, surface, fill = false, onOutcome, onRefusal }: Props = $props();
 
   // A surface may ship a custom, sandboxed UI bundle (host-owned; served into
   // an isolated frame). If it does, it takes precedence — this is the path
@@ -57,7 +58,7 @@
 </script>
 
 {#if bundle}
-  <AppSurfaceFrame {app} {surface} {bundle} {fill} onOutcome={() => onOutcome()} />
+  <AppSurfaceFrame {app} {surface} {bundle} {fill} onOutcome={() => onOutcome()} {onRefusal} />
 {:else if !resolved}
   <div class="surface pending" class:fill>
     <LoadingIndicator {fill} label="Loading surface…" />

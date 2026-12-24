@@ -822,10 +822,7 @@ fn tools_call_response(
     params: Value,
     remote: &str,
 ) -> Result<Value, (i64, String)> {
-    let tool = params
-        .get("name")
-        .and_then(Value::as_str)
-        .map(|name| name.chars().take(MAX_AUDIT_TEXT).collect::<String>());
+    let tool = audit_tool_name(&params);
     run_tool_call(state, profile_id, params, remote).inspect_err(|(_, reason)| {
         // The caller already gets this error; an unavailable audit sink must
         // not replace it.
@@ -834,6 +831,14 @@ fn tools_call_response(
             "reason": reason.chars().take(MAX_AUDIT_TEXT).collect::<String>(), "remote": remote,
         }));
     })
+}
+
+/// The caller chooses the name, so the audit log keeps only a bounded part.
+fn audit_tool_name(params: &Value) -> Option<String> {
+    params
+        .get("name")
+        .and_then(Value::as_str)
+        .map(|name| name.chars().take(MAX_AUDIT_TEXT).collect())
 }
 
 fn run_tool_call(
@@ -849,7 +854,7 @@ fn run_tool_call(
         .audit
         .record(json!({
             "event": "tool-call-started", "profile": profile_id, "remote": remote,
-            "tool": params.get("name").and_then(Value::as_str),
+            "tool": audit_tool_name(&params),
         }))
         .map_err(|error| (-32000, error))?;
     let name = params
