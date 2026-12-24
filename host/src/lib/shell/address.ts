@@ -40,7 +40,8 @@ export function applyAddress(hash: string): void {
 
 /** Follow the address while the workspace is open. Returns how to stop. */
 export function startAddressSync(): () => void {
-  if (location.hash.startsWith("#/")) applyAddress(location.hash);
+  // A page opened while the workspace was still loading wins over the address.
+  if (get(currentTab) === "chat" && location.hash.startsWith("#/")) applyAddress(location.hash);
   let queued = false;
   const write = () => {
     if (queued) return;
