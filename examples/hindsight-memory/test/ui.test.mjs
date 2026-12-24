@@ -273,7 +273,7 @@ test("the dashboard previews an export and imports it in bounded batches only af
 
   await ui.$("#start-import").fire("click");
   assert.ok(!calls.some((call) => call.capability === "import_items"), "nothing is sent before the consent box is ticked");
-  assert.match(ui.$("#status-line").textContent, /Confirm/);
+  assert.match(ui.$("#import-status").textContent, /Confirm/, "the message sits beside the import button");
 
   ui.$("#import-consent").checked = true;
   await ui.$("#start-import").fire("click");
@@ -291,4 +291,45 @@ test("the dashboard previews an export and imports it in bounded batches only af
   ui.$("#server-url").value = "http://127.0.0.1:8888/";
   await ui.$("#server-url").fire("input");
   assert.equal(ui.$("#acknowledged").checked, true, "returning to the confirmed address restores its saved decision");
+});
+
+test("the dashboard never keeps an earlier file ready to send", async () => {
+  const sent = [];
+  const host = {
+    invoke: async (capability, input) => {
+      sent.push(capability.capability);
+      throw new Error("nothing should run");
+    },
+  };
+  const ui = await launch("../dist/ui/dashboard.html", host);
+  const file = (name, text) => ({ name, size: text.length, lastModified: 1, text: async () => text });
+  ui.$("#import-format").value = "memory-text";
+  ui.$("#import-source").value = "manual";
+  const choose = async (next) => {
+    ui.$("#import-file").files = [next];
+    await ui.$("#import-file").fire("change");
+  };
+  const previewAndConsent = async () => {
+    await choose(file("first.txt", "I like tea"));
+    await ui.$("#preview").fire("click");
+    assert.equal(ui.$("#start-import").disabled, false);
+    ui.$("#import-consent").checked = true;
+  };
+  const assertCleared = () => {
+    assert.equal(ui.$("#start-import").disabled, true);
+    assert.equal(ui.$("#import-consent").checked, false);
+    assert.doesNotMatch(ui.$("#import-preview").text(), /first\.txt/);
+  };
+
+  await previewAndConsent();
+  await choose(file("second.json", "not json"));
+  assertCleared();
+
+  await previewAndConsent();
+  ui.$("#import-file").files = [file("second.json", "not json")];
+  ui.$("#import-format").value = "auto";
+  await ui.$("#preview").fire("click");
+  assert.match(ui.$("#preview-status").textContent, /not valid JSON/);
+  assertCleared();
+  assert.deepEqual(sent, []);
 });
