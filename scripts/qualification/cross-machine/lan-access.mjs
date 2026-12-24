@@ -124,7 +124,7 @@ await evidence.check("backend-restart", "A backend restart ends sessions but kee
       const stale = client.page.getByRole("alert").getByText("owner session is missing or expired");
       const shown = await stale.waitFor({ timeout: 5_000 }).then(() => true, () => false);
       afterSignIn = `stale "owner session is missing or expired" error ${shown ? "shown" : "not shown"}; page reloaded`;
-      await client.page.reload();
+      await client.reload();
     }
     await deployment.declineAgainAfterStart();
     await assertWorkspaceKept();
@@ -139,7 +139,7 @@ await evidence.check("server-reboot", "After a server reboot everything returns 
   await backend.try(config.backend.reboot_command);
   await untilServing();
   assert.notEqual(await bootId(), before, "machine A did not reboot");
-  await client.page.reload();
+  await client.reload();
   await client.signIn();
   await deployment.declineAgainAfterStart();
   await assertWorkspaceKept();
@@ -161,7 +161,7 @@ await evidence.check("passkey-reset", "Owner reset revokes every passkey and ses
   await untilServing();
 
   assert.deepEqual(await deployment.replay(former), signedOut);
-  await client.page.reload();
+  await client.reload();
   await client.signInButton().click();
   const refusal = client.page.getByRole("alert");
   await refusal.waitFor();
