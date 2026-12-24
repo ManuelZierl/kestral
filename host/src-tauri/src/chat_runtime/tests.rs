@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn provider_timeout_is_not_reported_as_user_cancellation() {
     assert_eq!(
-        user_facing_chat_error("LLM call failed: pi-ai worker response timed out"),
+        user_facing_chat_error("LLM call failed: pi-ai worker response timed out", true),
         "The model provider did not respond within 120 seconds. Completed tool calls remain in the run history."
     );
 }
@@ -14,7 +14,7 @@ fn unconfigured_provider_failure_has_actionable_guidance() {
         user_facing_chat_error(&format!(
             "LLM call failed: {}",
             crate::llm_provider::NO_PROVIDER_CONFIGURED_ERROR
-        )),
+        ), false),
         "I can't generate a model response because no model provider is configured. Use Configure model provider below or open Settings -> Model providers, then add a profile and select it as the default for Chat."
     );
 }
@@ -22,35 +22,42 @@ fn unconfigured_provider_failure_has_actionable_guidance() {
 #[test]
 fn unavailable_execution_path_does_not_point_to_a_nonexistent_run() {
     assert_eq!(
-        user_facing_chat_error("chat has no available execution path"),
+        user_facing_chat_error("chat has no available execution path", false),
         "Chat has no available model execution path. Configure a model provider or restore Chat's model or agent permission in Settings -> Permissions."
     );
 }
 
 #[test]
-fn provider_failure_points_to_provider_settings() {
-    assert_eq!(
-        user_facing_chat_error("LLM call failed: provider authentication failed"),
-        "The selected model provider could not complete the request. Check its connection and credentials in Settings -> Model providers. Completed tool calls remain in the run history."
-    );
+fn each_provider_failure_cause_has_its_own_sentence() {
+    let codes = [
+        "provider_auth",
+        "provider_rate_limit",
+        "provider_server",
+        "provider_rejected",
+        "provider_redirect",
+        "provider_unreachable",
+        "provider_disconnected",
+        "provider_not_api",
+        "provider_invalid_response",
+        "provider_error",
+    ];
+    let sentences: std::collections::BTreeSet<String> = codes
+        .iter()
+        .map(|code| {
+            user_facing_chat_error(&format!("LLM call failed: {code}: upstream words"), false)
+        })
+        .collect();
+    assert_eq!(sentences.len(), codes.len());
+    assert!(sentences
+        .iter()
+        .all(|sentence| !sentence.contains("tool calls") && !sentence.contains("upstream words")));
 }
 
 #[test]
-fn agent_denial_points_to_permissions() {
-    assert_eq!(
-        user_facing_chat_error("Agent Engine was denied. Technical detail: GrantRevoked"),
-        "Chat's Agent Engine permission is no longer available. Open Settings -> Permissions to review it, then try again."
-    );
-}
-
-#[test]
-fn agent_failure_does_not_prescribe_reinstalling_the_engine() {
-    assert_eq!(
-        user_facing_chat_error(
-            "Agent Engine could not complete this message. Technical detail: invalid tool input"
-        ),
-        "Agent Engine could not complete this request. Retry once. If it keeps failing, open System for the run details."
-    );
+fn the_tool_call_remark_appears_only_when_tools_ran() {
+    let error = "LLM call failed: provider_server: unavailable";
+    assert!(user_facing_chat_error(error, true).ends_with("remain in the run history."));
+    assert!(!user_facing_chat_error(error, false).contains("tool calls"));
 }
 
 #[test]
@@ -117,7 +124,7 @@ fn post_dispatch_recording_failure_warns_against_blind_retry() {
     let thread = host.chat_store.lock().unwrap().create_thread().unwrap();
 
     let result = tauri::async_runtime::block_on(send_chat_message_with_progress(
-        host.clone(),
+        host.chat.clone(),
         thread.id,
         "hello".into(),
         "request-1".into(),
@@ -135,4 +142,81 @@ fn post_dispatch_recording_failure_warns_against_blind_retry() {
     assert!(host.kernel.try_lock().is_ok());
     drop(host);
     let _ = std::fs::remove_dir_all(path);
+}
+
+#[test]
+fn a_send_that_cannot_be_planned_stores_no_message() {
+    use crate::tests::{build_test_host, startup_test_dir};
+
+    let path = startup_test_dir("chat-unplannable");
+    let host = build_test_host(path.clone()).unwrap();
+    let thread = {
+        let mut store = host.chat_store.lock().unwrap();
+        let thread = store.create_thread().unwrap();
+        store
+            .bind_identity(&thread.id, Some("identity.missing".into()))
+            .unwrap();
+        thread
+    };
+
+    let error = tauri::async_runtime::block_on(send_chat_message_with_progress(
+        host.chat.clone(),
+        thread.id.clone(),
+        "Hello".into(),
+        "request-1".into(),
+        Arc::new(|_| {}),
+    ))
+    .unwrap_err();
+
+    assert!(
+        error.contains("identity this chat uses was deleted"),
+        "{error}"
+    );
+    let stored = host.chat_store.lock().unwrap();
+    assert!(stored.get_thread(&thread.id).unwrap().messages().is_empty());
+    drop(stored);
+    drop(host);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn a_cancelled_reply_keeps_the_streamed_text_and_says_it_is_incomplete() {
+    let mut partial = PartialReply::default();
+    for (kind, content) in [
+        (ChatStreamEventKind::LlmStreamStart, ""),
+        (ChatStreamEventKind::LlmStreamDelta, "earlier step"),
+        (ChatStreamEventKind::LlmStreamStart, ""),
+        (ChatStreamEventKind::LlmStreamDelta, "Half an "),
+        (ChatStreamEventKind::LlmStreamDelta, "answer"),
+    ] {
+        partial.record(&ChatStreamEvent {
+            kind,
+            content: content.into(),
+            reasoning: String::new(),
+        });
+    }
+
+    let explanation = ChatMessage {
+        message_id: String::new(),
+        role: ChatMessageRole::Assistant,
+        status: Some(ChatMessageStatus::Cancelled),
+        text: "Stopped.".into(),
+        reasoning: None,
+        run_id: None,
+        artifact_ids: vec![],
+        client_request_id: None,
+        created_at: chrono::Utc::now().to_rfc3339(),
+        completed_at: None,
+    };
+    let mut messages = vec![explanation.clone()];
+
+    keep_partial_reply(&mut messages, &partial);
+
+    assert_eq!(messages[0].text, "Half an answer");
+    assert_eq!(messages[0].status, Some(ChatMessageStatus::Cancelled));
+    assert_eq!(messages[1].text, "The reply above is incomplete. Stopped.");
+    let mut nothing_shown = vec![explanation];
+    keep_partial_reply(&mut nothing_shown, &PartialReply::default());
+    assert_eq!(nothing_shown.len(), 1);
+    assert_eq!(nothing_shown[0].text, "Stopped.");
 }

@@ -771,10 +771,10 @@ fn public_schema_accepts_extension_contributions() {
     );
     assert!(verify_integrity(package, &document.integrity).is_ok());
     let inspection = inspect(package).unwrap();
-    assert!(inspection
-        .grant_requests
-        .iter()
-        .any(|request| { request.scope_label == "chat -> com.example.extension/list_data" }));
+    assert!(inspection.grant_requests.iter().any(|request| {
+        request.holder.as_deref() == Some("chat")
+            && request.scope_label == "com.example.extension/list_data"
+    }));
 }
 
 #[test]

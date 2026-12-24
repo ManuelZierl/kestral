@@ -21,8 +21,8 @@ provenance. Apps live in userland.
 Users choose which apps to install. Installation is not blanket mediated
 authority: the host enforces manifests, grants, trusted chrome, sandboxed
 intent-only surfaces, Runs, and provenance for actions routed through Kestral.
-Native backends remain OS-powerful until process, filesystem, and network
-isolation exists, so their direct behavior lies outside that grant boundary.
+Unsandboxed native backends remain OS-powerful, so their direct behavior lies
+outside that grant boundary; the OS backend sandbox is separate from grants.
 
 The self-contained product and architecture documentation lives under `docs/`.
 Read `docs/architecture.md` and `docs/trust-model.md` before changing system
@@ -66,16 +66,20 @@ Before adding host behavior, ask:
   contextual AI actions, and grant-mediated composition are first-class.
 - Notes is userland.
 - LLM Provider is userland.
-- Agent Engine (`com.ma-zierl.kestral-pi`) is an external installable app,
+- Agent Engine (`com.ma-zierl.kestral-pi`) is an optional app in `apps/pi`,
   headless, and holds zero grants.
-- External app repositories own their dependencies, tests, notices, builds, and
-  releases. Core source, tests, CI, and release tooling never resolve app source
-  paths or package artifacts. Apps may consume versioned Kestral crates,
-  schemas, or SDK packages through normal external dependency mechanisms.
-- In-tree authoring examples under `examples/` and the creator's template are
-  core-owned qualification inputs, not external app releases. CI may build and
-  inspect them; production runtime and bundles must never depend on them or
-  special-case their app identities.
+- The maintainer's own apps live in `apps/`, one folder per app. Other authors
+  keep theirs in their own repositories. The folder gives no special rights.
+- Every app in `apps/` stands alone: it owns its dependencies, lockfile, license,
+  tests, notices, version, and package, uses only public Kestral contracts, and
+  never imports Kestral source or another app. `scripts/check-app.mjs` proves it
+  by building each app outside the repository.
+- Kestral never depends on an app in `apps/`: product source, bundles, and
+  packaging must not mention its folder or app ID
+  (`scripts/check-app-isolation.mjs`). Kestral's tests and CI may use the apps
+  and the creator's template to check the public contracts.
+- App IDs never change. A changed package needs a new version and a committed
+  `dist/`.
 - MCP servers are bridged into userland apps.
 - MCP is an adapter protocol, not the internal ontology: the kernel is
   protocol-agnostic and receives only generic manifests, schemas, handlers,
@@ -194,14 +198,15 @@ kernel/
 │   │   ├── protocol.rs     # versions, tool defs (input+output schemas), result extraction
 │   │   ├── transport.rs    # McpTransport trait: request/notify/shutdown, timeout+cancel
 │   │   ├── stdio.rs        # child-process stdio transport (newline JSON-RPC)
+│   │   ├── stdio/          # process launch + one OS sandbox launcher per platform
 │   │   ├── http.rs         # MCP Streamable HTTP: sessions, version headers, JSON+SSE
 │   │   ├── client.rs       # session: initialize handshake, paginated tools/list, calls
 │   │   ├── bridge.rs       # degraded-mode bridge: tools → sealed manifest + handlers
 │   │   └── errors.rs       # McpError; all remote failures contained as invocation failures
-│   └── tests/              # bridge tests (criterion 5) + stdio/HTTP conformance suites
+│   └── tests/              # bridge tests (criterion 5), stdio/HTTP conformance, adversarial sandbox suites
 │
 ├── host/                   # Tauri 2 + SvelteKit shell
-│   ├── package.json        # npm scripts: dev, build, check, test (vitest)
+│   ├── package.json        # npm scripts: dev, build, check, test (vitest), test:e2e (Playwright)
 │   ├── src/                # Svelte frontend
 │   │   ├── lib/
 │   │   │   ├── api.ts      # typed kernel wire shapes + Tauri invoke wrappers
@@ -216,6 +221,8 @@ kernel/
 │   │   │   ├── grants/     # GrantTable (embedded in Settings → Permissions)
 │   │   │   ├── provenance/ # session-reference helpers linking chat to artifacts
 │   │   │   ├── design/     # colors.ts: the single source of truth for all frontend colors
+│   │   │   ├── hostContract.ts   # generated from Rust: commands, events, wire types
+│   │   │   ├── hostCall.ts       # checks every host call against hostContract.ts
 │   │   │   ├── hostTransport.ts  # Tauri-vs-remote transport switch behind api.ts
 │   │   │   └── stores/     # Svelte stores: config, chatThreads, apps, grants, etc.
 │   │   └── routes/+page.svelte  # thin: renders HostShell
@@ -225,7 +232,10 @@ kernel/
 │   │   ├── src/
 │   │   │   ├── main.rs     # fn main() { host_lib::run() }
 │   │   │   ├── bin/host-server.rs  # backend-only binary: remote_api::run_from_env()
-│   │   │   ├── lib.rs      # Host struct, Tauri commands, run() setup, lock discipline, phased bundled-app startup
+│   │   │   ├── lib.rs      # composition root: Host struct and wiring, Tauri command adapters, run() setup
+│   │   │   ├── startup.rs  # bootstrap attempt + phased startup order: recovery, bundled apps, exports, managed apps
+│   │   │   ├── startup_grants.rs  # PermissionMemory: refused permissions, and questions kept for after startup
+│   │   │   ├── kernel_access.rs   # the ways into the kernel mutex: try-lock reads, blocking workers, phased install
 │   │   │   ├── remote_api.rs    # authenticated HTTP transport over the same Host commands (dispatch mirrors generate_handler!)
 │   │   │   ├── host_paths.rs    # startup path resolution: --profile/--data-dir/env selection over the profile registry
 │   │   │   ├── profiles.rs      # Kestral profile registry + per-root profile identity (kestral-profiles.json)
@@ -238,20 +248,27 @@ kernel/
 │   │   │   ├── package.rs       # installable app package: parse/inspect/translate, no code run
 │   │   │   ├── git_source.rs    # safe app-package acquisition from public Git repos (bare store, no hooks)
 │   │   │   ├── publisher_trust.rs  # ed25519 package-signature verification against the local trust store
-│   │   │   ├── app_manager.rs   # third-party app lifecycle: install/update/enable/disable/uninstall, status, records
+│   │   │   ├── app_manager.rs   # third-party app records, prepare/commit steps, update journal, status
+│   │   │   ├── app_lifecycle.rs    # off-lock orchestration over app_manager: activation, update/rollback, recovery, uninstall
 │   │   │   ├── app_data.rs      # host-indexed app-data revisions, staged migration protocol, backups, retention
 │   │   │   ├── file_resources.rs   # host file-broker app: user-registered file/dir resources behind data-scoped grants
-│   │   │   ├── chat_app.rs      # Chat app: delegates to selected agent workers, with plain-LLM fallback
-│   │   │   ├── chat_runtime.rs  # drives a chat send through the phased action path off the kernel lock
+│   │   │   ├── chat_app.rs      # Chat app: manifest, contracts; chat_app/planning.rs plans a request, session.rs executes it
+│   │   │   ├── approval_inbox.rs  # durable approvals for steps nested below an unattended routine Run
+│   │   │   ├── chat_runtime.rs  # drives a chat send through the phased action path off the kernel lock; planning.rs plans it first
+│   │   │   ├── chat_threads.rs  # changes to stored threads (attach, profile, engine, delete) + their change events
 │   │   │   ├── chat_store.rs    # persistent chat threads (JSON on disk)
 │   │   │   ├── test_app.rs      # generic capability-provider fixture; test-only
+│   │   │   ├── grants.rs        # owner grant changes: prepare, trusted-chrome approval, commit
+│   │   │   ├── provider_settings.rs  # provider/credential changes admitted against running sends; OAuth login worker
+│   │   │   ├── surface_actions.rs    # surface → kernel action path
+│   │   │   ├── downloads.rs     # webview download destinations and progress events
 │   │   │   ├── llm_provider.rs  # LLM Provider app: llm.generate capability, manifest
 │   │   │   ├── llm_client.rs    # strict Rust ↔ bundled pi-ai worker bridge + LLM wire types
 │   │   │   ├── node_worker.rs   # generic bounded invocation-scoped Node worker transport
 │   │   │   ├── agent_worker_protocol.rs  # strict credential-free agent-worker bridge
 │   │   │   ├── agent_worker.rs  # agent.run adapter + phased child-invocation dispatcher
-│   │   │   ├── mcp.rs           # live MCP consumer connections; explicit connect/disconnect flow
-│   │   │   ├── mcp_export.rs    # outbound MCP virtual-principal grants
+│   │   │   ├── mcp.rs           # live MCP consumer connections; mcp/lifecycle.rs is the explicit connect/disconnect flow
+│   │   │   ├── mcp_export.rs    # outbound MCP virtual-principal grants; mcp_export/lifecycle.rs edits and enables profiles
 │   │   │   ├── mcp_gateway.rs   # authenticated outbound Streamable HTTP MCP provider
 │   │   │   └── tool_mapping.rs  # CapabilityRef ↔ LLM tool name mapping (sanitized)
 │   │   └── tests/           # integration suites: chat.rs (E2E fake-LLM chat), app_manager.rs,
@@ -259,8 +276,13 @@ kernel/
 │   ├── provider-worker/    # bundled pi-ai Node worker: checksum-verified runtime, no ambient auth
 │   └── demo-mcp-server/server.mjs  # ~100-line zero-dep Node MCP server, test-only for mcp-adapter stdio conformance
 │
+├── apps/                   # the maintainer's installable apps; each one builds and tests on its own
+├── examples/action-script  # experimental script runner; its engine tests use the kernel crate, so it is not in apps/
+│
 ├── schemas/app.schema.json # JSON Schema for the installable app package manifest (docs/writing-apps.md)
 ├── scripts/check-release-version.mjs  # read-only version/tag consistency gate used by release.yml
+├── scripts/check-app.mjs              # builds and tests apps from apps/ outside the repository
+├── scripts/check-app-isolation.mjs    # refuses product code that names an app from apps/
 │
 └── .claude/skills/         # project skills: code-style (Manuel's preference profile), good-code,
                             # human-centered-interface-design, minimal-clean-code, responsive-design
@@ -282,9 +304,16 @@ cargo test -p mcp-adapter
 cargo check -p host
 cargo test -p host
 
+# Apps in apps/: build and test one (or, without a name, all) outside the repository
+node scripts/check-app.mjs chat-export
+
 # Frontend type-check and unit tests (Vitest)
 cd host && npm run check
 cd host && npm test
+
+# Browser tests: built client + real host-server + scripted model (Playwright)
+# (needs a host-server binary, `npm run build` and `provider-worker:package`)
+cd host && npm run test:e2e
 
 # Full desktop app (dev mode — requires Node.js + Rust toolchain)
 cd host && npm install && npm run tauri dev
@@ -443,7 +472,8 @@ generic manifests, schemas, handlers, and artifacts.
 The Tauri 2 shell. Depends on `app-host-kernel` and `mcp-adapter`. Contributes:
 
 - **Trusted chrome** (`chrome.rs`): `ShellChrome` implements `TrustedChrome`
-  via Tauri events + mpsc channels. 5-minute timeout, deny-by-default. The
+  via Tauri events + mpsc channels. 5-minute timeout, deny-by-default. Requests
+  below a routine Run are parked in the kernel instead (`approval_inbox.rs`). The
   frontend `TrustedChrome.svelte` renders approval modals in shell-owned UI.
 
 - **A window**: Svelte frontend renders views over the public kernel API.
@@ -451,7 +481,7 @@ The Tauri 2 shell. Depends on `app-host-kernel` and `mcp-adapter`. Contributes:
   path.
 
 - **Bundled userland apps**: installed through phased startup orchestration in
-  `lib.rs`: LLM Provider, Artifacts, Permissions, File Broker, and Chat. Chat is
+  `startup.rs`: LLM Provider, Artifacts, Permissions, File Broker, and Chat. Chat is
   the default starting app and delegates when an optional agent is installed;
   bundled origin creates no privileged capability class. Notes is an external
   installable app. Host tests use generic fixtures and carry no Notes product.
@@ -463,7 +493,7 @@ The Tauri 2 shell. Depends on `app-host-kernel` and `mcp-adapter`. Contributes:
   ambient environment/file auth, and is packaged with a checksum-verified Node
   runtime. See `docs/architecture.md` and `docs/trust-model.md`.
 
-- **Agent engine**: `kestral-pi` builds an ordinary external package with the
+- **Agent engine**: `apps/pi` builds an ordinary app package with the
   `com.ma-zierl.kestral-pi` identity and a versioned `agent-worker` backend. The
   credential-free invocation worker round-trips model and tool requests over a
   channel to `KernelInvokerClient`; the dispatcher creates caller-attributed
@@ -480,10 +510,12 @@ The Tauri 2 shell. Depends on `app-host-kernel` and `mcp-adapter`. Contributes:
   request any exact Chat grants through the normal permission-proposal flow.
   Managed under *Settings → Tool servers*.
 
-**Lock discipline** (`lib.rs`):
+**Lock discipline** (`kernel_access.rs`; the full order is in
+`docs/architecture.md` under *Lock order*):
 
-The `Host` struct holds `kernel: Arc<Mutex<Kernel>>` and
-`config: Arc<Mutex<HostConfigService>>`. Lock ordering matters:
+`Host` only wires services together. Give new host code a narrow handle such as
+`ChatHost` or the exact stores it needs, not the whole `Host`. Never wait for the
+kernel while holding the config, app-manager, or surface-registry lock.
 
 - `with_kernel_now` (sync commands): uses `try_lock` — never waits. If the
   kernel is busy (trusted-chrome prompt or blocking handler), returns
@@ -570,8 +602,12 @@ tests (@testing-library/svelte) cover `ChatSurface` and `ChatMessage`; they mock
 
 ### Frontend (TypeScript/Svelte)
 
-- **Typed wire shapes**: `api.ts` mirrors the Rust serde shapes as
-  TypeScript interfaces. The frontend never reconstructs types from raw JSON.
+- **Typed wire shapes**: `hostContract.ts` is generated from the Rust commands
+  and serde types. `npm run check` compares every call and type in `api.ts`
+  with it. Re-export a new type from `hostContract.ts` instead of copying it.
+  The frontend never reconstructs types from raw JSON.
+- **Errors are codes**: branch with `hasErrorCode`, never on message text. A new
+  case needs a variant in `CommandErrorCode` (`command_error.rs`).
 - **Secrets are status-only on the frontend**: use `put_secret`,
   `clear_secret`, `has_secret`. Never read secret values into UI state.
 - **No direct execution**: surfaces emit `ActionIntent`s; the kernel drives
@@ -683,6 +719,14 @@ validation, and rendering helpers, plus mounted component tests
 (@testing-library/svelte) for Chat (`ChatSurface`, `ChatMessage`), app surfaces,
 settings, trusted chrome, and shell behavior.
 
+### Browser tests (`host/e2e/`)
+
+Playwright drives the built client in Chromium against a real `host-server`, a
+scripted model and a proxy that can cut connections. The suite covers what
+jsdom cannot: layout and touch targets of every view at phone widths in both
+themes, the on-screen keyboard, keyboard navigation, recovery of a running send
+and installability. Add a view here when it gets its own destination.
+
 ## Architecture → code map
 
 | Architecture area | Code |
@@ -708,8 +752,9 @@ settings, trusted chrome, and shell behavior.
   lossy app inbox with status, drain and wake-ups (`services/router.rs`,
   `AppSurfaceFrame.svelte`); there is no headless wake-up.
 - Kernel declaration-only app upgrades preserve authority and history only when
-  version/top-level presentation metadata changed, new extension points were
-  only appended, and every other behavioral contract is identical
+  version/top-level presentation metadata changed, new extension points and
+  capabilities were only appended, and every other behavioral contract is
+  identical; provider-wide grants are pinned to the earlier capabilities
   (`manifest.rs`, `services/registry.rs`). Dormant apps take that upgrade
   through `prepare_install`, which also re-requests missing manifest grants. Managed package updates remain a
   separate journaled host-level transition (`app_manager.rs`,
@@ -764,9 +809,15 @@ settings, trusted chrome, and shell behavior.
 - **Adding a Tauri command**: register it in `tauri::generate_handler!` in
   `lib.rs:run()`, **and** add a matching arm in `remote_api.rs::dispatch` so
   the command also works in backend-only mode (the
-  `dispatch_covers_every_tauri_command` test fails if you forget). Follow the
+  `dispatch_covers_every_tauri_command` test fails if you forget). Name the
+  views it changes in `remote_api.rs::state_change_scopes`. Follow the
   lock discipline: `with_kernel_now` for sync reads (try_lock),
   `with_kernel_blocking` for operations that may block on chrome.
+- **Changing a command or a type it carries**: run
+  `cargo test -p host --lib write_typescript_contract -- --ignored`, then
+  `npm run check` in `host/`. `typescript_contract_matches_rust` fails until
+  `hostContract.ts` is regenerated. After a merge conflict in that file, take
+  either side and regenerate; never merge it by hand.
 - **Adding a host-side store**: use the atomic write-then-rename pattern
   (`write` to `*.json.tmp`, then `rename`). See `config.rs::persist()`.
 - **Changing config schema**: `validate_host_config` must catch invalid

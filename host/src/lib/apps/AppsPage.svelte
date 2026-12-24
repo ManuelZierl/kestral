@@ -8,6 +8,7 @@
     type InstalledApp,
   } from "$lib/api";
   import { apps as installedApps, refreshApps } from "$lib/stores/apps";
+  import { isInternalPrincipal } from "$lib/identities/principals";
   import { refreshGrants } from "$lib/stores/grants";
   import { refreshHost } from "$lib/stores/hostState";
   import AppManagerCard from "$lib/apps/AppManagerCard.svelte";
@@ -18,8 +19,8 @@
   import { hasUsableFocusedApp } from "$lib/apps/appReadiness";
   import { standaloneSurfaces } from "$lib/apps/standaloneSurfaces";
   import { grants } from "$lib/stores/grants";
-  import { activeAppId, hostInitialized } from "$lib/stores/hostState";
-  import { openAppPermissions } from "$lib/stores/navigation";
+  import { activeAppId, currentTab, hostInitialized } from "$lib/stores/hostState";
+  import { listenHostStateScope } from "$lib/hostTransport";
   import RoutinesSurface from "$lib/routines/RoutinesSurface.svelte";
 
   const developerGuideUrl = "https://manuelzierl.github.io/kestral/writing-apps.html";
@@ -31,12 +32,12 @@
   let busyMessage = $state("Loading apps…");
   let error = $state<string | null>(null);
   let showInstaller = $state(false);
-  let recoveringAppId = $state<string | null>(null);
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let mounted = false;
 
+  const ownApps = $derived(managedApps.filter((app) => !app.bundled));
+  const bundledApps = $derived(managedApps.filter((app) => app.bundled));
   const failedApps = $derived(managedApps.filter((app) => !app.bundled && app.status === "failed"));
-  const permissionBlockedApps = $derived(managedApps.filter((app) => app.status === "needs-permissions"));
   const needsFocusedApp = $derived(!hasUsableFocusedApp(managedApps));
 
   function scheduleBusyRetry() {
@@ -61,7 +62,7 @@
     try {
       const statuses = await listInstalledApps();
       await refreshApps();
-      managedApps = statuses;
+      managedApps = statuses.filter((app) => !isInternalPrincipal(app.id));
       loaded = true;
     } catch (failure) {
       const message = String(failure);
@@ -92,26 +93,8 @@
     }
   }
 
-  async function retryFailedApp(app: AppStatusView) {
-    if (recoveringAppId !== null) return;
-    recoveringAppId = app.id;
-    busy = true;
-    waitingForKernel = false;
-    busyMessage = `Restarting ${app.display_name}…`;
-    error = null;
-    try {
-      await setAppEnabled(app.id, false);
-      await onChanged(await setAppEnabled(app.id, true));
-    } catch (failure) {
-      error = `Could not restart ${app.display_name}: ${String(failure)}`;
-    } finally {
-      busy = false;
-      recoveringAppId = null;
-    }
-  }
-
   async function onChanged(next: AppStatusView[]) {
-    managedApps = next;
+    managedApps = next.filter((app) => !isInternalPrincipal(app.id));
     busy = true;
     waitingForKernel = false;
     busyMessage = "Updating apps…";
@@ -119,7 +102,6 @@
     try {
       await refreshApps();
       await refreshGrants(true);
-      showInstaller = false;
     } catch (failure) {
       const message = String(failure);
       if (isKernelBusy(failure)) {
@@ -136,7 +118,10 @@
 
   onMount(() => {
     mounted = true;
+    // Another window, or Settings → Tool servers, may change the installed apps.
+    const unlisten = listenHostStateScope("apps", () => void load());
     return () => {
+      void unlisten.then((stop) => stop());
       mounted = false;
       if (retryTimer !== null) clearTimeout(retryTimer);
     };
@@ -145,9 +130,14 @@
   // AppsPage stays mounted to preserve custom-surface drafts, but its manager
   // snapshot must not race startup activation. A failed bootstrap leaves this
   // false; a successful retry flips it back and starts a fresh load.
+  // This page stays mounted, so it reads the list again each time the manager
+  // itself is shown.
   $effect(() => {
     if (!$hostInitialized) return;
-    untrack(() => void load());
+    const shown = $currentTab === "apps" && $activeAppId === null;
+    untrack(() => {
+      if (shown || !loaded) void load();
+    });
   });
 
   const activeApp = $derived(
@@ -156,6 +146,9 @@
       : undefined,
   );
   const activeSurfaces = $derived(activeApp ? standaloneSurfaces(activeApp.manifest) : []);
+  // While a surface names the permission it was refused, the general line would
+  // only say the same thing again.
+  let refusalNotices = $state(0);
   const missing = $derived(activeApp ? missingRequestedCapabilities(activeApp.manifest, $grants) : []);
 </script>
 
@@ -167,7 +160,7 @@
     {#if error}
       <p class="load-error" role="alert">Could not load apps: {error}</p>
     {/if}
-    {#if missing.length > 0}
+    {#if missing.length > 0 && refusalNotices === 0}
       <p class="permissions-warning" role="status">
         {missing.length} permission{missing.length === 1 ? "" : "s"} needed — review this app under Apps.
       </p>
@@ -176,7 +169,13 @@
       <RoutinesSurface />
     {:else}
       {#each activeSurfaces as surface (surface.name)}
-        <SurfaceRenderer app={activeApp} {surface} fill onOutcome={refreshHost} />
+        <SurfaceRenderer
+          app={activeApp}
+          {surface}
+          fill
+          onOutcome={refreshHost}
+          onRefusal={(shown) => (refusalNotices += shown ? 1 : -1)}
+        />
       {/each}
     {/if}
   </section>
@@ -216,29 +215,7 @@
         <div>
           <p class="eyebrow danger-eyebrow">Needs attention</p>
           <h3 id="failed-apps-title">{failedApps.length} app{failedApps.length === 1 ? "" : "s"} failed to start</h3>
-          <p>Retry uses the normal app lifecycle: Kestral tears down the failed runtime and activates the same inspected revision again.</p>
-        </div>
-        <div class="health-actions">
-          {#each failedApps as app (app.id)}
-            <button type="button" onclick={() => void retryFailedApp(app)} disabled={recoveringAppId !== null}>
-              {recoveringAppId === app.id ? `Restarting ${app.display_name}…` : `Retry ${app.display_name}`}
-            </button>
-          {/each}
-        </div>
-      </section>
-    {/if}
-
-    {#if loaded && permissionBlockedApps.length > 0}
-      <section class="health-card" aria-labelledby="permissions-title">
-        <div>
-          <p class="eyebrow">Permissions</p>
-          <h3 id="permissions-title">Some apps are waiting for authority</h3>
-          <p>Missing permissions keep those apps from becoming active. Review the exact app rather than broadening permissions globally.</p>
-        </div>
-        <div class="health-actions">
-          {#each permissionBlockedApps as app (app.id)}
-            <button type="button" onclick={() => openAppPermissions(app.id)}>Review {app.display_name}</button>
-          {/each}
+          <p>{failedApps.map((app) => app.display_name).join(", ")}: the reason and <strong>Retry</strong> are on the card below.</p>
         </div>
       </section>
     {/if}
@@ -261,11 +238,24 @@
     {/if}
 
     {#if loaded && managedApps.length > 0}
-      <div class="app-list" aria-label="Installed apps">
-        {#each managedApps as app (app.id)}
-          <AppManagerCard {app} installedApp={installedFor(app.id)} {onChanged} />
-        {/each}
-      </div>
+      {#if ownApps.length > 0}
+        <div class="app-list" aria-label="Your apps">
+          <h3>Your apps</h3>
+          {#each ownApps as app (app.id)}
+            <AppManagerCard {app} installedApp={installedFor(app.id)} {onChanged} />
+          {/each}
+        </div>
+      {/if}
+      {#if bundledApps.length > 0}
+        <details class="bundled-apps">
+          <summary>Bundled with Kestral ({bundledApps.length})</summary>
+          <div class="app-list" aria-label="Bundled apps">
+            {#each bundledApps as app (app.id)}
+              <AppManagerCard {app} installedApp={installedFor(app.id)} {onChanged} />
+            {/each}
+          </div>
+        </details>
+      {/if}
     {/if}
   </section>
 {/if}
@@ -287,11 +277,14 @@
   .intro, .first-app > div:first-child p:last-child, .health-card > div:first-child p:last-child { margin-top: 0.4rem; line-height: 1.5; }
   .eyebrow { color: var(--color-accent); font-size: 0.75rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
   .danger-eyebrow { color: var(--color-danger-text); }
-  .header-actions, .first-app-actions, .health-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+  .header-actions, .first-app-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; }
   .first-app, .health-card { display: grid; gap: 1rem; }
   .danger-card { border-color: var(--color-danger-border); background: var(--color-danger-soft); }
   .trust-note { padding-top: 0.8rem; border-top: 1px solid var(--color-border); font-size: 0.82rem; }
   .app-list { display: grid; gap: 1rem; }
+  .app-list h3 { margin: 0; }
+  .bundled-apps summary { cursor: pointer; font-weight: 600; padding: 0.25rem 0; }
+  .bundled-apps .app-list { margin-top: 0.75rem; }
   button { border: 1px solid var(--color-border-strong); border-radius: 8px; background: var(--color-surface); color: var(--color-text); padding: 0.55rem 0.9rem; cursor: pointer; }
   button.primary { border-color: transparent; background: var(--color-accent); color: var(--color-accent-contrast); }
   button.secondary { color: var(--color-accent); }
@@ -299,11 +292,11 @@
   .error { margin: 0; color: var(--color-danger-text); }
   .status { margin: 0; }
   .load-error { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; margin: 0; color: var(--color-danger-text); }
-  .app-screen { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .app-screen { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
   .permissions-warning { margin: 0.75rem 1rem; padding: 0.5rem 0.65rem; border: 1px solid var(--color-warning-border); border-radius: 10px; background: var(--color-warning-soft); color: var(--color-warning-text); font-size: 0.85rem; }
 
   @media (max-width: 40em) {
-    .header-actions, .first-app-actions, .health-actions { width: 100%; }
-    .header-actions button, .first-app-actions button, .health-actions button { flex: 1 1 10rem; }
+    .header-actions, .first-app-actions { width: 100%; }
+    .header-actions button, .first-app-actions button { flex: 1 1 10rem; }
   }
 </style>

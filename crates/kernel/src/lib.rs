@@ -25,7 +25,7 @@ pub use kernel::{
     ApprovalResult, AuthorizeInvocation, AuthorizedInvocation, CapabilityAuthorizationView,
     CapabilityUseView, ExecutedInvocation, GrantApproval, InstallApproval, Kernel,
     PendingApprovalView, PrepareInvocation, PreparedGrant, PreparedInstall, PreparedInvocation,
-    SurfaceActionOutcome,
+    SettledApproval, SurfaceActionOutcome,
 };
 
 /// JSON object as it crosses the kernel boundary (capability inputs and

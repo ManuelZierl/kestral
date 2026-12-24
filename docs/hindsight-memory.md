@@ -1,5 +1,5 @@
 ---
-title: Hindsight Memory example
+title: Hindsight Memory
 layout: default
 parent: Extending Kestral
 nav_order: 4
@@ -7,14 +7,14 @@ nav_order: 4
 
 {% assign internal_link_prefix = "" %}{% assign jekyll_major = jekyll.version | split: "." | first %}{% if jekyll_major == "3" %}{% assign internal_link_prefix = site.baseurl %}{% endif %}
 
-# Hindsight Memory example
+# Hindsight Memory
 {: .no_toc }
 
 1. TOC
 {:toc}
 
-**Hindsight Memory** (`com.ma-zierl.hindsight-memory`) is an in-tree authoring
-example under `examples/hindsight-memory`. It gives Kestral durable,
+**Hindsight Memory** (`com.ma-zierl.hindsight-memory`) is an optional
+app in `apps/hindsight-memory`. It gives Kestral durable,
 provider-independent memory backed by a self-hosted
 [Hindsight](https://github.com/hindsightai/hindsight) server. It imports
 ChatGPT, Claude, and Gemini history, can capture Kestral chats, and recalls
@@ -62,10 +62,9 @@ loopback or a network you trust instead of putting a key in plain configuration.
 ## Install and set up
 
 1. Install Node.js 22 or newer on the machine that runs the Kestral host.
-2. In a Kestral source checkout, build the package:
-   `cd examples/hindsight-memory && npm run build`.
-3. Open **Apps → Install an app** and select the `examples/hindsight-memory/dist`
-   directory. Review the requested permissions:
+2. Open **Apps → Install an app → Public Git URL** and enter
+   `https://github.com/ManuelZierl/kestral/tree/main/apps/hindsight-memory`.
+3. Choose **Review app** and check the requested permissions:
    - The app's own dashboard actions. Destructive actions (forget, retention,
      namespace deletion) and corrections require approval each time.
    - **Chat** reading the conversation you are viewing, and adding recalled
@@ -265,7 +264,7 @@ schedule, create a
 for the Routines app that calls `apply_retention` from Hindsight Memory with
 input `{"namespace": "personal"}` on a UTC cron such as `0 3 * * *`. Grant the
 Routines app `apply_retention` in **Settings → Permissions**. With
-**Requires approval**, each run waits in the routine approval inbox. The app
+**Requires approval**, each run waits in the routine approval inbox on the Routines page. The app
 itself has no scheduler, so retention does not run while Kestral is closed.
 
 ## Data and recovery
@@ -307,5 +306,3 @@ both gone.
 - Attachment contents are not imported.
 - The source ledger is one JSON file, which suits thousands of sources but not
   millions.
-- The app is an authoring example qualified by core CI. It is not an
-  independently released or curated app.

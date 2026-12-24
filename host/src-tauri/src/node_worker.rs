@@ -3,11 +3,12 @@
 use std::env;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use mcp_adapter::stdio::SandboxedProcess;
 use process_wrap::std::{ChildWrapper, CommandWrap};
 use serde::de::DeserializeOwned;
 
@@ -38,8 +39,34 @@ pub(crate) struct WorkerPathConfig<'a> {
     pub(crate) display_name: &'a str,
 }
 
+enum WorkerChild {
+    Ordinary(Box<dyn ChildWrapper>),
+    Sandboxed(SandboxedProcess),
+}
+
+impl WorkerChild {
+    fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
+        match self {
+            Self::Ordinary(child) => child.inner_mut().try_wait(),
+            Self::Sandboxed(process) => process.try_wait(),
+        }
+    }
+
+    /// End the whole process tree. Only the leader is reaped, because a
+    /// descendant may still hold a pipe open.
+    fn kill(&mut self) {
+        match self {
+            Self::Ordinary(child) => {
+                let _ = child.start_kill();
+                let _ = child.inner_mut().wait();
+            }
+            Self::Sandboxed(process) => process.kill(),
+        }
+    }
+}
+
 pub(crate) struct NodeWorkerProcess<E: DeserializeOwned + Send + 'static> {
-    child: Box<dyn ChildWrapper>,
+    child: WorkerChild,
     writes: mpsc::SyncSender<WriteRequest>,
     events: Receiver<Result<E, String>>,
     stdout_thread: Option<JoinHandle<()>>,
@@ -69,18 +96,45 @@ where
         let mut child = command
             .spawn()
             .map_err(|error| format!("failed to start {display_name}: {error}"))?;
-        let mut stdin = child
-            .stdin()
-            .take()
-            .ok_or_else(|| format!("failed to open {display_name} stdin"))?;
-        let stdout = child
-            .stdout()
-            .take()
-            .ok_or_else(|| format!("failed to open {display_name} stdout"))?;
-        let stderr = child
-            .stderr()
-            .take()
-            .ok_or_else(|| format!("failed to open {display_name} stderr"))?;
+        let stdin = child.stdin().take().map(|pipe| Box::new(pipe) as _);
+        let stdout = child.stdout().take().map(|pipe| Box::new(pipe) as _);
+        let stderr = child.stderr().take().map(|pipe| Box::new(pipe) as _);
+        Self::attach(
+            WorkerChild::Ordinary(child),
+            stdin,
+            stdout,
+            stderr,
+            display_name,
+        )
+    }
+
+    /// Drive a process whose OS sandbox the caller already established.
+    pub(crate) fn from_sandboxed(
+        mut process: SandboxedProcess,
+        display_name: &'static str,
+    ) -> Result<Self, String> {
+        let stdin = process.take_stdin();
+        let stdout = process.take_stdout();
+        let stderr = process.take_stderr();
+        Self::attach(
+            WorkerChild::Sandboxed(process),
+            stdin,
+            stdout,
+            stderr,
+            display_name,
+        )
+    }
+
+    fn attach(
+        child: WorkerChild,
+        stdin: Option<Box<dyn Write + Send>>,
+        stdout: Option<Box<dyn Read + Send>>,
+        stderr: Option<Box<dyn Read + Send>>,
+        display_name: &'static str,
+    ) -> Result<Self, String> {
+        let mut stdin = stdin.ok_or_else(|| format!("failed to open {display_name} stdin"))?;
+        let stdout = stdout.ok_or_else(|| format!("failed to open {display_name} stdout"))?;
+        let stderr = stderr.ok_or_else(|| format!("failed to open {display_name} stderr"))?;
 
         let (writes, requests) = mpsc::sync_channel::<WriteRequest>(1);
         thread::spawn(move || {
@@ -132,7 +186,7 @@ where
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if cancelled() || remaining.is_zero() {
-                let _ = self.child.start_kill();
+                self.child.kill();
                 let reason = if remaining.is_zero() {
                     "timed out"
                 } else {
@@ -186,9 +240,9 @@ where
     pub(crate) fn wait_for_exit(&mut self, timeout: Duration) -> Result<(), String> {
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
-            match self.child.inner_mut().try_wait() {
+            match self.child.try_wait() {
                 Ok(Some(status)) => {
-                    let _ = self.child.start_kill();
+                    self.child.kill();
                     self.finished = true;
                     self.join_readers(deadline)?;
                     return if status.success() {
@@ -238,8 +292,7 @@ where
 impl<E: DeserializeOwned + Send + 'static> Drop for NodeWorkerProcess<E> {
     fn drop(&mut self) {
         if !self.finished {
-            let _ = self.child.start_kill();
-            let _ = self.child.inner_mut().wait();
+            self.child.kill();
         }
         // Dropping the receiver unblocks a producer paused by backpressure.
         // Never join a reader here: a descendant may hold a pipe open.

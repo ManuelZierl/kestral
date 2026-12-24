@@ -72,4 +72,11 @@ describe("chatThreadsModel", () => {
       "Couldn't change the agent engine. Try again.",
     );
   });
+
+  it("shows the host's own explanation of a rejected command", () => {
+    expect(describeChatActionError("send", new CommandError("command_failed", "a reply is already running", false)))
+      .toBe("Couldn't send your message. A reply is already running.");
+    expect(describeChatActionError("send", "The identity this chat uses was deleted. Start a new chat."))
+      .toBe("Couldn't send your message. The identity this chat uses was deleted. Start a new chat.");
+  });
 });

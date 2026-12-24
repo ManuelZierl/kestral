@@ -3,7 +3,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import SecretInput from "./SecretInput.svelte";
 
-const { checkSecret, saveSecret, removeSecret } = vi.hoisted(() => ({
+const { checkSecret, saveSecret, removeSecret, credentialStoreProblem } = vi.hoisted(() => ({
+  credentialStoreProblem: vi.fn(),
   checkSecret: vi.fn(),
   saveSecret: vi.fn(),
   removeSecret: vi.fn(),
@@ -13,6 +14,7 @@ vi.mock("$lib/stores/config", () => ({
   checkSecret,
   saveSecret,
   removeSecret,
+  credentialStoreProblem,
 }));
 
 beforeEach(() => {
@@ -20,9 +22,18 @@ beforeEach(() => {
   checkSecret.mockResolvedValue(true);
   saveSecret.mockResolvedValue(undefined);
   removeSecret.mockResolvedValue(undefined);
+  credentialStoreProblem.mockResolvedValue(null);
 });
 
 describe("SecretInput", () => {
+  it("says before anything is typed that keys cannot be stored here", async () => {
+    credentialStoreProblem.mockResolvedValue("This computer has no usable credential store.");
+    render(SecretInput, { props: { owner: "llm-provider", secretName: "api-key", label: "API key" } });
+
+    expect(await screen.findByText("This computer has no usable credential store.")).toBeTruthy();
+    expect((document.querySelector('input[type="password"]') as HTMLInputElement).disabled).toBe(true);
+  });
+
   it("shows presence without placing the stored secret in the input", async () => {
     render(SecretInput, { props: { owner: "llm-provider", secretName: "api-key", label: "API key" } });
 
