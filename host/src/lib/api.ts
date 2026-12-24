@@ -327,12 +327,15 @@ export interface McpExportActivity {
   event: string;
   profile?: string;
   tool?: string;
-  outcome?: string;
+  outcome?: string | null;
+  reason?: string | null;
   remote?: string;
 }
 
 export interface McpServerStatusView extends McpServerConfigView {
   connected: boolean;
+  /** For a connected server: how many of its tools its app may still use. */
+  access?: { tools: number; allowed: number } | null;
 }
 
 export type ConnectorKind =
@@ -463,7 +466,7 @@ export interface PortableRecoveryStatus {
 }
 
 export type FileResourceKind = "file" | "directory";
-export type FileResourceStatus = "active" | "removing";
+export type FileResourceStatus = "active" | "removing" | "missing";
 export type FileEntryKind = "file" | "directory" | "symlink" | "other";
 export type FileResourceGrantOperation = "list" | "read" | "create-or-replace" | "delete";
 
@@ -535,6 +538,7 @@ export interface AppThemeColor {
 }
 
 export type KestralIconName =
+  | "clock"
   | "activity"
   | "app-grid"
   | "artifact-box"
@@ -995,21 +999,44 @@ export interface InstallApprovalPrompt {
   grants: GrantIssuancePrompt[];
 }
 
+export interface ApprovalFacts {
+  file_write?: {
+    resource_name: string;
+    relative_path: string;
+    replaces_existing: boolean | null;
+    bytes: number;
+    text: string | null;
+    text_truncated: boolean;
+  };
+  binary?: Array<{ field: string; media_type: string | null; bytes: number }>;
+  model_request?: {
+    message: string | null;
+    message_truncated: boolean;
+    earlier_messages: number;
+    instruction_chars: number;
+  };
+}
+
 export type ChromeRequest =
-  | { kind: "grant-issuance"; request_id: number; prompt: GrantIssuancePrompt }
+  | { kind: "grant-issuance"; request_id: number; expires_at: string; prompt: GrantIssuancePrompt }
   | {
       kind: "capability-approval";
       request_id: number;
+      expires_at: string;
       prompt: CapabilityApprovalPrompt;
+      /** What the host itself knows about the input. */
+      facts?: ApprovalFacts;
     }
   | {
       kind: "event-subscription";
       request_id: number;
+      expires_at: string;
       prompt: EventSubscriptionPrompt;
     }
   | {
       kind: "install-approval";
       request_id: number;
+      expires_at: string;
       prompt: InstallApprovalPrompt;
     };
 
@@ -1041,7 +1068,8 @@ export type LlmOAuthEvent =
       prompt: LlmOAuthPrompt;
     }
   | { kind: "completed"; session_id: string }
-  | { kind: "failed"; session_id: string; message: string };
+  | { kind: "failed"; session_id: string; message: string }
+  | { kind: "cancelled"; session_id: string };
 
 export type ChromeNotice =
   | {
@@ -1089,7 +1117,9 @@ export interface AppStatusView {
   description: string;
   bundled: boolean;
   enabled: boolean;
-  status: "active" | "disabled" | "failed" | "needs-permissions";
+  status: "active" | "disabled" | "failed";
+  /** The app's native code runs with the full access of the user account. */
+  unsandboxed: boolean;
   status_detail: string | null;
   backend_kind: string;
   signature: "bundled" | "unsigned" | "valid-unknown-key" | "trusted" | "invalid" | "revoked";
@@ -1099,6 +1129,7 @@ export interface AppStatusView {
   min_host_version: string | null;
   installed_at: string | null;
   revisions: ManagedAppRevisionView[];
+  active_revision_id?: string | null;
   extension_contributions: AppExtensionContributionView[];
   removable: boolean;
 }
@@ -1211,6 +1242,8 @@ export interface CapabilitySummary {
   effect: string;
 }
 export interface GrantRequestSummary {
+  /** The other app that would be allowed to use this one. */
+  holder?: string;
   scope_label: string;
   data_scope_label: string;
   condition: string;
@@ -1294,6 +1327,12 @@ export interface PackageInspection {
   warnings: string[];
   installable: boolean;
   blocking_error: string | null;
+  /** Exactly these files are the installed version. */
+  already_installed?: boolean;
+  /** The version the app manager holds, also while the app is disabled. */
+  installed_version?: string;
+  /** Data of an earlier install is still here. */
+  retained_data?: boolean;
 }
 
 export interface AppDataTransitionSummary {
@@ -1590,6 +1629,7 @@ export interface ChatThreadSummary {
   created_at: string;
   updated_at: string;
   message_count: number;
+  identity_id?: string | null;
 }
 
 // What the chat app answers for one message (chat_app.rs::ChatReply).
@@ -1610,8 +1650,8 @@ export const createKestralProfile = (request: CreateKestralProfileRequest) =>
   invoke<KestralProfileView>("create_kestral_profile", { request });
 export const deleteKestralProfile = (profileId: string) =>
   invoke<void>("delete_kestral_profile", { profileId });
-export const exportPortableProfile = (destination: string) =>
-  invoke<PortableExportResult>("export_portable_profile", { destination });
+export const exportPortableProfile = (destination: string, replaceExisting = false) =>
+  invoke<PortableExportResult>("export_portable_profile", { destination, replaceExisting });
 export const importPortableProfile = (archivePath: string, target: PortableImportTarget) =>
   invoke<PortableImportResult>("import_portable_profile", { archivePath, target });
 export const getPortableRecoveryStatus = () =>
@@ -1620,6 +1660,8 @@ export const listChatThreads = () => invoke<ChatThreadSummary[]>("list_chat_thre
 export const listIdentities = () => invoke<Identity[]>("list_identities");
 export const createIdentity = (request: IdentitySpec) =>
   invoke<void>("create_identity", { request });
+export const updateIdentity = (id: string, request: IdentitySpec) =>
+  invoke<void>("update_identity", { id, request });
 export const deleteIdentity = (id: string) => invoke<void>("delete_identity", { id });
 export const bindThreadIdentity = (threadId: string, identityId: string) =>
   invoke<void>("bind_thread_identity", { threadId, identityId });
@@ -1646,7 +1688,8 @@ export const removeChatContribution = (
 ) => invoke<ChatThread>("remove_chat_contribution", { threadId, sourceAppId, kind, itemId });
 export const attachChatArtifact = (threadId: string, artifactId: string, title: string) =>
   invoke<AttachChatArtifactResult>("attach_chat_artifact", { threadId, artifactId, title });
-export const createChatThread = () => invoke<ChatThread>("create_chat_thread");
+export const createChatThread = (agentEngine: string | null = null) =>
+  invoke<ChatThread>("create_chat_thread", { agentEngine });
 export const renameChatThread = (threadId: string, title: string) =>
   invoke<ChatThread>("rename_chat_thread", { threadId, title });
 export const deleteChatThread = (threadId: string) =>
@@ -1692,6 +1735,17 @@ export const revokePublisherKey = (request: RevokeKeyRequest) =>
   invoke<TrustRecord[]>("revoke_publisher_key", { request });
 export const getHostConfig = () => invoke<HostConfig>("get_host_config");
 export const getConfigStorageInfo = () => invoke<ConfigStorageInfo>("get_config_storage_info");
+export interface SystemResetStatus {
+  pending_since: string | null;
+  completed_at: string | null;
+}
+
+export const getSystemResetStatus = () => invoke<SystemResetStatus>("get_system_reset_status");
+
+export const cancelSystemReset = () => invoke<void>("cancel_system_reset");
+
+export const dismissSystemResetNotice = () => invoke<void>("dismiss_system_reset_notice");
+
 export const requestSystemReset = (confirmation: string) =>
   invoke<SystemResetRequestResult>("request_system_reset", { confirmation });
 export const updateHostConfig = (patch: JsonObject) =>
@@ -1717,6 +1771,9 @@ export const putSecret = (owner: string, secretName: string, value: string) =>
   invoke<void>("put_secret", { owner, secretName, value });
 export const clearSecret = (owner: string, secretName: string) =>
   invoke<void>("clear_secret", { owner, secretName });
+/** A reason when keys cannot be stored on the host, otherwise null. */
+export const checkCredentialStore = () => invoke<string | null>("check_credential_store");
+
 export const hasSecret = (owner: string, secretName: string) =>
   invoke<boolean>("has_secret", { owner, secretName });
 export const listFileResources = () => invoke<FileResourceView[]>("list_file_resources");
@@ -1758,11 +1815,15 @@ export const hasMcpHttpAuthSecret = (serverId: string) =>
   invoke<boolean>("has_mcp_http_auth_secret", { serverId });
 export const connectMcpServer = (serverId: string, allowUnsafeStdio = false) =>
   invoke<void>("connect_mcp_server", { serverId, allowUnsafeStdio });
+export const cancelMcpConnect = (serverId: string) =>
+  invoke<void>("cancel_mcp_connect", { serverId });
 export const disconnectMcpServer = (serverId: string) =>
   invoke<void>("disconnect_mcp_server", { serverId });
 export const listMcpExportProfiles = () => invoke<McpExportProfileView[]>("list_mcp_export_profiles");
 export const upsertMcpExportProfile = (profile: McpExportProfileView) =>
   invoke<McpExportProfileView>("upsert_mcp_export_profile", { profile });
+export const listMcpShareableCapabilities = () =>
+  invoke<McpExportedCapability[]>("list_mcp_shareable_capabilities");
 export const setMcpExportEnabled = (profileId: string, enabled: boolean) =>
   invoke<void>("set_mcp_export_enabled", { profileId, enabled });
 export const deleteMcpExportProfile = (profileId: string) =>
@@ -1866,6 +1927,20 @@ export const requestAppGrants = (appId: string) =>
   invoke<void>("request_app_grants", { appId });
 export const requestManifestGrant = (appId: string, request: GrantRequest) =>
   invoke<void>("request_manifest_grant", { appId, request });
+export interface PackagePermissionRequest {
+  /** The app whose package declares the request. */
+  app_id: string;
+  holder: string;
+  request: GrantRequest;
+}
+export const listPackagePermissionRequests = () =>
+  invoke<PackagePermissionRequest[]>("list_package_permission_requests");
+export const requestPackagePermission = (entry: PackagePermissionRequest) =>
+  invoke<void>("request_package_permission", {
+    appId: entry.app_id,
+    holder: entry.holder,
+    request: entry.request,
+  });
 export const submitPermissionProposal = (artifactId: string) =>
   invoke<PermissionProposalSubmission>("submit_permission_proposal", { artifactId });
 export const issueEditorGrant = (request: GrantEditorRequest) =>
@@ -1873,14 +1948,21 @@ export const issueEditorGrant = (request: GrantEditorRequest) =>
 export const replaceGrant = (grantId: string, request: GrantEditorRequest) =>
   invoke<void>("replace_grant", { grantId, request });
 export const listTrustedNotices = () => invoke<TrustedNoticeRecord[]>("list_trusted_notices");
+/** Only "recorded" decided anything; the rest were settled before the answer arrived. */
+export type ApprovalResolution = "recorded" | "already-allowed" | "already-refused" | "expired";
 export const resolveApproval = (requestId: number, approved: boolean) =>
-  invoke<void>("resolve_approval", { requestId, approved });
+  invoke<ApprovalResolution>("resolve_approval", { requestId, approved });
+/** Permission requests denied because nobody answered in time. */
+export const listTimedOutRequests = () => invoke<ChromeRequest[]>("list_timed_out_requests");
+export const dismissTimedOutRequest = (requestId: number) =>
+  invoke<void>("dismiss_timed_out_request", { requestId });
+
 export const resolveInstallApproval = (
   requestId: number,
   eventApproved: boolean | null,
   grantApprovals: boolean[],
 ) =>
-  invoke<void>("resolve_install_approval", {
+  invoke<ApprovalResolution>("resolve_install_approval", {
     requestId,
     eventApproved,
     grantApprovals,

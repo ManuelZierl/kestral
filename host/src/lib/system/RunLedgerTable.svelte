@@ -5,12 +5,29 @@
   import { records, recordsLoaded, shellError } from "$lib/stores/hostState";
   import { activityTarget } from "$lib/stores/navigation";
   import { apps } from "$lib/stores/apps";
-  import { groupRuns, runStateLabel, type RunGroup } from "$lib/system/runGroups";
+  import { dayLabel, groupRuns, runStateLabel, runTitle, type RunGroup } from "$lib/system/runGroups";
   import { ledgerEventSummary, ledgerEventDetail } from "$lib/system/LedgerEventSummary";
   import LoadingIndicator from "$lib/shell/LoadingIndicator.svelte";
   import { scrollTargetIntoView } from "$lib/a11y/scroll";
 
   const runs = $derived(groupRuns($records));
+  const PAGE = 25;
+  let limit = $state(PAGE);
+  let appFilter = $state("");
+  let stateFilter = $state("");
+  let search = $state("");
+  const initiators = $derived([...new Set(runs.map(whoLabel))].sort());
+  const states = $derived([...new Set(runs.map(runStateLabel))].sort());
+  const matching = $derived(
+    runs.filter(
+      (run) =>
+        (!appFilter || whoLabel(run) === appFilter)
+        && (!stateFilter || runStateLabel(run) === stateFilter)
+        && (!search.trim()
+          || `${runTitle(run)} ${whoLabel(run)}`.toLowerCase().includes(search.trim().toLowerCase())),
+    ),
+  );
+  const shown = $derived(matching.slice(0, limit));
   let handledRequest = 0;
   let highlightedRunId = $state<string | null>(null);
   let highlightedEventSequence = $state<number | null>(null);
@@ -44,6 +61,11 @@
     if (target.grantId && !event) return;
 
     handledRequest = target.request;
+    // A linked run is shown even when it is older or filtered away.
+    appFilter = "";
+    stateFilter = "";
+    search = "";
+    limit = Math.max(limit, runs.indexOf(run) + 1);
     highlightedRunId = run.runId;
     highlightedEventSequence = event?.sequence ?? null;
     if (highlightTimer) clearTimeout(highlightTimer);
@@ -74,10 +96,33 @@
 {:else if !$recordsLoaded}
   <LoadingIndicator fill label="Loading activity…" />
 {:else if runs.length === 0}
-  <p class="empty">No app activity recorded yet this session.</p>
+  <p class="empty">No app activity recorded yet.</p>
 {:else}
+  <div class="filters">
+    <label>App
+      <select bind:value={appFilter}>
+        <option value="">All apps</option>
+        {#each initiators as name (name)}<option value={name}>{name}</option>{/each}
+      </select>
+    </label>
+    <label>Result
+      <select bind:value={stateFilter}>
+        <option value="">Any result</option>
+        {#each states as name (name)}<option value={name}>{name}</option>{/each}
+      </select>
+    </label>
+    <label>Search
+      <input type="search" bind:value={search} />
+    </label>
+  </div>
+  {#if matching.length === 0}
+    <p class="empty">No activity matches these filters.</p>
+  {/if}
   <ol class="runs">
-    {#each runs as run (run.runId)}
+    {#each shown as run, index (run.runId)}
+      {#if index === 0 || dayLabel(shown[index - 1].startedAt) !== dayLabel(run.startedAt)}
+        <li class="day"><h3>{dayLabel(run.startedAt)}</h3></li>
+      {/if}
       <li
         id={`activity-run-${run.runId}`}
         class="run"
@@ -87,7 +132,7 @@
         <div class="run-head">
           <div class="who-what">
             <strong>{whoLabel(run)}</strong>
-            {#if run.goal}<span class="goal">{run.goal}</span>{/if}
+            {#if run.goal}<span class="goal">{runTitle(run)}</span>{/if}
           </div>
           <div class="meta">
             <span class={`state ${stateClass(run)}`}>{runStateLabel(run)}</span>
@@ -113,9 +158,49 @@
       </li>
     {/each}
   </ol>
+  {#if matching.length > shown.length}
+    <button type="button" class="more" onclick={() => (limit += PAGE)}>
+      Show older ({matching.length - shown.length} more)
+    </button>
+  {/if}
 {/if}
 
 <style>
+  .filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem 0.75rem;
+    margin: 1rem 0 0.75rem;
+  }
+  .filters label {
+    display: grid;
+    gap: 0.2rem;
+    flex: 1 1 10rem;
+    min-width: 0;
+    font-size: 0.85rem;
+    color: var(--color-text-muted);
+  }
+  .filters select,
+  .filters input,
+  .more {
+    min-width: 0;
+    border: 1px solid var(--color-border-strong);
+    border-radius: 8px;
+    padding: 0.4rem 0.6rem;
+    background: var(--color-surface);
+    color: var(--color-text);
+    font: inherit;
+  }
+  .more {
+    justify-self: start;
+    margin-top: 0.75rem;
+    cursor: pointer;
+  }
+  .day h3 {
+    margin: 0.5rem 0 0;
+    font-size: 0.85rem;
+    color: var(--color-text-muted);
+  }
   .empty {
     color: var(--color-text-muted);
     margin: 0;

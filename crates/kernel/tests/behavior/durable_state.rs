@@ -1356,3 +1356,24 @@ fn ending_a_parked_run_never_persists_its_approval_with_the_ended_run() {
     assert!(recovered.waiting_approvals().is_empty());
     assert!(!recovered.run_view(&run_id).unwrap().is_active());
 }
+
+#[test]
+fn a_withheld_question_is_never_asked_and_issues_nothing() {
+    let chrome = FakeChrome::new();
+    let clock = FixedClock::new(start_time());
+    let store = MemoryKernelStateStore::shared();
+    let mut kernel = persistent_kernel(chrome.clone(), clock, store);
+
+    let mut prepared = kernel
+        .prepare_install(
+            seal(notes_manifest(GrantCondition::Silent)),
+            notes_handlers(),
+        )
+        .unwrap();
+    assert!(!prepared.restores_registered_app());
+    assert_eq!(prepared.withhold_grant_prompts(|_| true).len(), 1);
+    kernel.commit_install(prepared.await_approval()).unwrap();
+
+    assert!(chrome.grant_prompts.lock().unwrap().is_empty());
+    assert!(kernel.grants_for(&notes_app()).is_empty());
+}

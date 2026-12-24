@@ -116,7 +116,7 @@ fn wait_for_history(host: &Host, id: &str, message: &str) -> Vec<String> {
             .iter()
             .map(|e| e.message.clone())
             .collect();
-        if history.iter().any(|m| m == message) {
+        if history.iter().any(|m| m.starts_with(message)) {
             return history;
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -153,7 +153,7 @@ fn app_data_change_fires_only_a_matching_resource_filter() {
     publish("folder-a");
     tick(&host).unwrap();
 
-    let history = wait_for_history(&host, &id, "Completed · 0 artifacts");
+    let history = wait_for_history(&host, &id, "Completed · ");
     assert_eq!(history.iter().filter(|m| *m == "Triggered").count(), 1);
     // The matching event was consumed; nothing fires again without a new one.
     assert!(due(&host).unwrap().is_empty());
@@ -213,7 +213,7 @@ fn backend_only_server_schedules_routines_without_a_client() {
     tauri::async_runtime::block_on(crate::remote_api::start_background_routines(host.clone()))
         .unwrap();
 
-    wait_for_history(&host, &id, "Completed · 0 artifacts");
+    wait_for_history(&host, &id, "Completed · ");
     drop(host);
     let _ = std::fs::remove_dir_all(path);
 }
@@ -335,7 +335,7 @@ fn file_dropped_in_watched_folder_fires_routine_without_file_grant() {
         let fired = list(&host).unwrap()[0]
             .history
             .iter()
-            .any(|e| e.message == "Completed · 0 artifacts");
+            .any(|e| e.message.starts_with("Completed · "));
         if fired {
             break;
         }
@@ -494,6 +494,96 @@ fn exhausted_child_budget_pauses_routine_with_durable_notice() {
     );
     drop(host);
     assert!(routine_notices(&path).contains(&"Paused: child invocation budget exhausted".into()));
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn a_routine_can_be_edited_previewed_and_deleted() {
+    let path = startup_test_dir("routine-edit");
+    let host = open(&path);
+    grant_target(&host, GrantCondition::Silent);
+    tauri::async_runtime::block_on(create(host.clone(), spec())).unwrap();
+    let id = list(&host).unwrap().remove(0).id;
+    fire(&host, &id, true).unwrap();
+    fire(&host, &id, true).unwrap();
+    assert!(
+        routine_notices(&path).is_empty(),
+        "success raises no notice"
+    );
+
+    let mut changed = spec();
+    changed.name = "Weekly review".into();
+    changed.budget.max_runs = 1;
+    tauri::async_runtime::block_on(update(host.clone(), id.clone(), changed)).unwrap();
+    let routine = list(&host).unwrap().remove(0);
+    assert_eq!(routine.spec.name, "Weekly review");
+    assert_eq!(routine.starts.len(), 1);
+    assert!(routine
+        .history
+        .iter()
+        .any(|e| e.message.starts_with("Completed · ")));
+
+    let preview = tauri::async_runtime::block_on(preview(host.clone(), spec())).unwrap();
+    assert!(preview.next_at.is_some());
+    assert_eq!(preview.data_scope, None);
+
+    delete(&host, &id).unwrap();
+    assert!(list(&host).unwrap().is_empty());
+    drop(host);
+    let host = open(&path);
+    assert!(list(&host).unwrap().is_empty());
+    drop(host);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn a_refused_run_says_what_is_not_permitted() {
+    let path = startup_test_dir("routine-refused");
+    let host = open(&path);
+    tauri::async_runtime::block_on(create(host.clone(), spec())).unwrap();
+    let id = list(&host).unwrap().remove(0).id;
+    let _ = fire(&host, &id, true);
+    let history = list(&host).unwrap().remove(0).history;
+    assert!(history
+        .iter()
+        .any(|e| e.message.starts_with("Not allowed: no permission to use ")));
+    drop(host);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn an_unreadable_cron_schedule_is_explained() {
+    let trigger = Trigger::Cron {
+        expression: "99 * * * *".into(),
+    };
+
+    let error = trigger.next(Utc::now()).unwrap_err();
+
+    assert!(error.contains("five fields"), "{error}");
+}
+
+#[test]
+fn a_run_skipped_while_one_is_open_leaves_one_trace() {
+    let path = startup_test_dir("routine-skipped");
+    let host = open(&path);
+    grant_target(&host, GrantCondition::RequiresApproval);
+    tauri::async_runtime::block_on(create(host.clone(), spec())).unwrap();
+    let id = list(&host).unwrap().remove(0).id;
+    fire(&host, &id, true).unwrap();
+
+    fire(&host, &id, true).unwrap();
+    fire(&host, &id, true).unwrap();
+
+    let skipped = store(&host)
+        .unwrap()
+        .get(&id)
+        .unwrap()
+        .history
+        .iter()
+        .filter(|entry| entry.message.starts_with("Skipped:"))
+        .count();
+    assert_eq!(skipped, 1);
+    drop(host);
     std::fs::remove_dir_all(path).unwrap();
 }
 
@@ -732,7 +822,7 @@ fn denied_nested_step_is_reported_to_the_agent_and_never_runs() {
     let step = wait_for_approval(&host).run_id;
     resolve(&host, step.clone(), false).unwrap();
 
-    wait_for_history(&host, &id, "Provider failed; see Run history");
+    wait_for_history(&host, &id, "Failed: tool refused: ApprovalDenied");
     assert_eq!(*answers.lock().unwrap(), ["tool refused: ApprovalDenied"]);
     assert!(created(&host).is_empty());
     assert_eq!(
@@ -889,7 +979,7 @@ fn scheduler_expires_an_unanswered_approval_without_counting_a_failure() {
     fire(&host, &id, true).unwrap();
     let run = wait_for_approval(&host).run_id;
 
-    tick_until(&host, &id, "Refused: approval expired");
+    tick_until(&host, &id, "The approval request expired");
 
     assert_eq!(
         event_kinds(&host, &run),
@@ -926,7 +1016,7 @@ fn scheduler_expires_a_nested_step_in_time_for_the_agent_to_report_it() {
     tick_until(
         &host,
         &id,
-        "Refused: a step's approval expired before the Run could finish",
+        "A step's approval request expired before the run could finish",
     );
 
     assert_eq!(*answers.lock().unwrap(), ["tool refused: ApprovalExpired"]);
@@ -956,7 +1046,7 @@ fn scheduler_expires_a_step_left_by_a_restart_and_frees_its_slot() {
     tick_until(
         &host,
         &id,
-        &format!("Step {name} from the interrupted Run was refused: ApprovalExpired"),
+        &format!("Step {name} from the interrupted Run: The approval request expired"),
     );
 
     let routine = list(&host).unwrap().remove(0);

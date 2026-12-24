@@ -14,6 +14,10 @@ hidden fallback behavior.
 
 - Windows and Linux packages are built by CI, but this first alpha has limited
   clean-machine and distribution coverage. macOS artifacts are not produced.
+  The Windows artifacts are qualified as a standard account on hosted virtual
+  machines only. The interactive installer pages, the SmartScreen prompt, a
+  machine without a WebView2 runtime, consumer editions and managed devices are
+  not covered.
 - `v0.1.0-alpha.1` is unsigned. The release workflow now provides detached
   signatures only. Windows SmartScreen can show
   **Unknown publisher**, and managed application-control policy can block the
@@ -22,25 +26,29 @@ hidden fallback behavior.
   and portable ZIP are not intended to require elevation.
 - Linux AppImage and server archives normally run without root; `.deb`
   installation normally requires root or `sudo`. Managed Linux policy and
-  package-source warnings can still apply.
+  package-source warnings can still apply. The `.deb` is qualified on clean
+  Ubuntu 22.04, 24.04 and 26.04 containers with a virtual display, not on other
+  distributions or on a physical desktop.
 - No MSI is published for the alpha because the current Tauri/WiX bundler
   rejects a non-numeric SemVer prerelease identifier.
 - The frontend dependency audit can still report moderate advisories in
   development tooling, including Vitest's mocker and the MCP SDK's Hono
   dependency. High-severity npm audit findings remain a release failure.
-- App packages install from directories or public HTTPS Git repositories.
+- App packages install from directories, public HTTPS Git repositories, or one
+  folder of such a repository. In a folder address the branch or tag name cannot
+  contain a slash.
   `.ahpkg` archive ingestion and private Git authentication are not supported.
 - External source-built apps can require their own runtimes; normal product
   startup does not.
 - The base installer bundles the provider worker, its pinned provider SDK graph,
-  and a Node runtime. External apps are independently built, tested, and
-  released. CI now enforces release-artifact size ceilings for the Linux
+  and a Node runtime. Apps are built and tested on their own and are not
+  part of the installer. CI now enforces release-artifact size ceilings for the Linux
   AppImage, Debian package, backend archive, browser client, Windows portable
   archive, and NSIS installer. Complete release validation after
   `0.1.0-alpha.1` also enforces p95 ceilings for fresh and retained desktop
   startup to Chat input and for settled idle CPU and memory on Windows and
-  Linux, but no release has yet published those measured desktop baselines, so
-  the provisional ceilings are unchecked against real observations. Per-worker
+  Linux. The published baselines for `0.1.0-alpha.1` come from hosted virtual
+  machines without a GPU, not from representative desktops. Per-worker
   resources, app startup, and time to first useful result still lack published
   baselines and regression ceilings. "Lean" is therefore partly release-gated,
   not yet a complete runtime performance contract.
@@ -49,12 +57,22 @@ hidden fallback behavior.
 
 - Grants, Runs, and provenance cover actions mediated by Kestral. They do not
   observe or constrain direct actions by an unsandboxed native process.
-- Linux OS isolation covers packaged `mcp-stdio` and executable backends that
-  declare `sandboxed`, their migrations, and configured stdio servers using
-  the default sandboxed connection. Configured stdio servers with relative
-  script/asset paths require an explicit owner choice to run without isolation.
-  Other operating systems, agent workers, and runtime resource quotas are not
-  covered by this launcher.
+- OS isolation covers backends that declare `sandboxed`, including agent
+  workers, their migrations, and configured stdio servers using the default
+  connection, on Linux x86-64 and ARM64, Windows, and macOS. It is proven by
+  automated adversarial tests on GitHub-hosted runners, not on a range of real
+  desktops. Kestral itself has no supported macOS release.
+- The sandbox sets no resource quotas. On Windows it does not separate the
+  clipboard and other shared state of the desktop session, or cover files that
+  are already open to all app packages. On macOS it depends on `sandbox-exec`,
+  which Apple has deprecated, and a hostile process can outlive the host while
+  staying confined.
+- In the Windows sandbox, a Node.js backend can start child processes only with
+  inherited `stdio`. A piped call hangs, and the `NUL` device is unavailable.
+- Existing packages keep the mode they declare. Kestral Pi and the packages
+  under `examples/` still declare `unsandboxed`.
+- Configured stdio servers with relative script/asset paths require an explicit
+  owner choice to run without isolation.
 - Release builds require a user-level opt-in before any unsandboxed native app
   can activate. The opt-in is host-wide rather than scoped to one package.
 - Custom app UI is sandboxed in an opaque-origin iframe, but OS-level per-frame
@@ -83,14 +101,14 @@ hidden fallback behavior.
   another local process can modify its directory entries concurrently.
 - Packaged MCP backends do not yet receive broker-mediated own secrets,
   initiate child Runs, consume minimized events, or propose multiple typed
-  artifacts through the child protocol. The Web Search example therefore
+  artifacts through the child protocol. The Web Search app therefore
   cannot use API-key search services such as the Brave Search API.
 - Local-only content can reach a search service through model-written query
   text. The cloud attachment egress check covers artifact resources, not the
   text a model writes into a capability input with data scope `none`, so a
   query such as Web Search's `web.search` can carry anything the model saw.
   Only the per-use `requires-approval` review of each query protects it.
-- The Hindsight Memory example (`examples/hindsight-memory`) binds each
+- The Hindsight Memory app (`apps/hindsight-memory`) binds each
   namespace to Chat or one named identity, and its memory tools require an
   exact `memory-ns:<namespace>` grant held by that principal. Its dashboard
   tools, such as `search` and `apply_retention`, are not namespace-scoped: a
@@ -106,12 +124,12 @@ hidden fallback behavior.
 
 ## Document retrieval
 
-These limits apply to the optional Documents example (`examples/documents`).
+These limits apply to the optional Documents app (`apps/documents`).
 
 - The parser runs only under Linux Bubblewrap. On Windows and macOS the
   package does not build, and there is no unsandboxed fallback. The planned
   path is to run the same parser contract under Kestral's packaged-backend
-  isolation once that covers those platforms. The Python library server
+  isolation, which now covers those platforms. The Python library server
   itself is an unsandboxed native backend.
 - File Broker sources are limited to 512 KiB because the broker returns at
   most one bounded segment from the start of a file to a surface. Larger
@@ -146,6 +164,9 @@ These limits apply to the optional Documents example (`examples/documents`).
 - Outbound MCP uses bearer-token profiles. OAuth protected-resource and
   audience validation are not implemented.
 - Backend/client split mode is single-owner and has no tenant isolation.
+- Split mode is qualified between two virtual machines with Chromium, a virtual
+  passkey and a scripted model, not with a physical second device, a home
+  router, other browsers or a hardware passkey.
 - A passkey-authenticated browser session authorizes the full owner command
   surface. There is no narrower read-only remote role; capability-scoped
   integrations must use MCP export profiles. Sessions are in-memory and a

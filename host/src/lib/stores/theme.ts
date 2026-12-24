@@ -11,6 +11,7 @@ import {
   type ThemeColorToken,
   type ThemeId,
 } from "$lib/design/colors";
+import { readabilityError } from "$lib/design/contrast";
 import type { AppThemeColor } from "$lib/api";
 
 export type CustomThemePreference = `custom:${string}`;
@@ -295,6 +296,8 @@ export function updateCustomThemeProfile(
   if (!existing) throw new Error("This custom color profile no longer exists.");
   const invalidTokens = invalidThemeColorTokens(colors);
   if (invalidTokens.length > 0) throw new Error("Correct the invalid color values before saving.");
+  const unreadable = readabilityError(colors);
+  if (unreadable) throw new Error(unreadable);
   if (!parseAppThemeColors(appColors)) throw new Error("Correct the invalid app color values before saving.");
   const trimmedName = validateProfileName(name, currentProfiles, id);
   customThemeProfiles.update((profiles) => profiles.map((profile) => (
@@ -360,6 +363,8 @@ export function importCustomThemeProfile(source: string): CustomThemeProfile {
   ) {
     throw new Error("The selected color profile is incomplete or contains an invalid color.");
   }
+  const unreadable = readabilityError(colors);
+  if (unreadable) throw new Error(unreadable);
   const profile: CustomThemeProfile = {
     id: generateProfileId(),
     name: validateProfileName(value.name, currentProfiles),

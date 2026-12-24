@@ -406,12 +406,19 @@ the sandbox and capability boundaries.
 
 ## Package and protocol boundary
 
-External apps own their builds, tests, dependencies, and releases; core CI
-consumes their release evidence rather than their source or package bytes.
-The in-tree Daily Review authoring example under `examples/` and the creator's
-template are core-owned qualification inputs. They exercise public package
-contracts without being bundled, auto-installed, or special-cased by runtime
-app identity. The example's qualification is not an external-app release claim.
+Apps own their builds, tests, dependencies, and versions, wherever their source
+lives. The maintainer's own apps live in `apps/` of the Kestral repository; other
+authors keep theirs in their own repositories. The folder is a place to work, not
+a trust level. The dependency goes one way:
+
+- An app uses only Kestral's public contracts: the package format, the surface
+  bridge, and the worker protocols. It does not import Kestral source or another
+  app. CI copies each app to an empty directory and builds and tests it there.
+- Kestral's product code does not mention any app in `apps/`, neither by folder
+  nor by app ID. CI refuses it. The apps are not bundled and not installed
+  automatically. Kestral's tests may use them to check the public contracts.
+
+The creator's template in `packages/create-kestral-app` follows the same rules.
 
 ```text
 app.json -- host package reader --> generic manifest -- seal --> kernel

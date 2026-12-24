@@ -305,12 +305,10 @@ fn existing_alpha_profile_upgrades_chat_when_a_presentation_point_is_added() {
 }
 
 #[test]
-fn alpha_profile_chat_keeps_llm_grant_when_provider_is_replaced_and_chat_upgrades() {
-    // Regression: on the first startup after an update, a replaced LLM
-    // Provider revokes every grant other apps held over it. Chat's own
-    // declaration changed compatibly in the same update; its in-place upgrade
-    // must still re-request the lost manifest grant like a rebind does, or
-    // Chat silently has no `llm.generate` until the next restart.
+fn restored_chat_is_asked_later_for_a_lost_grant_when_it_upgrades() {
+    // On the first startup after an update, a replaced LLM Provider and a
+    // compatibly changed Chat must not wait for an answer. A grant that went
+    // missing is kept as a question for after startup.
     let path = startup_test_dir("alpha-provider-replaced-chat-upgraded");
     let host = build_test_host(path.clone()).unwrap();
     let bundled = GrantOrigin::SystemBundled;
@@ -370,17 +368,24 @@ fn alpha_profile_chat_keeps_llm_grant_when_provider_is_replaced_and_chat_upgrade
     .unwrap();
 
     let chat = AppId::new("chat");
-    let llm_generate = GrantScope::ExactCapability {
-        provider: llm_provider::llm_provider_app_id(),
-        capability: CapabilityName::new("llm.generate"),
+    let list_active = GrantScope::ExactCapability {
+        provider: permissions_app::permissions_app_id(),
+        capability: CapabilityName::new(permissions_app::LIST_ACTIVE),
     };
     let other_grants_before: Vec<_> = {
-        let kernel = host.kernel.lock().unwrap();
-        let grants = kernel.grants_for(&chat);
-        assert!(grants.iter().any(|grant| grant.scope == llm_generate));
-        grants
+        let mut kernel = host.kernel.lock().unwrap();
+        let lost = kernel
+            .grants_for(&chat)
             .iter()
-            .filter(|grant| grant.scope != llm_generate)
+            .find(|grant| grant.scope == list_active)
+            .unwrap()
+            .grant_id
+            .clone();
+        // Lost without the owner's doing, so nothing remembers a refusal.
+        kernel.revoke_grant(&lost).unwrap();
+        kernel
+            .grants_for(&chat)
+            .iter()
             .map(|grant| grant.grant_id.clone())
             .collect()
     };
@@ -408,18 +413,29 @@ fn alpha_profile_chat_keeps_llm_grant_when_provider_is_replaced_and_chat_upgrade
             kernel.installed_app(&chat).unwrap().manifest.version,
             "0.7.1"
         );
-        let grants = kernel.grants_for(&chat);
-        assert!(
-            grants.iter().any(|grant| grant.scope == llm_generate),
-            "Chat must hold llm.generate on the first startup after the update"
-        );
-        let other_grants_after: Vec<_> = grants
+        let grants: Vec<_> = kernel
+            .grants_for(&chat)
             .iter()
-            .filter(|grant| grant.scope != llm_generate)
             .map(|grant| grant.grant_id.clone())
             .collect();
-        assert_eq!(other_grants_after, other_grants_before);
+        assert_eq!(grants, other_grants_before);
     }
+    let wanted = reopened.deferred_grants.lock().unwrap().clone();
+    assert_eq!(wanted.len(), 1);
+    assert_eq!(wanted[0].1.scope, list_active);
+    tauri::async_runtime::block_on(issue_grant_group(
+        reopened.clone(),
+        chat.clone(),
+        vec![wanted[0].1.clone()],
+    ))
+    .unwrap();
+    assert!(reopened
+        .kernel
+        .lock()
+        .unwrap()
+        .grants_for(&chat)
+        .iter()
+        .any(|grant| grant.scope == list_active));
     drop(reopened);
     let _ = std::fs::remove_dir_all(path);
 }
@@ -550,9 +566,29 @@ fn fresh_profile_docs_shortcut_remains_inert_during_bootstrap() {
     let _ = std::fs::remove_dir_all(path);
 }
 
-fn write_agent_worker_package(path: &std::path::Path) {
+/// Answers `agent.run` with whether it could read the file named in the prompt.
+const FILE_READING_AGENT_WORKER: &str = r#"import { createInterface } from "node:readline";
+import { readFileSync } from "node:fs";
+const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
+const readable = (path) => {
+  try { readFileSync(path); return "readable"; } catch { return "denied"; }
+};
+send({ type: "ready", protocol_version: 1 });
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const { command, request_id, messages } = JSON.parse(line);
+  if (command === "agent-run") {
+    const text = readable(messages[0].content);
+    send({ type: "completed", request_id, text, reasoning: null, finish_reason: "stop", turns: 1, transcript: [] });
+  } else if (command === "shutdown") {
+    send({ type: "acknowledged", request_id, command });
+    process.exit(0);
+  }
+});
+"#;
+
+fn write_agent_worker_package(path: &std::path::Path, authority_mode: &str) {
     const APP_ID: &str = "com.example.agent-worker";
-    let worker = b"// activation-only agent worker fixture\n";
+    let worker = FILE_READING_AGENT_WORKER.as_bytes();
     std::fs::create_dir_all(path.join("backend")).unwrap();
     std::fs::write(path.join("backend/worker.mjs"), worker).unwrap();
     let document = serde_json::json!({
@@ -592,7 +628,7 @@ fn write_agent_worker_package(path: &std::path::Path) {
         }],
         "backend": {
             "kind": "agent-worker",
-            "authority_mode": "unsandboxed",
+            "authority_mode": authority_mode,
             "protocol_version": 1,
             "entry": "backend/worker.mjs"
         },
@@ -1253,10 +1289,7 @@ fn submitted_permission_proposal_issues_an_exact_approval_required_grant() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|permission| {
-                permission["provider"] == "llm-provider"
-                    && permission["capability"] == "llm.generate"
-            }));
+            .any(|permission| { permission["capability"] == permissions_app::LIST_ACTIVE }));
 
         let list_run_id = kernel
             .start_run(
@@ -1723,7 +1756,7 @@ fn agent_worker_package_installs_and_grants_chat() {
     ))
     .unwrap();
     let package_dir = path.join("agent-package");
-    write_agent_worker_package(&package_dir);
+    write_agent_worker_package(&package_dir, "unsandboxed");
     let (record, prepared) = {
         let mut manager = host.app_manager.lock().unwrap();
         let inspection = manager.inspect(&package_dir).unwrap();
@@ -1748,6 +1781,7 @@ fn agent_worker_package_installs_and_grants_chat() {
         host.clone(),
         record.id.clone(),
         prepared,
+        false,
     ))
     .unwrap();
 
@@ -1765,6 +1799,96 @@ fn agent_worker_package_installs_and_grants_chat() {
     drop(kernel);
     drop(host);
     let _ = std::fs::remove_dir_all(path);
+}
+
+/// Install the fixture agent and let Chat run it once through the kernel.
+fn run_installed_agent(authority_mode: &str) -> String {
+    let path = startup_test_dir(&format!("agent-worker-{authority_mode}"));
+    let host = build_test_host(path.clone()).unwrap();
+    tauri::async_runtime::block_on(install_bundled_apps_phased(
+        host.clone(),
+        host.config.clone(),
+        host.file_resources.clone(),
+    ))
+    .unwrap();
+    let package_dir = path.join("agent-package");
+    write_agent_worker_package(&package_dir, authority_mode);
+    let outside = path.join("outside.txt");
+    std::fs::write(&outside, "synthetic private data").unwrap();
+    let (id, prepared) = {
+        let mut manager = host.app_manager.lock().unwrap();
+        let inspection = manager.inspect(&package_dir).unwrap();
+        let record = manager
+            .install_record(
+                &inspection.staged_id,
+                &inspection.package_digest,
+                "2026-07-17T00:00:00Z",
+            )
+            .unwrap();
+        let prepared = manager
+            .prepare_activation_with_invoker(&record.id, host.kernel_invoker.clone())
+            .unwrap();
+        (record.id, prepared)
+    };
+    tauri::async_runtime::block_on(activate_managed_app(host.clone(), id, prepared)).unwrap();
+
+    let (run_id, prepared) = {
+        let mut kernel = host.kernel.lock().unwrap();
+        let run_id = kernel
+            .start_run(
+                Initiator::App {
+                    app_id: AppId::new("chat"),
+                    reason: "test agent isolation".into(),
+                },
+                "Run the fixture agent",
+            )
+            .unwrap();
+        let input = serde_json::json!({
+            "messages": [{"role": "user", "content": outside.to_str().unwrap()}]
+        });
+        let prepared = kernel
+            .prepare_invocation(
+                &run_id,
+                &app_host_kernel::primitives::capability::CapabilityRef {
+                    provider: AppId::new("com.example.agent-worker"),
+                    capability: CapabilityName::new("agent.run"),
+                },
+                InvocationRequest {
+                    input: input.as_object().unwrap().clone(),
+                    data_scope: DataScope::None,
+                },
+            )
+            .map_err(|error| error.to_string());
+        (run_id, prepared)
+    };
+    let outcome = invocation_executor::execute(
+        &host.kernel,
+        &run_id,
+        prepared,
+        RunTerminalState::Completed,
+        |token| token.execute(),
+    );
+    let Ok(outcome) = outcome else {
+        panic!("agent invocation failed");
+    };
+    drop(host);
+    let _ = std::fs::remove_dir_all(path);
+    match outcome.result {
+        app_host_kernel::invocation::InvocationResult::Completed { result, .. } => {
+            result["text"].as_str().unwrap().to_owned()
+        }
+        other => panic!("agent did not complete: {other:?}"),
+    }
+}
+
+#[test]
+fn a_packages_declared_authority_mode_decides_what_its_agent_worker_can_read() {
+    assert_eq!(run_installed_agent("unsandboxed"), "readable");
+    if mcp_adapter::stdio::native_backend_sandbox_support().supports_sandboxed_execution() {
+        assert_eq!(run_installed_agent("sandboxed"), "denied");
+    } else {
+        assert!(std::env::var_os("KESTRAL_REQUIRE_SANDBOX_TEST").is_none());
+    }
 }
 
 #[test]
@@ -2260,4 +2384,78 @@ fn surface_action_recording_failure_says_whether_the_action_ran() {
         drop(host);
         let _ = std::fs::remove_dir_all(path);
     }
+}
+
+#[test]
+fn a_revoked_permission_is_not_asked_for_again_after_a_restart() {
+    let path = startup_test_dir("revoked-stays-revoked");
+    let chat = AppId::new("chat");
+    let host = build_test_host(path.clone()).unwrap();
+    let install = |host: Arc<Host>| {
+        tauri::async_runtime::block_on(install_bundled_apps_phased(
+            host.clone(),
+            host.config.clone(),
+            host.file_resources.clone(),
+        ))
+        .unwrap();
+    };
+    install(host.clone());
+    let held = {
+        let mut kernel = host.kernel.lock().unwrap();
+        let grant = kernel.grants_for(&chat)[0].grant_id.clone();
+        revoke_and_remember(&host, &mut kernel, &grant).unwrap();
+        kernel.grants_for(&chat).len()
+    };
+    drop(host);
+
+    let reopened = build_test_host(path.clone()).unwrap();
+    install(reopened.clone());
+    assert!(reopened.deferred_grants.lock().unwrap().is_empty());
+    assert_eq!(
+        reopened.kernel.lock().unwrap().grants_for(&chat).len(),
+        held
+    );
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(path);
+}
+
+#[test]
+fn an_app_is_asked_only_for_what_no_active_grant_covers() {
+    let provider = AppId::new("notes");
+    let holder = AppId::new("identity.9f8b6c2e-1d4a-4c3b-8a2e-5f6d7c8b9a01");
+    let exact = |provider: &AppId, capability: &str| GrantScope::ExactCapability {
+        provider: provider.clone(),
+        capability: CapabilityName::new(capability),
+    };
+    let request = |scope| GrantRequest {
+        scope,
+        data_scope: DataScope::None,
+        condition: GrantCondition::RequiresApproval,
+        duration: GrantDuration::NonExpiring,
+        reason: "test".into(),
+    };
+    let held = |status| GrantStatusView {
+        grant: Grant {
+            grant_id: app_host_kernel::ids::GrantId::new("g"),
+            holder: holder.clone(),
+            scope: exact(&provider, "read"),
+            data_scope: DataScope::None,
+            condition: GrantCondition::Silent,
+            origin: GrantOrigin::UserAdded,
+            issued_at: Utc::now(),
+            expires_at: None,
+        },
+        status,
+    };
+    let requests = [
+        request(exact(&provider, "read")),
+        request(exact(&provider, "write")),
+        // Releasing its own summaries is not needed to run.
+        request(exact(&holder, "release")),
+    ];
+
+    let asked = uncovered_grant_requests(&holder, &requests, &[held(GrantStatus::Active)]);
+    assert_eq!(asked, [requests[1].clone()]);
+    let asked = uncovered_grant_requests(&holder, &requests, &[held(GrantStatus::Revoked)]);
+    assert_eq!(asked, requests[..2]);
 }

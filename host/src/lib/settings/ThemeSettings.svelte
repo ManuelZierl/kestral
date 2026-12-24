@@ -1,17 +1,18 @@
 <script lang="ts">
+  import { reveal, revealForm } from "$lib/a11y/reveal";
   import {
-    cssVariableName,
     themeColorGroups,
     themeColorLabel,
+    themeCssVariables,
     themes,
     type ThemeColors,
     type ThemeColorToken,
     type ThemeId,
   } from "$lib/design/colors";
   import { apps } from "$lib/stores/apps";
+  import { readabilityError } from "$lib/design/contrast";
   import ActionIcon from "$lib/settings/ActionIcon.svelte";
   import {
-    appCssVariableName,
     createCustomThemeProfile,
     customThemePreference,
     customThemeProfiles,
@@ -52,6 +53,13 @@
       name: app.manifest.display_name,
       colors: app.theme_colors ?? [],
     })));
+
+  const previewStyle = $derived(
+    Object.entries(themeCssVariables(draftColors))
+      .filter(([, value]) => isThemeColorValue(value))
+      .map(([name, value]) => `${name}: ${value}`)
+      .join("; "),
+  );
 
   function appColorsForDraft(baseTheme: ThemeId, existing: AppThemeColors = {}): AppThemeColors {
     const next = Object.fromEntries(Object.entries(existing).map(([appId, colors]) => [appId, { ...colors }]));
@@ -149,6 +157,11 @@
       .map((declaration) => appColorKey(app.id, declaration.name)));
     if (invalidTokens.length > 0 || invalidAppColors.length > 0) {
       error = "Correct the highlighted color values before saving.";
+      return;
+    }
+    const unreadable = readabilityError(draftColors);
+    if (unreadable) {
+      error = unreadable;
       return;
     }
     try {
@@ -288,10 +301,10 @@
     <p class="success" role="status">{status}</p>
   {/if}
 
-  {#if error}<p class="error" role="alert">{error}</p>{/if}
+  {#if error && editingId === null}<p class="error" role="alert">{error}</p>{/if}
 
   {#if editingId !== null}
-    <form class="editor" onsubmit={saveProfile}>
+    <form class="editor" onsubmit={saveProfile} use:revealForm>
       <header>
         <div>
           <h4>{editingId === "new" ? "Create color profile" : "Edit color profile"}</h4>
@@ -333,7 +346,6 @@
                 {@const label = themeColorLabel(token)}
                 <label class="color-field" class:invalid={invalidTokens.includes(token)}>
                   <span class="color-label">{label}</span>
-                  <code>{cssVariableName(token)}</code>
                   <span class="color-controls">
                     <input
                       class="color-picker"
@@ -371,7 +383,6 @@
                 {@const value = draftAppColors[app.id]?.[declaration.name] ?? declaration[draftBaseTheme]}
                 <label class="color-field" class:invalid={invalidAppColors.includes(key)}>
                   <span class="color-label">{declaration.title}</span>
-                  <code>{appCssVariableName(declaration.name)}</code>
                   <small>{declaration.description}</small>
                   <span class="color-controls">
                     <input
@@ -400,6 +411,16 @@
         {/each}
       </div>
 
+      <div class="preview" style={previewStyle} aria-label="Preview">
+        <span>Text</span>
+        <span class="preview-muted">Muted text</span>
+        <span class="preview-accent">Button</span>
+        <span class="preview-danger">Error</span>
+        <span class="preview-sidebar">Sidebar</span>
+        <span class="preview-chrome">Approval dialog</span>
+      </div>
+
+      {#if error}<p class="error" role="alert" use:reveal>{error}</p>{/if}
       <div class="actions">
         <button type="submit" class="primary">{editingId === "new" ? "Create and use profile" : "Save changes"}</button>
         <button type="button" onclick={cancelEdit}>Cancel</button>
@@ -493,7 +514,6 @@
   .color-grid { min-width: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: 0.75rem; padding: 0.8rem; border-top: 1px solid var(--color-border-subtle); }
   .color-field { min-width: 0; display: grid; gap: 0.25rem; align-content: start; }
   .color-label { font-size: 0.88rem; font-weight: 600; }
-  .color-field code { color: var(--color-text-faint); font-size: 0.72rem; overflow-wrap: anywhere; }
   .color-controls { min-width: 0; display: grid; grid-template-columns: 2.75rem minmax(0, 1fr); gap: 0.45rem; }
   .color-picker { width: 2.75rem; min-height: 2.75rem; padding: 0.2rem; cursor: pointer; }
   .color-value { width: 100%; }
@@ -504,4 +524,24 @@
     .editor { padding: 0.75rem; }
     .confirm-delete { width: 100%; }
   }
+  .preview {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.75rem;
+    border: 1px solid var(--color-border);
+    border-radius: 0.75rem;
+    background: var(--color-surface-raised);
+    color: var(--color-text);
+  }
+  .preview span {
+    padding: 0.3rem 0.6rem;
+    border-radius: 0.5rem;
+  }
+  .preview .preview-muted { color: var(--color-text-muted); }
+  .preview .preview-accent { background: var(--color-accent); color: var(--color-accent-contrast); }
+  .preview .preview-danger { background: var(--color-danger-soft); color: var(--color-danger-text); }
+  .preview .preview-sidebar { background: var(--color-sidebar-bg-a); color: var(--color-sidebar-text); }
+  .preview .preview-chrome { background: var(--color-chrome-bg); color: var(--color-chrome-text); }
 </style>

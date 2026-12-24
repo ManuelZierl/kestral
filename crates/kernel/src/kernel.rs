@@ -39,7 +39,7 @@ use crate::invocation::{
     CancellationHandle, CapabilityHandler, CapabilityOutcome, HandlerFailure, InvocationContext,
     InvocationRequest, InvocationResult, ProgressReporter, RefusalReason,
 };
-use crate::manifest::{GrantRequest, SealedManifest};
+use crate::manifest::{seal, GrantRequest, SealedManifest};
 use crate::primitives::artifact::{Artifact, ArtifactDataClass, ArtifactDraft, Provenance};
 use crate::primitives::capability::{CapabilityDeclaration, CapabilityRef};
 use crate::primitives::grant::{
@@ -275,6 +275,25 @@ pub struct GrantApproval {
 }
 
 impl PreparedInstall {
+    /// Whether this restores an app that is already registered, keeping its
+    /// grants, rather than installing or replacing one.
+    pub fn restores_registered_app(&self) -> bool {
+        matches!(self.mode, InstallMode::Rebind | InstallMode::Upgrade { .. })
+    }
+
+    /// Remove questions the shell does not want trusted chrome to ask now and
+    /// return them. Nothing is ever issued for a removed request.
+    pub fn withhold_grant_prompts(
+        &mut self,
+        mut withhold: impl FnMut(&GrantIssuancePrompt) -> bool,
+    ) -> Vec<GrantIssuancePrompt> {
+        let (withheld, asked) = std::mem::take(&mut self.grant_prompts)
+            .into_iter()
+            .partition(|prompt| withhold(prompt));
+        self.grant_prompts = asked;
+        withheld
+    }
+
     /// Wait for all install prompts without a kernel reference or mutex.
     pub fn await_approval(self) -> InstallApproval {
         let prompt = InstallApprovalPrompt {
@@ -1630,6 +1649,9 @@ impl Kernel {
                 grant_id: grant.grant_id.clone(),
                 run_id: run_id.clone(),
                 goal: run.goal.clone(),
+                // Filled in below for the live prompt only, so the stored
+                // copy of a parked approval holds the input once.
+                input: Default::default(),
             };
             self.record(LedgerEvent::ApprovalRequested {
                 run_id: run_id.clone(),
@@ -1676,6 +1698,10 @@ impl Kernel {
         );
         // The handler and context leave the trusted core only after approval
         // and authority revalidation in authorize_invocation.
+        let approval = approval.map(|mut prompt| {
+            prompt.input = self.pending_invocations[&id].input.clone();
+            prompt
+        });
         Ok(PrepareInvocation::Prepared(PreparedInvocation {
             id,
             approval,
@@ -2770,6 +2796,19 @@ impl Kernel {
     /// state; late handler output cannot commit after this flag is set.
     pub fn cancel_pending_invocations_for_run(&mut self, run_id: &RunId) {
         self.cancel_pending_for_run(run_id);
+    }
+
+    /// Change the name trusted chrome and records show for an installed app.
+    /// Nothing else in its declaration moves, so grants and handlers stay.
+    pub fn rename_app(&mut self, app_id: &AppId, display_name: &str) -> KernelResult<()> {
+        let mut manifest = self.registry.app(app_id)?.manifest.clone();
+        manifest.display_name = display_name.into();
+        manifest.require_consistent()?;
+        let mut registry = self.registry.clone();
+        registry.upgrade(seal(manifest))?;
+        self.commit_parts(&registry, &self.ledger, &self.broker, &self.artifacts)?;
+        self.registry = registry;
+        Ok(())
     }
 
     // -- read views ------------------------------------------------------------
