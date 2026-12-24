@@ -1730,7 +1730,10 @@ fn conversation_history_filters_ui_records_and_caps_length() {
         "[tool error] notes / write failed: disk full"
     );
     assert_eq!(history[2].role, "assistant");
-    assert_eq!(history[2].content, "Sorry, something went wrong");
+    assert_eq!(
+        history[2].content,
+        "[host status, not a model reply] Sorry, something went wrong"
+    );
     assert_eq!(history[3].role, "assistant");
     assert_eq!(history[3].content, "hello!");
 
@@ -1746,6 +1749,25 @@ fn conversation_history_filters_ui_records_and_caps_length() {
     assert_eq!(
         capped.last().unwrap().content,
         format!("turn {}", MAX_HISTORY_MESSAGES * 2 - 1)
+    );
+
+    let stopped = vec![
+        message(
+            ChatMessageRole::Assistant,
+            ChatMessageStatus::Cancelled,
+            "tok0 tok1",
+        ),
+        message(
+            ChatMessageRole::Assistant,
+            ChatMessageStatus::Cancelled,
+            "The reply above is incomplete. Request cancelled.",
+        ),
+    ];
+    let replayed = conversation_history(&stopped);
+    assert_eq!(replayed[0].content, "tok0 tok1");
+    assert_eq!(
+        replayed[1].content,
+        "[host status, not a model reply] The reply above is incomplete. Request cancelled."
     );
 
     let oversized = vec![message(

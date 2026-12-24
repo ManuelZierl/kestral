@@ -20,7 +20,7 @@ function formatResourceId(resourceId: string): string {
 
 export function dataScopeLabel(scope: DataScope): string {
   if (scope.kind === "none") {
-    return "Not tied to a registered resource";
+    return "No specific files or items";
   }
   if (scope.kind === "all-resources") {
     return "All current and future resources";

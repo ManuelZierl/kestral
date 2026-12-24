@@ -1621,6 +1621,9 @@ impl Kernel {
                 grant_id: grant.grant_id.clone(),
                 run_id: run_id.clone(),
                 goal: run.goal.clone(),
+                // Filled in below for the live prompt only, so the stored
+                // copy of a parked approval holds the input once.
+                input: Default::default(),
             };
             self.record(LedgerEvent::ApprovalRequested {
                 run_id: run_id.clone(),
@@ -1667,6 +1670,10 @@ impl Kernel {
         );
         // The handler and context leave the trusted core only after approval
         // and authority revalidation in authorize_invocation.
+        let approval = approval.map(|mut prompt| {
+            prompt.input = self.pending_invocations[&id].input.clone();
+            prompt
+        });
         Ok(PrepareInvocation::Prepared(PreparedInvocation {
             id,
             approval,

@@ -19,6 +19,7 @@ mod agent_worker;
 mod agent_worker_protocol;
 mod app_data;
 pub mod app_manager;
+mod approval_facts;
 mod artifacts_app;
 mod atomic_json;
 pub mod chat_app;
@@ -1658,11 +1659,15 @@ fn dismiss_system_reset_notice(host: HostState<'_>) {
 async fn export_portable_profile(
     host: HostState<'_>,
     destination: String,
+    replace_existing: Option<bool>,
 ) -> Result<portable::PortableExportResult, String> {
     let paths = host.paths.clone();
-    tauri::async_runtime::spawn_blocking(move || portable::export(&paths, Path::new(&destination)))
-        .await
-        .map_err(|error| format!("portable export task failed: {error}"))?
+    let replace = replace_existing.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        portable::export(&paths, Path::new(&destination), replace)
+    })
+    .await
+    .map_err(|error| format!("portable export task failed: {error}"))?
 }
 
 #[tauri::command]
@@ -3003,6 +3008,38 @@ async fn request_manifest_grant(
     })
     .await?;
     issue_grant_phased(host.inner().clone(), app_id, request).await
+}
+
+#[tauri::command]
+fn list_package_permission_requests(
+    host: HostState<'_>,
+) -> Result<Vec<app_manager::PackagePermissionRequest>, CommandError> {
+    Ok(host
+        .app_manager
+        .lock()
+        .map_err(|_| "app manager lock poisoned".to_string())?
+        .package_permission_requests())
+}
+
+#[tauri::command]
+async fn request_package_permission(
+    host: HostState<'_>,
+    app_id: AppId,
+    holder: AppId,
+    request: GrantRequest,
+) -> Result<(), String> {
+    // Only what an installed package itself declares can be asked for here.
+    let declared = host
+        .app_manager
+        .lock()
+        .map_err(|_| "app manager lock poisoned".to_string())?
+        .package_permission_requests()
+        .into_iter()
+        .any(|entry| entry.app_id == app_id && entry.holder == holder && entry.request == request);
+    if !declared {
+        return Err("permission is not declared by this app's package".into());
+    }
+    issue_grant_phased(host.inner().clone(), holder, request).await
 }
 
 #[tauri::command]
@@ -4597,7 +4634,13 @@ fn setup_host(app: &tauri::App) -> Result<(), String> {
         TrustedNoticeStore::new(host_paths.notices_path().to_path_buf())
             .map_err(|error| error.to_string())?,
     ));
-    let shell_chrome = ShellChrome::new(app.handle().clone(), pending.clone(), notices.clone());
+    let sources = Arc::new(approval_facts::ApprovalSources::default());
+    let shell_chrome = ShellChrome::new(
+        app.handle().clone(),
+        pending.clone(),
+        notices.clone(),
+        sources.clone(),
+    );
     let host = build_host_with_lock(
         host_paths,
         profile_lock,
@@ -4606,6 +4649,7 @@ fn setup_host(app: &tauri::App) -> Result<(), String> {
         notices,
     )?;
     host.completed_reset.record(reset_applied);
+    sources.attach(host.file_resources.clone());
     let surface_server = surface_ui::RunningSurfaceServer::start(host.surface_ui.clone())?;
     *host
         .surface_server
@@ -4968,6 +5012,8 @@ pub fn run() {
             put_surface_state,
             request_app_grants,
             request_manifest_grant,
+            list_package_permission_requests,
+            request_package_permission,
             submit_permission_proposal,
             request_system_reset,
             rename_chat_thread,

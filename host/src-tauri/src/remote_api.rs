@@ -36,6 +36,7 @@ use serde::Serialize;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
+use crate::approval_facts::ApprovalSources;
 #[cfg(test)]
 use crate::build_host;
 use crate::chrome::{
@@ -222,6 +223,7 @@ fn publish_removal(events: &RemoteEventHub, request_id: u64, removal: Removal) {
 }
 
 struct RemoteChrome {
+    sources: Arc<ApprovalSources>,
     pending: Arc<PendingApprovals>,
     notices: Arc<Mutex<TrustedNoticeStore>>,
     events: Arc<RemoteEventHub>,
@@ -261,7 +263,9 @@ impl TrustedChrome for RemoteChrome {
         )
     }
 
-    fn approve_capability(&self, prompt: CapabilityApprovalPrompt) -> ApprovalDecision {
+    fn approve_capability(&self, mut prompt: CapabilityApprovalPrompt) -> ApprovalDecision {
+        let input = std::mem::take(&mut prompt.input);
+        let facts = self.sources.describe(&prompt.capability, &input);
         let request_id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
         self.ask(
             request_id,
@@ -269,6 +273,7 @@ impl TrustedChrome for RemoteChrome {
                 request_id,
                 expires_at: expiry(),
                 prompt,
+                facts: Box::new(facts),
             },
         )
     }
@@ -655,7 +660,8 @@ async fn dispatch(
         }
         "export_portable_profile" => done!(crate::portable::export(
             &host.paths,
-            std::path::Path::new(&argument::<String>(&arguments, "destination")?)
+            std::path::Path::new(&argument::<String>(&arguments, "destination")?),
+            optional_argument(&arguments, "replaceExisting")?.unwrap_or(false)
         )),
         "import_portable_profile" => {
             let mut profiles = host
@@ -984,6 +990,18 @@ async fn dispatch(
         "request_app_grants" => {
             done!(crate::request_app_grants(state!(), argument(&arguments, "appId")?).await)
         }
+        "list_package_permission_requests" => {
+            done!(crate::list_package_permission_requests(state!()))
+        }
+        "request_package_permission" => done!(
+            crate::request_package_permission(
+                state!(),
+                argument(&arguments, "appId")?,
+                argument(&arguments, "holder")?,
+                argument(&arguments, "request")?,
+            )
+            .await
+        ),
         "request_manifest_grant" => done!(
             crate::request_manifest_grant(
                 state!(),
@@ -1100,6 +1118,7 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         "revoke_grant"
         | "request_app_grants"
         | "request_manifest_grant"
+        | "request_package_permission"
         | "submit_permission_proposal"
         | "issue_editor_grant"
         | "replace_grant" => Some(&["grants", "records"]),
@@ -1159,6 +1178,7 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "list_grants"
         | "list_identities"
         | "list_installed_apps"
+        | "list_package_permission_requests"
         | "list_kestral_profiles"
         | "list_managed_app_revisions"
         | "list_mcp_export_profiles"
@@ -1404,8 +1424,13 @@ async fn handle_request(
             .lock()
             .map(|mut auth| {
                 let authenticated = auth.authenticate_cookie(cookie);
-                let mut status =
-                    json!({ "paired": auth.is_paired(), "authenticated": authenticated });
+                // The accepted page address lets a browser that reaches the
+                // API through another one say where to go.
+                let mut status = json!({
+                    "paired": auth.is_paired(),
+                    "authenticated": authenticated,
+                    "origin": state.allowed_origin,
+                });
                 if authenticated {
                     status["draft_scope"] = json!(auth.draft_scope(cookie));
                 }
@@ -1766,7 +1791,9 @@ pub fn run_from_env() -> Result<(), String> {
             .map_err(|error| error.to_string())?,
     ));
     let events = Arc::new(RemoteEventHub::default());
+    let sources = Arc::new(ApprovalSources::default());
     let chrome = Arc::new(RemoteChrome {
+        sources: sources.clone(),
         pending: pending.clone(),
         notices: notices.clone(),
         events: events.clone(),
@@ -1774,6 +1801,7 @@ pub fn run_from_env() -> Result<(), String> {
     });
     let host = crate::build_host_with_lock(host_paths, profile_lock, chrome, pending, notices)?;
     host.completed_reset.record(reset_applied);
+    sources.attach(host.file_resources.clone());
     let oauth_events = events.clone();
     host.oauth.set_publisher(Arc::new(move |event| {
         // A finished sign-in must not come back when a page replays events.

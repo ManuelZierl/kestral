@@ -4,7 +4,7 @@ import { dataScopeLabel } from "$lib/system/dataScopeLabel";
 
 describe("dataScopeLabel", () => {
   it("names the unscoped form without implying broad resource access", () => {
-    expect(dataScopeLabel({ kind: "none" })).toBe("Not tied to a registered resource");
+    expect(dataScopeLabel({ kind: "none" })).toBe("No specific files or items");
   });
 
   it("lists resource ids for scoped grants", () => {

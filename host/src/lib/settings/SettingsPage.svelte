@@ -206,13 +206,13 @@
       <p>Keep different workspaces and their data separate.</p>
     </header>
     <article class="card">
-      <AppDataBackupSettings />
+      <KestralProfileSettings />
     </article>
     <article class="card">
       <PortableTransfer />
     </article>
     <article class="card">
-      <KestralProfileSettings />
+      <AppDataBackupSettings />
     </article>
   </section>
   {:else if activeSection === "identities"}

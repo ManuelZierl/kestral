@@ -616,7 +616,16 @@ Before approving, verify:
 - whether calls are silent, notified, or require approval;
 - the grant duration and stated reason.
 
-Closing or timing out a request denies it. A permission request that nobody
+Dialogs use names and keep ids under **Ids and details**. Below the name of an
+app that does not ship with Kestral, the dialog says where it comes from and
+that the app chose the name itself. A file write shows the folder, the file
+name, whether it replaces a file and the new text; binary input is described by
+type and size. A request to a model or agent shows the message being sent, with
+the JSON under **Exact input as JSON**. **Exact input** shows what is sent.
+**Grant selected** stays unavailable until something is ticked.
+
+**Escape** or **Review later** sets a request aside without answering it; the
+bar at the top brings it back. Timing out denies it. A permission request that nobody
 answered in time leaves a notice with **Open Permissions** until you dismiss it
 or Kestral restarts. Permissions can be changed later under **Settings →
 Permissions**.
@@ -626,6 +635,13 @@ A dialog shows the time left, and so does the pending-approval notice after
 request answered in one window closes in the others and says whether it was
 allowed or refused. An answer that arrives after that changes nothing. A
 permission that expires stops showing as active without a reload.
+
+**Settings → Permissions** lists what each app holds and, as **Requested, not
+granted**, what an app or its package asked for and does not have, with a
+**Grant** button. A permission runs as **Ask me every time**, **Tell me** or
+**Don't ask**. Under **Add permission** you tick files, artifacts or models by
+name. A permission about something that no longer exists cannot be granted
+again.
 
 Kestral remembers a permission you refused, revoked or changed and does not ask
 for it again when it restarts; grant it under **Settings → Permissions** when you

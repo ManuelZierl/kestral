@@ -97,8 +97,8 @@ describe("groupPermissions", () => {
     );
 
     expect(groups[0].entries.map((entry) => scopeKey(entry.scope, entry.dataScope))).toEqual([
-      "llm-provider/* :: Not tied to a registered resource",
-      "notes/create :: Not tied to a registered resource",
+      "llm-provider/* :: No specific files or items",
+      "notes/create :: No specific files or items",
     ]);
   });
 
@@ -220,10 +220,10 @@ describe("groupPermissions", () => {
 
 describe("conditionLabel", () => {
   it("humanizes every condition", () => {
-    expect(conditionLabel("silent")).toBe("Runs silently");
-    expect(conditionLabel("notify")).toBe("Notifies on delegated use");
+    expect(conditionLabel("silent")).toBe("Don’t ask");
+    expect(conditionLabel("notify")).toBe("Tell me");
     expect(conditionLabel("requires-approval")).toBe(
-      "Approval for delegated/high-impact use",
+      "Ask me every time",
     );
   });
 });

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { hostUnreachable } from "$lib/hostTransport";
   import { isKernelBusy } from "$lib/commandError";
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import { latestRead, latestRequest } from "./latestRead";
@@ -28,7 +29,8 @@
     getChatContentVersion,
     isNearBottomPosition,
   } from "$lib/chat/chatScroll";
-  import { currentTab } from "$lib/stores/hostState";
+  import { incompleteReplyNote, isIncompleteReplyNote } from "$lib/chat/partialReply";
+  import { currentTab, records } from "$lib/stores/hostState";
   import { describeChatActionError } from "$lib/chat/chatThreadsModel";
   import ChatExtensionSlot from "$lib/chat/ChatExtensionSlot.svelte";
   import KestralMark from "$lib/shell/KestralMark.svelte";
@@ -348,6 +350,25 @@
     if (decision.shouldScrollToBottom) {
       void scrollToBottom();
     }
+  });
+
+  // A reply's actions (remedies, "View activity in System") depend on the
+  // ledger and appear after the reply itself. A reader who was at the end stays
+  // there; one who scrolled up is left alone.
+  $effect(() => {
+    $records;
+    if (untrack(() => userPinnedToBottom)) void scrollToBottom();
+  });
+
+  // What failed while the host was away is loaded again once it answers. The
+  // connection status says why meanwhile.
+  $effect(() => {
+    if (!$hostUnreachable) return;
+    return () => {
+      identityError = null;
+      void refreshIdentities().catch((failure) => (identityError = String(failure)));
+      void loadChatConfiguration();
+    };
   });
 
   $effect(() => {
@@ -1080,7 +1101,7 @@
         <span class="binding-note">Identity binding is available only before the first message.</span>
       </div>
     {/if}
-    {#if identityError}<p class="identity-error" role="alert">{identityError}</p>{/if}
+    {#if identityError && !$hostUnreachable}<p class="identity-error" role="alert">{identityError}</p>{/if}
 
     {#if activeThreadWorking || waitingForApproval}
       <div class="activity-banner" class:waiting={waitingForApproval} role="status" aria-live="polite">
@@ -1232,7 +1253,8 @@
         {:else}
           <div class="messages">
             {#each ($activeChatThread?.messages ?? []) as message, messageIndex (message.id)}
-              {#if showMetadata || message.role !== "tool-status"}
+              {#if (showMetadata || message.role !== "tool-status") && !isIncompleteReplyNote($activeChatThread?.messages ?? [], messageIndex)}
+                {@const note = incompleteReplyNote($activeChatThread?.messages ?? [], messageIndex)}
                 <div class="message-stack">
                   <ChatMessage
                     message={message}
@@ -1243,12 +1265,13 @@
                     {showMetadata}
                     {showThinking}
                     {readingObservation}
+                    incompleteNote={note}
                     onSendAgain={!activeThreadWorking && chatInstalled && messageIndex === lastUserMessageIndex
                       ? sendAgain
                       : undefined}
                     onRetryPlain={!activeThreadWorking
                       && !$activeChatThread?.identity_id
-                      && messageIndex === ($activeChatThread?.messages.length ?? 0) - 1
+                      && messageIndex + (note === null ? 0 : 1) === ($activeChatThread?.messages.length ?? 0) - 1
                       && lastUserMessageIndex >= 0
                       ? retryWithPlainLlm
                       : undefined}
@@ -1379,7 +1402,7 @@
           {/each}
         </div>
       {/if}
-      {#if chatChoicesError}
+      {#if chatChoicesError && !$hostUnreachable}
         <p class="send-error" role="alert">
           {chatChoicesError}
           <button type="button" class="mini-btn" onclick={() => void loadChatChoices()}>Retry</button>
@@ -1496,7 +1519,7 @@
         {/if}
       </div>
       {#if unavailableEngine}
-        <p class="profile-help" role="status">
+        <p class="engine-notice" role="status">
           {#if $activeChatThread?.identity_id}
             This chat's identity uses {unavailableEngine.name}, which is not available. {unavailableEngine.reason}
           {:else}
@@ -1505,7 +1528,7 @@
           <button type="button" class="mini-btn ghost" onclick={() => currentTab.set("apps")}>Open Apps</button>
         </p>
       {:else if $activeChatThread?.chat_agent_engine_state?.status}
-        <p class="profile-help" role="status">
+        <p class="engine-notice" role="status">
           <strong>{$activeChatThread.chat_agent_engine_state.status === "fallback" ? "Using Plain LLM." : $activeChatThread.chat_agent_engine_state.status}</strong>
           {#if $activeChatThread.chat_agent_engine_state.fallback_reason}
             {$activeChatThread.chat_agent_engine_state.fallback_reason}
@@ -1543,7 +1566,7 @@
         <label class="draft-recovery">
           <input type="checkbox" checked={$keepTabDrafts}
             onchange={(event) => configureTabDrafts(event.currentTarget.checked, $chatDrafts)} />
-          Keep unsent text in this tab across reloads
+          Keep unsent text in this tab across reloads (Sign out erases it)
         </label>
         {#if $tabDraftError}
           <p role="alert" class="send-error">Tab storage unavailable. Copy important drafts before reloading.</p>
@@ -2274,6 +2297,16 @@
     justify-content: center;
     gap: 0.75rem;
     flex-wrap: wrap;
+  }
+  .engine-notice {
+    width: min(100%, 46rem);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.25rem 0.5rem;
+    margin: 0;
+    color: var(--color-text-muted);
+    font-size: 0.8rem;
   }
   .model-profile-help {
     flex: 1 1 18rem;

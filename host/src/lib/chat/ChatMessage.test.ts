@@ -317,7 +317,7 @@ describe("ChatMessage", () => {
     artifactsLoaded.set(true);
     render(ChatMessage, { message: message({ artifact_ids: ["proposal-1"] }) });
 
-    expect(screen.getByText("By default, Kestral will ask before every use of this capability.")).toBeTruthy();
+    expect(screen.getByText("By default: Ask me every time.")).toBeTruthy();
     await fireEvent.click(screen.getByRole("button", { name: "Review and grant" }));
 
     expect(api.submitPermissionProposal).toHaveBeenCalledWith("proposal-1");

@@ -6,6 +6,8 @@ import {
   replaceGrant,
   requestAppGrants,
   requestManifestGrant,
+  requestPackagePermission,
+  type PackagePermissionRequest,
   revokeGrant,
   type GrantEditorRequest,
   type GrantRequest,
@@ -112,6 +114,11 @@ export async function requestAppGrantsAndRefresh(appId: string) {
 
 export async function requestManifestGrantAndRefresh(appId: string, request: GrantRequest) {
   await requestManifestGrant(appId, request);
+  await refreshGrants(true);
+}
+
+export async function requestPackagePermissionAndRefresh(entry: PackagePermissionRequest) {
+  await requestPackagePermission(entry);
   await refreshGrants(true);
 }
 

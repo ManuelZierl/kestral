@@ -1,15 +1,16 @@
-import { isKernelBusy } from "$lib/commandError";
+import { HostUnreachableError, isKernelBusy } from "$lib/commandError";
 import { get, writable } from "svelte/store";
 import { bootstrapStartupApps, getActiveKestralProfile, ledgerRecords, type LedgerRecord } from "$lib/api";
 import { isRemoteTransport, listenHostEvent, remoteUrlDefault } from "$lib/hostTransport";
-import { ensureChatThread, refreshChatThreads, resetChatThreads } from "$lib/stores/chatThreads";
+import { chatDrafts, ensureChatThread, refreshChatThreads, resetChatThreads } from "$lib/stores/chatThreads";
+import { holdDrafts } from "$lib/stores/tabDrafts";
 import { refreshApps, resetApps } from "$lib/stores/apps";
 import { refreshArtifacts, resetArtifacts } from "$lib/stores/artifacts";
 import { refreshConfig, resetConfig } from "$lib/stores/config";
 import { refreshGrants, resetGrants } from "$lib/stores/grants";
 import { resetIdentities } from "$lib/stores/identities";
 import { refreshSystemReset, resetSystemResetStatus } from "./systemReset";
-import { bindWorkspaceStorage, endWorkspaceSession, workspaceSession } from "./workspace";
+import { bindWorkspaceStorage, endWorkspaceSession, workspaceSession, isWorkspaceBound } from "./workspace";
 import { fileResources, fileResourcesLoaded } from "./fileResources";
 import { trustedNotices } from "./trustedNotices";
 import { pendingChromeRequests, startedOAuthSessions, oauthSessionResults } from "./chromeState";
@@ -62,6 +63,12 @@ export function refreshRecords(): Promise<void> {
   return refresh;
 }
 
+function reportRefreshError(error: unknown): void {
+  // A busy or unreachable host is shown by the connection status, if at all.
+  if (isKernelBusy(error) || error instanceof HostUnreachableError) return;
+  shellError.set(String(error));
+}
+
 async function refreshHostOnce(includeRecords: boolean) {
   const session = workspaceSession();
   try {
@@ -76,10 +83,7 @@ async function refreshHostOnce(includeRecords: boolean) {
     shellError.set(bootstrapError);
   } catch (error) {
     if (session !== workspaceSession()) return;
-    const message = String(error);
-    if (!isKernelBusy(error)) {
-      shellError.set(message);
-    }
+    reportRefreshError(error);
   }
 }
 
@@ -117,8 +121,7 @@ async function refreshChangedState(scopes: ReadonlySet<StateScope>): Promise<voi
     shellError.set(bootstrapError);
   } catch (error) {
     if (session !== workspaceSession()) return;
-    const message = String(error);
-    if (!isKernelBusy(error)) shellError.set(message);
+    reportRefreshError(error);
   }
 }
 
@@ -228,6 +231,7 @@ export function stopPolling() {
 }
 
 export function disconnectWorkspace() {
+  if (isWorkspaceBound()) holdDrafts(get(chatDrafts));
   endWorkspaceSession();
   stopPolling();
   initialized = false;

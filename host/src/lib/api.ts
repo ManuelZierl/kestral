@@ -991,6 +991,24 @@ export interface InstallApprovalPrompt {
   grants: GrantIssuancePrompt[];
 }
 
+export interface ApprovalFacts {
+  file_write?: {
+    resource_name: string;
+    relative_path: string;
+    replaces_existing: boolean | null;
+    bytes: number;
+    text: string | null;
+    text_truncated: boolean;
+  };
+  binary?: Array<{ field: string; media_type: string | null; bytes: number }>;
+  model_request?: {
+    message: string | null;
+    message_truncated: boolean;
+    earlier_messages: number;
+    instruction_chars: number;
+  };
+}
+
 export type ChromeRequest =
   | { kind: "grant-issuance"; request_id: number; expires_at: string; prompt: GrantIssuancePrompt }
   | {
@@ -998,6 +1016,8 @@ export type ChromeRequest =
       request_id: number;
       expires_at: string;
       prompt: CapabilityApprovalPrompt;
+      /** What the host itself knows about the input. */
+      facts?: ApprovalFacts;
     }
   | {
       kind: "event-subscription";
@@ -1620,8 +1640,8 @@ export const createKestralProfile = (request: CreateKestralProfileRequest) =>
   invoke<KestralProfileView>("create_kestral_profile", { request });
 export const deleteKestralProfile = (profileId: string) =>
   invoke<void>("delete_kestral_profile", { profileId });
-export const exportPortableProfile = (destination: string) =>
-  invoke<PortableExportResult>("export_portable_profile", { destination });
+export const exportPortableProfile = (destination: string, replaceExisting = false) =>
+  invoke<PortableExportResult>("export_portable_profile", { destination, replaceExisting });
 export const importPortableProfile = (archivePath: string, target: PortableImportTarget) =>
   invoke<PortableImportResult>("import_portable_profile", { archivePath, target });
 export const getPortableRecoveryStatus = () =>
@@ -1897,6 +1917,20 @@ export const requestAppGrants = (appId: string) =>
   invoke<void>("request_app_grants", { appId });
 export const requestManifestGrant = (appId: string, request: GrantRequest) =>
   invoke<void>("request_manifest_grant", { appId, request });
+export interface PackagePermissionRequest {
+  /** The app whose package declares the request. */
+  app_id: string;
+  holder: string;
+  request: GrantRequest;
+}
+export const listPackagePermissionRequests = () =>
+  invoke<PackagePermissionRequest[]>("list_package_permission_requests");
+export const requestPackagePermission = (entry: PackagePermissionRequest) =>
+  invoke<void>("request_package_permission", {
+    appId: entry.app_id,
+    holder: entry.holder,
+    request: entry.request,
+  });
 export const submitPermissionProposal = (artifactId: string) =>
   invoke<PermissionProposalSubmission>("submit_permission_proposal", { artifactId });
 export const issueEditorGrant = (request: GrantEditorRequest) =>

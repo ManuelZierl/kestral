@@ -1,7 +1,7 @@
 import { afterEach, expect, it } from "vitest";
 import { get } from "svelte/store";
 import { bindWorkspaceStorage, endWorkspaceSession } from "./workspace";
-import { bindDraftSession, configureTabDrafts, endDraftSession, keepTabDrafts, recoverText, rememberText } from "./tabDrafts";
+import { bindDraftSession, configureTabDrafts, endDraftSession, holdDrafts, interruptDraftSession, keepTabDrafts, recoverText, rememberText } from "./tabDrafts";
 
 afterEach(() => {
   endDraftSession();
@@ -44,4 +44,22 @@ it("clears saved text on submit, opt-out and logout", () => {
   configureTabDrafts(true, new Map([["thread", { text: "third" }]]));
   endDraftSession();
   expect(sessionStorage.length).toBe(0);
+});
+
+it("keeps unsent text through a session that ended on its own, until Sign out", () => {
+  bindWorkspaceStorage("https://a.example", "one");
+  bindDraftSession("login");
+  configureTabDrafts(true, new Map([["thread", { text: "kept" }]]));
+  holdDrafts(new Map([["other", { text: "in memory only" }]]));
+  interruptDraftSession();
+  // A reload while signed out, then the next login.
+  bindDraftSession(null);
+  bindDraftSession("after restart");
+  expect(get(keepTabDrafts)).toBe(true);
+  expect(recoverText("thread")).toBe("kept");
+  expect(recoverText("other")).toBe("in memory only");
+
+  endDraftSession();
+  expect(sessionStorage.length).toBe(0);
+  expect(recoverText("other")).toBeUndefined();
 });

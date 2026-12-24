@@ -132,7 +132,7 @@ const validateExtensionContext = vi.mocked(api.validateExtensionContext);
 const { apps } = await import("$lib/stores/apps");
 const { hostConfig } = await import("$lib/stores/config");
 const { hostInitialized } = await import("$lib/stores/hostState");
-const { currentTab } = await import("$lib/stores/hostState");
+const { currentTab, records } = await import("$lib/stores/hostState");
 const { appSettingsTarget } = await import("$lib/stores/navigation");
 
 function installedChat(): InstalledApp {
@@ -1156,5 +1156,61 @@ describe("ChatSurface empty state", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Send again" }));
 
     expect(chatStores.sendMessageAgain).toHaveBeenCalledWith("Book the room");
+  });
+});
+
+describe("ChatSurface after a reply stopped", () => {
+  const message = (id: string, text: string) => ({
+    id,
+    role: "assistant" as const,
+    text,
+    status: "cancelled" as const,
+    run_id: "run-1",
+    artifact_ids: [],
+    created_at: "2026-07-01T10:00:00Z",
+    completed_at: null,
+  });
+  const stopped = () =>
+    thread({
+      messages: [
+        message("partial", "tok0 tok1"),
+        message("note", "The reply above is incomplete. Request cancelled."),
+      ],
+    });
+
+  it("shows the kept text and its explanation as one reply", () => {
+    seedActiveThread(stopped());
+    const { container } = render(ChatSurface);
+
+    expect(container.querySelectorAll("article.entry")).toHaveLength(1);
+    expect(screen.getAllByText("Cancelled")).toHaveLength(1);
+    expect(screen.getByText("The reply above is incomplete. Request cancelled.")).toBeTruthy();
+  });
+
+  it("keeps a reader who was at the end there when the ledger adds reply actions", async () => {
+    seedActiveThread(stopped());
+    const scrollTo = vi.mocked(Element.prototype.scrollTo);
+    render(ChatSurface);
+    await vi.waitFor(() => expect(scrollTo).toHaveBeenCalled());
+
+    scrollTo.mockClear();
+    records.set([]);
+    await vi.waitFor(() => expect(scrollTo).toHaveBeenCalled());
+  });
+
+  it("does not move a reader who scrolled up when the ledger changes", async () => {
+    seedActiveThread(stopped());
+    const scrollTo = vi.mocked(Element.prototype.scrollTo);
+    const { container } = render(ChatSurface);
+    await vi.waitFor(() => expect(scrollTo).toHaveBeenCalled());
+    const log = container.querySelector(".log") as HTMLElement;
+    Object.defineProperty(log, "scrollHeight", { configurable: true, value: 2000 });
+    Object.defineProperty(log, "clientHeight", { configurable: true, value: 500 });
+    await fireEvent.scroll(log);
+
+    scrollTo.mockClear();
+    records.set([]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(scrollTo).not.toHaveBeenCalled();
   });
 });

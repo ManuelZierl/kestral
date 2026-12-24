@@ -26,7 +26,7 @@ use uuid::Uuid;
 use app_host_kernel::ids::{AppId, CapabilityName, SurfaceName};
 use app_host_kernel::invocation::CapabilityHandler;
 use app_host_kernel::kernel::{GrantApproval, Kernel, PreparedGrant, PreparedInstall};
-use app_host_kernel::manifest::{AppManifest, ExtensionContribution};
+use app_host_kernel::manifest::{AppManifest, ExtensionContribution, GrantRequest};
 use app_host_kernel::primitives::grant::GrantScope;
 use mcp_adapter::stdio::{app_container_moniker, delete_app_container_profile};
 use mcp_adapter::McpClient;
@@ -205,6 +205,14 @@ pub struct InstallRecord {
 struct StoreDocument {
     version: u32,
     apps: Vec<InstallRecord>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PackagePermissionRequest {
+    /// The app whose package declares the request.
+    pub app_id: AppId,
+    pub holder: AppId,
+    pub request: GrantRequest,
 }
 
 /// One row of the manager list, combining bundled + third-party apps.
@@ -1041,6 +1049,30 @@ impl AppManager {
     }
 
     // -- status --------------------------------------------------------------
+
+    /// Permissions an enabled package asks for on behalf of another app (Chat
+    /// using its actions, for example), which that app's manifest does not list.
+    pub fn package_permission_requests(&self) -> Vec<PackagePermissionRequest> {
+        self.records
+            .values()
+            .filter(|record| record.enabled)
+            .filter_map(|record| {
+                let revision = self.active_revision(record).ok()?;
+                let document = package::read_document(Path::new(&revision.payload_dir)).ok()?;
+                Some((record.id.clone(), document))
+            })
+            .flat_map(|(app_id, document)| {
+                document
+                    .consumer_grant_requests
+                    .into_iter()
+                    .map(move |consumer| PackagePermissionRequest {
+                        app_id: AppId::new(&app_id),
+                        holder: consumer.holder,
+                        request: consumer.request,
+                    })
+            })
+            .collect()
+    }
 
     /// The full manager list: bundled apps (read-only) plus every managed app,
     /// active or not.

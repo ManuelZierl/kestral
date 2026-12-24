@@ -12,6 +12,7 @@ import type {
   GrantScope,
   GrantView,
   InstalledApp,
+  PackagePermissionRequest,
 } from "$lib/api";
 import { scopeLabel } from "$lib/system/scopeLabel";
 import { dataScopeLabel } from "$lib/system/dataScopeLabel";
@@ -44,11 +45,11 @@ export function scopeKey(scope: GrantScope, dataScope: DataScope): string {
 export function conditionLabel(condition: GrantCondition): string {
   switch (condition) {
     case "silent":
-      return "Runs silently";
+      return "Don’t ask";
     case "notify":
-      return "Notifies on delegated use";
+      return "Tell me";
     case "requires-approval":
-      return "Approval for delegated/high-impact use";
+      return "Ask me every time";
   }
 }
 
@@ -59,6 +60,7 @@ function newestFirst(left: GrantView, right: GrantView): number {
 export function groupPermissions(
   grants: GrantView[],
   apps: InstalledApp[],
+  packageRequests: PackagePermissionRequest[] = [],
 ): AppPermissionGroup[] {
   // Only currently installed apps are manageable: a grant whose holder or
   // provider was uninstalled is a dead fact (the kernel already revoked it)
@@ -91,6 +93,15 @@ export function groupPermissions(
       app.manifest.app_id,
       app.manifest.grant_requests.filter((request) => !namesNoModel(request)),
     );
+  }
+
+  // A package can ask for permissions another app would hold.
+  for (const { holder, request } of packageRequests) {
+    const declared = declaredByHolder.get(holder);
+    const key = scopeKey(request.scope, request.data_scope);
+    if (declared && !declared.some((entry) => scopeKey(entry.scope, entry.data_scope) === key)) {
+      declared.push(request);
+    }
   }
 
   const holders = new Set<string>([...byHolder.keys(), ...declaredByHolder.keys()]);
@@ -145,4 +156,51 @@ export function groupPermissions(
       left.displayName.localeCompare(right.displayName) || left.appId.localeCompare(right.appId),
   );
   return groups;
+}
+
+export interface ResourceWorld {
+  apps: InstalledApp[];
+  /** Ids of registered files and folders; `null` while unknown. */
+  files: string[] | null;
+  /** Ids of configured model providers; `null` while unknown. */
+  providers: string[] | null;
+}
+
+/**
+ * Why an inactive permission cannot be granted again: what it was about is
+ * gone. `remove` drops the row altogether, for a model that no longer exists.
+ */
+export function unavailable(
+  entry: PermissionEntry,
+  world: ResourceWorld,
+): { reason: string; remove: boolean } | null {
+  const scope = entry.scope;
+  const provider = world.apps.find((app) => app.manifest.app_id === scope.provider);
+  if (
+    provider &&
+    scope.kind === "exact-capability" &&
+    !provider.manifest.capabilities.some((item) => item.name === scope.capability)
+  ) {
+    return {
+      reason: `${provider.manifest.display_name} ${provider.manifest.version} no longer has this action.`,
+      remove: false,
+    };
+  }
+  if (entry.dataScope.kind !== "resources") return null;
+  const ids = entry.dataScope.resource_ids;
+  if (
+    world.providers &&
+    scope.provider === "llm-provider" &&
+    ids.some((id) => id.startsWith("llm-profile:") && !world.providers!.includes(id.slice(12)))
+  ) {
+    return { reason: "Its model provider was deleted.", remove: true };
+  }
+  if (
+    world.files &&
+    scope.provider === "com.ma-zierl.host.file-broker" &&
+    ids.some((id) => !world.files!.includes(id))
+  ) {
+    return { reason: "The file or folder is no longer registered.", remove: false };
+  }
+  return null;
 }
