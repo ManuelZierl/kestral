@@ -765,13 +765,17 @@ fn copy_profile(from: &Path, to: &Path) {
     }
 }
 
-/// Drops the host and waits until its background work released it too.
+/// Drops the host and waits until its background work released it too. The
+/// kernel keeps the profile files open, and the services share it.
 fn stop(host: Arc<Host>) {
     let stopped = Arc::downgrade(&host);
+    let kernel = host.kernel.clone();
     drop(host);
-    while stopped.strong_count() > 0 {
+    while stopped.strong_count() > 0 || Arc::strong_count(&kernel) > 1 {
         std::thread::sleep(Duration::from_millis(20));
     }
+    // The last owner closes the files before this returns.
+    drop(kernel);
 }
 
 /// Stops the host and puts the profile back to the moment `host` was in when
