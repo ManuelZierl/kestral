@@ -140,7 +140,8 @@ still shown again. Removed capabilities lose their grants.
 
 ## App status
 
-Each card on **Apps** shows one of three states:
+**Apps** lists **Your apps** first; the apps that ship with Kestral are under
+**Bundled with Kestral**, collapsed. Each card shows one of three states:
 
 | Status | Meaning |
 |---|---|

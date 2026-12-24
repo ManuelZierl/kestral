@@ -373,6 +373,10 @@
     display: grid;
     gap: 0.5rem;
   }
+  .warning input {
+    flex: none;
+    margin-top: 0.25rem;
+  }
   .warning label {
     display: flex;
     gap: 0.5rem;

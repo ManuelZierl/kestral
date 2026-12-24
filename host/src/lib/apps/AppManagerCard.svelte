@@ -237,9 +237,11 @@
       <span class="tag unsandboxed" title="Its code runs with the full access of your user account.">Unsandboxed</span>
     {/if}
     <span class="spacer"></span>
-    <span class={`tag sig sig-${app.signature}`}>
-      {signatureLabel}
-    </span>
+    {#if !app.bundled}
+      <span class={`tag sig sig-${app.signature}`}>
+        {signatureLabel}
+      </span>
+    {/if}
     <button
       class="app-settings"
       type="button"
@@ -261,11 +263,13 @@
   </div>
 
   <p class="desc">{app.description}</p>
-  <p class="meta">
-    {app.backend_kind}{app.publisher ? ` · ${app.publisher}` : ""}{app.installed_at
-      ? ` · installed ${new Date(app.installed_at).toLocaleDateString()}`
-      : ""}
-  </p>
+  {#if !app.bundled}
+    <p class="meta">
+      {app.backend_kind}{app.publisher ? ` · ${app.publisher}` : ""}{app.installed_at
+        ? ` · installed ${new Date(app.installed_at).toLocaleDateString()}`
+        : ""}
+    </p>
+  {/if}
 
   {#if app.status === "active" && app.missing_permissions > 0}
     <p class="permissions-note">
@@ -404,8 +408,6 @@
         {busy ? "Disconnecting…" : "Disconnect"}
       </button>
       <span class="bundled-note">Disconnecting keeps its configuration in Settings → Tool servers.</span>
-    {:else if app.bundled}
-      <span class="bundled-note">Bundled app — managed by the host.</span>
     {/if}
   </div>
 
