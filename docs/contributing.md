@@ -256,6 +256,27 @@ run actually proved. A dirty core checkout, dirty app checkout, missing evidence
 unreachable source commit, changed evidence bytes, host mismatch, or extension
 contract mismatch blocks release publication.
 
+### Linux package qualification
+
+The **Qualify Linux deb** workflow installs one exact `.deb` on clean Ubuntu
+containers. An ordinary user then launches Kestral, configures a loopback
+provider with a disposable credential, chats, restarts, removes the package,
+reinstalls it and purges it. The workflow fails if the package carries
+maintainer scripts, services, setuid files or paths outside `/usr`, if a
+packaged file stays behind, or if removal changes the profile. Other traces,
+such as package-manager logs, are recorded.
+
+Start it with `tag` to test a published release, or with `run_id` to test the
+assembled candidate of a manual **Release** run before tagging. Pull requests
+that change the harness test the workflow's default tag. Every run uploads one
+JSON record per Ubuntu version.
+
+Cite the workflow run, artifact hash and result in the release evidence before
+tagging. After the tested core commit only the two release metadata files may
+change, so commit the JSON records to `release/qualification/v<version>/` once
+the release is published. The evidence report attached to a published release is
+never rewritten; later results for the same bytes only add records there.
+
 ## Non-administrator release verification
 
 The supported installer must work from a standard Windows account. Do not run
