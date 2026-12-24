@@ -97,9 +97,9 @@ needs no app runtime or backend process.
 ```sh
 npm ci
 npm audit --audit-level=high
-npm run typecheck
+npm run check
 npm test
-npm run test:package-schema -- /path/to/versioned/kestral/schemas/app.schema.json
+npm run test:package-schema -- /path/to/kestral/schemas/app.schema.json
 npm run test:reproducible
 npm run package:digest
 ```
@@ -121,24 +121,14 @@ dist/
 `app.json` uses `backend.kind: "none"`, one document collection, exact v2
 limits, one proposal capability/artifact type, and Chat's approval-required
 consumer grant. `npm run package:digest` prints the Kestral host-canonical
-package digest. `npm run check:generated` checks committed generated output;
-CI validates the manifest against a pinned public Kestral schema commit and
-checks two-build reproducibility.
+package digest. CI validates the manifest against the Kestral schema, checks
+two-build reproducibility, and refuses a build that differs from the committed
+output.
 
-The immutable `0.1.4` package at source commit `1c2fd93144b6c5b00a957ef9b2726293a55a180a`
-is the predecessor for the `0.1.5` update test.
 Updating, disabling, or uninstalling with data retained preserves host-managed
 canvas documents and private view state. Purge removes the app's canvas
 collection and host-owned app state/config; historical Runs and artifacts retain
 their normal Kestral provenance. The app makes no direct network connection.
-
-## Lifecycle Evidence
-
-The manual host lifecycle attestation and its non-overwriting release workflow
-are documented in [RELEASE-EVIDENCE.md](RELEASE-EVIDENCE.md). The workflow
-validates the exact source commit, package digest, app identity, and nine
-Whiteboard observations; it does not run the Tauri host or claim that CI
-reproduced the manual UI run.
 
 ## Development Preview
 
@@ -152,6 +142,6 @@ the persisted host contract.
 
 ## Maintenance And Support
 
-Manuel Zierl maintains this repository. Report ordinary defects through
-[GitHub Issues](https://github.com/ManuelZierl/kestral-excalidraw/issues) and
-security-sensitive defects through [private vulnerability reporting](https://github.com/ManuelZierl/kestral-excalidraw/security/advisories/new).
+Manuel Zierl maintains this app. Report ordinary defects through
+[GitHub Issues](https://github.com/ManuelZierl/kestral/issues) and
+security-sensitive defects through [private vulnerability reporting](https://github.com/ManuelZierl/kestral/security/advisories/new).

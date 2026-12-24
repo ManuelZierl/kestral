@@ -90,7 +90,7 @@ hidden fallback behavior.
   text a model writes into a capability input with data scope `none`, so a
   query such as Web Search's `web.search` can carry anything the model saw.
   Only the per-use `requires-approval` review of each query protects it.
-- The Hindsight Memory example (`examples/hindsight-memory`) binds each
+- The Hindsight Memory example (`apps/hindsight-memory`) binds each
   namespace to Chat or one named identity, and its memory tools require an
   exact `memory-ns:<namespace>` grant held by that principal. Its dashboard
   tools, such as `search` and `apply_retention`, are not namespace-scoped: a
@@ -106,7 +106,7 @@ hidden fallback behavior.
 
 ## Document retrieval
 
-These limits apply to the optional Documents example (`examples/documents`).
+These limits apply to the optional Documents example (`apps/documents`).
 
 - The parser runs only under Linux Bubblewrap. On Windows and macOS the
   package does not build, and there is no unsandboxed fallback. The planned

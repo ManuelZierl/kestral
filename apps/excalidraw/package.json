@@ -1,6 +1,6 @@
 {
   "name": "kestral-excalidraw",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -15,10 +15,9 @@
     "test:package-schema": "node test/package-schema.mjs",
     "test:reproducible": "node test/reproducible.mjs",
     "package:digest": "node scripts/package-digest.mjs",
-    "check:generated": "node scripts/check-generated.mjs",
     "test:frontend": "vitest run",
     "notices": "node scripts/generate-third-party-notices.mjs",
-    "typecheck": "tsc --noEmit"
+    "check": "tsc --noEmit"
   },
   "dependencies": {
     "@excalidraw/excalidraw": "0.18.1",
@@ -34,9 +33,9 @@
     "jsdom": "29.1.1",
     "nanoid": "3.3.18",
     "typescript": "7.0.2",
-    "vite": "8.1.5",
+    "vite": "8.1.7",
     "vite-plugin-singlefile": "2.3.3",
-    "vitest": "3.2.7"
+    "vitest": "4.1.12"
   },
   "overrides": {
     "@excalidraw/excalidraw": {
@@ -46,9 +45,10 @@
       "nanoid": "5.1.16",
       "mermaid": "11.16.1"
     },
-    "dompurify": "3.4.15",
-    "fast-uri": "3.1.6",
+    "dompurify": "3.5.2",
+    "fast-uri": "3.1.9",
     "lodash-es": "4.18.1",
-    "nanoid@<=3.3.17": "3.3.18"
+    "nanoid@<=3.3.17": "3.3.18",
+    "katex": "0.19.1"
   }
 }

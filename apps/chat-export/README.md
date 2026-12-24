@@ -6,8 +6,9 @@ access.
 
 ## Use
 
-1. Build this repository and open **Apps > Install an app > Local folder**.
-2. Choose `dist/`, select **Review app**, and explicitly select Chat Export's
+1. Open **Apps → Install an app → Public Git URL** and enter
+   `https://github.com/ManuelZierl/kestral/tree/main/apps/chat-export`.
+2. Select **Review app** and explicitly select Chat Export's
    broad `chat.read_thread` request. It covers all current and future
    conversations and starts unchecked so it cannot be granted by inertia.
 3. Open a conversation in Chat.
@@ -59,7 +60,7 @@ and is compatible with hosts that support package format 1 and
 `min_host_version` `0.1.0-alpha.1`.
 
 The package has no native backend and ships no runtime process. Node.js is only
-required to build and test the repository; the supported toolchain is Node.js
+required to build and test the app; the supported toolchain is Node.js
 22.19.x. At runtime, the compiled Svelte surface runs in Kestral's sandboxed
 opaque-origin frame. It has no Tauri API, filesystem access, credential access,
 or direct network access. This alpha is supported on Kestral's Windows x86_64
@@ -67,16 +68,15 @@ and Linux x86_64 desktop releases.
 
 ## Build And Test
 
-Run the following from the app repository. Schema validation must use a pinned
-public Kestral checkout, not a parent-relative path or a developer's local
-source path:
+Run the following in this folder. The app does not need the rest of the
+repository; only the schema check takes the path of the Kestral schema:
 
 ```sh
 npm ci
-npm audit --audit-level=moderate
+npm audit --audit-level=high
 npm run check
 npm test
-npm run test:package-schema -- /absolute/path/to/pinned-kestral/schemas/app.schema.json
+npm run test:package-schema -- /absolute/path/to/kestral/schemas/app.schema.json
 npm run test:package-digest
 npm run test:reproducible
 ```
@@ -87,16 +87,16 @@ license and those notices as integrity-listed package assets. It does not run a
 Kestral host or a Tauri test. The package digest is the canonical Kestral
 digest over `app.json` and every declared payload file.
 
-CI checks development-dependency advisories, validates the package schema from a
-pinned public Kestral commit, checks the canonical digest, rebuilds the package
-reproducibly, and requires the checked-
-in `dist/` output to remain unchanged. This repository owns its dependencies,
-tests, and package output. It is ignored by the Kestral core checkout.
+CI copies this folder out of the repository, checks development-dependency
+advisories, validates the package schema, checks the canonical digest, rebuilds
+the package reproducibly, and requires the checked-in `dist/` output to remain
+unchanged. The app owns its dependencies, tests, and package output.
 
 ## Installation And Permissions
 
-1. Run `npm ci && npm run build` in this repository.
-2. In Kestral, open **Apps > Install an app > Local folder** and choose `dist/`.
+1. To install your own build, run `npm ci && npm run build` in this folder.
+2. In Kestral, open **Apps → Install an app → Folder on the Kestral host** and
+   enter the path of `dist/`.
 3. Select **Review app** and inspect the identity, checksums, surface, and
    permission request before installation.
 4. Select the broad `chat.read_thread` request only when you want Chat Export
@@ -111,12 +111,11 @@ cannot read local files or choose the browser download destination.
 
 ## Updates, Uninstall, And Support
 
-The `v0.1.2` package is the immutable predecessor for the `0.1.3` update test.
 Updating or disabling Chat Export does not alter conversations or files already
 downloaded through the browser. Uninstall removes the package and its grant;
 there is no app-owned data, config, secret, or surface state to retain or purge.
 Kestral keeps historical Runs and artifacts under its normal provenance rules.
 
-Manuel Zierl maintains this repository. Report ordinary defects through
-[GitHub Issues](https://github.com/ManuelZierl/kestral-chat-export/issues) and
-security-sensitive defects through [private vulnerability reporting](https://github.com/ManuelZierl/kestral-chat-export/security/advisories/new).
+Manuel Zierl maintains this app. Report ordinary defects through
+[GitHub Issues](https://github.com/ManuelZierl/kestral/issues) and
+security-sensitive defects through [private vulnerability reporting](https://github.com/ManuelZierl/kestral/security/advisories/new).

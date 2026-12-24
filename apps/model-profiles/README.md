@@ -1,6 +1,6 @@
 # Kestral Model Profiles
 
-An external Kestral reference app for reusable Chat model setups. Each profile
+An independent Kestral app for reusable Chat model setups. Each profile
 combines a configured model-provider profile, discovered model and variant,
 generation parameters, selected Chat prompt layers, profile-specific prompt
 text, and an exact tool allowlist.
@@ -35,15 +35,8 @@ npm run check
 
 `npm run check` runs the behavior and UI suites, proves two clean builds are
 byte-for-byte reproducible, and verifies the canonical Kestral package digest.
-CI also validates `dist/app.json` against an exact public Kestral schema
-checkout at `82a983a268911e7a1958b4c6eab06dde334070b1` and refuses stale or
-extra generated output.
-
-Lifecycle evidence is generated and published separately through the manually
-dispatched workflow documented in [`RELEASE-EVIDENCE.md`](RELEASE-EVIDENCE.md).
-It records the exact source, canonical package digest, app identity, extension
-contract, and nine manual host observations. The workflow publishes only a new
-evidence release asset; it does not run Kestral or Tauri.
+CI also validates `dist/app.json` against the Kestral schema and refuses stale
+generated output.
 
 ## Package
 
@@ -56,7 +49,9 @@ dist/
     `-- index.html
 ```
 
-Install `dist/` through **Apps → Install an app**. Open **Model Profiles** to
+Install `dist/` through **Apps → Install an app**, or enter
+`https://github.com/ManuelZierl/kestral/tree/main/apps/model-profiles`
+under **Public Git URL**. Open **Model Profiles** to
 create profiles, then choose one from the **Model profile** control beside
 Chat's composer. Provider profiles, their available models and variants, Chat
 prompt layers, and Chat's currently granted tools are presented as choices; the
@@ -76,7 +71,7 @@ offers the host's explicit keep-or-purge choice. The immutable config fixture in
 `test/fixtures/` documents the current stored shape and is checked by hash in
 the package tests.
 
-This repository ships no third-party runtime code: its only dependencies are
+The app ships no third-party runtime code: its only dependencies are
 build/test development dependencies, and the self-contained UI has no runtime
 dependency notice asset. The package tests verify the `backend: none` payload
 and CI verifies the exact generated output.
@@ -90,10 +85,9 @@ silently replacing either version.
 It opts into Chat's generic `model-profile-editor` v1 contract through a manifest
 extension contribution; Kestral does not recognize this app by a privileged ID.
 
-The immutable `v0.1.1` package is the predecessor for the `0.1.2` update test.
 Disable and keep-data uninstall retain host-owned profiles; purge removes them.
 Historical Runs and artifacts follow Kestral's normal provenance retention.
 
-Manuel Zierl maintains this repository. Report ordinary defects through
-[GitHub Issues](https://github.com/ManuelZierl/kestral-model-profiles/issues) and
-security-sensitive defects through [private vulnerability reporting](https://github.com/ManuelZierl/kestral-model-profiles/security/advisories/new).
+Manuel Zierl maintains this app. Report ordinary defects through
+[GitHub Issues](https://github.com/ManuelZierl/kestral/issues) and
+security-sensitive defects through [private vulnerability reporting](https://github.com/ManuelZierl/kestral/security/advisories/new).

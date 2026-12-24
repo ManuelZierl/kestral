@@ -14,7 +14,7 @@ nav_order: 4
 {:toc}
 
 **Hindsight Memory** (`com.ma-zierl.hindsight-memory`) is an in-tree authoring
-example under `examples/hindsight-memory`. It gives Kestral durable,
+example under `apps/hindsight-memory`. It gives Kestral durable,
 provider-independent memory backed by a self-hosted
 [Hindsight](https://github.com/hindsightai/hindsight) server. It imports
 ChatGPT, Claude, and Gemini history, can capture Kestral chats, and recalls
@@ -64,8 +64,8 @@ you trust instead of putting a key in plain configuration.
 
 1. Install Node.js 22 or newer on the machine that runs the Kestral host.
 2. In a Kestral source checkout, build the package:
-   `cd examples/hindsight-memory && npm run build`.
-3. Open **Apps → Install an app** and select the `examples/hindsight-memory/dist`
+   `cd apps/hindsight-memory && npm run build`.
+3. Open **Apps → Install an app** and select the `apps/hindsight-memory/dist`
    directory. Review the requested permissions:
    - The app's own dashboard actions. Destructive actions (forget, retention,
      namespace deletion) and corrections require approval each time.

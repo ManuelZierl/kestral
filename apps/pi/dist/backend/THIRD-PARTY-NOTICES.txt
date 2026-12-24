@@ -424,7 +424,7 @@ License: MIT
 Source metadata: https://github.com/promplate/partial-json-parser-js
 Bundled license files: LICENSE
 
-protobufjs@7.6.5
+protobufjs@7.6.6
 License: BSD-3-Clause
 Source metadata: protobufjs/protobuf.js
 Bundled license files: LICENSE
@@ -464,7 +464,7 @@ License: MIT
 Source metadata: git+https://github.com/MattiasBuelens/web-streams-polyfill.git
 Bundled license files: LICENSE
 
-ws@8.21.1
+ws@8.23.4
 License: MIT
 Source metadata: git+https://github.com/websockets/ws.git
 Bundled license files: LICENSE
@@ -479,7 +479,7 @@ License: ISC
 Source metadata: https://github.com/StefanTerdell/zod-to-json-schema
 Bundled license files: LICENSE
 
-zod@4.4.3
+zod@4.6.7
 License: MIT
 Source metadata: git+https://github.com/colinhacks/zod.git
 Bundled license files: LICENSE
@@ -1938,7 +1938,7 @@ Apache License
 
 SHA-256: 79157668b36019266d89359c2fdc2fb4919c9f5751f16402c147138abf8c0f2b
 Used by:
-- protobufjs@7.6.5 (LICENSE)
+- protobufjs@7.6.6 (LICENSE)
 
 This license applies to all parts of protobuf.js except those files
 either explicitly including or referencing a different license or
@@ -2001,7 +2001,7 @@ PERFORMANCE OF THIS SOFTWARE.
 
 SHA-256: 7adebaeee45b60d995843745060fe5486b76eb6c9e8fc7bca6fbc67b8680d96d
 Used by:
-- ws@8.21.1 (LICENSE)
+- ws@8.23.4 (LICENSE)
 
 Copyright (c) 2011 Einar Otto Stangvik <einaros@gmail.com>
 Copyright (c) 2013 Arnout Kazemier and contributors
@@ -3325,7 +3325,7 @@ Apache License
 
 SHA-256: f61cacc2acb8b71aa79a128b3e732bf25e02aab40747bbbd5bf00c97c9cda28d
 Used by:
-- zod@4.4.3 (LICENSE)
+- zod@4.6.7 (LICENSE)
 
 MIT License
 

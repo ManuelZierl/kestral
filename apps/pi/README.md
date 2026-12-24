@@ -4,8 +4,8 @@ Optional headless agent engine for Kestral. It installs as an ordinary app,
 holds no Kestral credentials or grants, and sends model and tool requests back
 through the host's versioned agent-worker protocol.
 
-This project owns its dependencies, lockfile, tests, build, and package output.
-It does not require a Kestral source checkout.
+This app owns its dependencies, lockfile, tests, build, and package output.
+It builds and tests without the rest of this repository.
 
 Build and test with **Node.js 22.19.0** and npm 10 or newer. The CI job pins
 Node.js 22.19.0; other Node 22 releases are not publication-validation
@@ -21,7 +21,9 @@ npm test
 ```
 
 `npm test` rebuilds `dist/` before running the unit and spawned-worker tests.
-Install the resulting `dist` directory through **Apps -> Install an app**.
+Install the resulting `dist` directory through **Apps → Install an app**, or
+enter `https://github.com/ManuelZierl/kestral/tree/main/apps/pi`
+under **Public Git URL**.
 CI also checks the host package schema, byte-for-byte build reproducibility,
 package digest, and synchronized dependency notices. High/critical dependency
 advisories fail CI; a passing audit is not a security certification.
@@ -41,10 +43,6 @@ to the worker. The engine still holds no authority of its own.
 The worker rejects input lines over 4 MiB and refuses to emit events over the
 host's 2 MiB line limit. Production dependency licenses are generated into
 `THIRD-PARTY-NOTICES.txt` and included in the installable package.
-
-The manual lifecycle attestation format and dispatch procedure are documented
-in [RELEASE-EVIDENCE.md](RELEASE-EVIDENCE.md). It records the exact package
-identity and digest; it does not grant the worker additional authority.
 
 ## Failure boundaries
 
@@ -78,9 +76,8 @@ host activity, not app-owned data retained by the engine.
 Disable stops the worker and removes its active capability and Chat grant while
 retaining host-owned configuration. Uninstall can retain or purge that config;
 the app has no app-owned data or secrets to purge. Historical Runs and transcript
-artifacts remain governed by Kestral's provenance retention. The immutable
-`v0.1.2` package is the predecessor for the `0.1.3` update test.
+artifacts remain governed by Kestral's provenance retention.
 
-Manuel Zierl maintains this repository. Report ordinary defects through
-[GitHub Issues](https://github.com/ManuelZierl/kestral-pi/issues) and
-security-sensitive defects through [private vulnerability reporting](https://github.com/ManuelZierl/kestral-pi/security/advisories/new).
+Manuel Zierl maintains this app. Report ordinary defects through
+[GitHub Issues](https://github.com/ManuelZierl/kestral/issues) and
+security-sensitive defects through [private vulnerability reporting](https://github.com/ManuelZierl/kestral/security/advisories/new).

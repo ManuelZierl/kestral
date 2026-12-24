@@ -13,7 +13,7 @@ The distinction between **your stated goal** and **model interpretation** is del
 - The exact capability grant uses `data_scope: none` and requires Kestral approval.
 - Conversation messages and working state use private Kestral host-managed app data.
 - The package declares no network destinations, secrets, extension contributions, or exported data capabilities.
-- App identity remains `dev.kestral.goal-chat`; moving the repository does not change the app's data identity.
+- App identity remains `dev.kestral.goal-chat`; moving the source does not change the app's data identity.
 
 Model requests include this app's working state and recent transcript. Depending on the provider configured in Kestral, those contents may be sent to a remote model service. Kestral's host-managed store remains local unless the user invokes the model action.
 
@@ -24,12 +24,12 @@ Goal Chat 0.1.1 requires Kestral `0.1.0-alpha.1` or newer. Configure an LLM prov
 In Kestral, open **Apps → Install an app → Public Git URL** and enter:
 
 ```text
-https://github.com/ManuelZierl/kestral-goal-chat
+https://github.com/ManuelZierl/kestral/tree/main/apps/goal-chat
 ```
 
-Choose **Review app**, inspect the requested `llm.generate` permission, and complete installation. Kestral discovers the checked-in `dist/app.json`; repository source, tests, and development metadata are not part of the installable package.
+Choose **Review app**, inspect the requested `llm.generate` permission, and complete installation. Kestral discovers the checked-in `dist/app.json`; source, tests, and development metadata are not part of the installable package.
 
-For a local package, clone this repository, run `npm ci && npm run build`, and select `dist/` in Kestral. Node.js is required only to build and verify the package, not to run the installed app.
+For a local package, run `npm ci && npm run build` in this folder and select `dist/` in Kestral. Node.js is required only to build and verify the package, not to run the installed app.
 
 ## Data and lifecycle
 
@@ -58,14 +58,14 @@ git diff --exit-code -- dist
 
 `npm run build` deterministically creates the complete installable package in `dist/`, derives its version from the matching source/package metadata, and recomputes the UI integrity digest. `scripts/package-digest.mjs` implements Kestral's canonical package framing and rejects undeclared files, unsafe paths, and symlinks.
 
-CI runs package, behavior, schema, digest, reproducibility, audit, and clean-source checks on Linux and Windows. Runtime tests use a fake host-managed-data boundary; they do not claim to replace real Kestral/Tauri lifecycle testing. See [RELEASE-EVIDENCE.md](RELEASE-EVIDENCE.md) for the required manual release process.
+CI runs package, behavior, schema, digest, reproducibility, audit, and clean-source checks on Linux and Windows. Runtime tests use a fake host-managed-data boundary; they do not claim to replace real Kestral/Tauri lifecycle testing.
 
 ## Maintenance and support
 
-Manuel Zierl maintains this repository. Report ordinary defects through [GitHub Issues](https://github.com/ManuelZierl/kestral-goal-chat/issues) and security-sensitive defects through [private vulnerability reporting](https://github.com/ManuelZierl/kestral-goal-chat/security/advisories/new).
+Manuel Zierl maintains this app. Report ordinary defects through [GitHub Issues](https://github.com/ManuelZierl/kestral/issues) and security-sensitive defects through [private vulnerability reporting](https://github.com/ManuelZierl/kestral/security/advisories/new).
 
 ## Origin and license
 
-Extracted from [Kestral PR #3](https://github.com/ManuelZierl/kestral/pull/3), directory `reference-apps/goal-chat`, at source commit `ce1c6dc1f77f89c14d742f24482aed633931f640`.
+First written in [Kestral PR #3](https://github.com/ManuelZierl/kestral/pull/3).
 
 MIT licensed; see [LICENSE](LICENSE). Original copyright attribution is retained.

@@ -1,7 +1,7 @@
 {
   "format_version": 1,
   "id": "com.ma-zierl.kestral-pi",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "display_name": "Agent Engine (pi)",
   "description": "Runs multi-turn pi agents while routing every model and tool call through Kestral permissions.",
   "publisher": {
@@ -206,8 +206,8 @@
   "integrity": {
     "algorithm": "sha256",
     "assets": {
-      "backend/worker.mjs": "sha256-521716955f174204fb338e28e13198db237760c43b17139964ee91287125fbf0",
-      "backend/THIRD-PARTY-NOTICES.txt": "sha256-19ce62c63535ff38498a90ca0ed16a12bdbe5130969eb0643806bc0e5d1925f0"
+      "backend/worker.mjs": "sha256-01394f08e5ee7e3ab374c115471083c5078cbed2e4026734aef8e7826f8539a6",
+      "backend/THIRD-PARTY-NOTICES.txt": "sha256-b0db20fcfe6d72c164fc2f19a6e4e2da8f6acad9c98517cf85cc02e306e57a1f"
     }
   }
 }

@@ -1274,7 +1274,7 @@ destructive work as `local-write`.
 
 ## Scoped Memory v1
 
-The [Scoped Memory example](https://github.com/ManuelZierl/kestral/tree/develop/examples/scoped-memory)
+The [Scoped Memory example](https://github.com/ManuelZierl/kestral/tree/develop/apps/scoped-memory)
 implements four package MCP tools. Opt in on each capability with
 `"x-kestral-memory-v1": true` at the root of its input schema. Use a closed
 object with required string `namespace` (1–128 ASCII letters, digits,

@@ -374,13 +374,13 @@ trusted HTTPS origin for browser access. A reverse proxy that sends a
 permissions and mobile recording formats vary; these environments are not
 yet qualified.
 
-The [Local Dictation example](https://github.com/ManuelZierl/kestral/tree/develop/examples/dictation)
+The [Local Dictation example](https://github.com/ManuelZierl/kestral/tree/develop/apps/dictation)
 requires Node.js 22 on the host. Run a trusted Whisper-compatible server
 that accepts multipart `file`, `model=whisper-1` and optional `language`
 and returns JSON with a `text` field. The example posts to
 `http://127.0.0.1:8080/v1/audio/transcriptions`. For another loopback port
 or path, rebuild the package before installing it, for example
-`node examples/dictation/build.mjs --endpoint http://127.0.0.1:9000/inference`.
+`node apps/dictation/build.mjs --endpoint http://127.0.0.1:9000/inference`.
 The address is shown in the package review, in the permission Chat asks for
 and in the backend arguments. Only `http`
 or `https` URLs on `127.0.0.1` or `[::1]` are accepted; the build and the
@@ -407,7 +407,7 @@ a bounded preview of encoded audio.
 
 ### Optional web search
 
-The [Web Search example](https://github.com/ManuelZierl/kestral/tree/develop/examples/web-search)
+The [Web Search example](https://github.com/ManuelZierl/kestral/tree/develop/apps/web-search)
 searches English Wikipedia articles, Stack Overflow questions, or the general
 web through a [SearXNG](https://docs.searxng.org/) instance you choose, and can
 read the text of a page a search returned. It is not a crawler. On the host,
@@ -461,7 +461,7 @@ workspace.
 
 ### Search local documents
 
-The optional [Documents example](https://github.com/ManuelZierl/kestral/tree/develop/examples/documents)
+The optional [Documents example](https://github.com/ManuelZierl/kestral/tree/develop/apps/documents)
 indexes reviewed copies for one Chat principal. A text model can search them
 without receiving whole files. The parser runs in a disposable, offline
 Bubblewrap namespace. The Python server itself is **unsandboxed** and needs
@@ -470,7 +470,7 @@ the unsafe native backend opt-in. Use a Linux host with `/usr/bin/python3`
 enabled, and the standard merged `/usr` layout. There is no unsandboxed parser
 fallback.
 
-On that host, from `examples/documents`, build with a dedicated environment.
+On that host, from `apps/documents`, build with a dedicated environment.
 Keep the environment and English OCR model at those paths after installation;
 rebuild on a different host. The builder checks the model's SHA-256 digest.
 
@@ -552,7 +552,7 @@ instead of the example launching Bubblewrap itself. See
 
 ### Scoped memory
 
-Install the [Scoped Memory example](https://github.com/ManuelZierl/kestral/tree/develop/examples/scoped-memory)
+Install the [Scoped Memory example](https://github.com/ManuelZierl/kestral/tree/develop/apps/scoped-memory)
 from its `dist` directory with Node.js 22.13+ on the host. This unsigned
 app runs unsandboxed and requires the unsafe native backend opt-in. It
 starts without permissions.

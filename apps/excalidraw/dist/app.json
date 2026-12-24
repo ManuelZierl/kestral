@@ -1,7 +1,7 @@
 {
   "format_version": 1,
   "id": "com.ma-zierl.kestral-excalidraw",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "display_name": "Whiteboard",
   "description": "A local multi-canvas Excalidraw whiteboard backed by Kestral managed documents.",
   "license": "MIT",
@@ -1994,9 +1994,9 @@
   "integrity": {
     "algorithm": "sha256",
     "assets": {
-      "ui/index.html": "sha256-ad68a2e6e020c1cd4d17d29f5575f3594f4ffecf432a682ffe9416c028abb7c3",
+      "ui/index.html": "sha256-3cf455c8b2cfe51a28da5b103ff4ac8acda79a0c5cd4839e4d8ebc801e7b8a48",
       "ui/LICENSE": "sha256-e1bfa23458196b672de194e91d149031aa42410d8a08a28ce51f6625b90cb48c",
-      "ui/THIRD-PARTY-NOTICES.txt": "sha256-c4088b030017cb16b9bb4fd58634dab58436e07ab52125abf81cd9f3d9454fa1"
+      "ui/THIRD-PARTY-NOTICES.txt": "sha256-57ef4d13c2595c77ad43efb8c0dcd9a5f6ce8bad6dca3f05d5415b9ff14f5110"
     }
   }
 }

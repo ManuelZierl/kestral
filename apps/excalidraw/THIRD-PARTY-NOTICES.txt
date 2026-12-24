@@ -534,12 +534,12 @@ License: MIT
 Source metadata: lukeed/clsx
 Bundled license files: license
 
-commander@7.2.0
+commander@15.1.0
 License: MIT
-Source metadata: https://github.com/tj/commander.js.git
+Source metadata: git+https://github.com/tj/commander.js.git
 Bundled license files: LICENSE
 
-commander@8.3.0
+commander@7.2.0
 License: MIT
 Source metadata: https://github.com/tj/commander.js.git
 Bundled license files: LICENSE
@@ -564,7 +564,7 @@ License: MIT
 Source metadata: https://github.com/kentcdodds/cross-env.git
 Bundled license files: LICENSE
 
-cross-spawn@7.0.6
+cross-spawn@7.1.2
 License: MIT
 Source metadata: git@github.com:moxystudio/node-cross-spawn.git
 Bundled license files: LICENSE
@@ -784,12 +784,12 @@ License: MIT
 Source metadata: https://github.com/thekashey/detect-node
 Bundled license files: LICENSE
 
-dompurify@3.4.15
+dompurify@3.5.2
 License: (MPL-2.0 OR Apache-2.0)
 Source metadata: git://github.com/cure53/DOMPurify.git
 Bundled license files: LICENSE
 
-es-toolkit@1.52.0
+es-toolkit@1.54.0
 License: MIT
 Source metadata: https://github.com/toss/es-toolkit.git
 Bundled license files: LICENSE, NOTICE
@@ -909,7 +909,7 @@ License: MIT
 Source metadata: lydell/js-tokens
 Bundled license files: LICENSE
 
-katex@0.16.47
+katex@0.19.1
 License: MIT
 Source metadata: https://github.com/KaTeX/KaTeX.git
 Bundled license files: LICENSE
@@ -1144,7 +1144,7 @@ License: MIT
 Source metadata: git://github.com/aheckmann/sliced
 Bundled license files: LICENSE
 
-source-map-js@1.2.1
+source-map-js@1.3.0
 License: BSD-3-Clause
 Source metadata: 7rulnik/source-map-js
 Bundled license files: LICENSE
@@ -1249,7 +1249,7 @@ LICENSE AND NOTICE TEXTS
 
 SHA-256: 02f3b7dba54e1b4236395ae6d31d9abe56c264a30a9be5c82c8bf36f95cb1ccd
 Used by:
-- es-toolkit@1.52.0 (LICENSE)
+- es-toolkit@1.54.0 (LICENSE)
 
 MIT License
 
@@ -1912,7 +1912,7 @@ Used by:
 - @chevrotain/utils@11.0.3 (LICENSE.txt)
 - browser-fs-access@0.29.1 (LICENSE)
 - chevrotain@11.0.3 (LICENSE.txt)
-- dompurify@3.4.15 (LICENSE)
+- dompurify@3.5.2 (LICENSE)
 
 Apache License
                            Version 2.0, January 2004
@@ -2587,8 +2587,8 @@ THIS SOFTWARE.
 
 SHA-256: 4cc9c2af4eb0056cd4d2297b7404819e3816b4c44b7f8012c42d5fd671d783d3
 Used by:
+- commander@15.1.0 (LICENSE)
 - commander@7.2.0 (LICENSE)
-- commander@8.3.0 (LICENSE)
 
 (The MIT License)
 
@@ -2861,7 +2861,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SO
 
 SHA-256: 5e7b89989b946961a7f3a87fc689adf92798f4322e2a27f1852c94ff2f9fa7f6
 Used by:
-- cross-spawn@7.0.6 (LICENSE)
+- cross-spawn@7.1.2 (LICENSE)
 
 The MIT License (MIT)
 
@@ -3443,7 +3443,7 @@ SOFTWARE.
 
 SHA-256: 6ead954f967233375b98f6d8363bdb27ddc7d945a83f88c20952e7ca0fa8675d
 Used by:
-- source-map-js@1.2.1 (LICENSE)
+- source-map-js@1.3.0 (LICENSE)
 
 Copyright (c) 2009-2011, Mozilla Foundation and contributors
 All rights reserved.
@@ -5869,7 +5869,7 @@ SOFTWARE.
 
 SHA-256: d3c8c167dfa0a8a7f2ace9fc23ddfb89e609adc13b113e958bede249592b852d
 Used by:
-- katex@0.16.47 (LICENSE)
+- katex@0.19.1 (LICENSE)
 
 The MIT License (MIT)
 
@@ -6244,7 +6244,7 @@ THE SOFTWARE.
 
 SHA-256: fbc4178c74242989f8d40f9a4e9c10ce969604c33699a94b1bfffd30cb2634d1
 Used by:
-- es-toolkit@1.52.0 (NOTICE)
+- es-toolkit@1.54.0 (NOTICE)
 
 es-toolkit
 

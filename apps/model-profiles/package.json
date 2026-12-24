@@ -13,7 +13,6 @@
     "test:reproducible": "node test/reproducible.mjs",
     "test:package-schema": "node test/package-schema.mjs",
     "package:digest": "node scripts/package-digest.mjs",
-    "test:release-evidence": "node --test test/release-evidence.test.mjs",
     "check": "npm run test:reproducible && node --test test/*.test.mjs"
   },
   "devDependencies": {

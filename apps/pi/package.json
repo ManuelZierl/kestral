@@ -1,6 +1,6 @@
 {
   "name": "kestral-pi-worker",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -10,12 +10,11 @@
   "scripts": {
     "build": "node build.mjs",
     "check": "tsc -p tsconfig.json",
-    "schema": "node scripts/validate-app-schema.mjs",
     "notices": "node scripts/generate-third-party-notices.mjs",
     "package:digest": "node scripts/package-digest.mjs",
-    "reproducibility": "node scripts/check-reproducibility.mjs",
-    "test:release-evidence": "node --test test/release-evidence.test.mjs",
-    "test": "npm run build && node --test --test-force-exit test/*.test.ts test/*.test.mjs"
+    "test": "npm run build && node --test --test-force-exit test/*.test.ts test/*.test.mjs",
+    "test:package-schema": "node scripts/validate-app-schema.mjs",
+    "test:reproducible": "node scripts/check-reproducibility.mjs"
   },
   "dependencies": {
     "@earendil-works/pi-agent-core": "0.80.7",

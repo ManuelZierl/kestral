@@ -9,12 +9,11 @@
   },
   "scripts": {
     "build": "node scripts/build.mjs",
-    "check": "node --check scripts/build.mjs && node --check scripts/package-digest.mjs && node --check scripts/release-evidence.mjs",
+    "check": "node --check scripts/build.mjs && node --check scripts/package-digest.mjs",
     "test": "npm run build && node --test test/*.test.mjs",
     "test:package-schema": "node test/package-schema.mjs",
     "test:package-digest": "node --test test/package-digest.test.mjs",
     "test:reproducible": "node test/reproducible.mjs",
-    "test:release-evidence": "node --test test/release-evidence.test.mjs",
     "package:digest": "node scripts/package-digest.mjs"
   },
   "devDependencies": {
