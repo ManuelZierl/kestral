@@ -128,7 +128,8 @@ await evidence.check("pairing", "A one-time SSH code pairs a passkey on machine 
   const code = await deployment.pairingCode();
   await deployment.withoutProblems(async () => {
     await client.pair(code);
-    await client.answer(/Review requested permissions .*llm-provider\/llm\.generate/, "Grant selected");
+    const first = isAlpha1 ? /Review requested permissions .*llm-provider\/llm\.generate/ : /Review requested permissions .*permissions\.propose_grant/;
+    await client.answer(first, "Grant selected");
   });
   const session = await client.authStatus();
   assert.deepEqual([session.paired, session.authenticated], [true, true]);
@@ -150,7 +151,8 @@ await evidence.check("model-provider", "The owner configures a model server that
     await client.settings("Model providers");
     const { page } = client;
     await client.button("Add another provider").click();
-    await page.getByLabel("Profile id").fill("llm-provider/scripted");
+    if (isAlpha1) await page.getByLabel("Profile id").fill("llm-provider/scripted");
+    else await page.getByLabel("Name", { exact: true }).fill("scripted");
     if (isAlpha1) {
       await page.getByLabel("Kind").selectOption("open-ai-compatible");
       await page.getByLabel("API key").fill("synthetic-qualification-key");
@@ -175,15 +177,19 @@ await evidence.check("custom-app-action", "A custom app installed on machine A c
   await deployment.withoutProblems(async () => {
     await client.view("Apps");
     await client.button("Add app").click();
-    await page.getByLabel("Package directory path").fill(config.backend.app_dir);
+    await page.getByLabel(isAlpha1 ? "Package directory path" : "App folder on the Kestral host").fill(config.backend.app_dir);
     await client.button("Review app").click();
     await page.getByText("Install app review ready.").waitFor();
     await client.button("Install app").click();
     await client.answer(/Review requested permissions .*Daily Review/, "Grant selected");
     // The optional Chat integrations are declined; the app must work without them.
-    await client.answer(/Permission request Chat .*daily-review\/list_tasks/, "Don't allow");
-    await client.answer(/Permission request Chat .*daily-review\/propose_task_title/, "Don't allow");
-    await client.button("Add app").waitFor();
+    if (isAlpha1) {
+      await client.answer(/Permission request Chat .*daily-review\/list_tasks/, "Don't allow");
+      await client.answer(/Permission request Chat .*daily-review\/propose_task_title/, "Don't allow");
+    } else {
+      await client.answer(/For Chat .*daily-review\/list_tasks .*daily-review\/propose_task_title/, "Don't allow");
+    }
+    await (isAlpha1 ? client.button("Add app") : page.getByText(/^Daily Review \S+ is installed\.$/)).waitFor();
     await client.view("Daily Review");
     const app = page.frameLocator("iframe");
     await app.locator("#status").getByText("Ready", { exact: true }).waitFor();
@@ -191,7 +197,7 @@ await evidence.check("custom-app-action", "A custom app installed on machine A c
     await app.getByLabel("New task").press("Enter");
     await app.getByRole("button", { name: "Water the seedlings" }).waitFor();
     await app.getByRole("button", { name: "Ask AI to review" }).click();
-    await client.answer(/Allow this action once\? .*Daily Review.* llm-provider\/llm\.generate .*Water the seedlings/, "Allow once");
+    await client.answer(/Allow this action once\? .*Daily Review.* (?:llm-provider\/llm\.generate|LLM Provider).*Water the seedlings/, "Allow once");
     await app.locator("#draft-text").getByText("Label the seed trays").waitFor();
     await app.getByRole("button", { name: "Add task", exact: true }).click();
     await app.getByRole("button", { name: "Label the seed trays" }).waitFor();
@@ -204,7 +210,7 @@ await evidence.check("chat-turn", "Chat completes a scripted model turn", async 
   await deployment.withoutProblems(async () => {
     await client.view("Chat");
     await client.sendChat("Say hello across machines");
-    if (!isAlpha1) await client.answer(/Permission request Chat .*llm-provider\/llm\.generate .*LLM profile llm-provider\/scripted/, "Grant permission");
+    if (!isAlpha1) await client.answer(/Permission request Chat .*llm-provider\/llm\.generate .*Model provider “scripted”/, "Grant permission");
     await page.locator("article.assistant").getByText("Scripted reply to: Say hello across machines").waitFor();
   });
   return { reply: "Scripted reply to: Say hello across machines" };
@@ -229,13 +235,18 @@ await evidence.check("backend-file-authority", "File Broker reads machine A and 
   await client.button("Register host path").click();
   const resource = page.locator(".resource-card");
   await resource.waitFor();
-  await resource.getByLabel("Grant access to an app").selectOption("chat");
-  await resource.getByRole("button", { name: "Read", exact: true }).click();
+  if (isAlpha1) {
+    await resource.getByLabel("Grant access to an app").selectOption("chat");
+    await resource.getByRole("button", { name: "Read", exact: true }).click();
+  } else {
+    await resource.getByLabel("Allow").selectOption("chat");
+    await resource.getByRole("checkbox", { name: "Read", exact: true }).click();
+  }
   await client.answer(/Permission request .*file\.read/, "Grant permission");
 
   await client.view("Chat");
   await client.sendChat("Read where-am-i.txt from the registered folder");
-  await client.answer(/Allow this action once\? .*file\.read/, "Allow once");
+  await client.answer(/Allow this action once\? .*(?:file\.read|read a file with File Broker)/, "Allow once");
   const answer = page.locator("article.assistant").getByText(/The brokered file says: /);
   await answer.waitFor();
   assert.equal((await answer.innerText()).trim(), `The brokered file says: ${marker.backend}`);
