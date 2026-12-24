@@ -27,7 +27,7 @@ fn export_import_round_trip_preserves_profile_files_and_app_data() {
     fs::create_dir_all(app_data.parent().unwrap()).unwrap();
     fs::write(&app_data, br#"{"kept":true}"#).unwrap();
     let archive = paths.default_root().join("round-trip.kestral-portable.zip");
-    export(&paths, &archive).unwrap();
+    export(&paths, &archive, false).unwrap();
     drop(store);
 
     let mut registry = ProfileRegistryService::open(paths.default_root().to_path_buf()).unwrap();
@@ -63,7 +63,7 @@ fn export_import_round_trip_preserves_profile_files_and_app_data() {
 fn tampered_archive_is_rejected_without_creating_a_profile() {
     let paths = test_paths("tampered");
     let archive = paths.default_root().join("tampered.kestral-portable.zip");
-    export(&paths, &archive).unwrap();
+    export(&paths, &archive, false).unwrap();
     let mut bytes = fs::read(&archive).unwrap();
     let index = bytes.len() / 2;
     bytes[index] ^= 0xff;
@@ -90,7 +90,7 @@ fn overwrite_is_staged_then_retains_a_backup_on_restart() {
     let paths = test_paths("overwrite");
     fs::write(paths.chat_store_path(), br#"{"version":4,"threads":[]}"#).unwrap();
     let archive = paths.default_root().join("overwrite.kestral-portable.zip");
-    export(&paths, &archive).unwrap();
+    export(&paths, &archive, false).unwrap();
     fs::write(
         paths.chat_store_path(),
         br#"{"version":4,"threads":[{"bad":true}]}"#,
@@ -125,7 +125,7 @@ fn overwrite_is_staged_then_retains_a_backup_on_restart() {
 fn staged_overwrite() -> HostPaths {
     let paths = test_paths("overwrite-rollback");
     let archive = paths.root().join("workspace.zip");
-    export(&paths, &archive).unwrap();
+    export(&paths, &archive, false).unwrap();
     fs::write(paths.chat_store_path(), br#"{"version":4,"threads":[]}"#).unwrap();
     let mut registry = ProfileRegistryService::open(paths.default_root().to_path_buf()).unwrap();
     import(
@@ -248,4 +248,23 @@ fn checked_in_v1_fixture_is_strict_and_contains_no_sensitive_payloads() {
     assert!(manifest.apps.is_empty());
     assert!(manifest.secrets.is_empty());
     assert!(manifest.file_resources.is_empty());
+}
+
+#[test]
+fn export_refuses_a_relative_or_occupied_path_before_writing() {
+    let paths = test_paths("refused-destination");
+
+    let relative = Path::new("relative-export.zip");
+    assert!(export(&paths, relative, false).is_err());
+    assert!(!relative.exists());
+
+    let existing = paths.default_root().join("kept.zip");
+    fs::write(&existing, b"keep me").unwrap();
+    let error = export(&paths, &existing, false).unwrap_err();
+    assert!(error.starts_with("a file already exists"));
+    assert_eq!(fs::read(&existing).unwrap(), b"keep me");
+
+    export(&paths, &existing, true).unwrap();
+    assert_ne!(fs::read(&existing).unwrap(), b"keep me");
+    cleanup(&paths);
 }

@@ -442,24 +442,8 @@ impl ManagedDataStore {
         let digest = contract_digest(contract)?;
         let mut document = self.load(app_id, contract, &digest)?;
         match request {
-            ManagedDataRequest::Get { collection, id } => {
-                let declaration =
-                    require_operation(contract, &collection, ManagedDataOperation::Get)?;
-                validate_id(&id)?;
-                let value = document
-                    .collections
-                    .get(&collection)
-                    .and_then(|records| records.get(&id))
-                    .cloned();
-                validate_optional_record(value.as_ref(), declaration)?;
-                serde_json::to_value(value)
-                    .map_err(|error| format!("serialize managed-data record failed: {error}"))
-            }
-            ManagedDataRequest::List { collection, query } => {
-                require_operation(contract, &collection, ManagedDataOperation::List)?;
-                let result = list_records(&document.collections, contract, &collection, query)?;
-                serde_json::to_value(result)
-                    .map_err(|error| format!("serialize managed-data list failed: {error}"))
+            read @ (ManagedDataRequest::Get { .. } | ManagedDataRequest::List { .. }) => {
+                read_records(&document.collections, contract, read)
             }
             ManagedDataRequest::Create { collection, value } => {
                 require_operation(contract, &collection, ManagedDataOperation::Create)?;
@@ -527,6 +511,28 @@ impl ManagedDataStore {
                 Ok(Value::Array(results))
             }
         }
+    }
+
+    /// Serve a declared cross-app export. Exports only read records, so they
+    /// work for both contract versions and answer in the version 1 shape that
+    /// their generated output schema declares.
+    fn read_export(
+        &self,
+        app_id: &AppId,
+        contract: HostManagedDataRef<'_>,
+        request: ManagedDataRequest,
+    ) -> Result<Value, String> {
+        if contract.contract_version != 2 {
+            return self.request(app_id, contract, request);
+        }
+        let operation_lock = self.operation_lock(app_id)?;
+        let _operation = operation_lock
+            .lock()
+            .map_err(|_| "managed-data operation lock poisoned".to_string())?;
+        self.reject_v2_links(app_id)?;
+        let digest = contract_digest(contract)?;
+        let state = self.load_v2(app_id, contract, &digest)?;
+        read_records(&state.collections, contract, request)
     }
 
     pub fn validate_contract(
@@ -1006,7 +1012,7 @@ pub fn handlers_for_exports(
                 },
             };
             let result = ManagedDataStore::new(data_root.clone())
-                .request(&app_id, contract, request)
+                .read_export(&app_id, contract, request)
                 .map_err(HandlerFailure)?;
             if context.cancellation.is_cancelled() {
                 return Err(HandlerFailure("managed-data read cancelled".into()));
@@ -1449,6 +1455,33 @@ fn apply_delete(
         deleted: true,
         revision,
     })
+}
+
+fn read_records(
+    collections: &BTreeMap<String, BTreeMap<String, ManagedDataRecord>>,
+    contract: HostManagedDataRef<'_>,
+    request: ManagedDataRequest,
+) -> Result<Value, String> {
+    match request {
+        ManagedDataRequest::Get { collection, id } => {
+            let declaration = require_operation(contract, &collection, ManagedDataOperation::Get)?;
+            validate_id(&id)?;
+            let value = collections
+                .get(&collection)
+                .and_then(|records| records.get(&id))
+                .cloned();
+            validate_optional_record(value.as_ref(), declaration)?;
+            serde_json::to_value(value)
+                .map_err(|error| format!("serialize managed-data record failed: {error}"))
+        }
+        ManagedDataRequest::List { collection, query } => {
+            require_operation(contract, &collection, ManagedDataOperation::List)?;
+            let result = list_records(collections, contract, &collection, query)?;
+            serde_json::to_value(result)
+                .map_err(|error| format!("serialize managed-data list failed: {error}"))
+        }
+        _ => Err("managed-data exports can only read records".into()),
+    }
 }
 
 fn list_records(

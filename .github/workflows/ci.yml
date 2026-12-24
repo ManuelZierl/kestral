@@ -47,6 +47,27 @@ jobs:
           cargo install cargo-audit --version 0.22.2 --locked
           cargo audit --file examples/action-script/Cargo.lock
 
+  apps:
+    name: Apps build and test on their own (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # No names: every folder in apps/.
+          - os: ubuntu-22.04
+            apps: ""
+          - os: windows-latest
+            apps: antigravity daily-review dictation documents goal-chat hindsight-memory scoped-memory web-search
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Build and test each app outside the repository
+        run: node scripts/check-app.mjs ${{ matrix.apps }}
+
   linux-backend-sandbox:
     name: Packaged Linux backend isolation
     runs-on: ubuntu-24.04
@@ -83,7 +104,7 @@ jobs:
       - name: Verify sandbox enforcement
         run: cargo test --locked -p mcp-adapter --test linux_sandbox -- --nocapture
       - name: Qualify offline document extraction and scoped retrieval
-        working-directory: examples/documents
+        working-directory: apps/documents
         run: |
           envdir="$RUNNER_TEMP/document-parser"
           /usr/bin/python3 -m venv "$envdir"
@@ -122,24 +143,16 @@ jobs:
       - name: Test product budget checker
         run: node --test scripts/check-product-budgets.test.mjs scripts/check-alpha-release-evidence.test.mjs
       - name: Test promoted app contract verifier
-        run: node --test scripts/check-promoted-app-contracts.test.mjs
+        run: node --test scripts/check-promoted-app-contracts.test.mjs scripts/app-release-evidence.test.mjs
       - name: Verify promoted app contracts
         run: node scripts/check-promoted-app-contracts.mjs
-      - name: Verify external app isolation
-        run: node scripts/check-reference-app-isolation.mjs
+      - name: Verify that Kestral does not depend on its apps
+        run: node scripts/check-app-isolation.mjs
       - name: Verify focused app scaffold
         run: node --test scripts/create-app.test.mjs
       - name: Verify packed app creator
         working-directory: packages/create-kestral-app
         run: npm test
-      - name: Qualify Daily Review package and behavior
-        working-directory: examples/daily-review
-        run: npm test
-      - name: Qualify Hindsight Memory package and behavior
-        working-directory: examples/hindsight-memory
-        run: npm test
-      - name: Qualify search, dictation, scoped memory and ACP
-        run: node --test examples/web-search/test.mjs examples/dictation/test.mjs examples/scoped-memory/test.mjs examples/antigravity/test.mjs examples/documents/library.test.mjs
       - name: Install Tauri system dependencies
         run: |
           sudo apt-get update
@@ -239,24 +252,16 @@ jobs:
       - name: Test product budget checker
         run: node --test scripts/check-product-budgets.test.mjs scripts/check-alpha-release-evidence.test.mjs
       - name: Test promoted app contract verifier
-        run: node --test scripts/check-promoted-app-contracts.test.mjs
+        run: node --test scripts/check-promoted-app-contracts.test.mjs scripts/app-release-evidence.test.mjs
       - name: Verify promoted app contracts
         run: node scripts/check-promoted-app-contracts.mjs
-      - name: Verify external app isolation
-        run: node scripts/check-reference-app-isolation.mjs
+      - name: Verify that Kestral does not depend on its apps
+        run: node scripts/check-app-isolation.mjs
       - name: Verify focused app scaffold
         run: node --test scripts/create-app.test.mjs
       - name: Verify packed app creator
         working-directory: packages/create-kestral-app
         run: npm test
-      - name: Qualify Daily Review package and behavior
-        working-directory: examples/daily-review
-        run: npm test
-      - name: Qualify Hindsight Memory package and behavior
-        working-directory: examples/hindsight-memory
-        run: npm test
-      - name: Qualify search, dictation, scoped memory and ACP
-        run: node --test examples/web-search/test.mjs examples/dictation/test.mjs examples/scoped-memory/test.mjs examples/antigravity/test.mjs examples/documents/library.test.mjs
       - name: Install frontend toolchain
         working-directory: host
         run: npm ci

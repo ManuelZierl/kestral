@@ -23,7 +23,7 @@ use host_lib::surface_ui::SurfaceUiRegistry;
 const APP_ID: &str = "com.ma-zierl.web-search";
 
 fn package() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/web-search/dist")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/web-search/dist")
 }
 
 #[test]

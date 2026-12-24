@@ -61,6 +61,17 @@ authority. A sandboxed app surface does not sandbox its backend.
   carried only by the pending approval and is not copied into the ledger. In
   remote mode the replay feed stores only a wake-up ID; the full prompt comes
   from the authoritative current-pending endpoint.
+- **What the dialog states itself:** dialogs name apps, files, folders,
+  artifacts and identities from the host's own records and keep the ids
+  available. For each app the host says where it comes from (part of Kestral, a
+  connected tool server, unsigned, or how its package signature verified). A
+  third-party app's name, description and reasons are shown as the app's own
+  words, and an artifact title as written by the app that produced it. For a
+  brokered file write the host states the target folder and file, whether a file
+  is already there, and the new text; for binary input, its declared type and
+  size. These statements are derived by the host from the validated input and
+  are not copied into the ledger or the stored approval. Whether a file exists
+  is read when the question is asked and can change before the write.
 - **Conservative custom-surface confirmation:** an iframe message alone cannot
   prove a human gesture. The host frame requires a physical confirmation in
   host-owned UI before forwarding every own-provider `read-only`/`local-write`
@@ -171,7 +182,12 @@ authority. A sandboxed app surface does not sandbox its backend.
   At startup a dormant app takes this upgrade while it rebinds; a manifest
   grant that is missing (for example, revoked because its provider was
   replaced in the same startup) is re-requested through trusted chrome, never
-  reissued silently.
+  reissued silently. At host startup these re-requests are asked after apps and
+  routines have started, and the host omits the ones the owner refused, revoked
+  or replaced (`declined-permissions.json`). That memory only suppresses a
+  question: it issues nothing and removes no grant, and Settings, Permissions
+  can still grant the permission. A model request that names no profile or
+  egress zone could authorize nothing and is never asked.
 - **Bounded event feed:** apps receive minimized host event views, not the raw
   trusted ledger and not cross-app RPC. `run-event` and `app-data-changed` are
   tagged envelopes with bounded, lossy delivery semantics; inbox overflow drops
@@ -286,7 +302,8 @@ product data under their documented lifecycle.
 
 System reset is host-owner administration, not an app capability. Sandboxed app
 surfaces cannot call Tauri or the remote owner API; a paired remote console has
-full owner authority and can schedule the same reset. The host requires an exact
+full owner authority and can schedule the same reset, or cancel one that has not
+run yet. The host requires an exact
 profile-specific confirmation phrase at the backend boundary, applies deletion
 before profile stores open on restart, clears indexed OS-vault credentials, and
 fails visibly while retaining the reset request if complete deletion cannot be
@@ -413,9 +430,10 @@ the command's explicitly referenced absolute executable/script/asset files
 read-only and gives the process a private writable data directory inside the
 profile, never a shared temporary path. Relative
 script and asset paths cannot be resolved in this mode. If Bubblewrap is
-unavailable, or the command needs that unsupported layout, Kestral refuses the
-normal connection and shows an explicit **Connect without isolation** choice.
-That choice is an owner confirmation of residual filesystem and network
+unavailable, the command needs that unsupported layout, or the isolated server
+fails before it connects, Kestral refuses the normal connection and shows an
+explicit **Connect without isolation** choice beside the reason and the server's
+last error output. A command that does not exist gets no such choice. The choice is an owner confirmation of residual filesystem and network
 authority; it is never an automatic fallback. Windows and other unsupported
 platforms do not claim OS isolation for configured stdio servers.
 

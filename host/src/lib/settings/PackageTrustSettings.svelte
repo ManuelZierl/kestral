@@ -47,6 +47,8 @@
       error = "Enter an app id, key id, and public key.";
       return;
     }
+    const revoked = records.some((record) => record.key_id === trimmedKeyId && record.status === "revoked");
+    if (revoked && !confirm("You revoked this key before. Trust it again?")) return;
     busy = true;
     error = null;
     status = "Saving trusted key…";

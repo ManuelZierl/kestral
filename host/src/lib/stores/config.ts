@@ -2,6 +2,7 @@ import { writable } from "svelte/store";
 import { workspaceSession } from "./workspace";
 import {
   discoverConnectorModelsDraft,
+  checkCredentialStore,
   clearSecret,
   deleteConnectorConfig,
   getHostConfig,
@@ -101,6 +102,7 @@ export async function removeSecret(owner: string, secretName: string) {
   await clearSecret(owner, secretName);
 }
 
+export const credentialStoreProblem = () => checkCredentialStore();
 export const checkSecret = (owner: string, secretName: string) => hasSecret(owner, secretName);
 export const runConnectorTest = (connectorId: string): Promise<ConnectionTestResult> =>
   testConnectorConfig(connectorId);

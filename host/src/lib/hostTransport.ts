@@ -1,10 +1,10 @@
 import { Channel, invoke as tauriInvoke } from "@tauri-apps/api/core";
-import { CommandError, decodeCommandError } from "./commandError";
+import { CommandError, HostUnreachableError, decodeCommandError, isKernelBusy } from "./commandError";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import { openUrl as tauriOpenUrl } from "@tauri-apps/plugin-opener";
 import { createPasskey, getPasskey } from "$lib/remotePasskeys";
 import { writable } from "svelte/store";
-import { bindDraftSession, endDraftSession } from "./stores/tabDrafts";
+import { bindDraftSession, endDraftSession, interruptDraftSession } from "./stores/tabDrafts";
 import { approvalBatch, eventBatch, type RemoteApprovalBatch, type RemoteEventBatch } from "./remoteBatches";
 
 type Unlisten = () => void;
@@ -23,8 +23,8 @@ const REMOTE_EVENT_GAP = "host-remote:event-gap";
 const MAX_DELIVERED_APPROVAL_IDS = 1_024;
 const APPROVAL_REFRESH_RETRY_INITIAL_MS = 250;
 const APPROVAL_REFRESH_RETRY_MAX_MS = 4_000;
-const BUSY_RETRY_MS = 200;
-const BUSY_RETRIES = 50;
+const REFUSED_RETRY_MS = 200;
+const REFUSED_RETRIES = 50;
 let eventCursor = 0;
 let eventInstanceId: string | null = null;
 let eventSource: EventSource | null = null;
@@ -37,6 +37,51 @@ let approvalRefreshRetry: ReturnType<typeof setTimeout> | null = null;
 let approvalRefreshRetryDelay = APPROVAL_REFRESH_RETRY_INITIAL_MS;
 let remoteAuthenticated = false;
 export const remoteConnectionAuthenticated = writable(false);
+/** The host stopped answering. Cleared by the next answer. */
+export const hostUnreachable = writable(false);
+/** A signed-in session ended without the owner signing out. */
+export const remoteSessionEnded = writable(false);
+export const HOST_UNREACHABLE_MESSAGE = "Can't reach your Kestral host. Retrying…";
+const RECONNECT_MS = 2_000;
+const BUSY_RETRY_MS = [100, 200, 400, 800, 1_600, 3_200];
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+function markReachable(): void {
+  if (reconnectTimer !== null) clearTimeout(reconnectTimer);
+  reconnectTimer = null;
+  hostUnreachable.set(false);
+}
+
+function markUnreachable(): void {
+  hostUnreachable.set(true);
+  if (reconnectTimer === null) reconnectTimer = setTimeout(() => void reconnect(), RECONNECT_MS);
+}
+
+/** Ask until the host answers again, then catch up on what was missed. */
+async function reconnect(): Promise<void> {
+  reconnectTimer = null;
+  const generation = eventGeneration;
+  const baseUrl = remoteUrl();
+  if (!baseUrl || !remoteAuthenticated) return markReachable();
+  try {
+    const status = await responseValue<{ authenticated: boolean }>(
+      await authFetch(baseUrl, "/api/auth/status"),
+    );
+    if (generation !== eventGeneration) return;
+    markReachable();
+    if (!status.authenticated) return void endSession();
+    stopEventStream();
+    startEventStream();
+    reportEventGap({ requested_sequence: eventCursor, oldest_sequence: 0, next_sequence: 0 });
+  } catch {
+    if (generation === eventGeneration) markUnreachable();
+  }
+}
+
+function endSession(): void {
+  if (remoteAuthenticated) remoteSessionEnded.set(true);
+  invalidateConnection();
+}
 
 function setRemoteAuthenticated(authenticated: boolean): void {
   remoteAuthenticated = authenticated;
@@ -71,17 +116,30 @@ async function remoteFetch(path: string, init?: RequestInit): Promise<Response> 
   const generation = eventGeneration;
   const baseUrl = remoteUrl();
   if (!baseUrl) throw new Error("Remote host connection is not configured");
-  const response = await fetch(`${baseUrl}${path}`, {
-    ...init,
-    credentials: "include",
-    headers: {
-      ...(init?.body ? { "Content-Type": "application/json" } : {}),
-      ...init?.headers,
-    },
-  });
+  let response: Response;
+  try {
+    response = await authFetch(baseUrl, path, init);
+  } catch (error) {
+    requireCurrentConnection(generation);
+    markUnreachable();
+    throw new HostUnreachableError(HOST_UNREACHABLE_MESSAGE, { cause: error });
+  }
   requireCurrentConnection(generation);
-  if (response.status === 401) invalidateConnection();
+  if (response.status === 401) endSession();
   return response;
+}
+
+/** `responseValue` for a signed-in session, which also tracks reachability. */
+async function answer<T>(response: Response): Promise<T> {
+  try {
+    const value = await responseValue<T>(response);
+    markReachable();
+    return value;
+  } catch (error) {
+    if (!(error instanceof HostUnreachableError)) throw error;
+    markUnreachable();
+    throw new HostUnreachableError(HOST_UNREACHABLE_MESSAGE, { cause: error });
+  }
 }
 
 async function authFetch(baseUrl: string, path: string, init?: RequestInit): Promise<Response> {
@@ -102,7 +160,7 @@ async function responseValue<T>(response: Response): Promise<T> {
   } catch {
     // An unproxied static file server often returns HTML for /api/ requests.
     // A JSON parsing error would hide the real connection problem.
-    throw new Error(
+    throw new HostUnreachableError(
       `Host URL did not return a Kestral API JSON response (HTTP ${response.status}). ` +
       "If the browser client is served separately, enter the backend address; " +
       "otherwise configure an /api/ reverse proxy.",
@@ -119,7 +177,23 @@ async function responseValue<T>(response: Response): Promise<T> {
   return body as T;
 }
 
+/**
+ * A busy host has done nothing yet, so asking again is safe. It usually frees
+ * up within moments, and the owner has nothing to do about it meanwhile.
+ */
 export async function invokeHost<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
+  for (const delay of BUSY_RETRY_MS) {
+    try {
+      return await invokeHostOnce<T>(command, args);
+    } catch (error) {
+      if (!isKernelBusy(error)) throw error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, delay));
+  }
+  return invokeHostOnce<T>(command, args);
+}
+
+async function invokeHostOnce<T>(command: string, args: Record<string, unknown>): Promise<T> {
   if (!isRemoteTransport()) {
     try {
       return await tauriInvoke<T>(command, args);
@@ -136,13 +210,13 @@ export async function invokeHost<T>(command: string, args: Record<string, unknow
   // An HTTP/2 proxy lets the browser exceed the backend's command limit. The
   // backend refuses with 429 before it dispatches anything, so repeating the
   // request cannot run a command twice.
-  for (let retry = 0; response.status === 429 && retry < BUSY_RETRIES; retry += 1) {
+  for (let retry = 0; response.status === 429 && retry < REFUSED_RETRIES; retry += 1) {
     await response.arrayBuffer(); // An unread response keeps its connection occupied.
-    await new Promise((resolve) => setTimeout(resolve, BUSY_RETRY_MS));
+    await new Promise((resolve) => setTimeout(resolve, REFUSED_RETRY_MS));
     requireCurrentConnection(generation);
     response = await send();
   }
-  const value = await responseValue<T>(response);
+  const value = await answer<T>(response);
   requireCurrentConnection(generation);
   return value;
 }
@@ -291,7 +365,7 @@ async function requestRemoteEvents(generation: number): Promise<void> {
   try {
     try {
       const pendingResponse = await remoteFetch("/api/approvals");
-      pending = approvalBatch(await responseValue(pendingResponse));
+      pending = approvalBatch(await answer(pendingResponse));
       if (generation !== eventGeneration) return;
       adoptRemoteInstance(pending.instance_id);
     } catch (error) {
@@ -300,7 +374,7 @@ async function requestRemoteEvents(generation: number): Promise<void> {
     }
     const requestedSequence = eventCursor;
     const response = await remoteFetch(`/api/events?after=${requestedSequence}`);
-    const batch = eventBatch(await responseValue(response));
+    const batch = eventBatch(await answer(response));
     if (generation !== eventGeneration) return;
     if (pending && pending.instance_id === batch.instance_id) {
       // Clear before processing: a newer wake-up in this batch must be able to
@@ -351,6 +425,10 @@ function startEventStream(): void {
   source.addEventListener("open", () => {
     if (generation !== eventGeneration || source !== eventSource) return;
     void pollEvents();
+  });
+  source.addEventListener("error", () => {
+    // Says whether the host is gone or the session has ended.
+    if (generation === eventGeneration && source === eventSource) void pollEvents();
   });
   source.addEventListener("remote-events", (event) => {
     if (generation !== eventGeneration || source !== eventSource) return;
@@ -494,7 +572,8 @@ function requireCurrentConnection(generation: number): void {
 }
 
 function invalidateConnection(): number {
-  endDraftSession();
+  interruptDraftSession();
+  markReachable();
   stopEventStream();
   resetRemoteReplayState();
   const generation = eventGeneration;
@@ -519,6 +598,8 @@ export async function restoreRemoteConnection(): Promise<boolean> {
     if (generation !== eventGeneration) return false;
     bindDraftSession(status.authenticated ? status.draft_scope : null);
     setRemoteAuthenticated(status.authenticated);
+    // The address is only remembered for a tab that was signed in.
+    remoteSessionEnded.set(!status.authenticated);
     if (remoteAuthenticated && listeners.size > 0) startEventStream();
     return status.authenticated;
   } catch {
@@ -551,6 +632,7 @@ export async function pairRemoteConnection(url: string, pairingCode: string): Pr
     );
     requireCurrentConnection(generation);
     bindDraftSession(registration.draft_scope);
+    remoteSessionEnded.set(false);
     setRemoteAuthenticated(true);
     if (listeners.size > 0) startEventStream();
   } catch (error) {
@@ -579,6 +661,7 @@ export async function signInRemoteConnection(url: string): Promise<void> {
     );
     requireCurrentConnection(generation);
     bindDraftSession(login.draft_scope);
+    remoteSessionEnded.set(false);
     setRemoteAuthenticated(true);
     if (listeners.size > 0) startEventStream();
   } catch (error) {
@@ -590,6 +673,8 @@ export async function signInRemoteConnection(url: string): Promise<void> {
 export async function signOutRemoteConnection(): Promise<void> {
   const baseUrl = remoteUrl();
   const generation = invalidateConnection();
+  endDraftSession();
+  remoteSessionEnded.set(false);
   try {
     if (baseUrl) {
       await responseValue(

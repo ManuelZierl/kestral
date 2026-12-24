@@ -7,6 +7,7 @@ import { apps } from "$lib/stores/apps";
 import { connectorConfigs, hostConfig } from "$lib/stores/config";
 import { activeAppId, currentTab } from "$lib/stores/hostState";
 import { appSettingsTarget, permissionTarget } from "$lib/stores/navigation";
+import { settingsSection } from "$lib/stores/navigation";
 import SettingsPage from "./SettingsPage.svelte";
 
 const { updateHostConfig } = vi.hoisted(() => ({ updateHostConfig: vi.fn() }));
@@ -113,6 +114,7 @@ function installedApp(appId: string, displayName: string): InstalledApp {
 }
 
 beforeEach(() => {
+    settingsSection.set("general");
   vi.clearAllMocks();
   const current = config();
   updateHostConfig.mockResolvedValue(current);
@@ -185,9 +187,10 @@ describe("SettingsPage", () => {
     render(SettingsPage);
 
     expect(screen.getByRole("button", { name: "App settings" }).getAttribute("aria-current")).toBe("page");
-    const panel = screen.getByRole("heading", { name: "Notes" }).closest(".app-settings-panel");
+    // An app without settings is named in one shared line.
+    const panel = screen.getByText("Notes").closest(".app-settings-panel");
     await waitFor(() => expect(document.activeElement).toBe(panel));
-    expect(screen.getByText("This app has no configurable settings.")).toBeTruthy();
+    expect(screen.getByText(/No settings:/)).toBeTruthy();
   });
 
   it("directs structured app settings to the app dashboard", async () => {
@@ -252,7 +255,7 @@ describe("SettingsPage", () => {
     await waitFor(() => expect(document.activeElement).toBe(screen.getByText(/Register a file or folder here/).closest(".app-settings-panel")));
 
     await fireEvent.click(screen.getByRole("button", { name: "App settings" }));
-    expect(screen.getByRole("heading", { name: "Notes" })).toBeTruthy();
+    expect(screen.getByText("Notes")).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Chat" })).toBeNull();
     expect(screen.queryByRole("heading", { name: "LLM Provider" })).toBeNull();
     expect(screen.queryByRole("heading", { name: "File Broker" })).toBeNull();
