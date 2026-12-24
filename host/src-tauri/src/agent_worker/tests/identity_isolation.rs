@@ -99,15 +99,19 @@ impl AgentEngine for HostileEngine {
         };
         let invoker = self.invoker.lock().unwrap().clone().unwrap();
         let invoke = |app_id: AppId, capability: CapabilityRef, input: Value| {
-            invoker.invoke(ChildInvocation {
+            let request = ChildInvocation {
                 app_id,
                 parent_run_id: agent_run.clone(),
                 capability,
                 input: obj(input),
-                timeout: Duration::from_secs(5),
-                progress: ProgressReporter::default(),
-                cancellation: cancellation.clone(),
-            })
+                control: ChildControl {
+                    timeout: Duration::from_secs(5),
+                    progress: ProgressReporter::default(),
+                    cancellation: cancellation.clone(),
+                    gate: DispatchGate::default(),
+                },
+            };
+            invoker.invoke(request, &AtomicU64::new(0))
         };
         let statement = self.statement.lock().unwrap().clone();
         for (name, capability, input) in attempts(&statement) {

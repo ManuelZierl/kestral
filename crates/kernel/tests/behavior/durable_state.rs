@@ -203,23 +203,187 @@ fn restart_interrupts_unrelated_runs_without_losing_parked_authority_or_reviving
     assert!(!kernel.run_view(&waiting).unwrap().is_active());
 }
 
+/// How each invocation of a Run ended, in ledger order.
+fn outcomes(kernel: &Kernel, run_id: &app_host_kernel::ids::RunId) -> Vec<&'static str> {
+    kernel
+        .records_for_run(run_id)
+        .map(|record| record.event.kind())
+        .collect()
+}
+
 #[test]
-fn expired_parked_approval_never_authorizes_or_runs_handler() {
+fn expired_parked_approval_is_its_own_outcome_and_never_runs_the_handler() {
     let clock = FixedClock::new(start_time());
     let store = MemoryKernelStateStore::shared();
     let (mut kernel, run_id, request_id) =
-        park_chat_approval(FakeChrome::new(), clock.clone(), store);
+        park_chat_approval(FakeChrome::new(), clock.clone(), store.clone());
     clock.advance_to(start_time() + Duration::minutes(2));
-    let expired = kernel.expire_waiting().unwrap();
-    assert_eq!(expired, vec![request_id]);
+    let settled = kernel.expire_waiting().unwrap();
+    assert_eq!(settled.len(), 1);
+    assert_eq!(settled[0].request_id, request_id);
+    assert_eq!(settled[0].run_id, run_id);
+    assert_eq!(settled[0].reason, RefusalReason::ApprovalExpired);
     assert!(kernel.waiting_approvals().is_empty());
     assert!(matches!(
         kernel.approve_waiting(request_id),
         Err(KernelError::UnknownPendingApproval(_))
     ));
-    assert!(kernel
-        .records_for_run(&run_id)
-        .any(|record| matches!(record.event, LedgerEvent::InvocationCancelled { .. })));
+    kernel.end_run(&run_id, RunTerminalState::Refused).unwrap();
+    assert_eq!(
+        outcomes(&kernel, &run_id),
+        [
+            "run-started",
+            "approval-requested",
+            "approval-expired",
+            "run-ended"
+        ]
+    );
+    assert!(matches!(
+        kernel.run_view(&run_id).unwrap().invocations.as_slice(),
+        [app_host_kernel::primitives::run::InvocationRecord::Expired { .. }]
+    ));
+
+    // The new records reload, and the settled request does not come back.
+    let records = kernel.records().to_vec();
+    drop(kernel);
+    let recovered = persistent_kernel(FakeChrome::new(), clock, store);
+    assert_eq!(recovered.records(), records.as_slice());
+    assert!(recovered.waiting_approvals().is_empty());
+}
+
+#[test]
+fn an_answer_after_the_deadline_expires_instead_of_granting() {
+    let clock = FixedClock::new(start_time());
+    let (mut kernel, run_id, request_id) = park_chat_approval(
+        FakeChrome::new(),
+        clock.clone(),
+        MemoryKernelStateStore::shared(),
+    );
+    clock.advance_to(start_time() + Duration::minutes(2));
+    assert!(matches!(
+        kernel.approve_waiting(request_id).unwrap(),
+        app_host_kernel::AuthorizeInvocation::Refused(InvocationResult::Refused {
+            reason: RefusalReason::ApprovalExpired
+        })
+    ));
+    assert_eq!(
+        outcomes(&kernel, &run_id),
+        ["run-started", "approval-requested", "approval-expired"]
+    );
+}
+
+#[test]
+fn an_unanswered_request_records_why_it_really_ended() {
+    // Revoked before the deadline: the grant ended, not the owner's patience.
+    let clock = FixedClock::new(start_time());
+    let (mut kernel, run_id, _) = park_chat_approval(
+        FakeChrome::new(),
+        clock.clone(),
+        MemoryKernelStateStore::shared(),
+    );
+    let grant_id = kernel.grants_for(&chat_app())[0].grant_id.clone();
+    kernel.revoke_grant(&grant_id).unwrap();
+    assert_eq!(
+        kernel.expire_waiting().unwrap()[0].reason,
+        RefusalReason::GrantRevoked
+    );
+    assert_eq!(outcomes(&kernel, &run_id)[2], "invocation-refused");
+
+    // The waiting work stopped before the deadline: a cancellation.
+    let (mut kernel, run_id, request_id) =
+        park_chat_approval(FakeChrome::new(), clock, MemoryKernelStateStore::shared());
+    let cancelled = InvocationResult::Refused {
+        reason: RefusalReason::Cancelled,
+    };
+    assert_eq!(kernel.abandon_waiting(request_id).unwrap(), cancelled);
+    assert_eq!(outcomes(&kernel, &run_id)[2], "invocation-cancelled");
+    // Already gone, for example with an uninstalled app: nothing to record.
+    assert_eq!(kernel.abandon_waiting(request_id).unwrap(), cancelled);
+    assert_eq!(outcomes(&kernel, &run_id).len(), 3);
+}
+
+#[test]
+fn a_failed_expiry_write_keeps_the_request_answerable() {
+    let clock = FixedClock::new(start_time());
+    let store = InjectedStore::new(MemoryKernelStateStore::shared());
+    let (mut kernel, _, _) = park_chat_approval(FakeChrome::new(), clock.clone(), store.clone());
+    clock.advance_to(start_time() + Duration::minutes(2));
+    store.fail_before_commit();
+    assert!(kernel.expire_waiting().is_err());
+    assert_eq!(kernel.waiting_approvals().len(), 1);
+    assert_eq!(
+        kernel.expire_waiting().unwrap()[0].reason,
+        RefusalReason::ApprovalExpired
+    );
+}
+
+#[test]
+fn a_child_request_survives_its_interrupted_parent_and_runs_exactly_once() {
+    let clock = FixedClock::new(start_time());
+    let store = MemoryKernelStateStore::shared();
+    let mut kernel = persistent_kernel(FakeChrome::new(), clock.clone(), store.clone());
+    install_notes(&mut kernel, GrantCondition::Silent);
+    install_chat_with_grant_condition(&mut kernel, GrantCondition::RequiresApproval);
+    let parent = chat_message_run(&mut kernel, "agent");
+    let child = kernel
+        .start_run(
+            Initiator::Run {
+                app_id: chat_app(),
+                parent_run_id: parent.clone(),
+            },
+            "tool call",
+        )
+        .unwrap();
+    let input = obj(json!({"text": "exactly this"}));
+    let app_host_kernel::PrepareInvocation::Prepared(prepared) = kernel
+        .prepare_invocation(
+            &child,
+            &create_note_ref(),
+            InvocationRequest {
+                input: input.clone(),
+                data_scope: DataScope::None,
+            },
+        )
+        .unwrap()
+    else {
+        panic!("refused")
+    };
+    let request_id = kernel
+        .park_invocation_with_timeout(prepared, std::time::Duration::from_secs(8 * 3600))
+        .unwrap();
+    drop(kernel);
+
+    // The caller's own 60 second budget is long gone; the owner's is not.
+    clock.advance_to(start_time() + Duration::hours(7));
+    let mut kernel = persistent_kernel(FakeChrome::new(), clock.clone(), store.clone());
+    assert_eq!(
+        kernel.run_view(&parent).unwrap().terminal_state,
+        Some(RunTerminalState::Interrupted)
+    );
+    assert!(kernel.run_view(&child).unwrap().waiting_for_approval);
+    assert_eq!(kernel.run_lineage(&child).unwrap(), [child.clone(), parent]);
+    assert_eq!(kernel.waiting_approvals()[0].input, input);
+    kernel
+        .install(
+            seal(notes_manifest(GrantCondition::Silent)),
+            notes_handlers(),
+        )
+        .unwrap();
+    let app_host_kernel::AuthorizeInvocation::Authorized(token) =
+        kernel.approve_waiting(request_id).unwrap()
+    else {
+        panic!("approval refused")
+    };
+    // A crash between approval and execution must not replay the request.
+    let mut crashed = persistent_kernel(FakeChrome::new(), clock.clone(), store.clone());
+    assert!(crashed.waiting_approvals().is_empty());
+    assert!(crashed.approve_waiting(request_id).is_err());
+    assert_eq!(
+        crashed.run_view(&child).unwrap().terminal_state,
+        Some(RunTerminalState::Interrupted)
+    );
+    drop(crashed);
+    drop(token);
 }
 
 #[test]
@@ -1191,4 +1355,25 @@ fn ending_a_parked_run_never_persists_its_approval_with_the_ended_run() {
     let recovered = persistent_kernel(FakeChrome::new(), clock, store);
     assert!(recovered.waiting_approvals().is_empty());
     assert!(!recovered.run_view(&run_id).unwrap().is_active());
+}
+
+#[test]
+fn a_withheld_question_is_never_asked_and_issues_nothing() {
+    let chrome = FakeChrome::new();
+    let clock = FixedClock::new(start_time());
+    let store = MemoryKernelStateStore::shared();
+    let mut kernel = persistent_kernel(chrome.clone(), clock, store);
+
+    let mut prepared = kernel
+        .prepare_install(
+            seal(notes_manifest(GrantCondition::Silent)),
+            notes_handlers(),
+        )
+        .unwrap();
+    assert!(!prepared.restores_registered_app());
+    assert_eq!(prepared.withhold_grant_prompts(|_| true).len(), 1);
+    kernel.commit_install(prepared.await_approval()).unwrap();
+
+    assert!(chrome.grant_prompts.lock().unwrap().is_empty());
+    assert!(kernel.grants_for(&notes_app()).is_empty());
 }

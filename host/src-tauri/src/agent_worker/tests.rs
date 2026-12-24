@@ -54,15 +54,25 @@ impl AgentEngine for ToolCallingEngine {
         cancellation: &CancellationHandle,
     ) -> Result<AgentResult, String> {
         assert_eq!(job.tools.len(), 1);
-        let outcome = bridge.invoke_tool(
-            &job.tools[0].function.name,
+        let name = &job.tools[0].function.name;
+        assert_eq!(
+            serde_json::to_value(&job.tool_contracts[name]).unwrap(),
+            json!({
+                "provider": "tools", "capability": "echo", "effect": "read-only",
+                "condition": "requires-approval", "output_schema": {"type": "object"},
+            })
+        );
+        let invocation = bridge.invoke_tool(
+            name,
             JsonObject::from_iter([("value".into(), json!("hello"))]),
             Duration::from_secs(5),
             &|| cancellation.is_cancelled(),
         )?;
-        let ToolInvocationOutcome::Completed(content) = outcome else {
+        let ToolInvocationOutcome::Completed(content) = invocation.outcome else {
             return Err("tool did not complete".into());
         };
+        assert!(invocation.dispatched);
+        assert_eq!(invocation.value.unwrap()["value"], "hello");
         assert!(content.starts_with("UNTRUSTED TOOL OUTPUT"));
         Ok(AgentResult {
             text: "finished".into(),
@@ -112,10 +122,10 @@ fn install(
 }
 
 #[test]
-fn antigravity_example_matches_the_native_agent_contract() {
+fn antigravity_app_matches_the_native_agent_contract() {
     let dest = std::env::temp_dir().join(format!("acp-package-{}", uuid::Uuid::new_v4()));
-    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../examples/antigravity/build.mjs");
+    let script =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/antigravity/build.mjs");
     // The builder pins a local executable path. Inspection never launches it.
     let status = std::process::Command::new("node")
         .arg(script)
@@ -372,6 +382,109 @@ fn trampoline_runs_tools_as_caller_attributed_grandchildren() {
     assert_eq!(grandchildren, 1);
 }
 
+/// Answers every prompt only once the test allows it.
+struct LateChrome {
+    answer: Mutex<mpsc::Receiver<()>>,
+}
+
+impl TrustedChrome for LateChrome {
+    fn confirm_grant(&self, _prompt: GrantIssuancePrompt) -> ApprovalDecision {
+        ApprovalDecision::Approved
+    }
+
+    fn approve_capability(&self, _prompt: CapabilityApprovalPrompt) -> ApprovalDecision {
+        self.answer.lock().unwrap().recv().unwrap();
+        ApprovalDecision::Approved
+    }
+
+    fn confirm_event_subscriptions(&self, _prompt: EventSubscriptionPrompt) -> ApprovalDecision {
+        ApprovalDecision::Approved
+    }
+
+    fn show_notice(&self, _notice: ChromeNotice) -> Result<(), ChromeNoticeError> {
+        Ok(())
+    }
+}
+
+/// Gives its one tool call almost no time and keeps what it learns.
+struct HastyEngine(Arc<Mutex<Option<ToolInvocation>>>);
+
+impl AgentEngine for HastyEngine {
+    fn run(
+        &self,
+        job: AgentJob,
+        bridge: &dyn AgentHostBridge,
+        _progress: &ProgressReporter,
+        cancellation: &CancellationHandle,
+    ) -> Result<AgentResult, String> {
+        let invocation = bridge.invoke_tool(
+            &job.tools[0].function.name,
+            JsonObject::new(),
+            Duration::from_millis(100),
+            &|| cancellation.is_cancelled(),
+        )?;
+        *self.0.lock().unwrap() = Some(invocation);
+        Err("done".into())
+    }
+}
+
+#[test]
+fn an_approval_that_comes_too_late_starts_nothing_and_does_not_end_the_agent() {
+    let (answer, receiver) = mpsc::channel();
+    let kernel = Arc::new(Mutex::new(Kernel::new(Arc::new(LateChrome {
+        answer: Mutex::new(receiver),
+    }))));
+    let seen = Arc::new(Mutex::new(None));
+    let _invoker =
+        install_test_agent_with_engine(kernel.clone(), Arc::new(HastyEngine(seen.clone())))
+            .unwrap();
+    let calls = run_agent_with_approved_tool(&kernel);
+
+    assert_eq!(
+        seen.lock().unwrap().take().unwrap(),
+        ToolInvocation {
+            outcome: ToolInvocationOutcome::Refused("tool refused: Cancelled".into()),
+            value: None,
+            dispatched: false,
+        }
+    );
+    answer.send(()).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let run_ended = || {
+        kernel.lock().unwrap().records().iter().any(|record| {
+            matches!(
+                record.event,
+                app_host_kernel::services::ledger::LedgerEvent::RunEnded { .. }
+            )
+        })
+    };
+    while !run_ended() {
+        assert!(std::time::Instant::now() < deadline, "child run stays open");
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_call_is_either_dispatched_or_given_up() {
+    let gate = DispatchGate::default();
+    assert!(gate.dispatch());
+    assert!(!gate.abandon());
+    assert!(gate.is_dispatched());
+
+    let gate = DispatchGate::default();
+    assert!(gate.abandon());
+    assert!(!gate.dispatch());
+    assert!(gate.is_abandoned() && !gate.is_dispatched());
+    assert!(!gate.park(), "nobody would wait for the parked child");
+
+    // A child that was handed back ends through its own wait, not this gate.
+    let gate = DispatchGate::default();
+    assert!(gate.park());
+    assert!(!gate.abandon() && !gate.is_dispatched());
+    assert!(gate.dispatch());
+}
+
 #[test]
 fn agent_tools_never_include_or_dispatch_speech_transcription() {
     let chrome = Arc::new(ApprovingChrome {
@@ -435,6 +548,8 @@ fn agent_tools_never_include_or_dispatch_speech_transcription() {
     let (reply, available) = mpsc::channel();
     handle_request(
         &weak,
+        &Arc::default(),
+        None,
         None,
         InvokerRequest::Available {
             app_id: AppId::new("caller"),
@@ -446,7 +561,7 @@ fn agent_tools_never_include_or_dispatch_speech_transcription() {
         .unwrap()
         .unwrap()
         .iter()
-        .all(|view| view.capability.as_str() != crate::dictation::CAPABILITY));
+        .all(|tool| tool.view.capability.as_str() != crate::dictation::CAPABILITY));
 
     assert!(reject_composer_only(&CapabilityRef {
         provider: AppId::new("speech"),
@@ -487,12 +602,81 @@ impl AgentEngine for ToolErrorEngine {
     }
 }
 
+/// Runs the installed test agent for a caller whose only tool asks each time.
+/// Returns how often the tool's provider was entered.
+fn run_agent_with_approved_tool(kernel: &Arc<Mutex<Kernel>>) -> Arc<AtomicUsize> {
+    let caller = AppId::new("caller");
+    let (prepared, calls) = {
+        let mut kernel = kernel.lock().unwrap();
+        let (tool, calls) = crate::tests::install_counted_provider(&mut kernel, "act", json!({}));
+        crate::tests::install_holder(
+            &mut kernel,
+            &caller,
+            vec![],
+            &tool,
+            Some(GrantCondition::RequiresApproval),
+        );
+        kernel
+            .issue_grant(
+                &caller,
+                &GrantRequest {
+                    scope: GrantScope::ExactCapability {
+                        provider: test_agent_app_id(),
+                        capability: CapabilityName::new(AGENT_RUN),
+                    },
+                    data_scope: DataScope::None,
+                    condition: GrantCondition::Silent,
+                    reason: "test".into(),
+                    duration: GrantDuration::NonExpiring,
+                },
+            )
+            .unwrap();
+        let agent_run = kernel
+            .start_run(
+                Initiator::App {
+                    app_id: caller.clone(),
+                    reason: "chat".into(),
+                },
+                "agent",
+            )
+            .unwrap();
+        let PrepareInvocation::Prepared(prepared) = kernel
+            .prepare_invocation(
+                &agent_run,
+                &CapabilityRef {
+                    provider: test_agent_app_id(),
+                    capability: CapabilityName::new(AGENT_RUN),
+                },
+                app_host_kernel::invocation::InvocationRequest {
+                    input: obj(json!({
+                        "messages": [{"role": "user", "content": "act"}],
+                        "tools": {"allow_capabilities": [tool.qualified_name()]}
+                    })),
+                    data_scope: DataScope::None,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("agent invocation refused");
+        };
+        (prepared, calls)
+    };
+    let approval = prepared.await_approval();
+    let AuthorizeInvocation::Authorized(authorized) = kernel
+        .lock()
+        .unwrap()
+        .authorize_invocation(approval)
+        .unwrap()
+    else {
+        panic!("agent invocation refused during authorization");
+    };
+    let _ = authorized.execute();
+    calls
+}
+
 #[test]
 fn tool_recording_failure_reaches_the_engine_with_its_dispatch_state() {
-    use crate::tests::{
-        failing_kernel, install_counted_provider, install_holder, FailAt, FailingStore,
-        INJECTED_FAILURE,
-    };
+    use crate::tests::{failing_kernel, FailAt, FailingStore, INJECTED_FAILURE};
 
     for (fail_at, dispatched) in [(FailAt::Authorization, false), (FailAt::Finalization, true)] {
         let store = FailingStore::new(fail_at);
@@ -501,72 +685,7 @@ fn tool_recording_failure_reaches_the_engine_with_its_dispatch_state() {
         let _invoker =
             install_test_agent_with_engine(kernel.clone(), Arc::new(ToolErrorEngine(seen.clone())))
                 .unwrap();
-        let caller = AppId::new("caller");
-        let (prepared, calls) = {
-            let mut kernel = kernel.lock().unwrap();
-            let (tool, calls) = install_counted_provider(&mut kernel, "act", json!({}));
-            install_holder(
-                &mut kernel,
-                &caller,
-                vec![],
-                &tool,
-                Some(GrantCondition::RequiresApproval),
-            );
-            kernel
-                .issue_grant(
-                    &caller,
-                    &GrantRequest {
-                        scope: GrantScope::ExactCapability {
-                            provider: test_agent_app_id(),
-                            capability: CapabilityName::new(AGENT_RUN),
-                        },
-                        data_scope: DataScope::None,
-                        condition: GrantCondition::Silent,
-                        reason: "test".into(),
-                        duration: GrantDuration::NonExpiring,
-                    },
-                )
-                .unwrap();
-            let agent_run = kernel
-                .start_run(
-                    Initiator::App {
-                        app_id: caller.clone(),
-                        reason: "chat".into(),
-                    },
-                    "agent",
-                )
-                .unwrap();
-            let PrepareInvocation::Prepared(prepared) = kernel
-                .prepare_invocation(
-                    &agent_run,
-                    &CapabilityRef {
-                        provider: test_agent_app_id(),
-                        capability: CapabilityName::new(AGENT_RUN),
-                    },
-                    app_host_kernel::invocation::InvocationRequest {
-                        input: obj(json!({
-                            "messages": [{"role": "user", "content": "act"}],
-                            "tools": {"allow_capabilities": [tool.qualified_name()]}
-                        })),
-                        data_scope: DataScope::None,
-                    },
-                )
-                .unwrap()
-            else {
-                panic!("agent invocation refused");
-            };
-            (prepared, calls)
-        };
-        let approval = prepared.await_approval();
-        let AuthorizeInvocation::Authorized(authorized) = kernel
-            .lock()
-            .unwrap()
-            .authorize_invocation(approval)
-            .unwrap()
-        else {
-            panic!("agent invocation refused during authorization");
-        };
-        let _ = authorized.execute();
+        let calls = run_agent_with_approved_tool(&kernel);
 
         let error = seen.lock().unwrap().clone().unwrap();
         assert!(error.contains(INJECTED_FAILURE), "{error}");

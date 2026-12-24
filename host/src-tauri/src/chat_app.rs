@@ -17,13 +17,15 @@ mod history;
 mod prompt;
 mod selection;
 pub use history::conversation_history;
+pub(crate) use history::INCOMPLETE_REPLY_PREFIX;
 use prompt::compose_prompt;
 pub(crate) use prompt::current_prompt_preview_for;
 pub(crate) use prompt::hash_skill;
 pub use prompt::{current_prompt_preview, system_prompt};
 use selection::compatible_granted_agent_engines;
 pub use selection::{
-    list_available_profiles, list_chat_agent_engines, resolve_chat_agent_engine_selection,
+    list_available_profiles, list_chat_agent_engines, new_chat_engine,
+    resolve_chat_agent_engine_selection,
 };
 pub(crate) use selection::{resolve_engine_for, resolve_live_profile, resolve_profile_selection};
 
@@ -53,6 +55,7 @@ use app_host_kernel::primitives::grant::{DataScope, GrantCondition, GrantDuratio
 use app_host_kernel::primitives::run::{Initiator, RunTerminalState};
 use app_host_kernel::primitives::surface::{SurfaceDeclaration, SurfaceKind};
 use app_host_kernel::JsonObject;
+use app_host_kernel::KernelError;
 
 use crate::chat_runtime::{capability_label, tool_refusal_message};
 use crate::chat_store::{
@@ -1241,10 +1244,14 @@ pub struct ChatSession {
     agent_engine_ref: Option<CapabilityRef>,
     agent_engine_version: Option<String>,
     agent_engine_features: Vec<String>,
+    agent_engine_name: String,
+    /// Notes about tool calls that were not run, for the person to see.
+    rejected_tool_calls: Vec<ChatMessage>,
     injected_context_receipt: Option<ChatInjectedContextReceipt>,
     status_message: Option<ChatMessage>,
     preparation_error: Option<String>,
     failed: bool,
+    file_resources: Option<crate::file_resources::SharedFileResources>,
 }
 
 enum ChatMode {
@@ -1339,6 +1346,10 @@ impl ChatSession {
 
     pub fn agent_engine_features(&self) -> Vec<String> {
         self.agent_engine_features.clone()
+    }
+
+    pub(crate) fn take_rejected_tool_calls(&mut self) -> Vec<ChatMessage> {
+        std::mem::take(&mut self.rejected_tool_calls)
     }
 
     pub fn failed(&self) -> bool {
@@ -1460,6 +1471,27 @@ impl ChatSession {
                         },
                         state.timeout,
                     ) {
+                        // The model can correct its own arguments; the
+                        // iteration limit still bounds the retries.
+                        Err(KernelError::InvalidCapabilityInput { message, .. }) => {
+                            let _ = kernel.end_run(&child_run_id, RunTerminalState::Failed);
+                            let label = capability_label(&tool_call.capability);
+                            // A violation at the root has an empty path.
+                            let message = message.trim_start_matches([':', ' ']).to_string();
+                            self.rejected_tool_calls.push(rejected_tool_call_note(
+                                &label,
+                                &message,
+                                child_run_id,
+                            ));
+                            state.transcript.push(LlmChatMessage {
+                                role: "tool".into(),
+                                content: format!("{label} rejected invalid arguments: {message}"),
+                                tool_calls: None,
+                                tool_call_id: Some(tool_call.tool_call_id),
+                                name: Some(tool_call.tool_name),
+                            });
+                            return Ok(ChatStep::Continue);
+                        }
                         Err(error) => {
                             let _ = kernel.end_run(&child_run_id, RunTerminalState::Failed);
                             self.failed = true;
@@ -1468,7 +1500,35 @@ impl ChatSession {
                                 error.to_string(),
                             )));
                         }
-                        Ok(PrepareInvocation::Prepared(prepared)) => prepared,
+                        Ok(PrepareInvocation::Prepared(prepared)) => {
+                            match crate::artifacts_app::refuse_accepted_call(
+                                kernel,
+                                &tool_call.capability,
+                                &tool_call.arguments,
+                                PrepareInvocation::Prepared(prepared),
+                            )
+                            .and_then(|prepared| {
+                                crate::file_resources::refuse_accepted_call(
+                                    self.file_resources.as_ref(),
+                                    &tool_call.capability,
+                                    &tool_call.arguments,
+                                    prepared,
+                                )
+                            }) {
+                                Ok(PrepareInvocation::Prepared(prepared)) => prepared,
+                                refused => {
+                                    let _ = kernel.end_run(&child_run_id, RunTerminalState::Failed);
+                                    state.transcript.push(LlmChatMessage {
+                                        role: "tool".into(),
+                                        content: refused.err().unwrap_or_default(),
+                                        tool_calls: None,
+                                        tool_call_id: Some(tool_call.tool_call_id),
+                                        name: Some(tool_call.tool_name),
+                                    });
+                                    return Ok(ChatStep::Continue);
+                                }
+                            }
+                        }
                         Ok(PrepareInvocation::Refused(result)) => {
                             let terminal_state = match &result {
                                 InvocationResult::Completed { .. } => RunTerminalState::Completed,
@@ -1524,11 +1584,15 @@ impl ChatSession {
                 }
                 if state.llm_iterations >= state.max_iterations {
                     self.failed = true;
+                    let mut text = format!(
+                        "I reached the chat iteration limit ({}) before I could finish.",
+                        state.max_iterations
+                    );
+                    if let Some(note) = self.rejected_tool_calls.last() {
+                        text = format!("{text}\n\n{}", note.text);
+                    }
                     return Ok(ChatStep::Complete(ChatReply {
-                        text: format!(
-                            "I reached the chat iteration limit ({}) before I could finish.",
-                            state.max_iterations
-                        ),
+                        text,
                         reasoning: take_reasoning(&mut state.reasoning, None),
                         run_id: Some(self.parent_run_id.clone()),
                         artifacts: std::mem::take(&mut state.artifacts),
@@ -1666,8 +1730,9 @@ impl ChatSession {
         }
         match (invocation.kind, result) {
             (ChatInvocationKind::AgentRun, InvocationResult::Completed { result, artifacts }) => {
-                let reply: crate::agent_worker_protocol::AgentResult = serde_json::from_value(result)
-                    .map_err(|error| format!("failed to parse agent result: {error}"))?;
+                let reply: crate::agent_worker_protocol::AgentResult =
+                    serde_json::from_value(result)
+                        .map_err(|error| format!("failed to parse agent result: {error}"))?;
                 if reply.text.trim().is_empty() {
                     self.failed = true;
                     let text = match reply.finish_reason {
@@ -1694,12 +1759,40 @@ impl ChatSession {
                     truncated: false,
                 }))
             }
-            (ChatInvocationKind::AgentRun, InvocationResult::Refused { reason }) => Err(format!(
-                "Agent Engine was denied. Review Chat's agent.run permission in Settings -> Permissions, then retry. Technical detail: {reason:?}"
-            )),
-            (ChatInvocationKind::AgentRun, InvocationResult::Failed { error }) => Err(format!(
-                "Agent Engine could not complete this message. Retry once; if it keeps failing, disable and re-enable Agent Engine in Apps. Technical detail: {error}"
-            )),
+            (ChatInvocationKind::AgentRun, InvocationResult::Refused { reason }) => {
+                self.failed = true;
+                let engine = &self.agent_engine_name;
+                let text = match (reason, self.agent_engine_ref.as_ref()) {
+                    (RefusalReason::ApprovalDenied, _) | (_, None) => {
+                        format!("You did not allow this run, so {engine} did not start.")
+                    }
+                    (reason, Some(capability)) => tool_refusal_message(
+                        &self.consumer_app_id,
+                        capability,
+                        reason,
+                        &DataScope::None,
+                    ),
+                };
+                Ok(Some(ChatReply {
+                    text,
+                    reasoning: None,
+                    run_id: Some(parent_run_id),
+                    artifacts: vec![],
+                    truncated: false,
+                }))
+            }
+            (ChatInvocationKind::AgentRun, InvocationResult::Failed { error }) => {
+                self.failed = true;
+                let engine = &self.agent_engine_name;
+                let error: String = error.chars().take(600).collect();
+                Ok(Some(ChatReply {
+                    text: format!("{engine} could not complete this request. It reported: {error}"),
+                    reasoning: None,
+                    run_id: Some(parent_run_id),
+                    artifacts: vec![],
+                    truncated: false,
+                }))
+            }
             (
                 ChatInvocationKind::LlmGenerate,
                 InvocationResult::Completed { result, artifacts },
@@ -1777,20 +1870,20 @@ impl ChatSession {
                         truncated: false,
                     }));
                 }
-                    let capability = &pending.capability;
-                    state.transcript.push(LlmChatMessage {
-                        role: "tool".into(),
-                        content: tool_refusal_message(
-                            &self.consumer_app_id,
-                            capability,
-                            reason,
-                            &pending.data_scope,
-                        ),
-                        tool_calls: None,
-                        tool_call_id: Some(pending.tool_call_id),
-                        name: Some(pending.tool_name),
-                    });
-                    Ok(None)
+                let capability = &pending.capability;
+                state.transcript.push(LlmChatMessage {
+                    role: "tool".into(),
+                    content: tool_refusal_message(
+                        &self.consumer_app_id,
+                        capability,
+                        reason,
+                        &pending.data_scope,
+                    ),
+                    tool_calls: None,
+                    tool_call_id: Some(pending.tool_call_id),
+                    name: Some(pending.tool_name),
+                });
+                Ok(None)
             }
             (ChatInvocationKind::ToolCall(pending), InvocationResult::Failed { error }) => {
                 let ChatMode::Plain(state) = &mut self.mode else {
@@ -1827,6 +1920,23 @@ fn empty_llm_reply_message(truncated: bool, has_reasoning: bool) -> &'static str
             "The model finished thinking without producing a visible reply. Retry the message or try another model."
         }
         (false, false) => "The model returned an empty reply. Retry the message or try another model.",
+    }
+}
+
+fn rejected_tool_call_note(label: &str, detail: &str, run_id: RunId) -> ChatMessage {
+    ChatMessage {
+        message_id: String::new(),
+        role: ChatMessageRole::ToolStatus,
+        reasoning: None,
+        status: Some(ChatMessageStatus::Failed),
+        text: format!(
+            "{label} was not run: the model sent arguments the tool does not accept.\nDetails: {detail}"
+        ),
+        run_id: Some(run_id.as_str().to_string()),
+        artifact_ids: vec![],
+        client_request_id: None,
+        created_at: chrono::Utc::now().to_rfc3339(),
+        completed_at: None,
     }
 }
 
@@ -1986,6 +2096,7 @@ pub(crate) fn prepare_chat_message_with_prompt(
         agent_timeout,
         model_settings,
         execution_engine,
+        None,
         chat_app_id(),
     )
 }
@@ -2009,6 +2120,7 @@ pub(crate) fn prepare_chat_message_with_prompt_for_consumer(
     agent_timeout: Duration,
     model_settings: ChatModelSettings,
     execution_engine: ChatExecutionEngine,
+    file_resources: Option<&crate::file_resources::SharedFileResources>,
     consumer_app_id: AppId,
 ) -> Result<ChatStart, String> {
     let message = message.trim();
@@ -2032,6 +2144,7 @@ pub(crate) fn prepare_chat_message_with_prompt_for_consumer(
     available.retain(|view| view.capability.as_str() != crate::dictation::CAPABILITY);
     crate::permissions_app::contextualize_tools(kernel, &consumer_app_id, &mut available)?;
     crate::artifacts_app::contextualize_tools(kernel, &mut available);
+    crate::file_resources::name_tool_resources(file_resources, &mut available);
     let compatible_agent_engines = compatible_granted_agent_engines(kernel, &available);
     let has_granted_agent_engine = !compatible_agent_engines.is_empty();
     let agent_capability = match execution_engine {
@@ -2051,10 +2164,14 @@ pub(crate) fn prepare_chat_message_with_prompt_for_consumer(
         );
     }
     let agent_available = agent_capability.is_some();
-    let llm_available = available.iter().any(|view| {
-        view.provider_app_id == AppId::new(LLM_PROVIDER)
-            && view.capability == CapabilityName::new(LLM_GENERATE)
-    });
+    // Holding no model permission yet is not a missing path: the call is then
+    // refused with its reason by the kernel.
+    let llm_available = kernel
+        .capability_declaration(&CapabilityRef {
+            provider: AppId::new(LLM_PROVIDER),
+            capability: CapabilityName::new(LLM_GENERATE),
+        })
+        .is_ok();
     let has_installed_agent_engine = kernel.installed_apps().any(|app| {
         app.manifest
             .capabilities
@@ -2165,6 +2282,12 @@ pub(crate) fn prepare_chat_message_with_prompt_for_consumer(
                     .ok()
                     .map(|app| app.manifest.version.clone())
             }),
+            agent_engine_name: agent_capability
+                .as_ref()
+                .and_then(|capability| kernel.installed_app(&capability.provider).ok())
+                .map(|app| app.manifest.display_name.clone())
+                .unwrap_or_else(|| "The agent engine".into()),
+            rejected_tool_calls: vec![],
             agent_engine_features: agent_capability
                 .as_ref()
                 .and_then(|capability| {
@@ -2178,6 +2301,7 @@ pub(crate) fn prepare_chat_message_with_prompt_for_consumer(
             status_message,
             preparation_error: None,
             failed: false,
+            file_resources: file_resources.cloned(),
         }
     } else {
         let available_tools = plain_chat_tools(
@@ -2213,11 +2337,14 @@ pub(crate) fn prepare_chat_message_with_prompt_for_consumer(
             available_tool_refs,
             agent_engine_ref: None,
             agent_engine_version: None,
+            agent_engine_name: String::new(),
+            rejected_tool_calls: vec![],
             agent_engine_features: vec![],
             injected_context_receipt,
             status_message,
             preparation_error: None,
             failed: false,
+            file_resources: file_resources.cloned(),
         }
     };
 

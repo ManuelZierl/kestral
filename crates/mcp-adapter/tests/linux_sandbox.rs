@@ -38,20 +38,14 @@ fn packaged_backend_has_stdio_and_app_data_but_no_ambient_files_or_sockets() {
     fs::create_dir(&data).unwrap();
     fs::write(&outside, "synthetic private data").unwrap();
 
-    let overlapping = StdioTransport::spawn_sandboxed(
-        "sandbox-test",
-        "/usr/bin/true",
-        &[],
-        &payload,
-        &payload,
-        &[],
-    );
+    let overlapping =
+        StdioTransport::spawn_sandboxed("sandbox-test", "/usr/bin/true", &[], &payload, &payload);
     assert!(matches!(overlapping, Err(e) if e.to_string().contains("must be separate")));
 
     let support = native_backend_sandbox_support();
     if !support.supports_sandboxed_execution() {
         assert!(
-            std::env::var_os("KESTRAL_REQUIRE_LINUX_SANDBOX_TEST").is_none(),
+            std::env::var_os("KESTRAL_REQUIRE_SANDBOX_TEST").is_none(),
             "sandbox required in CI: {support:?}"
         );
         eprintln!("sandbox integration not exercised: {support:?}");
@@ -63,13 +57,13 @@ fn packaged_backend_has_stdio_and_app_data_but_no_ambient_files_or_sockets() {
     let python = fs::canonicalize("/usr/bin/python3").unwrap();
     let script = payload.join("probe.py");
     fs::write(&script, include_str!("fixtures/linux-sandbox-probe.py")).unwrap();
+    std::env::set_var("KESTRAL_TEST_AMBIENT", "must not be forwarded");
     let transport = StdioTransport::spawn_sandboxed(
         "sandbox-test",
         python.to_str().unwrap(),
         &[script.to_str().unwrap(), outside.to_str().unwrap()],
         &payload,
         &data,
-        &[("KESTRAL_TEST_AMBIENT", "not forwarded")],
     )
     .unwrap();
     let report = transport

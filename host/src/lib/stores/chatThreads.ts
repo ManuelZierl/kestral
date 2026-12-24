@@ -21,6 +21,7 @@ import {
 import type { ChatContribution, ChatProfileReceipt } from "$lib/api";
 import { synchronizeArtifactReferences } from "$lib/stores/artifacts";
 import { writable, get } from "svelte/store";
+import { newChatEngine } from "./newChatEngine";
 import { workspaceKey, workspaceSession } from "./workspace";
 import { recoverText, rememberText } from "./tabDrafts";
 
@@ -58,6 +59,7 @@ export function resetChatThreads() {
   sendingChatThreadIds.set(new Set());
   streamingChatReplies.set(new Map());
   chatDrafts.set(new Map());
+  chatSendStartedAt.clear();
 }
 
 function beginThreadMutation(threadId: string): () => void {
@@ -129,7 +131,12 @@ function updateStreamingReply(threadId: string, value: StreamingChatReply | null
   });
 }
 
+/// When each running send began, for the elapsed time shown beside Cancel.
+export const chatSendStartedAt = new Map<string, number>();
+
 function markThreadSending(threadId: string, sending: boolean) {
+  if (sending) chatSendStartedAt.set(threadId, Date.now());
+  else chatSendStartedAt.delete(threadId);
   sendingChatThreadIds.update((current) => {
     const next = new Set(current);
     if (sending) {
@@ -196,10 +203,12 @@ export async function selectChatThread(threadId: string) {
     // store remains not-loaded, so the UI does not mislabel unresolved ids as
     // removed or inconsistent.
   }
+  // While a change is in flight, a re-read of the open thread would undo what
+  // the view already shows. Opening that thread from elsewhere must still work.
   if (
     requestId !== selectRequestSequence ||
     mutationEpoch !== (threadMutationEpochs.get(threadId) ?? 0) ||
-    threadMutationsInFlight.has(threadId)
+    (threadMutationsInFlight.has(threadId) && get(activeChatThreadId) === threadId)
   ) {
     return;
   }
@@ -257,6 +266,7 @@ export function ensureChatThread(): Promise<void> {
 function isUntouchedChatDraft(thread: ChatThread): boolean {
   const draft = get(chatDrafts).get(thread.id);
   return thread.revision === 0
+    && (thread.chat_agent_engine_ref ?? null) === newChatEngine()
     && thread.messages.length === 0
     && !draft?.text
     && (draft?.contributions.length ?? 0) === 0;
@@ -283,7 +293,7 @@ async function createNewChatThreadOnce(): Promise<ChatThread> {
     if (selected && isUntouchedChatDraft(selected)) return selected;
   }
 
-  const thread = await createChatThread();
+  const thread = await createChatThread(newChatEngine());
   requireCurrentSession();
   selectRequestSequence += 1;
   activeChatThread.set(thread);
@@ -320,6 +330,25 @@ async function mutateThread(threadId: string, updateDraft: boolean, mutate: () =
 
 export function renameExistingChatThread(threadId: string, title: string) {
   return mutateThread(threadId, false, () => renameChatThread(threadId, title));
+}
+
+/// Stop the running reply, wait for it to end, then delete the conversation.
+export async function cancelAndDeleteChatThread(threadId: string) {
+  const session = workspaceSession();
+  await cancelChatMessage(threadId);
+  await new Promise<void>((resolve) => {
+    let unsubscribe: (() => void) | null = null;
+    let done = false;
+    unsubscribe = sendingChatThreadIds.subscribe((sending) => {
+      if (done || sending.has(threadId)) return;
+      done = true;
+      unsubscribe?.();
+      resolve();
+    });
+    if (done) unsubscribe();
+  });
+  if (session !== workspaceSession()) return;
+  await deleteExistingChatThread(threadId);
 }
 
 export async function deleteExistingChatThread(threadId: string) {
@@ -404,6 +433,13 @@ function persistPendingSend(threadId: string, value: PendingSend | null) {
 async function messageDigest(message: string): Promise<string> {
   const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(message));
   return Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/// An explicit resend is a new request, never a retry of the interrupted one.
+export async function sendMessageAgain(message: string) {
+  const threadId = get(activeChatThreadId);
+  if (threadId) persistPendingSend(threadId, null);
+  await sendMessageToActiveThread(message);
 }
 
 export async function sendMessageToActiveThread(

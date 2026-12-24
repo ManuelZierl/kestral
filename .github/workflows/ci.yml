@@ -33,6 +33,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
       - name: Formatting
         run: cargo fmt --manifest-path examples/action-script/Cargo.toml -- --check
       - name: Clippy
@@ -41,17 +45,43 @@ jobs:
       - name: Tests
         if: always()
         run: cargo test --locked --manifest-path examples/action-script/Cargo.toml
+      - name: Package and worker
+        if: always()
+        run: |
+          node examples/action-script/build.mjs
+          node --test examples/action-script/test/package.test.mjs examples/action-script/test/runs.test.mjs
       - name: Dependency audit
         if: always()
         run: |
           cargo install cargo-audit --version 0.22.2 --locked
           cargo audit --file examples/action-script/Cargo.lock
 
+  apps:
+    name: Apps build and test on their own (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # No names: every folder in apps/.
+          - os: ubuntu-22.04
+            apps: ""
+          - os: windows-latest
+            apps: antigravity daily-review dictation documents goal-chat hindsight-memory scoped-memory web-search
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Build and test each app outside the repository
+        run: node scripts/check-app.mjs ${{ matrix.apps }}
+
   linux-backend-sandbox:
     name: Packaged Linux backend isolation
     runs-on: ubuntu-24.04
     env:
-      KESTRAL_REQUIRE_LINUX_SANDBOX_TEST: "1"
+      KESTRAL_REQUIRE_SANDBOX_TEST: "1"
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -64,7 +94,7 @@ jobs:
       - name: Install Bubblewrap and host build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y bubblewrap python3-venv fonts-dejavu-core libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+          sudo apt-get install -y bubblewrap libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
       # ubuntu-24.04 sets kernel.apparmor_restrict_unprivileged_userns=1, so an
       # unconfined bwrap gets no capabilities in its new user namespace. Grant
       # userns to /usr/bin/bwrap the way an Ubuntu 24.04+ host must.
@@ -81,23 +111,92 @@ jobs:
           sudo apparmor_parser -r /etc/apparmor.d/bwrap
           sysctl kernel.apparmor_restrict_unprivileged_userns
       - name: Verify sandbox enforcement
-        run: cargo test --locked -p mcp-adapter --test linux_sandbox -- --nocapture
-      - name: Qualify offline document extraction and scoped retrieval
-        working-directory: examples/documents
-        run: |
-          envdir="$RUNNER_TEMP/document-parser"
-          /usr/bin/python3 -m venv "$envdir"
-          "$envdir/bin/python" -m pip install --only-binary=:all: -r requirements.txt python-docx==1.2.0 reportlab==5.1.3
-          curl --fail --location --retry 3 https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416418657359cb625c412a48b6e1d6d41c29bd/eng.traineddata -o "$envdir/eng.traineddata"
-          "$envdir/bin/python" build.py chat "$envdir/eng.traineddata"
-          "$envdir/bin/python" test.py
+        run: cargo test --locked -p mcp-adapter --test linux_sandbox --test native_sandbox -- --nocapture
       # The host crate bundles notices and the provider worker as resources.
       - name: Prepare host build resources
         run: |
           npm ci --prefix host
           node scripts/generate-third-party-notices.mjs
           npm run --prefix host provider-worker:package
-      - name: Install and use the Documents package through its surface
+      - name: Verify agent-worker sandbox enforcement
+        run: cargo test --locked -p host --lib agent_worker_protocol -- --nocapture
+
+  # Adapter crate only: each OS must prove its own backend sandbox.
+  native-backend-sandbox:
+    name: Native backend isolation (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      KESTRAL_REQUIRE_SANDBOX_TEST: "1"
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Verify sandbox enforcement
+        run: cargo test --locked -p mcp-adapter --lib --test native_sandbox --test conformance_stdio -- --nocapture
+      - name: Rust lints
+        run: cargo clippy --locked -p mcp-adapter --all-targets -- -D warnings
+
+  # Parse in the sandbox that each operating system really uses.
+  documents-package:
+    name: Documents package (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: host/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # The Linux parser can only use the system Python below /usr.
+      - uses: actions/setup-python@v6
+        if: runner.os != 'Linux'
+        with:
+          python-version: "3.13"
+      - name: Install Bubblewrap and host build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap python3-venv libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+          printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/bwrap >/dev/null
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap
+      - name: Build the package and test extraction
+        shell: bash
+        working-directory: apps/documents
+        run: |
+          envdir="$RUNNER_TEMP/document-parser"
+          if [ "$RUNNER_OS" = Linux ]; then /usr/bin/python3 -m venv "$envdir"; else python -m venv "$envdir"; fi
+          if [ "$RUNNER_OS" = Windows ]; then python="$envdir/Scripts/python.exe"; else python="$envdir/bin/python"; fi
+          "$python" -m pip install --only-binary=:all: -r requirements.txt python-docx==1.2.0 reportlab==5.1.3
+          curl --fail --location --retry 3 https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416418657359cb625c412a48b6e1d6d41c29bd/eng.traineddata -o "$envdir/eng.traineddata"
+          "$python" build.py chat "$envdir/eng.traineddata"
+          "$python" test.py
+          "$python" fixtures.py "$RUNNER_TEMP/documents"
+      # The host crate bundles notices and the provider worker as resources.
+      - name: Prepare host build resources
+        run: |
+          npm ci --prefix host
+          node scripts/generate-third-party-notices.mjs
+          npm run --prefix host provider-worker:package
+      - name: Install and use the package through its surface
+        env:
+          KESTRAL_DOCUMENTS_FIXTURES: ${{ runner.temp }}/documents
         run: cargo test --locked -p host --test packaged_app_lifecycle -- --ignored --exact documents_preview_and_index_through_packaged_surface
 
   test-linux:
@@ -122,24 +221,16 @@ jobs:
       - name: Test product budget checker
         run: node --test scripts/check-product-budgets.test.mjs scripts/check-alpha-release-evidence.test.mjs
       - name: Test promoted app contract verifier
-        run: node --test scripts/check-promoted-app-contracts.test.mjs
+        run: node --test scripts/check-promoted-app-contracts.test.mjs scripts/app-release-evidence.test.mjs
       - name: Verify promoted app contracts
         run: node scripts/check-promoted-app-contracts.mjs
-      - name: Verify external app isolation
-        run: node scripts/check-reference-app-isolation.mjs
+      - name: Verify that Kestral does not depend on its apps
+        run: node scripts/check-app-isolation.mjs
       - name: Verify focused app scaffold
         run: node --test scripts/create-app.test.mjs
       - name: Verify packed app creator
         working-directory: packages/create-kestral-app
         run: npm test
-      - name: Qualify Daily Review package and behavior
-        working-directory: examples/daily-review
-        run: npm test
-      - name: Qualify Hindsight Memory package and behavior
-        working-directory: examples/hindsight-memory
-        run: npm test
-      - name: Qualify search, dictation, scoped memory and ACP
-        run: node --test examples/web-search/test.mjs examples/dictation/test.mjs examples/scoped-memory/test.mjs examples/antigravity/test.mjs examples/documents/library.test.mjs
       - name: Install Tauri system dependencies
         run: |
           sudo apt-get update
@@ -188,6 +279,13 @@ jobs:
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - name: Rust test matrix
         run: cargo test --all-features
+      - name: Run action scripts through the real host and an MCP server
+        shell: bash
+        run: |
+          rustup target add wasm32-unknown-unknown
+          node examples/action-script/build.mjs
+          node --test examples/action-script/test/package.test.mjs examples/action-script/test/runs.test.mjs
+          cargo test -p host --all-features --lib action_script -- --ignored
       - name: Rust dependency audit
         run: |
           cargo install cargo-audit --version 0.22.2 --locked
@@ -225,6 +323,8 @@ jobs:
   test-windows:
     name: Core tests + packages (Windows)
     runs-on: windows-latest
+    env:
+      KESTRAL_REQUIRE_SANDBOX_TEST: "1"
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -239,24 +339,16 @@ jobs:
       - name: Test product budget checker
         run: node --test scripts/check-product-budgets.test.mjs scripts/check-alpha-release-evidence.test.mjs
       - name: Test promoted app contract verifier
-        run: node --test scripts/check-promoted-app-contracts.test.mjs
+        run: node --test scripts/check-promoted-app-contracts.test.mjs scripts/app-release-evidence.test.mjs
       - name: Verify promoted app contracts
         run: node scripts/check-promoted-app-contracts.mjs
-      - name: Verify external app isolation
-        run: node scripts/check-reference-app-isolation.mjs
+      - name: Verify that Kestral does not depend on its apps
+        run: node scripts/check-app-isolation.mjs
       - name: Verify focused app scaffold
         run: node --test scripts/create-app.test.mjs
       - name: Verify packed app creator
         working-directory: packages/create-kestral-app
         run: npm test
-      - name: Qualify Daily Review package and behavior
-        working-directory: examples/daily-review
-        run: npm test
-      - name: Qualify Hindsight Memory package and behavior
-        working-directory: examples/hindsight-memory
-        run: npm test
-      - name: Qualify search, dictation, scoped memory and ACP
-        run: node --test examples/web-search/test.mjs examples/dictation/test.mjs examples/scoped-memory/test.mjs examples/antigravity/test.mjs examples/documents/library.test.mjs
       - name: Install frontend toolchain
         working-directory: host
         run: npm ci
@@ -293,6 +385,13 @@ jobs:
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - name: Rust test matrix
         run: cargo test --all-features
+      - name: Run action scripts through the real host and an MCP server
+        shell: bash
+        run: |
+          rustup target add wasm32-unknown-unknown
+          node examples/action-script/build.mjs
+          node --test examples/action-script/test/package.test.mjs examples/action-script/test/runs.test.mjs
+          cargo test -p host --all-features --lib action_script -- --ignored
       - name: Native Windows credential integration
         run: cargo test -p host --test os_credentials -- --ignored --exact native_credential_round_trip_keeps_json_status_only
       - name: Build Windows backend

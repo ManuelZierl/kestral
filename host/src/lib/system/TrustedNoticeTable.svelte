@@ -25,7 +25,7 @@
 </script>
 
 {#if $trustedNotices.length === 0}
-  <p class="empty">No trusted notices yet in this session.</p>
+  <p class="empty">No trusted notices yet.</p>
 {:else}
   <div class="list">
     {#each $trustedNotices as record}
