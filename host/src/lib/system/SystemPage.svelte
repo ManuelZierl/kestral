@@ -8,12 +8,20 @@
     type ConfigStorageInfo,
     type KestralProfileView,
   } from "$lib/api";
+  import { activityTarget } from "$lib/stores/navigation";
   import { isRemoteTransport } from "$lib/hostTransport";
   import RunLedgerTable from "$lib/system/RunLedgerTable.svelte";
   import TrustedNoticeTable from "$lib/system/TrustedNoticeTable.svelte";
   import { refreshRecords, shellError } from "$lib/stores/hostState";
   import { refreshSystemReset, systemReset } from "$lib/stores/systemReset";
   import { refreshTrustedNotices } from "$lib/stores/trustedNotices";
+
+  const TABS = [
+    { id: "activity", label: "Activity" },
+    { id: "storage", label: "Storage and reset" },
+    { id: "about", label: "About" },
+  ] as const;
+  let tab = $state<(typeof TABS)[number]["id"]>("activity");
 
   let storageInfo = $state<ConfigStorageInfo | null>(null);
   let storageError = $state<string | null>(null);
@@ -83,6 +91,10 @@
     }
   }
 
+  $effect(() => {
+    if ($activityTarget) tab = "activity";
+  });
+
   onMount(() => {
     void refreshTrustedNotices().catch((error) => shellError.set(String(error)));
     void refreshRecords().catch((error) => shellError.set(String(error)));
@@ -92,10 +104,16 @@
 </script>
 
 <section class="stack">
+  <nav class="tabs" aria-label="System sections">
+    {#each TABS as item (item.id)}
+      <button type="button" aria-pressed={tab === item.id} onclick={() => (tab = item.id)}>{item.label}</button>
+    {/each}
+  </nav>
+  {#if tab === "activity"}
   <article class="card">
     <h2>Activity</h2>
     <p class="muted">
-      Capability work routed through Kestral this session, one entry per Run. Unsandboxed native
+      Capability work routed through Kestral, one entry per Run, newest first. Unsandboxed native
       backends can also act outside this history.
     </p>
     <RunLedgerTable />
@@ -104,6 +122,7 @@
     <h2>Recent trusted notices</h2>
     <TrustedNoticeTable />
   </article>
+  {:else if tab === "storage"}
   <article class="card">
     <h2>Local storage</h2>
     {#if storageInfo}
@@ -114,14 +133,16 @@
         </div>
         <div>
           <dt>Secrets store</dt>
-          <dd><code>{storageInfo.secrets_path}</code></dd>
+          <dd>
+            <code>{storageInfo.secrets_path}</code>
+            <p class="note">Contains credential references and status only; values stay in the OS vault.</p>
+          </dd>
         </div>
         <div>
           <dt>Chat store</dt>
           <dd><code>{storageInfo.chat_store_path}</code></dd>
         </div>
       </dl>
-      <p class="note">This file contains credential references and status only; values stay in the OS vault.</p>
     {:else if storageError}
       <p class="error">{storageError}</p>
     {:else}
@@ -190,6 +211,7 @@
     {#if resetStatus}<p class="success" role="status">{resetStatus}</p>{/if}
     {#if resetError}<p class="error" role="alert">{resetError}</p>{/if}
   </article>
+  {:else}
   <article class="card">
     <h2>About this host</h2>
     <p class="muted">
@@ -206,9 +228,27 @@
       Settings&nbsp;→&nbsp;Permissions.
     </p>
   </article>
+  {/if}
 </section>
 
 <style>
+  .tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+  }
+  .tabs button {
+    border: 1px solid var(--color-border-strong);
+    border-radius: 999px;
+    padding: 0.4rem 0.85rem;
+    background: var(--color-surface);
+    color: var(--color-text);
+    cursor: pointer;
+  }
+  .tabs button[aria-pressed="true"] {
+    border-color: var(--color-accent-border);
+    background: var(--color-accent-soft);
+  }
   .stack {
     margin-top: 1rem;
     display: grid;

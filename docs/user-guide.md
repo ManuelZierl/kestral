@@ -27,7 +27,7 @@ more appropriate document, canvas, form, dashboard, or other focused surface.
 | **Apps** | Inspect, install, update, enable, disable, and uninstall apps. |
 | **Artifacts** | Browse durable output produced by app runs, including provenance. |
 | **Settings** | Configure models, profiles, tool servers, file resources, package trust, app settings, permissions, appearance, and advanced features. |
-| **System** | Inspect Run activity, trusted notices, local storage status, host information, and the current-profile reset. |
+| **System** | **Activity**: Run history, newest 25 first with day headings, filters and **Show older**, and trusted notices. **Storage and reset**: local storage paths and the current-profile reset. **About**: host information. |
 
 Installed apps with standalone panel or dashboard surfaces also appear in the
 sidebar. A dashboard remains available there when it also integrates with
@@ -628,7 +628,7 @@ exact permission used for that action, and highlights it briefly.
 
 ## System reset
 
-**System → System reset** returns the currently running profile to fresh-install
+**System → Storage and reset** returns the currently running profile to fresh-install
 state. It permanently removes that profile's conversations, installed apps and
 host-managed app data, configuration, protected credentials, grants, artifacts,
 Run history, trusted notices, publisher trust decisions, tool and file-resource
@@ -638,7 +638,7 @@ In backend-only mode, stop and restart the backend after scheduling the reset;
 the remote console must pair again.
 
 While a reset is scheduled, every page shows **Reset pending** with a **Cancel
-reset** button, and **System → System reset** offers **Keep my data**. Either
+reset** button, and **System → Storage and reset** offers **Keep my data**. Either
 one withdraws the reset: nothing is deleted at the next start. After a reset has
 run, Kestral shows **System reset finished** until you choose **Dismiss** or the
 backend restarts again. Browser-side settings such as custom themes and the
