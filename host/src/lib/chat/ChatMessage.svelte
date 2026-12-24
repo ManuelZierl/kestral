@@ -76,10 +76,13 @@
       unregister: (messageId: string) => void;
       setRequested: (messageId: string, requested: boolean) => void;
     };
+    /// The agent engine that produced an assistant reply, when one did.
+    authorName?: string | null;
   }
 
   let {
     message,
+    authorName = null,
     threadId = "",
     threadResourceId = "",
     assistantMessageNumber = 1,
@@ -423,7 +426,7 @@
     message.role === "user"
       ? "You"
       : message.role === "assistant"
-        ? "Assistant"
+        ? (authorName ?? "Assistant")
         : message.role === "tool-status"
           ? "Tool"
           : "System",

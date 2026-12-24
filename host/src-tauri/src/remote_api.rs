@@ -482,7 +482,12 @@ async fn dispatch(
                 .await
             )
         }
-        "create_chat_thread" => done!(crate::create_chat_thread(state!()).await),
+        "create_chat_thread" => {
+            done!(
+                crate::create_chat_thread(state!(), optional_argument(&arguments, "agentEngine")?)
+                    .await
+            )
+        }
         "list_identities" => done!(crate::list_identities(state!())),
         "create_identity" => {
             done!(crate::create_identity(state!(), argument(&arguments, "request")?).await)
@@ -789,10 +794,17 @@ async fn dispatch(
                 .await
             )
         }
+        "cancel_mcp_connect" => done!(crate::cancel_mcp_connect(
+            state!(),
+            argument(&arguments, "serverId")?
+        )),
         "disconnect_mcp_server" => {
             done!(crate::disconnect_mcp_server(state!(), argument(&arguments, "serverId")?).await)
         }
         "list_mcp_export_profiles" => done!(crate::list_mcp_export_profiles(state!())),
+        "list_mcp_shareable_capabilities" => {
+            done!(crate::list_mcp_shareable_capabilities(state!()).await)
+        }
         "upsert_mcp_export_profile" => done!(
             crate::upsert_mcp_export_profile(state!(), argument(&arguments, "profile")?).await
         ),
@@ -1085,6 +1097,7 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         "app_surface_events"
         | "available_capabilities_for"
         | "cancel_llm_oauth"
+        | "cancel_mcp_connect"
         | "close_surface"
         | "discover_connector_models_draft"
         | "drain_event_inbox"
@@ -1132,6 +1145,7 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "list_trusted_notices"
         | "managed_data_request"
         | "mcp_export_recent_activity"
+        | "list_mcp_shareable_capabilities"
         | "mcp_gateway_status"
         | "open_surface"
         | "plan_managed_app_transition"
@@ -1635,6 +1649,7 @@ async fn handle_request(
             | "cancel_chat_audio"
             | "resolve_llm_oauth_prompt"
             | "cancel_llm_oauth"
+            | "cancel_mcp_connect"
     ) {
         None
     } else {

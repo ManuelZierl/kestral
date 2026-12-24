@@ -14,7 +14,7 @@
   } from "$lib/api";
   import ManagedAppDiffView from "$lib/apps/ManagedAppDiffView.svelte";
   import { activeAppId } from "$lib/stores/hostState";
-  import { openAppSettings } from "$lib/stores/navigation";
+  import { openAppPermissions, openAppSettings } from "$lib/stores/navigation";
   import { managedAppOperationLabel } from "$lib/apps/managedAppLifecycle";
   import { standaloneSurfaces } from "$lib/apps/standaloneSurfaces";
 
@@ -52,7 +52,6 @@
       active: "Active",
       disabled: "Disabled",
       failed: "Failed to start",
-      "needs-permissions": "Needs permissions",
     }[app.status] ?? app.status,
   );
   const signatureLabel = $derived(
@@ -175,6 +174,20 @@
     }
   }
 
+  // Enabling an app that is not running starts it again. Permissions that are
+  // already granted stay, so only missing ones are asked for.
+  async function retry() {
+    busy = true;
+    error = null;
+    try {
+      await onChanged(await setAppEnabled(app.id, true));
+    } catch (failure) {
+      error = `Could not restart ${app.display_name}: ${String(failure)}`;
+    } finally {
+      busy = false;
+    }
+  }
+
   async function disconnectToolServer() {
     if (!mcpServerId) return;
     busy = true;
@@ -213,6 +226,9 @@
       <span class="tag bundled">Bundled</span>
     {/if}
     <span class={`tag status status-${app.status}`}>{statusLabel}</span>
+    {#if app.unsandboxed}
+      <span class="tag unsandboxed" title="Its code runs with the full access of your user account.">Unsandboxed</span>
+    {/if}
     <span class="spacer"></span>
     <span class={`tag sig sig-${app.signature}`}>
       {signatureLabel}
@@ -244,13 +260,14 @@
       : ""}
   </p>
 
-  {#if app.status === "needs-permissions"}
-    <p class="notice warn">
-      {app.missing_permissions} permission{app.missing_permissions === 1 ? "" : "s"} not granted. Manage in Settings → Permissions.
+  {#if app.status === "active" && app.missing_permissions > 0}
+    <p class="permissions-note">
+      {app.missing_permissions} permission{app.missing_permissions === 1 ? "" : "s"} not granted. The app is running; actions that need {app.missing_permissions === 1 ? "it" : "them"} are refused.
+      <button type="button" onclick={() => openAppPermissions(app.id)}>Review permissions for {app.display_name}</button>
     </p>
   {/if}
-  {#if app.status === "failed" && app.status_detail}
-    <p class="notice danger">Startup failed: {app.status_detail}</p>
+  {#if app.status === "failed"}
+    <p class="notice danger">Failed to start: {app.status_detail}</p>
   {/if}
 
   {#if app.signature === "valid-unknown-key"}
@@ -343,7 +360,12 @@
   {/if}
 
   <div class="actions">
-    {#if installedApp && standaloneSurfaces(installedApp.manifest).length > 0 && app.status !== "disabled"}
+    {#if app.status === "failed" && !app.bundled}
+      <button type="button" onclick={() => void retry()} disabled={busy}>
+        {busy ? "Retrying…" : "Retry"}
+      </button>
+    {/if}
+    {#if installedApp && standaloneSurfaces(installedApp.manifest).length > 0 && app.status === "active"}
       <button onclick={() => activeAppId.set(app.id)} disabled={busy}>Open</button>
     {/if}
     {#if !app.bundled}
@@ -467,9 +489,18 @@
     background: var(--color-warning-soft);
     color: var(--color-danger-text);
   }
-  .status-needs-permissions {
+  .unsandboxed {
     background: var(--color-warning-soft);
     color: var(--color-warning-text);
+  }
+  .permissions-note {
+    margin: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    color: var(--color-text-muted);
+    font-size: 0.82rem;
   }
   .sig-valid-unknown-key,
   .sig-unsigned {

@@ -2,7 +2,7 @@
   import type { Artifact } from "$lib/api";
   import { purgePayload } from "$lib/stores/artifacts";
   import ArtifactRenderer from "$lib/stuff/ArtifactRenderer.svelte";
-  import { artifactPreview } from "$lib/stuff/artifactRenderer";
+  import { artifactPreview, artifactTitle } from "$lib/stuff/artifactRenderer";
   import ProvenanceLine from "$lib/stuff/ProvenanceLine.svelte";
 
   interface Props {
@@ -65,7 +65,7 @@
 >
   <div class="heading">
     <div class="title">
-      <h2>{artifact.title}</h2>
+      <h2>{artifactTitle(artifact)}</h2>
       <span>{artifact.artifact_type}</span>
     </div>
     <div class="heading-actions">
@@ -134,14 +134,16 @@
       <summary>View raw data</summary>
       <ArtifactRenderer {artifact} />
     </details>
-    {#if confirming}
-      <p>Remove this title and content permanently from the active workspace? Run history and provenance remain. Backups and existing copies are unaffected.</p>
-      <button disabled={purging} onclick={purge}>Purge permanently</button>
-      <button disabled={purging} onclick={() => { confirming = false; failure = ""; }}>Cancel</button>
-      {#if failure}<p role="alert">{failure}</p>{/if}
-    {:else}
-      <button onclick={() => confirming = true}>Purge content</button>
-    {/if}
+    <div class="purge">
+      {#if confirming}
+        <p>Remove this title and content permanently from the active workspace? Run history and provenance remain. Backups and existing copies are unaffected.</p>
+        <button type="button" class="danger" disabled={purging} onclick={purge}>Purge permanently</button>
+        <button type="button" disabled={purging} onclick={() => { confirming = false; failure = ""; }}>Cancel</button>
+        {#if failure}<p role="alert">{failure}</p>{/if}
+      {:else}
+        <button type="button" class="danger" onclick={() => confirming = true}>Purge content</button>
+      {/if}
+    </div>
   {/if}
 </article>
 
@@ -236,6 +238,25 @@
     font: inherit;
     font-size: 0.82rem;
     font-weight: 650;
+  }
+  button.danger {
+    border-color: var(--color-danger-border);
+    background: var(--color-danger-soft);
+    color: var(--color-danger-text);
+  }
+  .purge {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 0.75rem;
+    margin-top: 0.9rem;
+    padding-top: 0.75rem;
+    border-top: 1px solid var(--color-border-subtle);
+  }
+  .purge p {
+    flex-basis: 100%;
+    margin: 0;
+    font-size: 0.85rem;
   }
   button:disabled {
     cursor: wait;

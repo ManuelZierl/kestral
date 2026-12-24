@@ -5,6 +5,8 @@ import * as microphone from "./recording";
 import { get, type Writable } from "svelte/store";
 
 import type { ChatCompositionReceipt, ChatMessageView, ChatPromptPreview, ChatThread, ChatThreadSummary, HostConfig, InstalledApp } from "$lib/api";
+import { newChatEngine } from "$lib/stores/newChatEngine";
+import { bindWorkspaceStorage } from "$lib/stores/workspace";
 import ChatSurface from "./ChatSurface.svelte";
 
 function receipt(
@@ -659,6 +661,11 @@ describe("ChatSurface assistant profile selector", () => {
 });
 
 describe("ChatSurface agent engine selector", () => {
+  beforeEach(() => {
+    bindWorkspaceStorage("test-host", "profile");
+    localStorage.clear();
+  });
+
   it("says before sending that an unavailable engine falls back to Plain LLM", async () => {
     vi.spyOn(api, "listChatAgentEngines").mockResolvedValueOnce([]);
     seedActiveThread(thread({ chat_agent_engine_ref: "com.example.agent" }));
@@ -689,6 +696,41 @@ describe("ChatSurface agent engine selector", () => {
 
     await fireEvent.change(selector, { target: { value: "com.example.agent" } });
     expect(selectChatAgentEngine).toHaveBeenCalledWith("thread-1", "com.example.agent");
+  });
+
+  it("keeps an engine for new chats only when asked, and names it on its replies", async () => {
+    vi.spyOn(api, "listChatAgentEngines").mockResolvedValueOnce([{
+      app_id: "com.example.agent",
+      display_name: "Example Agent",
+      version: "1.0.0",
+      contract: "agent.run",
+      features: [],
+      available: true,
+      availability_reason: null,
+    }]);
+    seedActiveThread();
+    render(ChatSurface);
+    await screen.findByRole("combobox", { name: "Agent engine" });
+    expect(screen.queryByRole("checkbox", { name: "Use for new chats" })).toBeNull();
+
+    activeChatThread.update((thread) => ({
+      ...thread!,
+      chat_agent_engine_ref: "com.example.agent",
+      messages: [
+        { ...thread!.messages[0], id: "u", role: "user", text: "hi", artifact_ids: [], run_id: null, status: "completed", client_request_id: "request-1" },
+        { ...thread!.messages[0], id: "a", role: "assistant", text: "hello", artifact_ids: [], run_id: null, status: "completed", client_request_id: undefined },
+      ],
+      prompt_receipts: { "request-1": { agent_engine_ref: "com.example.agent/agent.run", layers: [] } as never },
+    }));
+
+    const remember = await screen.findByRole("checkbox", { name: "Use for new chats" });
+    expect(newChatEngine()).toBeNull();
+    await fireEvent.click(remember);
+    expect(newChatEngine()).toBe("com.example.agent");
+    expect(screen.getByText("com.example.agent")).toBeTruthy();
+    expect(screen.queryByText("Assistant")).toBeNull();
+    await fireEvent.click(remember);
+    expect(newChatEngine()).toBeNull();
   });
 
   it("reports an engine selection failure without hiding the current conversation", async () => {

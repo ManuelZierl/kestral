@@ -755,7 +755,8 @@ contributed surface kinds are treated as inline-only unless the app declares a
 separate, non-contributed standalone surface.
 
 Chat's `thread-actions` v1 extension point is for small actions on the visible
-conversation. Its context is `{ thread_id, resource_id, revision }`. The host
+conversation. Chat shows them beside the message box, in one row with the
+agent engine and dictation controls. Its context is `{ thread_id, resource_id, revision }`. The host
 remounts contributed surfaces when the active resource or observed revision
 changes, so the init context cannot silently refer to a previous conversation
 snapshot. A thread resource ID identifies the scope to request; it does not

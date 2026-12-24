@@ -518,6 +518,15 @@ pub(crate) async fn issue_grant_group(
             .collect::<Result<Vec<_>, _>>()
     })
     .await?;
+    approve_grant_group(host, prepared).await
+}
+
+/// Ask for prepared permissions of one holder in a single checklist and issue
+/// the ones the owner allowed.
+pub(crate) async fn approve_grant_group(
+    host: Arc<Host>,
+    prepared: Vec<PreparedGrant>,
+) -> Result<(), String> {
     let approvals = tauri::async_runtime::spawn_blocking(move || {
         PreparedGrant::await_grouped_approvals(prepared).map_err(|error| error.to_string())
     })
@@ -1375,18 +1384,42 @@ async fn upsert_mcp_export_profile(
     // let the pending install commit the stale snapshot, leaving the installed
     // principal's grants permanently disagreeing with the saved profile.
     let _transition_guard = host.mcp_export_transition.lock().await;
+    let saved = host
+        .config
+        .lock()
+        .map_err(|_| "config lock poisoned".to_string())?
+        .mcp_export_profile(&profile.id);
+    // Saving what is already saved changes nothing, whether or not it is live.
+    if saved.as_ref() == Some(&profile.profile) {
+        return Ok(profile);
+    }
     let profile_id = profile.id.clone();
+    let next = profile.profile.clone();
     let installed = with_kernel_blocking(host.inner().clone(), move |kernel| {
-        Ok(mcp_export::is_principal_installed(kernel, &profile_id))
+        let installed = mcp_export::is_principal_installed(kernel, &profile_id);
+        if !installed {
+            mcp_export::check_profile_change(kernel, saved.as_ref(), &next)?;
+        }
+        Ok(installed)
     })
     .await?;
     if installed {
-        return Err("disable an MCP export profile before editing it".into());
+        return Err("Disable this sharing profile before changing it.".into());
     }
     host.config
         .lock()
         .map_err(|_| "config lock poisoned".to_string())?
         .upsert_mcp_export_profile(profile)
+}
+
+#[tauri::command]
+async fn list_mcp_shareable_capabilities(
+    host: HostState<'_>,
+) -> Result<Vec<config::McpExportedCapability>, String> {
+    with_kernel_blocking(host.inner().clone(), |kernel| {
+        Ok(mcp_export::shareable_capabilities(kernel))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -3114,6 +3147,11 @@ fn list_mcp_servers(host: HostState<'_>) -> Result<Vec<McpServerStatusView>, Str
         .map(|server| {
             Ok(McpServerStatusView {
                 connected: host.mcp_connections.is_active(&server.id)?,
+                access: host
+                    .kernel
+                    .try_lock()
+                    .ok()
+                    .and_then(|kernel| mcp::tool_access(&kernel, &server.id)),
                 id: server.id,
                 display_name: server.display_name,
                 transport: server.transport,
@@ -3128,10 +3166,18 @@ fn upsert_mcp_server(
     server: McpServerConfigView,
 ) -> Result<McpServerConfigView, String> {
     let _reservation = host.mcp_connections.reserve(&server.id)?;
-    host.config
+    let mut config = host
+        .config
         .lock()
-        .map_err(|_| "config lock poisoned".to_string())?
-        .upsert_mcp_server(server)
+        .map_err(|_| "config lock poisoned".to_string())?;
+    let previous = config.mcp_server(&server.id);
+    let saved = config.upsert_mcp_server(server)?;
+    // A different command or address is a different server: whatever another
+    // app could do with the old one is not offered for it.
+    if previous.is_some_and(|previous| previous.transport != saved.transport) {
+        mcp::remembered_access::forget(host.paths.root(), &saved.id)?;
+    }
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -3140,7 +3186,8 @@ fn delete_mcp_server(host: HostState<'_>, server_id: String) -> Result<(), Strin
     host.config
         .lock()
         .map_err(|_| "config lock poisoned".to_string())?
-        .delete_mcp_server(&server_id)
+        .delete_mcp_server(&server_id)?;
+    mcp::remembered_access::forget(host.paths.root(), &server_id)
 }
 
 #[tauri::command]
@@ -3205,12 +3252,14 @@ async fn connect_mcp_server_for_host(
     let dialed = {
         let server_config = server_config.clone();
         let stdio_data_dir = mcp::stdio_data_dir(host.paths.root(), &server_id);
+        let cancel = reservation.cancel_probe();
         tauri::async_runtime::spawn_blocking(move || {
             mcp::dial_server(
                 &stdio_data_dir,
                 &server_config,
                 http_auth_header,
                 allow_unsafe_stdio,
+                cancel,
             )
         })
         .await
@@ -3220,9 +3269,7 @@ async fn connect_mcp_server_for_host(
         Ok(Ok(dialed)) => dialed,
         Ok(Err(error)) | Err(error) => {
             if error.contains("HTTP 401") {
-                return Err(format!(
-                    "MCP HTTP authentication failed (401 Unauthorized). Add or update this server's authentication credential, then retry. Technical detail: {error}"
-                ));
+                return Err("The server rejected the credential (HTTP 401 Unauthorized). Add or update it, then retry.".to_string());
             }
             return Err(error);
         }
@@ -3243,10 +3290,26 @@ async fn connect_mcp_server_for_host(
         .map_err(|error| format!("MCP approval task failed: {error}"))?;
     // Once dispatched the blocking job owns both the install and publication;
     // dropping the caller can no longer strand a handler without its client.
-    with_kernel_blocking(host, move |kernel| {
-        reservation.install(kernel, approval, client)
+    let unisolated = allow_unsafe_stdio
+        && matches!(
+            server_config.transport,
+            config::McpTransportConfig::Stdio { .. }
+        );
+    with_kernel_blocking(host.clone(), move |kernel| {
+        reservation.install(kernel, approval, client, unisolated)
     })
-    .await
+    .await?;
+    // The server is connected either way; a failed offer is not a failed
+    // connection.
+    if let Err(error) = mcp::remembered_access::offer(host, server_id).await {
+        eprintln!("could not offer earlier tool server access again: {error}");
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn cancel_mcp_connect(host: HostState<'_>, server_id: String) -> Result<(), String> {
+    host.mcp_connections.cancel_connect(&server_id)
 }
 
 #[tauri::command]
@@ -3255,12 +3318,20 @@ async fn disconnect_mcp_server(host: HostState<'_>, server_id: String) -> Result
     let surface_ui = host.surface_ui.clone();
     let removed_app = mcp::app_id_for_server(&server_id);
     let kernel = host.kernel.clone();
+    let profile_root = host.paths.root().to_path_buf();
     tauri::async_runtime::spawn_blocking(move || {
         let transition = mcp::begin_server_disconnect(&connections, &server_id)?;
         let result = kernel
             .lock()
             .map_err(|_| "kernel lock poisoned".to_string())
-            .and_then(|mut kernel| mcp::uninstall_server(&mut kernel, &server_id));
+            .and_then(|mut kernel| {
+                if let Err(error) =
+                    mcp::remembered_access::remember(&profile_root, &kernel, &server_id)
+                {
+                    eprintln!("could not remember tool server access: {error}");
+                }
+                mcp::uninstall_server(&mut kernel, &server_id)
+            });
         // Uninstalling an app drops any custom surface UI it registered, so a
         // removed app leaves no bundle behind for a later app to inherit.
         if let Err(error) = result {
@@ -3324,7 +3395,14 @@ fn app_status_views_now(host: &Arc<Host>) -> Result<Vec<AppStatusView>, CommandE
         .surface_ui
         .lock()
         .map_err(|_| "surface UI registry lock poisoned".to_string())?;
-    with_kernel_now(host, |kernel| Ok(manager.status_views(kernel, &surface_ui)))
+    let unisolated = host.mcp_connections.unisolated_app_ids()?;
+    with_kernel_now(host, |kernel| {
+        let mut views = manager.status_views(kernel, &surface_ui);
+        for view in &mut views {
+            view.unsandboxed |= unisolated.iter().any(|app| app.as_str() == view.id);
+        }
+        Ok(views)
+    })
 }
 
 /// The full manager list: bundled apps (read-only) plus every managed app.
@@ -3430,8 +3508,10 @@ async fn set_app_enabled(
             .map_err(|_| "app manager lock poisoned".to_string())?
             .set_enabled_state(&app_id, true)?;
         let installed_app_id = AppId::new(&app_id);
+        // A registered app whose backend did not start is not live; enabling
+        // it again is the retry, and keeps the permissions already granted.
         if with_kernel_blocking(host.inner().clone(), move |kernel| {
-            Ok(kernel.installed_app(&installed_app_id).is_ok())
+            Ok(kernel.is_app_live(&installed_app_id))
         })
         .await?
         {
@@ -3605,16 +3685,12 @@ fn get_chat_thread(host: HostState<'_>, thread_id: String) -> Result<ChatThread,
 }
 
 #[tauri::command]
-async fn create_chat_thread(host: HostState<'_>) -> Result<ChatThread, String> {
-    let selected_engine = with_kernel_blocking(host.inner().clone(), |kernel| {
-        let engines = chat_app::list_chat_agent_engines(kernel)?;
-        if engines.len() == 1 && engines[0].available {
-            let engine_ref = engines[0].app_id.clone();
-            let receipt = chat_app::resolve_chat_agent_engine_selection(kernel, &engine_ref)?;
-            Ok(Some((engine_ref, receipt)))
-        } else {
-            Ok(None)
-        }
+async fn create_chat_thread(
+    host: HostState<'_>,
+    agent_engine: Option<String>,
+) -> Result<ChatThread, String> {
+    let selected_engine = with_kernel_blocking(host.inner().clone(), move |kernel| {
+        Ok(chat_app::new_chat_engine(kernel, agent_engine.as_deref()))
     })
     .await?;
     let thread = {
@@ -4383,6 +4459,11 @@ fn build_host_with_lock(
         })
         .collect();
     for app_id in stale_mcp_apps {
+        if let Some(server_id) = app_id.as_str().strip_prefix("mcp-") {
+            if let Err(error) = mcp::remembered_access::remember(paths.root(), &kernel, server_id) {
+                eprintln!("could not remember tool server access: {error}");
+            }
+        }
         kernel
             .uninstall(&app_id)
             .map_err(|error| format!("remove stale MCP app '{}': {error}", app_id))?;
@@ -4749,6 +4830,7 @@ pub fn run() {
             attach_chat_artifact,
             clear_secret,
             connect_mcp_server,
+            cancel_mcp_connect,
             create_chat_thread,
             list_identities,
             create_identity,
@@ -4861,6 +4943,7 @@ pub fn run() {
             upsert_connector_config,
             upsert_mcp_server,
             upsert_mcp_export_profile,
+            list_mcp_shareable_capabilities,
             set_mcp_export_enabled,
             delete_mcp_export_profile,
             rotate_mcp_export_token,

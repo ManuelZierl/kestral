@@ -16,6 +16,7 @@
   import { mostInteractiveCondition } from "$lib/apps/capabilityAccess";
   import ChatMessage from "$lib/chat/ChatMessage.svelte";
   import Dictation from "$lib/chat/Dictation.svelte";
+  import { newChatEngine, setNewChatEngine } from "$lib/stores/newChatEngine";
   import {
     attachChatReadingObserver,
     createReadingOpportunityTracker,
@@ -155,6 +156,29 @@
     const known = availableAgentEngines.find((engine) => engine.app_id === ref);
     return { name: known?.display_name ?? ref, reason: known?.availability_reason ?? "It is disabled or no longer installed." };
   });
+  let defaultEngine = $state<string | null>(null);
+  const threadEngine = $derived($activeChatThread?.chat_agent_engine_ref ?? null);
+  $effect(() => {
+    if (usableAgentEngines.length > 0) defaultEngine = newChatEngine();
+  });
+
+  function handleDefaultEngineChange(event: Event) {
+    const checked = (event.currentTarget as HTMLInputElement).checked;
+    defaultEngine = checked ? threadEngine : null;
+    setNewChatEngine(defaultEngine);
+  }
+
+  // Name the engine that was sent the message, from the receipt the host stored with it.
+  function replyAuthor(messages: ChatMessageView[], index: number): string | null {
+    if (messages[index]?.role !== "assistant") return null;
+    for (let previous = index - 1; previous >= 0; previous -= 1) {
+      if (messages[previous].role !== "user") continue;
+      const appId = receiptFor(messages[previous])?.agent_engine_ref?.split("/")[0];
+      if (!appId) return null;
+      return $apps.find((app) => app.manifest.app_id === appId)?.manifest.display_name ?? appId;
+    }
+    return null;
+  }
   const selectedModelProfile = $derived.by(() => {
     const receipt = $activeChatThread?.model_profile_receipt;
     if (!receipt) return null;
@@ -1076,8 +1100,6 @@
         <!-- Extension contexts are init-only. Remount on thread or revision
              changes so inline apps never retain stale conversation context. -->
         <section class="chat-extensions" aria-label="Conversation app actions">
-          <ChatExtensionSlot pointName="thread-actions" context={{ thread_id: $activeChatThread.id, resource_id: $activeChatThread.resource_id, revision: $activeChatThread.revision }} />
-          <ChatExtensionSlot pointName="composer-context" context={{ thread_id: $activeChatThread.id, selection: "", request_id: `${$activeChatThread.id}:${$activeChatThread.revision}`.slice(0, 128) }} />
           <ChatExtensionSlot pointName="composer-actions" context={{ thread_id: $activeChatThread.id, draft_id: $activeChatThread.id, action: "review" }} />
         </section>
       {/key}
@@ -1214,6 +1236,7 @@
                 <div class="message-stack">
                   <ChatMessage
                     message={message}
+                    authorName={replyAuthor($activeChatThread?.messages ?? [], messageIndex)}
                     threadId={$activeChatThread?.id ?? ""}
                     threadResourceId={$activeChatThread?.resource_id ?? ""}
                     assistantMessageNumber={assistantMessageNumber($activeChatThread?.messages ?? [], messageIndex)}
@@ -1435,38 +1458,59 @@
           </div>
         </section>
       {/if}
-      {#if usableAgentEngines.length > 0 || $activeChatThread?.chat_agent_engine_ref}
-        <label class="profile-select">
-          <span>Agent engine</span>
-          <select value={unavailableEngine ? "plain-llm" : ($activeChatThread?.chat_agent_engine_ref ?? "plain-llm")} onchange={handleAgentEngineChange}>
-            <option value="plain-llm">Plain LLM</option>
-            {#each usableAgentEngines as engine}
-              <option value={engine.app_id}>{engine.display_name} / {engine.version}</option>
-            {/each}
-          </select>
-        </label>
-        {#if unavailableEngine}
-          <p class="profile-help" role="status">
-            {#if $activeChatThread?.identity_id}
-              This chat's identity uses {unavailableEngine.name}, which is not available. {unavailableEngine.reason}
-            {:else}
-              <strong>Using Plain LLM.</strong> {unavailableEngine.name} is not available. {unavailableEngine.reason}
-            {/if}
-            <button type="button" class="mini-btn ghost" onclick={() => currentTab.set("apps")}>Open Apps</button>
-          </p>
-        {:else if $activeChatThread?.chat_agent_engine_state?.status}
-          <p class="profile-help" role="status">
-            <strong>{$activeChatThread.chat_agent_engine_state.status === "fallback" ? "Using Plain LLM." : $activeChatThread.chat_agent_engine_state.status}</strong>
-            {#if $activeChatThread.chat_agent_engine_state.fallback_reason}
-              {$activeChatThread.chat_agent_engine_state.fallback_reason}
-            {/if}
-          </p>
+      <div class="composer-tools">
+        {#if usableAgentEngines.length > 0 || $activeChatThread?.chat_agent_engine_ref}
+          <label class="engine-select">
+            <span>Agent engine</span>
+            <select value={unavailableEngine ? "plain-llm" : (threadEngine ?? "plain-llm")} onchange={handleAgentEngineChange}>
+              <option value="plain-llm">Plain LLM</option>
+              {#each usableAgentEngines as engine}
+                <option value={engine.app_id}>{engine.display_name} / {engine.version}</option>
+              {/each}
+            </select>
+          </label>
+          {#if !unavailableEngine && (threadEngine !== null || defaultEngine !== null)}
+            <label class="engine-default">
+              <input
+                type="checkbox"
+                checked={threadEngine === defaultEngine}
+                onchange={handleDefaultEngineChange}
+              />
+              Use for new chats
+            </label>
+          {/if}
         {/if}
-      {/if}
-      {#if $activeChatThread && speechProviders.length}
-        {#key JSON.stringify([$activeChatThread.id, speechProviders.map(item => item.provider_app_id)])}
-          <Dictation providers={speechProviders} insert={insertTranscript} />
-        {/key}
+        {#if $activeChatThread && speechProviders.length}
+          {#key JSON.stringify([$activeChatThread.id, speechProviders.map(item => item.provider_app_id)])}
+            <Dictation providers={speechProviders} insert={insertTranscript} />
+          {/key}
+        {/if}
+        {#if $activeChatThread}
+          {#key `${$activeChatThread.resource_id}:${$activeChatThread.revision}`}
+            <!-- Extension contexts are init-only, as for the other chat slots. -->
+            <div class="composer-context">
+              <ChatExtensionSlot pointName="thread-actions" context={{ thread_id: $activeChatThread.id, resource_id: $activeChatThread.resource_id, revision: $activeChatThread.revision }} />
+              <ChatExtensionSlot pointName="composer-context" context={{ thread_id: $activeChatThread.id, selection: "", request_id: `${$activeChatThread.id}:${$activeChatThread.revision}`.slice(0, 128) }} />
+            </div>
+          {/key}
+        {/if}
+      </div>
+      {#if unavailableEngine}
+        <p class="profile-help" role="status">
+          {#if $activeChatThread?.identity_id}
+            This chat's identity uses {unavailableEngine.name}, which is not available. {unavailableEngine.reason}
+          {:else}
+            <strong>Using Plain LLM.</strong> {unavailableEngine.name} is not available. {unavailableEngine.reason}
+          {/if}
+          <button type="button" class="mini-btn ghost" onclick={() => currentTab.set("apps")}>Open Apps</button>
+        </p>
+      {:else if $activeChatThread?.chat_agent_engine_state?.status}
+        <p class="profile-help" role="status">
+          <strong>{$activeChatThread.chat_agent_engine_state.status === "fallback" ? "Using Plain LLM." : $activeChatThread.chat_agent_engine_state.status}</strong>
+          {#if $activeChatThread.chat_agent_engine_state.fallback_reason}
+            {$activeChatThread.chat_agent_engine_state.fallback_reason}
+          {/if}
+        </p>
       {/if}
       <div class="composer-box">
         <textarea
@@ -2179,6 +2223,49 @@
     background: var(--color-surface-raised);
     color: var(--color-text);
     padding: 0.45rem 0.65rem;
+  }
+  .composer-tools {
+    width: min(100%, 46rem);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem 0.75rem;
+  }
+  .composer-tools:empty {
+    display: none;
+  }
+  .engine-select,
+  .engine-default {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    min-width: 0;
+    color: var(--color-text-faint);
+    font-size: 0.72rem;
+    font-weight: 600;
+  }
+  .engine-default input {
+    width: auto;
+    margin: 0;
+  }
+  .engine-select select {
+    min-width: 0;
+    max-width: 14rem;
+    border: 1px solid var(--color-border-hover);
+    border-radius: 12px;
+    background: var(--color-surface-raised);
+    color: var(--color-text);
+    padding: 0.3rem 0.5rem;
+  }
+  .composer-context {
+    flex: 1 1 20rem;
+    min-width: 0;
+  }
+  .composer-context:empty {
+    display: none;
+  }
+  .composer-context :global(.extension-slot) {
+    margin-top: 0;
   }
   .model-profile-choice {
     width: min(100%, 46rem);

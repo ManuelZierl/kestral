@@ -275,6 +275,13 @@ and compact MCP result cards; each result card keeps a short preview and an
 can be enabled independently and stays inside a collapsed section below the
 reply.
 
+Every new chat uses **Plain LLM**, however many engines are installed. Choose
+an engine for one conversation in **Agent engine** next to the message box.
+Select **Use for new chats** to have later chats start with that engine; this
+choice is kept in this browser or desktop window for the current profile, and
+clearing the box returns new chats to Plain LLM. Replies from an engine carry
+its name.
+
 If the optional Agent Engine is absent or the `agent.run` grant is missing,
 Chat uses the plain grant-aware model/tool loop instead. It excludes the engine
 itself and the LLM Provider from model-visible tools. The UI shows a missing

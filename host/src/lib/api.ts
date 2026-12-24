@@ -327,12 +327,15 @@ export interface McpExportActivity {
   event: string;
   profile?: string;
   tool?: string;
-  outcome?: string;
+  outcome?: string | null;
+  reason?: string | null;
   remote?: string;
 }
 
 export interface McpServerStatusView extends McpServerConfigView {
   connected: boolean;
+  /** For a connected server: how many of its tools its app may still use. */
+  access?: { tools: number; allowed: number } | null;
 }
 
 export type ConnectorKind =
@@ -1085,7 +1088,9 @@ export interface AppStatusView {
   description: string;
   bundled: boolean;
   enabled: boolean;
-  status: "active" | "disabled" | "failed" | "needs-permissions";
+  status: "active" | "disabled" | "failed";
+  /** The app's native code runs with the full access of the user account. */
+  unsandboxed: boolean;
   status_detail: string | null;
   backend_kind: string;
   signature: "bundled" | "unsigned" | "valid-unknown-key" | "trusted" | "invalid" | "revoked";
@@ -1642,7 +1647,8 @@ export const removeChatContribution = (
 ) => invoke<ChatThread>("remove_chat_contribution", { threadId, sourceAppId, kind, itemId });
 export const attachChatArtifact = (threadId: string, artifactId: string, title: string) =>
   invoke<AttachChatArtifactResult>("attach_chat_artifact", { threadId, artifactId, title });
-export const createChatThread = () => invoke<ChatThread>("create_chat_thread");
+export const createChatThread = (agentEngine: string | null = null) =>
+  invoke<ChatThread>("create_chat_thread", { agentEngine });
 export const renameChatThread = (threadId: string, title: string) =>
   invoke<ChatThread>("rename_chat_thread", { threadId, title });
 export const deleteChatThread = (threadId: string) =>
@@ -1768,11 +1774,15 @@ export const hasMcpHttpAuthSecret = (serverId: string) =>
   invoke<boolean>("has_mcp_http_auth_secret", { serverId });
 export const connectMcpServer = (serverId: string, allowUnsafeStdio = false) =>
   invoke<void>("connect_mcp_server", { serverId, allowUnsafeStdio });
+export const cancelMcpConnect = (serverId: string) =>
+  invoke<void>("cancel_mcp_connect", { serverId });
 export const disconnectMcpServer = (serverId: string) =>
   invoke<void>("disconnect_mcp_server", { serverId });
 export const listMcpExportProfiles = () => invoke<McpExportProfileView[]>("list_mcp_export_profiles");
 export const upsertMcpExportProfile = (profile: McpExportProfileView) =>
   invoke<McpExportProfileView>("upsert_mcp_export_profile", { profile });
+export const listMcpShareableCapabilities = () =>
+  invoke<McpExportedCapability[]>("list_mcp_shareable_capabilities");
 export const setMcpExportEnabled = (profileId: string, enabled: boolean) =>
   invoke<void>("set_mcp_export_enabled", { profileId, enabled });
 export const deleteMcpExportProfile = (profileId: string) =>

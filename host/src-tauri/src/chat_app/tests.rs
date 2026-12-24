@@ -586,6 +586,14 @@ fn chat_agent_engine_discovery_and_selection_require_a_live_grant() {
 
     assert!(list_chat_agent_engines(&kernel).unwrap()[0].available);
     assert!(resolve_chat_agent_engine_selection(&kernel, TEST_AGENT_APP_ID).is_ok());
+
+    // Being the only installed engine does not make it the choice for a new chat.
+    assert!(new_chat_engine(&kernel, None).is_none());
+    assert!(new_chat_engine(&kernel, Some("not-installed")).is_none());
+    assert_eq!(
+        new_chat_engine(&kernel, Some(TEST_AGENT_APP_ID)).unwrap().0,
+        TEST_AGENT_APP_ID
+    );
 }
 
 #[test]

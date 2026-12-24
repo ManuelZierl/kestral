@@ -1,5 +1,7 @@
 <script lang="ts">
   import type { Artifact } from "$lib/api";
+  import { apps } from "$lib/stores/apps";
+  import { openActivity } from "$lib/stores/navigation";
   import { capabilityLabel } from "$lib/system/capabilityLabel";
 
   interface Props {
@@ -8,15 +10,16 @@
 
   let { artifact }: Props = $props();
 
-  // Short form for the inline line; the title attribute carries the full id
-  // for anyone who needs to correlate it with the run ledger.
-  const shortRunId = $derived(artifact.provenance.run_id.slice(0, 8));
+  const producer = $derived(
+    $apps.find((app) => app.manifest.app_id === artifact.provenance.produced_by)?.manifest.display_name
+      ?? artifact.provenance.produced_by,
+  );
 </script>
 
 <p class="provenance">
-  Made by <strong>{artifact.provenance.produced_by}</strong>
-  · {new Date(artifact.provenance.recorded_at).toLocaleDateString()}
-  · run <span title={artifact.provenance.run_id}>{shortRunId}</span>
+  Made by <strong title={artifact.provenance.produced_by}>{producer}</strong>
+  · <time datetime={artifact.provenance.recorded_at}>{new Date(artifact.provenance.recorded_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time>
+  · <button type="button" title={artifact.provenance.run_id} onclick={() => openActivity(artifact.provenance.run_id)}>View run</button>
   · {capabilityLabel(artifact.provenance.capability)}
 </p>
 
@@ -25,5 +28,15 @@
     color: var(--color-text-muted);
     margin: 0.75rem 0 0;
     font-size: 0.85rem;
+  }
+  button {
+    border: none;
+    background: transparent;
+    color: var(--color-accent-text);
+    padding: 0;
+    min-height: 1.5rem;
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
   }
 </style>

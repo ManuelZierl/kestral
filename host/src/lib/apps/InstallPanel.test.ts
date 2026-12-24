@@ -325,6 +325,7 @@ describe("InstallPanel", () => {
       bundled: false,
       enabled: true,
       status: "active",
+      unsandboxed: false,
       status_detail: null,
       backend_kind: "none",
       signature: "trusted",

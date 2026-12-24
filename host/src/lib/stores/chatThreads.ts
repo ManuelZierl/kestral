@@ -21,6 +21,7 @@ import {
 import type { ChatContribution, ChatProfileReceipt } from "$lib/api";
 import { synchronizeArtifactReferences } from "$lib/stores/artifacts";
 import { writable, get } from "svelte/store";
+import { newChatEngine } from "./newChatEngine";
 import { workspaceKey, workspaceSession } from "./workspace";
 import { recoverText, rememberText } from "./tabDrafts";
 
@@ -265,6 +266,7 @@ export function ensureChatThread(): Promise<void> {
 function isUntouchedChatDraft(thread: ChatThread): boolean {
   const draft = get(chatDrafts).get(thread.id);
   return thread.revision === 0
+    && (thread.chat_agent_engine_ref ?? null) === newChatEngine()
     && thread.messages.length === 0
     && !draft?.text
     && (draft?.contributions.length ?? 0) === 0;
@@ -291,7 +293,7 @@ async function createNewChatThreadOnce(): Promise<ChatThread> {
     if (selected && isUntouchedChatDraft(selected)) return selected;
   }
 
-  const thread = await createChatThread();
+  const thread = await createChatThread(newChatEngine());
   requireCurrentSession();
   selectRequestSequence += 1;
   activeChatThread.set(thread);

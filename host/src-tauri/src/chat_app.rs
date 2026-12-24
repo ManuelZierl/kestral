@@ -24,7 +24,8 @@ pub use prompt::{
 };
 use selection::compatible_granted_agent_engines;
 pub use selection::{
-    list_available_profiles, list_chat_agent_engines, resolve_chat_agent_engine_selection,
+    list_available_profiles, list_chat_agent_engines, new_chat_engine,
+    resolve_chat_agent_engine_selection,
 };
 pub(crate) use selection::{resolve_engine_for, resolve_live_profile, resolve_profile_selection};
 
@@ -1455,6 +1456,21 @@ impl ChatSession {
                         &tool_call.arguments,
                     );
                     tool_call.data_scope = data_scope.clone();
+                    if let Some(message) = crate::artifacts_app::refusal_before_approval(
+                        kernel,
+                        &tool_call.capability,
+                        &tool_call.arguments,
+                    ) {
+                        let _ = kernel.end_run(&child_run_id, RunTerminalState::Failed);
+                        state.transcript.push(LlmChatMessage {
+                            role: "tool".into(),
+                            content: message,
+                            tool_calls: None,
+                            tool_call_id: Some(tool_call.tool_call_id),
+                            name: Some(tool_call.tool_name),
+                        });
+                        return Ok(ChatStep::Continue);
+                    }
                     let prepared = match kernel.prepare_invocation_with_timeout(
                         &child_run_id,
                         &tool_call.capability,

@@ -550,6 +550,11 @@ fn dispatch_invocation(
             } else {
                 crate::tool_mapping::invocation_data_scope(&kernel, &app_id, &capability, &input)
             };
+            if let Some(message) =
+                crate::artifacts_app::refusal_before_approval(&kernel, &capability, &input)
+            {
+                return Err(message);
+            }
             kernel
                 .prepare_invocation_with_timeout(
                     &child_run_id,

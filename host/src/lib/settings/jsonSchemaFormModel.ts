@@ -191,12 +191,12 @@ export function collectJsonObject(
     const raw = values[field.name] ?? "";
     const blank = raw.trim() === "";
     if (!present) {
-      if (field.required) throw new Error(`${field.name} is required`);
+      if (field.required) throw new Error(`${field.title} is required`);
       continue;
     }
     if (blank && !field.required) continue;
     if (blank && field.type !== "string") {
-      throw new Error(`${field.name} is required`);
+      throw new Error(`${field.title} is required`);
     }
     try {
       const coerced = coerceFieldValue(field.type, raw);
@@ -219,7 +219,7 @@ export function collectJsonObject(
       }
       collected[field.name] = coerced;
     } catch (error) {
-      throw new Error(`${field.name} ${String((error as Error).message)}`);
+      throw new Error(`${field.title} ${String((error as Error).message)}`);
     }
   }
   return collected;

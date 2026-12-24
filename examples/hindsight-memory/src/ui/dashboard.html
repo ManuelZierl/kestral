@@ -65,18 +65,21 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; }
       <div><label for="default-namespace">Default namespace</label><select id="default-namespace"></select></div>
     </div>
     <div class="actions"><button type="submit">Save server settings</button></div>
+    <p id="setup-status" role="status" aria-live="polite"></p>
   </form>
   <h3>Automatic memory in Chat</h3>
   <p class="muted">Both switches start off. Turning memory off inside a Chat conversation always wins.</p>
   <label class="inline"><input id="auto-capture" type="checkbox"> Capture the Chat conversation I am viewing after each update</label>
   <label class="inline"><input id="auto-recall" type="checkbox"> Add related memories as context for my next Chat message</label>
   <div class="actions"><button id="save-automation" type="button" class="secondary">Save automatic memory</button><button id="probe" type="button" class="secondary">Test the server's model</button></div>
+  <p id="automation-status" role="status" aria-live="polite"></p>
 </section>
 
 <section aria-labelledby="ns-title">
   <h2 id="ns-title">2. Namespaces</h2>
   <p class="muted">Each namespace is a separate Hindsight bank. Recall never crosses banks. Each namespace belongs to ordinary Chat or to one named identity, and Chat or that identity needs its own permission for the namespace's resource ID. Automatic memory uses the default namespace unless a conversation is bound to another Chat namespace, and only namespaces marked “available to Chat”.</p>
   <div id="namespaces" class="list"></div>
+  <p id="namespace-status" role="status" aria-live="polite"></p>
   <details id="ns-editor">
     <summary>Create or edit a namespace</summary>
     <form id="ns-form">
@@ -116,9 +119,11 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; }
     <div><label for="import-namespace">Import into namespace</label><select id="import-namespace"></select></div>
   </div>
   <div class="actions"><button id="preview" type="button" class="secondary">Preview</button></div>
+  <p id="preview-status" role="status" aria-live="polite"></p>
   <div id="import-preview"></div>
   <label class="inline"><input id="import-consent" type="checkbox"> Send these items to my Hindsight server for processing as described in step 1.</label>
   <div class="actions"><button id="start-import" type="button" disabled>Start import</button><button id="stop-import" type="button" class="secondary" disabled>Stop after this batch</button></div>
+  <p id="import-status" role="status" aria-live="polite"></p>
   <progress id="import-progress" max="1" value="0" hidden></progress>
   <div id="import-report" role="status" aria-live="polite"></div>
   <p class="muted">Imports are resumable and idempotent: choose the same file again and press Start import. Items already stored unchanged are skipped and failed items are retried.</p>
@@ -137,6 +142,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; }
     <button id="src-list" type="button" class="secondary">List sources</button>
     <button id="retention" type="button" class="danger">Apply retention now</button>
   </div>
+  <p id="memory-status" role="status" aria-live="polite"></p>
   <div id="memories" class="list"></div>
 </section>
 
@@ -147,6 +153,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; }
   </div>
   <label class="inline"><input id="delete-bank" type="checkbox" checked> Also delete its whole Hindsight bank</label>
   <div class="actions"><button id="delete-ns" type="button" class="danger">Delete namespace</button></div>
+  <p id="delete-status" role="status" aria-live="polite"></p>
 </section>
 </main>
 <script>
@@ -160,10 +167,13 @@ let snapshot = null;
 let preview = null;
 let stopRequested = false;
 let busy = false;
+let selection = 0;
+// Messages appear in the section whose control started the work.
+let statusTarget = statusLine;
 
 function say(text, kind = "") {
-  statusLine.textContent = text;
-  statusLine.className = kind;
+  statusTarget.textContent = text;
+  statusTarget.className = kind;
 }
 
 function element(tag, props = {}, ...children) {
@@ -185,9 +195,10 @@ async function call(capability, input, goal) {
   throw new Error(outcome?.error || "The action did not complete.");
 }
 
-async function guarded(label, action) {
+async function guarded(label, where, action) {
   if (busy) return;
   busy = true;
+  statusTarget = $(where);
   say(`${label}…`);
   try {
     await action();
@@ -260,7 +271,7 @@ function editNamespace(ns) {
   $("#ns-id").focus();
 }
 
-$("#refresh").addEventListener("click", () => guarded("Loading status", refresh));
+$("#refresh").addEventListener("click", () => guarded("Loading status", "#status-line", refresh));
 
 // Consent names one server. Editing the address clears the confirmation so a
 // save cannot silently carry the old decision over to a new server.
@@ -272,13 +283,14 @@ $("#server-url").addEventListener("input", () => {
   }
   if ($("#acknowledged").checked) {
     $("#acknowledged").checked = false;
+    statusTarget = $("#setup-status");
     say("The server address changed. Confirm where the new server processes data before saving.", "warn");
   }
 });
 
 $("#setup").addEventListener("submit", (event) => {
   event.preventDefault();
-  guarded("Saving server settings", async () => {
+  guarded("Saving server settings", "#setup-status", async () => {
     const location = document.querySelector("input[name=location]:checked")?.value;
     const acknowledged = $("#acknowledged").checked;
     if (acknowledged && !location) throw new Error("Choose where your server processes data before confirming.");
@@ -291,19 +303,19 @@ $("#setup").addEventListener("submit", (event) => {
   });
 });
 
-$("#save-automation").addEventListener("click", () => guarded("Saving automatic memory", async () => {
+$("#save-automation").addEventListener("click", () => guarded("Saving automatic memory", "#automation-status", async () => {
   await window.appHost.updateConfig({ auto_capture: $("#auto-capture").checked, auto_recall: $("#auto-recall").checked });
   say("Automatic memory saved. It applies the next time a Chat conversation updates.");
 }));
 
-$("#probe").addEventListener("click", () => guarded("Testing the server's model", async () => {
+$("#probe").addEventListener("click", () => guarded("Testing the server's model", "#automation-status", async () => {
   const result = await call("probe_llm", { namespace: $("#mem-namespace").value || snapshot?.settings.default_namespace || "personal" }, "Test the Hindsight server's model");
   say(`Model check: ${JSON.stringify(result.result).slice(0, 300)}`);
 }));
 
 $("#ns-form").addEventListener("submit", (event) => {
   event.preventDefault();
-  guarded("Saving namespace", async () => {
+  guarded("Saving namespace", "#namespace-status", async () => {
     let bankConfig;
     try {
       bankConfig = JSON.parse($("#ns-config").value || "{}");
@@ -351,6 +363,7 @@ async function readPreview() {
 
 function renderPreview() {
   const target = $("#import-preview");
+  $("#start-import").disabled = !preview || preview.items.length === 0;
   if (!preview) return target.replaceChildren();
   const { summary, failures, items, format } = preview;
   const label = format ? (FORMATS[format] ?? TEXT_FORMATS[format]).label : "unsupported file";
@@ -361,11 +374,26 @@ function renderPreview() {
     items.length ? element("details", {}, element("summary", { textContent: "First items" }), element("ul", {}, items.slice(0, 15).map((item) => element("li", { textContent: `${item.title} (${item.kind}${item.updated_at ? `, ${item.updated_at.slice(0, 10)}` : ""})` })))) : null,
     failures.length ? element("details", { open: true }, element("summary", { class: "warn", textContent: `${failures.length} records cannot be read and will be skipped` }), element("ul", {}, failures.slice(0, 50).map((failure) => element("li", { textContent: `#${failure.index}${failure.source_id ? ` (${failure.source_id})` : ""}: ${failure.reason}` })))) : null,
   ].filter(Boolean));
-  $("#start-import").disabled = items.length === 0;
 }
 
-$("#preview").addEventListener("click", () => guarded("Reading the export", async () => {
-  preview = await readPreview();
+// A preview and the consent given for it belong to one choice of file and
+// format. Nothing from an earlier choice may stay ready to send.
+function clearPreview() {
+  selection += 1;
+  preview = null;
+  $("#import-consent").checked = false;
+  $("#preview-status").textContent = "";
+  $("#import-status").textContent = "";
+  renderPreview();
+}
+for (const id of ["#import-file", "#import-format", "#import-source"]) $(id).addEventListener("change", clearPreview);
+
+$("#preview").addEventListener("click", () => guarded("Reading the export", "#preview-status", async () => {
+  clearPreview();
+  const chosen = selection;
+  const read = await readPreview();
+  if (chosen !== selection) return say("The choice changed while the file was read. Preview it again.", "warn");
+  preview = read;
   renderPreview();
   say(preview.items.length ? "Review the preview, then confirm and start the import." : "Nothing importable was found.", preview.items.length ? "" : "warn");
 }));
@@ -397,17 +425,18 @@ async function importId(key) {
   return id;
 }
 
-$("#start-import").addEventListener("click", () => guarded("Importing", async () => {
-  if (!preview || preview.items.length === 0) throw new Error("Preview an export first.");
+$("#start-import").addEventListener("click", () => guarded("Importing", "#import-status", async () => {
+  const current = preview;
+  if (!current || current.items.length === 0) throw new Error("Preview an export first.");
   if (!$("#import-consent").checked) throw new Error("Confirm that these items may be sent to your Hindsight server.");
   const namespace = $("#import-namespace").value;
   if (!namespace) throw new Error("Load status and choose a namespace first.");
-  const id = await importId(`${preview.key}|${namespace}`);
+  const id = await importId(`${current.key}|${namespace}`);
   const progress = $("#import-progress");
-  const oversized = preview.items.filter((item) => JSON.stringify(item).length > BATCH_CHARS);
-  const sendable = preview.items.filter((item) => JSON.stringify(item).length <= BATCH_CHARS);
+  const oversized = current.items.filter((item) => JSON.stringify(item).length > BATCH_CHARS);
+  const sendable = current.items.filter((item) => JSON.stringify(item).length <= BATCH_CHARS);
   progress.hidden = false;
-  progress.max = preview.items.length;
+  progress.max = current.items.length;
   progress.value = 0;
   stopRequested = false;
   $("#stop-import").disabled = false;
@@ -417,7 +446,7 @@ $("#start-import").addEventListener("click", () => guarded("Importing", async ()
   try {
     for (const batch of batches(sendable)) {
       if (stopRequested) break;
-      const response = await call("import_items", { import_id: id, namespace, format: preview.format, total_items: sendable.length, items: batch }, `Import ${batch.length} items into ${namespace}`);
+      const response = await call("import_items", { import_id: id, namespace, format: current.format, total_items: sendable.length, items: batch }, `Import ${batch.length} items into ${namespace}`);
       for (const result of response.results) {
         if (result.status === "failed") {
           tally.failed += 1;
@@ -460,22 +489,33 @@ function describeSource(provenance) {
 function memoryRow(namespace, memory) {
   const row = element("div", { class: "item" });
   const editor = element("textarea", { value: memory.text, hidden: true, maxLength: 4000, ariaLabel: "Corrected memory text" });
+  const text = element("div", { textContent: memory.text });
+  const edit = (open) => {
+    editor.hidden = !open;
+    save.hidden = !open;
+    cancel.hidden = !open;
+    correct.hidden = open;
+    if (open) editor.focus();
+  };
+  const correct = element("button", { type: "button", class: "secondary", textContent: "Correct", onclick: () => edit(true) });
+  const save = element("button", { type: "button", textContent: "Save correction", hidden: true, onclick: () => guarded("Saving correction", "#memory-status", async () => {
+    const corrected = editor.value.trim();
+    await call("correct_memory", { namespace, memory_id: memory.id, text: corrected }, "Correct a memory");
+    text.textContent = corrected;
+    edit(false);
+    say("Correction saved.");
+  }) });
+  const cancel = element("button", { type: "button", class: "secondary", textContent: "Cancel", hidden: true, onclick: () => { editor.value = text.textContent || memory.text; edit(false); } });
   row.append(
-    element("div", {}, memory.text),
+    text,
     element("div", { class: "meta" },
       element("span", { class: "pill", textContent: memory.derivation === "consolidated-observation" ? "inferred across sources" : memory.provenance.basis === "stated-by-user" ? "stated by you" : "extracted from conversation" }),
       memory.state !== "valid" ? element("span", { class: "pill", textContent: memory.state }) : null,
       describeSource(memory.provenance)),
     editor,
     element("div", { class: "actions" },
-      element("button", { type: "button", class: "secondary", textContent: "Correct", onclick: () => {
-        if (editor.hidden) { editor.hidden = false; editor.focus(); return; }
-        guarded("Saving correction", async () => {
-          await call("correct_memory", { namespace, memory_id: memory.id, text: editor.value.trim() }, "Correct a memory");
-          say("Correction saved.");
-        });
-      } }),
-      element("button", { type: "button", class: "danger", textContent: "Forget", onclick: () => guarded("Forgetting", async () => {
+      correct, save, cancel,
+      element("button", { type: "button", class: "danger", textContent: "Forget", onclick: () => guarded("Forgetting", "#memory-status", async () => {
         await call("forget_memory", { namespace, memory_id: memory.id }, "Forget a memory");
         row.remove();
         say("Memory forgotten. Forget its source to erase what it came from.");
@@ -487,7 +527,7 @@ function memoryRow(namespace, memory) {
 }
 
 function forgetSource(namespace, documentId, row) {
-  return guarded("Deleting source", async () => {
+  return guarded("Deleting source", "#memory-status", async () => {
     const result = await call("forget_source", { namespace, document_id: documentId }, "Delete a memory source");
     row?.remove();
     say(`Source deleted with ${result.memories_deleted} extracted memories.`);
@@ -501,7 +541,7 @@ function sourceRow(namespace, source) {
     element("div", { class: "meta", textContent: `${describeSource({ origin: source.origin, source: source.source, title: null, source_time: source.source_updated_at })} · stored ${source.stored_at ? source.stored_at.slice(0, 10) : "never"} · ${source.status}${source.error ? `: ${source.error}` : ""}${source.message_count ? ` · ${source.message_count} messages` : ""}${source.attachment_count ? ` · ${source.attachment_count} attachment references` : ""}${source.retention_due ? " · past retention" : ""}` }),
     element("div", { class: "meta", textContent: `Source ID ${source.source_id}${source.import_id ? ` · import ${source.import_id}` : ""}` }),
     element("div", { class: "actions" },
-      element("button", { type: "button", class: "secondary", textContent: "Reindex", onclick: () => guarded("Reindexing", async () => {
+      element("button", { type: "button", class: "secondary", textContent: "Reindex", onclick: () => guarded("Reindexing", "#memory-status", async () => {
         await call("reindex_source", { namespace, document_id: source.document_id }, "Reindex a memory source");
         say("Reindex queued on the Hindsight server.");
       }) }),
@@ -510,14 +550,14 @@ function sourceRow(namespace, source) {
   return row;
 }
 
-$("#mem-list").addEventListener("click", () => guarded("Listing memories", async () => {
+$("#mem-list").addEventListener("click", () => guarded("Listing memories", "#memory-status", async () => {
   const namespace = $("#mem-namespace").value;
   const result = await call("list_memories", { namespace, filter: $("#mem-query").value, include_forgotten: $("#mem-forgotten").checked, limit: 50 }, "List memories");
   $("#memories").replaceChildren(...result.memories.map((memory) => memoryRow(namespace, memory)));
   say(`${result.memories.length} of ${result.total} memories shown.`);
 }));
 
-$("#mem-search").addEventListener("click", () => guarded("Searching", async () => {
+$("#mem-search").addEventListener("click", () => guarded("Searching", "#memory-status", async () => {
   const namespace = $("#mem-namespace").value;
   const query = $("#mem-query").value.trim();
   if (!query) throw new Error("Enter something to search for.");
@@ -526,19 +566,19 @@ $("#mem-search").addEventListener("click", () => guarded("Searching", async () =
   say(`${result.memories.length} memories recalled.`);
 }));
 
-$("#src-list").addEventListener("click", () => guarded("Listing sources", async () => {
+$("#src-list").addEventListener("click", () => guarded("Listing sources", "#memory-status", async () => {
   const namespace = $("#mem-namespace").value;
   const result = await call("list_sources", { namespace, limit: 100 }, "List memory sources");
   $("#memories").replaceChildren(...result.sources.map((source) => sourceRow(namespace, source)));
   say(`${result.sources.length} of ${result.total} sources shown.`);
 }));
 
-$("#retention").addEventListener("click", () => guarded("Applying retention", async () => {
+$("#retention").addEventListener("click", () => guarded("Applying retention", "#memory-status", async () => {
   const result = await call("apply_retention", { namespace: $("#mem-namespace").value }, "Delete sources past retention");
   say(result.cutoff === null ? "This namespace keeps sources until you delete them." : `${result.deleted.length} sources deleted${result.failed.length ? `, ${result.failed.length} failed` : ""}.`, result.failed.length ? "warn" : "");
 }));
 
-$("#delete-ns").addEventListener("click", () => guarded("Deleting namespace", async () => {
+$("#delete-ns").addEventListener("click", () => guarded("Deleting namespace", "#delete-status", async () => {
   const namespace = $("#delete-namespace").value;
   await call("delete_namespace", { namespace, delete_bank: $("#delete-bank").checked }, `Delete namespace ${namespace}`);
   await refresh();

@@ -419,9 +419,10 @@ the command's explicitly referenced absolute executable/script/asset files
 read-only and gives the process a private writable data directory inside the
 profile, never a shared temporary path. Relative
 script and asset paths cannot be resolved in this mode. If Bubblewrap is
-unavailable, or the command needs that unsupported layout, Kestral refuses the
-normal connection and shows an explicit **Connect without isolation** choice.
-That choice is an owner confirmation of residual filesystem and network
+unavailable, the command needs that unsupported layout, or the isolated server
+fails before it connects, Kestral refuses the normal connection and shows an
+explicit **Connect without isolation** choice beside the reason and the server's
+last error output. A command that does not exist gets no such choice. The choice is an owner confirmation of residual filesystem and network
 authority; it is never an automatic fallback. Windows and other unsupported
 platforms do not claim OS isolation for configured stdio servers.
 

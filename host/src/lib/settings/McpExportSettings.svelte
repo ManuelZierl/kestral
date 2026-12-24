@@ -5,6 +5,7 @@
     hasMcpExportToken,
     listApps,
     listMcpExportProfiles,
+    listMcpShareableCapabilities,
     mcpExportRecentActivity,
     mcpGatewayStatus,
     revokeMcpExportToken,
@@ -15,6 +16,7 @@
     upsertMcpExportProfile,
     type InstalledApp,
     type McpExportActivity,
+    type McpExportedCapability,
     type McpExportInteraction,
     type McpExportProfileView,
     type McpGatewayStatus,
@@ -26,7 +28,9 @@
   let gateway = $state<McpGatewayStatus>({ running: false, local_address: null });
   let activity = $state<McpExportActivity[]>([]);
   let tokenStatus = $state<Record<string, boolean>>({});
-  let revealedToken = $state<string | null>(null);
+  let shareable = $state<McpExportedCapability[]>([]);
+  // A new credential, shown once, in the card of the profile it belongs to.
+  let revealed = $state<{ profileId: string; token: string; copy: "" | "Copied" | "failed" } | null>(null);
   let error = $state<string | null>(null);
   let busy = $state(false);
   let editingId = $state<string | null>(null);
@@ -49,13 +53,25 @@
     node.focus();
   }
 
-  const capabilities = $derived(
-    apps.flatMap((app) => app.manifest.capabilities.map((capability) => ({
-      provider: app.manifest.app_id,
-      providerName: app.manifest.display_name,
-      capability: capability.name,
-      description: capability.description,
-    }))),
+  function sameAction(left: McpExportedCapability, right: McpExportedCapability): boolean {
+    return left.provider === right.provider && left.capability === right.capability;
+  }
+
+  function actionName(item: McpExportedCapability): string {
+    const app = apps.find((candidate) => candidate.manifest.app_id === item.provider);
+    return `${app?.manifest.display_name ?? item.provider}: ${item.capability}`;
+  }
+
+  // Everything that can be shared, plus whatever the edited profile already
+  // names: a selection that cannot be seen could not be taken back.
+  const choices = $derived(
+    [...shareable, ...draft.capabilities.filter((item) => !shareable.some((other) => sameAction(item, other)))]
+      .map((item) => ({
+        ...item,
+        available: shareable.some((other) => sameAction(item, other)),
+        description: apps.find((app) => app.manifest.app_id === item.provider)?.manifest.capabilities
+          .find((capability) => capability.name === item.capability)?.description ?? "",
+      })),
   );
 
   const interactionLabels: Record<McpExportProfileView["interaction"], string> = {
@@ -86,10 +102,11 @@
 
   async function load() {
     try {
-      [profiles, apps, gateway] = await Promise.all([
+      [profiles, apps, gateway, shareable] = await Promise.all([
         listMcpExportProfiles(),
         listApps(),
         mcpGatewayStatus(),
+        listMcpShareableCapabilities(),
       ]);
       tokenStatus = Object.fromEntries(
         await Promise.all(profiles.map(async (profile) => [profile.id, await hasMcpExportToken(profile.id)])),
@@ -113,6 +130,7 @@
     const parts = [entry.event.replace(/-/g, " ")];
     if (entry.tool) parts.push(entry.tool);
     if (entry.outcome) parts.push(entry.outcome);
+    if (entry.reason) parts.push(entry.reason);
     if (entry.profile) parts.push(`(${entry.profile})`);
     return parts.join(" · ");
   }
@@ -124,29 +142,34 @@
 
   function edit(profile: McpExportProfileView) {
     editingId = profile.id;
-    draft = structuredClone(profile);
-    revealedToken = null;
+    // A state proxy cannot be structured-cloned; take a plain copy.
+    draft = $state.snapshot(profile);
     error = null;
   }
 
   function create() {
     editingId = "";
     draft = emptyProfile();
-    revealedToken = null;
     error = null;
   }
 
-  function selected(provider: string, capability: string): boolean {
-    return draft.capabilities.some((item) => item.provider === provider && item.capability === capability);
+  function selected(choice: McpExportedCapability): boolean {
+    return draft.capabilities.some((item) => sameAction(item, choice));
   }
 
-  function toggleCapability(provider: string, capability: string) {
-    if (selected(provider, capability)) {
-      draft.capabilities = draft.capabilities.filter(
-        (item) => item.provider !== provider || item.capability !== capability,
-      );
-    } else {
-      draft.capabilities = [...draft.capabilities, { provider, capability }];
+  function toggleCapability({ provider, capability }: McpExportedCapability) {
+    draft.capabilities = selected({ provider, capability })
+      ? draft.capabilities.filter((item) => !sameAction(item, { provider, capability }))
+      : [...draft.capabilities, { provider, capability }];
+  }
+
+  async function copyToken() {
+    if (!revealed) return;
+    try {
+      await navigator.clipboard.writeText(revealed.token);
+      revealed.copy = "Copied";
+    } catch {
+      revealed.copy = "failed";
     }
   }
 
@@ -191,8 +214,9 @@
 
   async function rotate(profileId: string) {
     pendingConfirm = null;
+    error = null;
     try {
-      revealedToken = await rotateMcpExportToken(profileId);
+      revealed = { profileId, token: await rotateMcpExportToken(profileId), copy: "" };
       tokenStatus[profileId] = true;
     } catch (failure) {
       error = String(failure);
@@ -201,10 +225,11 @@
 
   async function revoke(profileId: string) {
     pendingConfirm = null;
+    error = null;
     try {
       await revokeMcpExportToken(profileId);
       tokenStatus[profileId] = false;
-      revealedToken = null;
+      revealed = null;
     } catch (failure) {
       error = String(failure);
     }
@@ -212,6 +237,7 @@
 
   async function remove(profileId: string) {
     pendingConfirm = null;
+    error = null;
     try {
       await deleteMcpExportProfile(profileId);
       if (editingId === profileId) editingId = null;
@@ -222,6 +248,7 @@
   }
 
   async function toggleGateway() {
+    error = null;
     try {
       gateway = gateway.running
         ? (await stopMcpGateway(), { running: false, local_address: null })
@@ -250,9 +277,27 @@
       <section class="profile">
         <div class="profile-head">
           <div><strong>{profile.display_name}</strong><code>{profile.id}</code></div>
-          <span>{profile.enabled ? "Enabled" : "Disabled"}</span>
+          <span>{tokenStatus[profile.id] === false ? "No credential" : profile.enabled ? "Enabled" : "Disabled"}</span>
         </div>
         <p>{profile.capabilities.length} exact action{profile.capabilities.length === 1 ? "" : "s"}; {interactionLabels[profile.interaction]}</p>
+        <ul class="actions-list">
+          {#each profile.capabilities as item (`${item.provider}/${item.capability}`)}
+            <li>
+              {actionName(item)}{#if !shareable.some((other) => sameAction(item, other))}
+                <span class="warning-text">(not available to remote clients)</span>{/if}
+            </li>
+          {/each}
+        </ul>
+        {#if revealed?.profileId === profile.id}
+          <div class="token" role="status">
+            <strong>Credential shown once</strong>
+            <code>{revealed.token}</code>
+            <button type="button" onclick={copyToken}>{revealed.copy === "Copied" ? "Copied" : "Copy"}</button>
+            <p>
+              {revealed.copy === "failed" ? "Copying failed. Select the credential and copy it." : "Store it now. The host will not display it again."}
+            </p>
+          </div>
+        {/if}
         {#if profile.expose_results || profile.expose_artifacts}
           <p class="warning">Remote clients may receive local result or artifact information.</p>
         {/if}
@@ -315,7 +360,8 @@
   {#if editingId !== null}
     <form class="editor" onsubmit={(event) => { event.preventDefault(); void save(); }}>
       <h3>{editingId === "" ? "New export profile" : "Edit export profile"}</h3>
-      <label>Profile ID <input bind:value={draft.id} disabled={editingId !== ""} required pattern="[a-z0-9][a-z0-9-]*" /></label>
+      {#if editingId !== "" && draft.enabled}<p class="warning">This profile is enabled. Disable it to change it.</p>{/if}
+      <label>Profile ID <input bind:value={draft.id} disabled={editingId !== ""} required pattern="[a-z0-9][a-z0-9\-]*" /></label>
       <label>Display name <input bind:value={draft.display_name} required /></label>
       <label>Call policy
         <select bind:value={draft.interaction}>
@@ -327,9 +373,10 @@
       <label>Rate limit per minute <input type="number" min="1" max="600" bind:value={draft.rate_limit_per_minute} /></label>
       <fieldset>
         <legend>Exact actions</legend>
-        {#each capabilities as item (`${item.provider}/${item.capability}`)}
-          <label class="check"><input type="checkbox" checked={selected(item.provider, item.capability)} onchange={() => toggleCapability(item.provider, item.capability)} /> <span><strong>{item.providerName}: {item.capability}</strong><small>{item.description}</small></span></label>
+        {#each choices as item (`${item.provider}/${item.capability}`)}
+          <label class="check"><input type="checkbox" checked={selected(item)} onchange={() => toggleCapability(item)} /> <span><strong>{actionName(item)}</strong><small>{item.available ? item.description : "Not available to remote clients. Clear it to remove it from the profile."}</small></span></label>
         {/each}
+        <p class="telemetry">Actions that work on a particular file, folder, conversation or model profile are not listed: remote clients cannot choose one.</p>
       </fieldset>
       <label class="check"><input type="checkbox" bind:checked={draft.expose_results} /> Return full action results</label>
       <label class="check"><input type="checkbox" bind:checked={draft.expose_artifacts} /> Return artifact references</label>
@@ -338,9 +385,6 @@
     </form>
   {/if}
 
-  {#if revealedToken}
-    <div class="token" role="status"><strong>Credential shown once</strong><code>{revealedToken}</code><p>Store it now. The host will not display it again.</p></div>
-  {/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
 
   <section class="activity">
@@ -376,6 +420,9 @@
   fieldset { display: grid; gap: 0.5rem; border: 1px solid var(--color-border); border-radius: 10px; }
   .check { grid-template-columns: auto minmax(0, 1fr); align-items: start; }
   .check span { display: grid; }
+  .actions-list { margin: 0; padding-left: 1.1rem; overflow-wrap: anywhere; }
+  .warning-text { color: var(--color-warning-text); }
+  .token p { margin: 0; }
   small { color: var(--color-text-muted); }
   button { width: fit-content; min-height: 2rem; border: 1px solid var(--color-border-strong); border-radius: 8px; background: var(--color-surface-raised); color: var(--color-text); padding: 0.4rem 0.7rem; }
   .danger, .error { color: var(--color-danger-text); }
