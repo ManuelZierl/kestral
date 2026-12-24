@@ -4068,13 +4068,19 @@ fn revoke_and_remember(host: &Host, kernel: &mut Kernel, grant_id: &GrantId) -> 
 
 /// The user's answer to a trusted-chrome prompt.
 #[tauri::command]
-fn resolve_approval(host: HostState<'_>, request_id: u64, approved: bool) -> Result<(), String> {
+fn resolve_approval(
+    host: HostState<'_>,
+    request_id: u64,
+    approved: bool,
+) -> Result<chrome::Resolution, String> {
     let asked = host.pending.request(request_id);
-    host.pending.resolve(request_id, approved)?;
+    let resolution = host.pending.resolve(request_id, approved)?;
     if let Some(chrome::ChromeRequest::GrantIssuance { prompt, .. }) = asked {
-        remember_answers(&host, [(prompt, approved)]);
+        if resolution == chrome::Resolution::Recorded {
+            remember_answers(&host, [(prompt, approved)]);
+        }
     }
-    Ok(())
+    Ok(resolution)
 }
 
 /// Permission requests that were denied because nobody answered in time.
@@ -4111,14 +4117,17 @@ fn resolve_install_approval(
     request_id: u64,
     event_approved: Option<bool>,
     grant_approvals: Vec<bool>,
-) -> Result<(), String> {
+) -> Result<chrome::Resolution, String> {
     let asked = host.pending.request(request_id);
-    host.pending
-        .resolve_install(request_id, event_approved, grant_approvals.clone())?;
+    let resolution =
+        host.pending
+            .resolve_install(request_id, event_approved, grant_approvals.clone())?;
     if let Some(chrome::ChromeRequest::InstallApproval { prompt, .. }) = asked {
-        remember_answers(&host, prompt.grants.into_iter().zip(grant_approvals));
+        if resolution == chrome::Resolution::Recorded {
+            remember_answers(&host, prompt.grants.into_iter().zip(grant_approvals));
+        }
     }
-    Ok(())
+    Ok(resolution)
 }
 
 #[tauri::command]

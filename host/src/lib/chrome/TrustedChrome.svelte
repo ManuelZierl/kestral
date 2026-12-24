@@ -10,6 +10,7 @@
     resolveApproval,
     resolveInstallApproval,
     resolveLlmOAuthPrompt,
+    type ApprovalResolution,
     type ChromeRequest,
   } from "$lib/api";
   import {
@@ -64,6 +65,13 @@
   let queue = $state<ChromeRequest[]>([]);
   let notices = $state<TrustedNoticeRecord[]>([]);
   let timedOut = $state<ChromeRequest[]>([]);
+  let settledNotices = $state<{ id: number; message: string }[]>([]);
+  let nextSettledNoticeId = 0;
+  // Set briefly after the host swaps the dialog by itself, so that a click
+  // meant for the old request cannot answer the next one.
+  let settling = $state(false);
+  let decidingId: number | null = null;
+  let now = $state(Date.now());
   let downloadNotices = $state<DownloadNotice[]>([]);
   let nextDownloadNoticeId = 0;
   let deciding = $state(false);
@@ -117,6 +125,55 @@
     void dismissTimedOut(request.request_id);
   }
 
+  const SETTLE_MS = 700;
+  const APPROVAL_SECONDS = 300;
+
+  function timeLeft(expiresAt: string): string {
+    const seconds = Math.ceil((Date.parse(expiresAt) - now) / 1000);
+    if (!Number.isFinite(seconds)) return "a few minutes";
+    const left = Math.min(APPROVAL_SECONDS, Math.max(0, seconds));
+    return `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+  }
+
+  function advance() {
+    activeInteraction = queue.length > 0 ? "approval" : oauthQueue.length > 0 ? "oauth" : null;
+  }
+
+  function explainSettled(message: string) {
+    const id = ++nextSettledNoticeId;
+    settledNotices = [...settledNotices, { id, message }].slice(-3);
+    setTimeout(() => {
+      settledNotices = settledNotices.filter((notice) => notice.id !== id);
+    }, 10_000);
+  }
+
+  function holdAnswers() {
+    settling = true;
+    setTimeout(() => (settling = false), SETTLE_MS);
+  }
+
+  function settledMessage(resolution: ApprovalResolution | "answered-allow" | "answered-deny"): string {
+    switch (resolution) {
+      case "already-allowed":
+      case "answered-allow":
+        return "Already allowed in another window.";
+      case "already-refused":
+      case "answered-deny":
+        return "Already refused in another window.";
+      default:
+        return "That request had already expired and was denied.";
+    }
+  }
+
+  function closeSettled(requestId: number, resolution: ApprovalResolution | "answered-allow" | "answered-deny") {
+    const index = queue.findIndex((request) => request.request_id === requestId);
+    if (index < 0) return;
+    queue = queue.filter((request) => request.request_id !== requestId);
+    explainSettled(settledMessage(resolution));
+    if (index === 0) holdAnswers();
+    advance();
+  }
+
   // Keep the safe choice focused without scrolling the question out of view.
   async function focusSafeChoice() {
     await tick();
@@ -142,6 +199,15 @@
       activeInteraction = queue.length > 0 ? "approval" : oauthQueue.length > 0 ? "oauth" : null;
       void loadTimedOut();
     });
+    const unlistenResolved = listenHostEvent<{ request_id: number; approved: boolean }>(
+      "trusted-chrome:request-resolved",
+      ({ request_id, approved }) => {
+        // This window's own answer is handled where it was given.
+        if (request_id === decidingId) return;
+        closeSettled(request_id, approved ? "answered-allow" : "answered-deny");
+      },
+    );
+    const clock = setInterval(() => (now = Date.now()), 1000);
     void loadTimedOut();
     const unlistenOAuth = listenHostEvent<LlmOAuthEvent>("trusted-chrome:oauth", (event) => {
       oauthQueue = applyOAuthEvent(oauthQueue, event);
@@ -204,6 +270,7 @@
       unlistenRequest,
       unlistenNotice,
       unlistenExpired,
+      unlistenResolved,
       unlistenOAuth,
       unlistenDownload,
     ]).then(() => {
@@ -215,6 +282,8 @@
       unlistenRequest.then((unlisten) => unlisten());
       unlistenNotice.then((unlisten) => unlisten());
       unlistenExpired.then((unlisten) => unlisten());
+      unlistenResolved.then((unlisten) => unlisten());
+      clearInterval(clock);
       unlistenOAuth.then((unlisten) => unlisten());
       unlistenDownload.then((unlisten) => unlisten());
       unsubscribeStarted();
@@ -232,6 +301,10 @@
       const previous = routineApprovals[0]?.run_id;
       const selected = pending.find((item) => item.run_id === previous);
       routineApprovals = selected ? [selected, ...pending.filter((item) => item !== selected)] : pending;
+      if (previous && !selected && !deferred && activeInteraction === null) {
+        explainSettled("That routine request was answered elsewhere or has expired.");
+        holdAnswers();
+      }
       if (!selected) routineApprovalError = null;
     } catch (failure) {
       if (version !== inboxVersion) return;
@@ -254,7 +327,7 @@
   }
 
   async function decideRoutine(approved: boolean) {
-    if (!currentRoutineApproval || routineApprovalBusy) return;
+    if (!currentRoutineApproval || routineApprovalBusy || settling) return;
     const runId = currentRoutineApproval.run_id;
     ++inboxVersion;
     routineApprovalBusy = true;
@@ -269,43 +342,45 @@
     }
   }
 
-  async function decide(approved: boolean) {
-    if (!current || deciding) return;
+  // Send one answer and leave the queue only once it actually landed. A dropped
+  // Deny on a trust boundary must never look like it succeeded.
+  async function answer(requestId: number, send: () => Promise<ApprovalResolution>) {
     deciding = true;
+    decidingId = requestId;
     decisionError = null;
     try {
-      await resolveApproval(current.request_id, approved);
-      // Only advance once the decision actually landed. A dropped Deny on a
-      // trust boundary must never look like it succeeded.
-      queue = queue.slice(1);
-      activeInteraction = queue.length > 0 ? "approval" : oauthQueue.length > 0 ? "oauth" : null;
+      const resolution = await send();
+      if (resolution && resolution !== "recorded") {
+        closeSettled(requestId, resolution);
+        return;
+      }
+      queue = queue.filter((request) => request.request_id !== requestId);
+      advance();
     } catch (failure) {
       decisionError = String(failure);
     } finally {
       deciding = false;
+      decidingId = null;
     }
+  }
+
+  async function decide(approved: boolean) {
+    if (!current || deciding || settling) return;
+    const requestId = current.request_id;
+    await answer(requestId, () => resolveApproval(requestId, approved));
   }
 
   // Answer a batched install checklist in one decision. Approving issues the
   // grants the user left checked (the app installs with whatever it is given);
   // denying refuses everything, including the app's event feed.
   async function decideInstall(approve: boolean) {
-    if (!current || current.kind !== "install-approval" || deciding) return;
-    deciding = true;
-    decisionError = null;
-    try {
-      const grantApprovals = approve
-        ? current.prompt.grants.map((_, index) => installSelections[index] ?? false)
-        : current.prompt.grants.map(() => false);
-      const eventApproved = current.prompt.event ? approve : null;
-      await resolveInstallApproval(current.request_id, eventApproved, grantApprovals);
-      queue = queue.slice(1);
-      activeInteraction = queue.length > 0 ? "approval" : oauthQueue.length > 0 ? "oauth" : null;
-    } catch (failure) {
-      decisionError = String(failure);
-    } finally {
-      deciding = false;
-    }
+    if (!current || current.kind !== "install-approval" || deciding || settling) return;
+    const requestId = current.request_id;
+    const grantApprovals = approve
+      ? current.prompt.grants.map((_, index) => installSelections[index] ?? false)
+      : current.prompt.grants.map(() => false);
+    const eventApproved = current.prompt.event ? approve : null;
+    await answer(requestId, () => resolveInstallApproval(requestId, eventApproved, grantApprovals));
   }
 
   // A fresh request clears any stale error and moves focus to Deny (the safe
@@ -602,7 +677,7 @@
         </p>
       {/if}
 
-      <p class="timeout-note">Left unanswered, this is denied automatically after 5 minutes.</p>
+      <p class="timeout-note">Left unanswered, this is denied automatically in {timeLeft(current.expires_at)}.</p>
 
       <div class="chrome-actions">
         <button class="defer" type="button" onclick={deferCurrent} disabled={deciding}>
@@ -655,7 +730,7 @@
           <strong>Exact inputs</strong>
           <pre>{JSON.stringify(currentRoutineApproval.input, null, 2)}</pre>
         </section>
-        <p class="detail">Expires: <time datetime={currentRoutineApproval.expires_at}>{currentRoutineApproval.expires_at}</time></p>
+        <p class="detail">Expires: <time datetime={currentRoutineApproval.expires_at}>{new Date(currentRoutineApproval.expires_at).toLocaleString()}</time></p>
         {#if routineApprovalError}<p class="decision-error" role="alert">{routineApprovalError}</p>{/if}
       </div>
       <p class="timeout-note">This request expires automatically if unanswered.</p>
@@ -677,6 +752,11 @@
       {queue.length + oauthQueue.length + routineApprovals.length}
       pending trusted approval{queue.length + oauthQueue.length + routineApprovals.length === 1 ? "" : "s"}
     </span>
+    {#if queue.length > 0}
+      <span class="pending-hint">
+        Whatever is waiting for this answer stays unavailable. Denied automatically in {timeLeft(queue[0].expires_at)}.
+      </span>
+    {/if}
     <button type="button" class="approve" onclick={reviewPending}>Review pending approvals</button>
   </div>
 {/if}
@@ -797,6 +877,9 @@
 {/if}
 
 <div class="notices" role="status" aria-live="polite">
+  {#each settledNotices as notice (notice.id)}
+    <div class="download-notice">{notice.message}</div>
+  {/each}
   {#each downloadNotices as notice (notice.id)}
     <div class="download-notice {notice.status}">{notice.message}</div>
   {/each}
@@ -1065,6 +1148,10 @@
     color: var(--color-chrome-text);
     border: 1px solid var(--color-chrome-panel-border);
   }
+  .pending-hint {
+    flex-basis: 100%;
+    font-size: 0.78rem;
+  }
   .pending-inbox {
     position: fixed;
     right: 1rem;
@@ -1074,7 +1161,7 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 0.75rem;
-    max-width: calc(100vw - 2rem);
+    max-width: min(30rem, calc(100vw - 2rem));
     padding: 0.75rem 1rem;
     border: 1px solid var(--color-chrome-panel-border);
     border-radius: 8px;

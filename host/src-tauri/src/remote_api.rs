@@ -39,8 +39,9 @@ use uuid::Uuid;
 #[cfg(test)]
 use crate::build_host;
 use crate::chrome::{
-    ChromeRequest, PendingApprovals, TrustedNoticeStore, CHROME_NOTICE_EVENT, CHROME_OAUTH_EVENT,
-    CHROME_REQUEST_EVENT, CHROME_REQUEST_EXPIRED_EVENT,
+    expiry, ChromeRequest, PendingApprovals, Removal, ResolvedRequest, TrustedNoticeStore,
+    CHROME_NOTICE_EVENT, CHROME_OAUTH_EVENT, CHROME_REQUEST_EVENT, CHROME_REQUEST_EXPIRED_EVENT,
+    CHROME_REQUEST_RESOLVED_EVENT,
 };
 use crate::remote_auth::{AuthFailure, AuthenticationFinish, RegistrationFinish, RemoteOwnerAuth};
 use crate::{host_paths::HostPaths, ChatStreamEvent, Host, HostState};
@@ -196,6 +197,19 @@ fn event_stream(
     )
 }
 
+fn publish_removal(events: &RemoteEventHub, request_id: u64, removal: Removal) {
+    let _ = match removal {
+        Removal::Expired => events.publish(CHROME_REQUEST_EXPIRED_EVENT, &request_id),
+        Removal::Answered { approved } => events.publish(
+            CHROME_REQUEST_RESOLVED_EVENT,
+            &ResolvedRequest {
+                request_id,
+                approved,
+            },
+        ),
+    };
+}
+
 struct RemoteChrome {
     pending: Arc<PendingApprovals>,
     notices: Arc<Mutex<TrustedNoticeStore>>,
@@ -218,9 +232,7 @@ impl RemoteChrome {
                     .publish(CHROME_REQUEST_EVENT, &request_id)
                     .is_ok()
             },
-            move || {
-                let _ = events.publish(CHROME_REQUEST_EXPIRED_EVENT, &request_id);
-            },
+            move |removal| publish_removal(&events, request_id, removal),
         )
     }
 }
@@ -230,7 +242,11 @@ impl TrustedChrome for RemoteChrome {
         let request_id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
         self.ask(
             request_id,
-            ChromeRequest::GrantIssuance { request_id, prompt },
+            ChromeRequest::GrantIssuance {
+                request_id,
+                expires_at: expiry(),
+                prompt,
+            },
         )
     }
 
@@ -238,7 +254,11 @@ impl TrustedChrome for RemoteChrome {
         let request_id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
         self.ask(
             request_id,
-            ChromeRequest::CapabilityApproval { request_id, prompt },
+            ChromeRequest::CapabilityApproval {
+                request_id,
+                expires_at: expiry(),
+                prompt,
+            },
         )
     }
 
@@ -262,7 +282,11 @@ impl TrustedChrome for RemoteChrome {
         let request_id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
         self.ask(
             request_id,
-            ChromeRequest::EventSubscription { request_id, prompt },
+            ChromeRequest::EventSubscription {
+                request_id,
+                expires_at: expiry(),
+                prompt,
+            },
         )
     }
 
@@ -278,7 +302,11 @@ impl TrustedChrome for RemoteChrome {
             event_decision: prompt.event.as_ref().map(|_| ApprovalDecision::Denied),
             grant_decisions: vec![ApprovalDecision::Denied; prompt.grants.len()],
         };
-        let request = ChromeRequest::InstallApproval { request_id, prompt };
+        let request = ChromeRequest::InstallApproval {
+            request_id,
+            expires_at: expiry(),
+            prompt,
+        };
         let events = self.events.clone();
         self.pending.wait_for_install_decision(
             request_id,
@@ -289,9 +317,7 @@ impl TrustedChrome for RemoteChrome {
                     .publish(CHROME_REQUEST_EVENT, &request_id)
                     .is_ok()
             },
-            move || {
-                let _ = events.publish(CHROME_REQUEST_EXPIRED_EVENT, &request_id);
-            },
+            move |removal| publish_removal(&events, request_id, removal),
         )
     }
 }

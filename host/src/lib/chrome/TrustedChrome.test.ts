@@ -416,3 +416,48 @@ describe("TrustedChrome OAuth", () => {
     expect(screen.getByRole("button", { name: "Close" })).toBeTruthy();
   });
 });
+
+describe("requests settled elsewhere", () => {
+  const request = (request_id: number) => ({
+    kind: "capability-approval",
+    request_id,
+    expires_at: new Date(Date.now() + 252_000).toISOString(),
+    prompt: {
+      app_id: "notes",
+      app_display_name: "Notes",
+      capability: { provider: "files", capability: "write" },
+      capability_description: `Request ${request_id}`,
+      effect: "external-write",
+      input_summary: "{}",
+      input_summary_truncated: false,
+      data_scope: { kind: "none" },
+      grant_id: "grant-1",
+      run_id: "run-1",
+      goal: "Save a note",
+    },
+  });
+
+  it("closes a request answered in another window and says how", async () => {
+    render(TrustedChrome, { onReady: vi.fn() });
+    await waitFor(() => expect(mocks.handlers.has("trusted-chrome:request-resolved")).toBe(true));
+    mocks.handlers.get("trusted-chrome:request")?.(request(7));
+    expect(await screen.findByText(/denied automatically in 4:1/)).toBeTruthy();
+
+    mocks.handlers.get("trusted-chrome:request-resolved")?.({ request_id: 7, approved: true });
+
+    await waitFor(() => expect(screen.queryByText("Request 7")).toBeNull());
+    expect(screen.getByText("Already allowed in another window.")).toBeTruthy();
+    expect(get(pendingChromeRequests)).toBe(0);
+  });
+
+  it("does not report a refusal that did not count", async () => {
+    mocks.resolveApproval.mockResolvedValue("already-allowed");
+    render(TrustedChrome, { onReady: vi.fn() });
+    await waitFor(() => expect(mocks.handlers.has("trusted-chrome:request")).toBe(true));
+    mocks.handlers.get("trusted-chrome:request")?.(request(8));
+
+    await fireEvent.click(await screen.findByRole("button", { name: "Don't allow" }));
+
+    expect(await screen.findByText("Already allowed in another window.")).toBeTruthy();
+  });
+});

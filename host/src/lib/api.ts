@@ -988,20 +988,23 @@ export interface InstallApprovalPrompt {
 }
 
 export type ChromeRequest =
-  | { kind: "grant-issuance"; request_id: number; prompt: GrantIssuancePrompt }
+  | { kind: "grant-issuance"; request_id: number; expires_at: string; prompt: GrantIssuancePrompt }
   | {
       kind: "capability-approval";
       request_id: number;
+      expires_at: string;
       prompt: CapabilityApprovalPrompt;
     }
   | {
       kind: "event-subscription";
       request_id: number;
+      expires_at: string;
       prompt: EventSubscriptionPrompt;
     }
   | {
       kind: "install-approval";
       request_id: number;
+      expires_at: string;
       prompt: InstallApprovalPrompt;
     };
 
@@ -1879,8 +1882,10 @@ export const issueEditorGrant = (request: GrantEditorRequest) =>
 export const replaceGrant = (grantId: string, request: GrantEditorRequest) =>
   invoke<void>("replace_grant", { grantId, request });
 export const listTrustedNotices = () => invoke<TrustedNoticeRecord[]>("list_trusted_notices");
+/** Only "recorded" decided anything; the rest were settled before the answer arrived. */
+export type ApprovalResolution = "recorded" | "already-allowed" | "already-refused" | "expired";
 export const resolveApproval = (requestId: number, approved: boolean) =>
-  invoke<void>("resolve_approval", { requestId, approved });
+  invoke<ApprovalResolution>("resolve_approval", { requestId, approved });
 /** Permission requests denied because nobody answered in time. */
 export const listTimedOutRequests = () => invoke<ChromeRequest[]>("list_timed_out_requests");
 export const dismissTimedOutRequest = (requestId: number) =>
@@ -1891,7 +1896,7 @@ export const resolveInstallApproval = (
   eventApproved: boolean | null,
   grantApprovals: boolean[],
 ) =>
-  invoke<void>("resolve_install_approval", {
+  invoke<ApprovalResolution>("resolve_install_approval", {
     requestId,
     eventApproved,
     grantApprovals,

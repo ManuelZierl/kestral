@@ -609,7 +609,9 @@ fn remote_chrome_groups_one_apps_permissions_into_one_install_request() {
             request
         })
         .map(|request| match request {
-            ChromeRequest::InstallApproval { request_id, prompt } => {
+            ChromeRequest::InstallApproval {
+                request_id, prompt, ..
+            } => {
                 assert_eq!(prompt.app_id, AppId::new("notes"));
                 assert_eq!(prompt.grants.len(), 2);
                 request_id

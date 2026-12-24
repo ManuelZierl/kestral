@@ -601,6 +601,12 @@ answered in time leaves a notice with **Open Permissions** until you dismiss it
 or Kestral restarts. Permissions can be changed later under **Settings →
 Permissions**.
 
+A dialog shows the time left, and so does the pending-approval notice after
+**Review later**; whatever waits for the answer stays unavailable meanwhile. A
+request answered in one window closes in the others and says whether it was
+allowed or refused. An answer that arrives after that changes nothing. A
+permission that expires stops showing as active without a reload.
+
 Kestral remembers a permission you refused, revoked or changed and does not ask
 for it again when it restarts; grant it under **Settings → Permissions** when you
 want it. Restarting never waits for an answer: a question still open about an
