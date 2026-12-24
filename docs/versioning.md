@@ -150,6 +150,7 @@ new candidate and new external evidence.
 | Portable import journal | v2 (reads v1) |
 | Portable post-import recovery index | v1 |
 | MCP gateway audit event | v1 JSONL record |
+| Remembered tool server access (`mcp-remembered-access.json`) | v1, new after alpha.1; not part of portable archives |
 | Browser custom color profiles | v2 |
 | Browser sidebar layout | v2 |
 | Browser pending-send recovery | v2 |
@@ -187,6 +188,7 @@ One owner parses and evolves each durable representation:
 | Pending system reset | `system_reset` | Profile root |
 | Portable archive, staged import, and recovery index | `portable` | User-selected archive path, default root, and profile root |
 | MCP gateway audit | `mcp_gateway` | Profile root |
+| Remembered tool server access | `mcp::remembered_access` | Profile root |
 | Custom themes and preference | Frontend Appearance store | Device-local browser storage |
 | Sidebar order, visibility, and collapsed state | Frontend Sidebar store | Device-local browser storage |
 | Pending-send retry IDs and active-thread selection | Frontend Chat store | Device-local browser storage |

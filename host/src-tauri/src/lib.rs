@@ -2967,6 +2967,11 @@ fn list_mcp_servers(host: HostState<'_>) -> Result<Vec<McpServerStatusView>, Str
         .map(|server| {
             Ok(McpServerStatusView {
                 connected: host.mcp_connections.is_active(&server.id)?,
+                access: host
+                    .kernel
+                    .try_lock()
+                    .ok()
+                    .and_then(|kernel| mcp::tool_access(&kernel, &server.id)),
                 id: server.id,
                 display_name: server.display_name,
                 transport: server.transport,
@@ -2981,10 +2986,18 @@ fn upsert_mcp_server(
     server: McpServerConfigView,
 ) -> Result<McpServerConfigView, String> {
     let _reservation = host.mcp_connections.reserve(&server.id)?;
-    host.config
+    let mut config = host
+        .config
         .lock()
-        .map_err(|_| "config lock poisoned".to_string())?
-        .upsert_mcp_server(server)
+        .map_err(|_| "config lock poisoned".to_string())?;
+    let previous = config.mcp_server(&server.id);
+    let saved = config.upsert_mcp_server(server)?;
+    // A different command or address is a different server: whatever another
+    // app could do with the old one is not offered for it.
+    if previous.is_some_and(|previous| previous.transport != saved.transport) {
+        mcp::remembered_access::forget(host.paths.root(), &saved.id)?;
+    }
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -2993,7 +3006,8 @@ fn delete_mcp_server(host: HostState<'_>, server_id: String) -> Result<(), Strin
     host.config
         .lock()
         .map_err(|_| "config lock poisoned".to_string())?
-        .delete_mcp_server(&server_id)
+        .delete_mcp_server(&server_id)?;
+    mcp::remembered_access::forget(host.paths.root(), &server_id)
 }
 
 #[tauri::command]
@@ -3058,12 +3072,14 @@ async fn connect_mcp_server_for_host(
     let dialed = {
         let server_config = server_config.clone();
         let stdio_data_dir = mcp::stdio_data_dir(host.paths.root(), &server_id);
+        let cancel = reservation.cancel_probe();
         tauri::async_runtime::spawn_blocking(move || {
             mcp::dial_server(
                 &stdio_data_dir,
                 &server_config,
                 http_auth_header,
                 allow_unsafe_stdio,
+                cancel,
             )
         })
         .await
@@ -3073,9 +3089,7 @@ async fn connect_mcp_server_for_host(
         Ok(Ok(dialed)) => dialed,
         Ok(Err(error)) | Err(error) => {
             if error.contains("HTTP 401") {
-                return Err(format!(
-                    "MCP HTTP authentication failed (401 Unauthorized). Add or update this server's authentication credential, then retry. Technical detail: {error}"
-                ));
+                return Err("The server rejected the credential (HTTP 401 Unauthorized). Add or update it, then retry.".to_string());
             }
             return Err(error);
         }
@@ -3101,10 +3115,21 @@ async fn connect_mcp_server_for_host(
             server_config.transport,
             config::McpTransportConfig::Stdio { .. }
         );
-    with_kernel_blocking(host, move |kernel| {
+    with_kernel_blocking(host.clone(), move |kernel| {
         reservation.install(kernel, approval, client, unisolated)
     })
-    .await
+    .await?;
+    // The server is connected either way; a failed offer is not a failed
+    // connection.
+    if let Err(error) = mcp::remembered_access::offer(host, server_id).await {
+        eprintln!("could not offer earlier tool server access again: {error}");
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn cancel_mcp_connect(host: HostState<'_>, server_id: String) -> Result<(), String> {
+    host.mcp_connections.cancel_connect(&server_id)
 }
 
 #[tauri::command]
@@ -3113,12 +3138,20 @@ async fn disconnect_mcp_server(host: HostState<'_>, server_id: String) -> Result
     let surface_ui = host.surface_ui.clone();
     let removed_app = mcp::app_id_for_server(&server_id);
     let kernel = host.kernel.clone();
+    let profile_root = host.paths.root().to_path_buf();
     tauri::async_runtime::spawn_blocking(move || {
         let transition = mcp::begin_server_disconnect(&connections, &server_id)?;
         let result = kernel
             .lock()
             .map_err(|_| "kernel lock poisoned".to_string())
-            .and_then(|mut kernel| mcp::uninstall_server(&mut kernel, &server_id));
+            .and_then(|mut kernel| {
+                if let Err(error) =
+                    mcp::remembered_access::remember(&profile_root, &kernel, &server_id)
+                {
+                    eprintln!("could not remember tool server access: {error}");
+                }
+                mcp::uninstall_server(&mut kernel, &server_id)
+            });
         // Uninstalling an app drops any custom surface UI it registered, so a
         // removed app leaves no bundle behind for a later app to inherit.
         if let Err(error) = result {
@@ -4179,6 +4212,11 @@ fn build_host_with_lock(
         })
         .collect();
     for app_id in stale_mcp_apps {
+        if let Some(server_id) = app_id.as_str().strip_prefix("mcp-") {
+            if let Err(error) = mcp::remembered_access::remember(paths.root(), &kernel, server_id) {
+                eprintln!("could not remember tool server access: {error}");
+            }
+        }
         kernel
             .uninstall(&app_id)
             .map_err(|error| format!("remove stale MCP app '{}': {error}", app_id))?;
@@ -4539,6 +4577,7 @@ pub fn run() {
             attach_chat_artifact,
             clear_secret,
             connect_mcp_server,
+            cancel_mcp_connect,
             create_chat_thread,
             list_identities,
             create_identity,

@@ -740,6 +740,10 @@ async fn dispatch(
                 .await
             )
         }
+        "cancel_mcp_connect" => done!(crate::cancel_mcp_connect(
+            state!(),
+            argument(&arguments, "serverId")?
+        )),
         "disconnect_mcp_server" => {
             done!(crate::disconnect_mcp_server(state!(), argument(&arguments, "serverId")?).await)
         }
@@ -1031,6 +1035,7 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         "app_surface_events"
         | "available_capabilities_for"
         | "cancel_llm_oauth"
+        | "cancel_mcp_connect"
         | "close_surface"
         | "discover_connector_models_draft"
         | "drain_event_inbox"
@@ -1578,6 +1583,7 @@ async fn handle_request(
             | "cancel_chat_audio"
             | "resolve_llm_oauth_prompt"
             | "cancel_llm_oauth"
+            | "cancel_mcp_connect"
     ) {
         None
     } else {

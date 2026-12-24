@@ -51,10 +51,33 @@ rather than reported as an empty success.
 7. Review the tools discovered during the MCP handshake and answer the
    trusted-chrome permission requests.
 
-While a server is connecting or disconnecting, wait before editing its
+**Cancel** stops a connection that is still starting. While a server is
+connecting or disconnecting, wait before editing its
 configuration, deleting it or changing its credentials. Disconnect a live
 server first. If a connection request is interrupted, refresh its status
 before retrying: installation may already have completed.
+
+Disconnecting a server, or restarting Kestral, removes its app and every
+permission over it. Kestral remembers which other apps had access and offers it
+again in trusted chrome the next time you connect. Restored access asks for your
+approval on each use, even if it was silent before, and a permission with an end
+date keeps that date. Refusing clears the offer. Changing the server's command,
+arguments, address or authentication type, or deleting it, discards it.
+
+A connected server's row shows how many of its tools are allowed, with **Review
+permissions** when some are not.
+
+## When a local command does not connect
+
+A command that cannot be found is reported as such. Otherwise the row shows why
+the launch failed and the server's last lines of error output.
+
+On Linux an isolated server has no network and sees only the system program
+directories and the files named by absolute path in its command and arguments. A
+program installed elsewhere, such as under a version manager, needs its full
+path under **Command**. When isolation is unavailable, cannot run the command, or
+the isolated server fails, the row also offers **Connect without isolation**.
+**Retry connection** always stays isolated.
 
 After connection, the server appears as an app. Its tools receive generic form
 surfaces and result artifacts derived from their JSON Schemas. Each form is
@@ -73,7 +96,9 @@ surface when the tool needs a guided end-user workflow.
 Bearer authentication sends `Authorization: Bearer <credential>` on every MCP
 HTTP request. Custom secret-header authentication accepts an HTTP header name
 and an optional non-secret value prefix; the credential itself never enters
-host config or frontend state. For example, X's app-only endpoint at
+host config or frontend state. A prefix that is a plain word,
+such as `Token`, is saved with the space that separates it from the credential,
+and the form shows the header as it will be sent. For example, X's app-only endpoint at
 `https://api.x.com/mcp` uses the **Bearer token** option. Authentication failures
 remain attached to that server row with **Retry connection**, so a final status
 refresh does not erase the failure.

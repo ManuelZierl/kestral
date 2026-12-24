@@ -2,6 +2,7 @@
   import { isKernelBusy } from "$lib/commandError";
   import {
     availableCapabilitiesFor,
+    cancelSurfaceAction,
     closeSurface,
     openSurface,
     submitAction,
@@ -53,6 +54,9 @@
   let values = $state<Record<string, string>>({});
   let rawInput = $state("{}");
   let submitting = $state(false);
+  let elapsedSeconds = $state(0);
+  // Set once the host has started the Run, which is what makes it cancellable.
+  let cancel = $state<(() => Promise<void>) | null>(null);
   let error = $state<string | null>(null);
   let lastOutcome = $state<SurfaceActionOutcome | null>(null);
   let availableCapabilities = $state<CapabilityUseView[]>([]);
@@ -136,6 +140,23 @@
     }
   }
 
+  function isInvocationStart(value: unknown): value is { run_id: string } {
+    return typeof value === "object" && value !== null
+      && "kind" in value && value.kind === "invocation-start"
+      && "run_id" in value && typeof value.run_id === "string";
+  }
+
+  async function cancelRun() {
+    const stop = cancel;
+    if (!stop) return;
+    cancel = null;
+    try {
+      await stop();
+    } catch (failure) {
+      error = String(failure);
+    }
+  }
+
   async function submit(event: SubmitEvent) {
     event.preventDefault();
     if (submitting) return;
@@ -168,17 +189,39 @@
       return;
     }
     submitting = true;
+    elapsedSeconds = 0;
+    cancel = null;
+    let cancelled = false;
+    const startedAt = Date.now();
+    const clock = setInterval(() => {
+      if (isCurrent()) elapsedSeconds = Math.floor((Date.now() - startedAt) / 1000);
+    }, 1000);
     let binding: Awaited<ReturnType<typeof openSurface>> | null = null;
     try {
       binding = await openSurface(submittedAppId, submittedSurface);
       if (!isCurrent()) return;
+      const opened = binding;
       const outcome = await submitAction(binding, {
         capability: { provider: submittedAppId, capability: submittedCapabilityName },
         input,
         data_scope: submittedDataScope,
         goal: `${submittedCapabilityName} via ${submittedSurface} form`,
+      }, (progress) => {
+        if (isCurrent() && isInvocationStart(progress)) {
+          const runId = progress.run_id;
+          cancel = () => {
+            cancelled = true;
+            return cancelSurfaceAction(opened, runId);
+          };
+        }
       });
       if (!isCurrent()) return;
+      if (cancelled && outcome.result.kind !== "completed") {
+        // The call was already on its way, so nothing can promise it did nothing.
+        error = "Cancelled. The tool may already have done some of the work.";
+        submittedOnOutcome(outcome);
+        return;
+      }
       lastOutcome = outcome;
       if (outcome.result.kind === "refused") {
         error =
@@ -196,6 +239,8 @@
     } catch (failure) {
       if (isCurrent()) error = String(failure);
     } finally {
+      clearInterval(clock);
+      if (isCurrent()) cancel = null;
       if (binding) {
         try {
           await closeSurface(binding);
@@ -272,9 +317,17 @@
       </details>
     </div>
   {/if}
-  <button type="submit" disabled={submitting || !access.available}>
-    {submitting ? "Running…" : actionLabel}
-  </button>
+  <div class="submit-row">
+    <button type="submit" disabled={submitting || !access.available}>
+      {submitting ? "Running…" : actionLabel}
+    </button>
+    {#if submitting}
+      <span class="elapsed">{elapsedSeconds} s</span>
+      {#if cancel}
+        <button type="button" class="cancel" onclick={() => void cancelRun()}>Cancel</button>
+      {/if}
+    {/if}
+  </div>
   {#if error}
     <p class="error" role="alert">{error}</p>
   {/if}
@@ -385,6 +438,21 @@
   }
   .result-links li {
     display: list-item;
+  }
+  .submit-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.6rem;
+  }
+  .elapsed {
+    color: var(--color-text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .submit-row .cancel {
+    border: 1px solid var(--color-border-strong);
+    background: var(--color-surface-raised);
+    color: var(--color-text);
   }
   .result-links a {
     color: var(--color-accent);

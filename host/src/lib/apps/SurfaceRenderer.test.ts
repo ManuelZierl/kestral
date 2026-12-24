@@ -45,6 +45,7 @@ vi.mock("$lib/api", async (importOriginal) => {
     requestManagedData: vi.fn(async () => null),
     // GenericFormSurface dependency.
     availableCapabilitiesFor: vi.fn(async () => []),
+    cancelSurfaceAction: vi.fn(async () => {}),
   };
 });
 
@@ -52,6 +53,7 @@ const api = await import("$lib/api");
 const getSurfaceUi = vi.mocked(api.getSurfaceUi);
 const availableCapabilitiesFor = vi.mocked(api.availableCapabilitiesFor);
 const closeSurface = vi.mocked(api.closeSurface);
+const cancelSurfaceAction = vi.mocked(api.cancelSurfaceAction);
 const openSurface = vi.mocked(api.openSurface);
 const submitAction = vi.mocked(api.submitAction);
 
@@ -216,7 +218,44 @@ describe("SurfaceRenderer routing", () => {
           resource_ids: ["app-data:weather:tasks"],
         },
       }),
+      expect.any(Function),
     ));
+  });
+
+  it("shows elapsed time and can cancel a long generated-form call", async () => {
+    const form: SurfaceDeclaration = {
+      name: "form",
+      title: "Forecast",
+      description: "Forecast",
+      kind: "form",
+      intents: [{ provider: "weather", capability: "get_forecast" }],
+    };
+    availableCapabilitiesFor.mockResolvedValueOnce([{
+      provider_app_id: "weather",
+      provider_display_name: "Weather",
+      capability: "get_forecast",
+      description: "Forecast",
+      input_schema: {},
+      authorizations: [{ data_scope: { kind: "none" }, condition: "silent" }],
+    }]);
+    let finish: (outcome: import("$lib/api").SurfaceActionOutcome) => void = () => {};
+    const pending = { promise: new Promise<import("$lib/api").SurfaceActionOutcome>((resolve) => { finish = resolve; }) };
+    submitAction.mockImplementationOnce((_binding, _intent, onProgress) => {
+      onProgress?.({ kind: "invocation-start", run_id: "run-7" });
+      return pending.promise;
+    });
+    render(SurfaceRenderer, { app: app(form), surface: form, onOutcome: () => {} });
+
+    const submit = await screen.findByRole("button", { name: "Forecast" });
+    await waitFor(() => expect((submit as HTMLButtonElement).disabled).toBe(false));
+    await fireEvent.click(submit);
+
+    expect(await screen.findByText("0 s")).toBeTruthy();
+    await fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    expect(cancelSurfaceAction).toHaveBeenCalledWith(expect.anything(), "run-7");
+
+    finish({ run_id: "run-7", result: { kind: "refused", reason: "cancelled" } } as never);
+    expect((await screen.findByRole("alert")).textContent).toContain("Cancelled.");
   });
 
   it("disables a managed-data export form without a covering data authorization", async () => {
@@ -344,6 +383,7 @@ describe("SurfaceRenderer routing", () => {
         capability: { provider: "weather", capability: "first" },
         input: { query: "first value" },
       }),
+      expect.any(Function),
     ));
 
     await view.rerender({
@@ -448,6 +488,7 @@ describe("SurfaceRenderer routing", () => {
           options: { retries: 2 },
         },
       }),
+      expect.any(Function),
     ));
     expect((editor as HTMLTextAreaElement).value).toBe(source);
     expect(await screen.findByText("Action completed")).toBeTruthy();
