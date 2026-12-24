@@ -180,7 +180,13 @@ $("#list").onclick = async () => {
       $("#documents").append(note);
     }
     statusText("");
-  } catch (error) { statusText(error.message); }
+  } catch (error) {
+    // Say it where the list would have been.
+    const note = document.createElement("li");
+    note.textContent = error.message;
+    $("#documents").replaceChildren(note);
+    statusText("");
+  }
 };
 // The host shows the surface only after this handshake; without it the frame is stopped.
 window.appHost.ready();
