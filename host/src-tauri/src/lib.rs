@@ -2202,6 +2202,23 @@ async fn put_secret(
     .await
 }
 
+/// A plain explanation when keys cannot be stored here, so it can be shown
+/// before anyone types one. The platform error goes to the log only.
+#[tauri::command]
+fn check_credential_store(host: HostState<'_>) -> Result<Option<String>, String> {
+    let config = host
+        .config
+        .lock()
+        .map_err(|_| "config lock poisoned".to_string())?;
+    Ok(config.probe_secret_storage().err().map(|error| {
+        eprintln!("credential store unavailable: {error}");
+        "This computer has no usable credential store, so Kestral cannot keep a key. On Linux, \
+         install and unlock a Secret Service provider such as GNOME Keyring or KWallet, then \
+         restart Kestral."
+            .to_string()
+    }))
+}
+
 #[tauri::command]
 fn has_secret(host: HostState<'_>, owner: AppId, secret_name: String) -> Result<bool, String> {
     let config = host
@@ -4581,6 +4598,7 @@ pub fn run() {
             get_host_config,
             get_portable_recovery_status,
             has_secret,
+            check_credential_store,
             has_mcp_http_auth_secret,
             grant_artifact_access,
             grant_file_resource_access,

@@ -1720,6 +1720,9 @@ export const putSecret = (owner: string, secretName: string, value: string) =>
   invoke<void>("put_secret", { owner, secretName, value });
 export const clearSecret = (owner: string, secretName: string) =>
   invoke<void>("clear_secret", { owner, secretName });
+/** A reason when keys cannot be stored on the host, otherwise null. */
+export const checkCredentialStore = () => invoke<string | null>("check_credential_store");
+
 export const hasSecret = (owner: string, secretName: string) =>
   invoke<boolean>("has_secret", { owner, secretName });
 export const listFileResources = () => invoke<FileResourceView[]>("list_file_resources");

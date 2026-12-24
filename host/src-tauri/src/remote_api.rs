@@ -656,6 +656,7 @@ async fn dispatch(
             )
             .await
         ),
+        "check_credential_store" => done!(crate::check_credential_store(state!())),
         "has_secret" => done!(crate::has_secret(
             state!(),
             argument(&arguments, "owner")?,
@@ -1056,6 +1057,7 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "get_surface_ui"
         | "has_mcp_export_token"
         | "has_mcp_http_auth_secret"
+        | "check_credential_store"
         | "has_secret"
         | "inspect_git_package"
         | "inspect_package"

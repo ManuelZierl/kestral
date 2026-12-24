@@ -93,8 +93,19 @@ profiles use **Add another provider**. **Add ChatGPT account** creates a Codex
 subscription profile with the ChatGPT backend and a model from the pinned
 pi-ai catalog. **Default for Chat** selects the saved profile and configured
 model Chat will use, so provider setup and default selection stay on one page.
-While creating a profile, select **Use as Chat default** to apply it immediately
-after saving. Cloud profiles still require the visible data-sharing confirmation.
+Give each profile a **Name**; the name is how it appears everywhere and cannot
+be changed after the first save. **Base URL** must be a full `http://` or
+`https://` address. **Save** also stores an API key typed in the same form;
+**Save key** stores or replaces the key alone, which **Discover models** needs
+first. If the computer has no usable credential store, the form says so and
+does not accept a key.
+
+While creating a profile, select **Use as Chat default** to apply it with
+**Save** or **Save & test**. A cloud profile shows one notice naming where chat
+content and tool results go: **Accept and make default** applies it, and **Keep
+current default** leaves the default unchanged. An accepted profile keeps saying
+so; **Withdraw data sharing** takes the acceptance back once another profile, or
+none, is the default.
 Model requests, model discovery, connection tests, and provider sign-in never
 follow HTTP redirects, so enter the provider's final API address; an endpoint
 that answers with a redirect fails. Account sign-in and credential refresh use

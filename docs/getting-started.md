@@ -177,7 +177,8 @@ approving.
    **Add another provider** for API-key and local providers.
 3. Enter the endpoint, model, and required credential; use **Discover models**
    and **Test** where available.
-4. Save the profile, then select it under **Default for Chat** on the same page.
+4. Name the profile and save it, then select it under **Default for Chat** on
+   the same page.
 
 Cloud profiles require explicit data-egress acknowledgement. Credential values
 stay in the backend operating system's credential store; the frontend retains
