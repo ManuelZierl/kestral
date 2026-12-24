@@ -1994,9 +1994,9 @@
   "integrity": {
     "algorithm": "sha256",
     "assets": {
-      "ui/index.html": "sha256-63aa6512534f0c76e05ecce0aa41d81a495d06aaa71e60f09e677862de30bcf3",
+      "ui/index.html": "sha256-4a3c419b21db0cf41a3aa8e1915d207bf066a56cebd195421d25611feac8865f",
       "ui/LICENSE": "sha256-e1bfa23458196b672de194e91d149031aa42410d8a08a28ce51f6625b90cb48c",
-      "ui/THIRD-PARTY-NOTICES.txt": "sha256-7779cf4ae2e692320d75190dc15656766f6becf759f2b8b4c77600fffcf68810"
+      "ui/THIRD-PARTY-NOTICES.txt": "sha256-41958361e314f6e4028f2a1d11f21c743cfd562280f1a970e50df7a874e068c7"
     }
   }
 }

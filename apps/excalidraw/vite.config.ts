@@ -3,30 +3,36 @@ import { defineConfig, type Plugin } from "vite";
 import { viteSingleFile } from "vite-plugin-singlefile";
 
 // Excalidraw loads its fonts from the internet, which the surface sandbox blocks.
-// Only Excalifont, the default hand-drawn font, is embedded. Its license is in
-// licenses/ and is part of THIRD-PARTY-NOTICES.txt.
-function embedExcalifont(): Plugin {
-  const fonts = new URL("./node_modules/@excalidraw/excalidraw/dist/prod/", import.meta.url);
-  let embedded = 0;
+// The fonts behind its hand-drawn, normal and code buttons are embedded. Their
+// licenses are in licenses/ and are part of THIRD-PARTY-NOTICES.txt.
+const embeddedFonts = ["Excalifont", "Nunito", "ComicShanns"];
+
+function embedFonts(): Plugin {
+  const packageDirectory = new URL("./node_modules/@excalidraw/excalidraw/dist/prod/", import.meta.url);
+  const reference = new RegExp(`"(\\./fonts/(${embeddedFonts.join("|")})/[^"]+\\.woff2)"`, "g");
+  const found = new Set<string>();
   return {
-    name: "embed-excalifont",
+    name: "embed-fonts",
     apply: "build",
     transform(code, id) {
       if (!id.includes("@excalidraw/excalidraw/dist/prod/")) return null;
-      const result = code.replace(/"(\.\/fonts\/Excalifont\/[^"]+\.woff2)"/g, (_, path: string) => {
-        embedded += 1;
-        return `"data:font/woff2;base64,${readFileSync(new URL(path, fonts)).toString("base64")}"`;
+      const result = code.replace(reference, (_, path: string, font: string) => {
+        found.add(font);
+        return `"data:font/woff2;base64,${readFileSync(new URL(path, packageDirectory)).toString("base64")}"`;
       });
       return result === code ? null : { code: result, map: null };
     },
     buildEnd(error) {
-      if (!error && embedded === 0) throw new Error("Excalidraw no longer references Excalifont as expected");
+      const missing = embeddedFonts.filter((font) => !found.has(font));
+      if (!error && missing.length > 0) {
+        throw new Error(`Excalidraw no longer references these fonts as expected: ${missing.join(", ")}`);
+      }
     },
   };
 }
 
 export default defineConfig({
-  plugins: [embedExcalifont(), viteSingleFile()],
+  plugins: [embedFonts(), viteSingleFile()],
   build: {
     outDir: "dist/ui",
     emptyOutDir: true,

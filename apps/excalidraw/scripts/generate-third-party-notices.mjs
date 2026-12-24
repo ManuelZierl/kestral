@@ -114,7 +114,10 @@ for (const [hash, entry] of [...textsByHash.entries()].sort(([left], [right]) =>
   lines.push("", entry.text);
 }
 
-lines.push("", "EMBEDDED FONT", "-------------", "", normalize(readFileSync(join(root, "licenses", "Excalifont-OFL.txt"), "utf8")));
+lines.push("", "EMBEDDED FONTS", "--------------");
+for (const name of readdirSync(join(root, "licenses")).sort(compareText)) {
+  lines.push("", normalize(readFileSync(join(root, "licenses", name), "utf8")));
+}
 
 writeFileSync(outputPath, `${lines.join("\n")}\n`, "utf8");
 console.log(`Wrote ${relative(root, outputPath)} for ${dependencies.length} dependencies and ${textsByHash.size} unique texts.`);
