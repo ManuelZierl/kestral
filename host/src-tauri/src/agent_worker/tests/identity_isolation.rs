@@ -600,7 +600,7 @@ fn a_bound_thread_fails_closed_instead_of_falling_back_to_chat() {
     ))
     .unwrap();
     let error = fixture.send(&thread).unwrap_err();
-    assert!(error.contains("unknown identity"), "{error}");
+    assert!(error.contains("identity this chat uses was deleted"), "{error}");
     assert!(fixture.models.lock().unwrap().is_empty());
     assert!(fixture
         .host
