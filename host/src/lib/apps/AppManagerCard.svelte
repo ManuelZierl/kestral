@@ -83,19 +83,13 @@
     selectedRevisionId ? revisions.find((revision) => revision.revision_id === selectedRevisionId) ?? null : null,
   );
 
-  function defaultRevisionId(values: ManagedAppRevisionView[]): string | null {
-    return values.length > 1
-      ? values[values.length - 2]?.revision_id ?? values[values.length - 1]?.revision_id ?? null
-      : values[values.length - 1]?.revision_id ?? null;
-  }
-
   $effect(() => {
     const next = app.revisions;
     const key = next.map((revision) => revision.revision_id).join("\u0000");
     if (key === appliedRevisionKey) return;
     appliedRevisionKey = key;
     revisions = next;
-    selectedRevisionId = defaultRevisionId(next);
+    selectedRevisionId = null;
     acknowledgeRevertDataCaveat = false;
     revertPlan = null;
   });
@@ -105,7 +99,7 @@
     revisionError = null;
     try {
       revisions = await listManagedAppRevisions(app.id);
-      selectedRevisionId = defaultRevisionId(revisions);
+      selectedRevisionId = null;
       acknowledgeRevertDataCaveat = false;
       revertPlan = null;
     } catch (failure) {
@@ -243,9 +237,11 @@
       <span class="tag unsandboxed" title="Its code runs with the full access of your user account.">Unsandboxed</span>
     {/if}
     <span class="spacer"></span>
-    <span class={`tag sig sig-${app.signature}`}>
-      {signatureLabel}
-    </span>
+    {#if !app.bundled}
+      <span class={`tag sig sig-${app.signature}`}>
+        {signatureLabel}
+      </span>
+    {/if}
     <button
       class="app-settings"
       type="button"
@@ -267,11 +263,13 @@
   </div>
 
   <p class="desc">{app.description}</p>
-  <p class="meta">
-    {app.backend_kind}{app.publisher ? ` · ${app.publisher}` : ""}{app.installed_at
-      ? ` · installed ${new Date(app.installed_at).toLocaleDateString()}`
-      : ""}
-  </p>
+  {#if !app.bundled}
+    <p class="meta">
+      {app.backend_kind}{app.publisher ? ` · ${app.publisher}` : ""}{app.installed_at
+        ? ` · installed ${new Date(app.installed_at).toLocaleDateString()}`
+        : ""}
+    </p>
+  {/if}
 
   {#if app.status === "active" && app.missing_permissions > 0}
     <p class="permissions-note">
@@ -305,17 +303,15 @@
   {/if}
 
   {#if !app.bundled}
-  <section class="revisions" aria-label="Retained revisions">
+  <details class="revisions">
+    <summary>Versions kept ({revisions.length})</summary>
     <div class="revisions-head">
-      <div>
-        <h4>Retained revisions</h4>
-        <p>Use one of these to revert the app version. Incompatible data requires a declared reverse migration.</p>
-      </div>
-      <button type="button" onclick={() => void loadRevisions()} disabled={revisionBusy}>Refresh revisions</button>
+      <p>You can go back to an earlier version. Incompatible data requires a declared reverse migration.</p>
+      <button type="button" onclick={() => void loadRevisions()} disabled={revisionBusy}>Refresh</button>
     </div>
 
     {#if revisionBusy && revisions.length === 0}
-      <p class="muted" role="status">Loading retained revisions…</p>
+      <p class="muted" role="status">Loading versions…</p>
     {/if}
 
     {#if revisionError}
@@ -323,7 +319,7 @@
     {/if}
 
     {#if revisions.length === 0}
-      <p class="muted">No retained revisions are available yet.</p>
+      <p class="muted">No version is kept yet.</p>
     {:else}
       <div class="revision-grid">
         {#each revisions as revision (revision.revision_id)}
@@ -331,14 +327,19 @@
             <div class="revision-head">
               <div>
                 <h5>v{revision.version}</h5>
-                <p><code>{revision.revision_id}</code></p>
               </div>
               <span class="tag">{new Date(revision.installed_at).toLocaleDateString()}</span>
             </div>
             <p class="revision-meta">{revision.backend_kind}{revision.publisher ? ` · ${revision.publisher}` : ""} · {revision.signature_verdict}</p>
             <p class="revision-desc">{revision.description}</p>
             <div class="actions">
-              <button type="button" onclick={() => pickRevision(revision.revision_id)} disabled={busy}>Revert app version</button>
+              {#if revision.revision_id === app.active_revision_id}
+                <span class="tag">Installed</span>
+              {:else}
+                <button type="button" onclick={() => pickRevision(revision.revision_id)} disabled={busy}>
+                  Review revert to {revision.version}
+                </button>
+              {/if}
             </div>
           </article>
         {/each}
@@ -358,7 +359,7 @@
         </label>
 
         {#if revertPlan}
-          <ManagedAppDiffView plan={revertPlan} />
+          <ManagedAppDiffView plan={revertPlan} currentVersion={app.version} />
           <div class="actions">
             <button type="button" class="danger" onclick={() => void confirmRevert()} disabled={busy}>
               Revert app version
@@ -369,7 +370,7 @@
         {/if}
       </div>
     {/if}
-  </section>
+  </details>
   {/if}
 
   <div class="actions">
@@ -407,8 +408,6 @@
         {busy ? "Disconnecting…" : "Disconnect"}
       </button>
       <span class="bundled-note">Disconnecting keeps its configuration in Settings → Tool servers.</span>
-    {:else if app.bundled}
-      <span class="bundled-note">Bundled app — managed by the host.</span>
     {/if}
   </div>
 
@@ -595,6 +594,10 @@
     padding: 0.8rem 0;
     border-top: 1px solid var(--color-border-subtle);
   }
+  .revisions summary {
+    cursor: pointer;
+    font-weight: 600;
+  }
   .revisions-head {
     display: flex;
     align-items: start;
@@ -638,12 +641,6 @@
   .revision-head h5 {
     margin: 0;
     font-size: 0.95rem;
-  }
-  .revision-head p {
-    margin: 0;
-    color: var(--color-text-muted);
-    font-size: 0.8rem;
-    overflow-wrap: anywhere;
   }
   .ack {
     display: flex;

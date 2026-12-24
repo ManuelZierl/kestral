@@ -35,6 +35,8 @@
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let mounted = false;
 
+  const ownApps = $derived(managedApps.filter((app) => !app.bundled));
+  const bundledApps = $derived(managedApps.filter((app) => app.bundled));
   const failedApps = $derived(managedApps.filter((app) => !app.bundled && app.status === "failed"));
   const needsFocusedApp = $derived(!hasUsableFocusedApp(managedApps));
 
@@ -100,7 +102,6 @@
     try {
       await refreshApps();
       await refreshGrants(true);
-      showInstaller = false;
     } catch (failure) {
       const message = String(failure);
       if (isKernelBusy(failure)) {
@@ -237,11 +238,24 @@
     {/if}
 
     {#if loaded && managedApps.length > 0}
-      <div class="app-list" aria-label="Installed apps">
-        {#each managedApps as app (app.id)}
-          <AppManagerCard {app} installedApp={installedFor(app.id)} {onChanged} />
-        {/each}
-      </div>
+      {#if ownApps.length > 0}
+        <div class="app-list" aria-label="Your apps">
+          <h3>Your apps</h3>
+          {#each ownApps as app (app.id)}
+            <AppManagerCard {app} installedApp={installedFor(app.id)} {onChanged} />
+          {/each}
+        </div>
+      {/if}
+      {#if bundledApps.length > 0}
+        <details class="bundled-apps">
+          <summary>Bundled with Kestral ({bundledApps.length})</summary>
+          <div class="app-list" aria-label="Bundled apps">
+            {#each bundledApps as app (app.id)}
+              <AppManagerCard {app} installedApp={installedFor(app.id)} {onChanged} />
+            {/each}
+          </div>
+        </details>
+      {/if}
     {/if}
   </section>
 {/if}
@@ -268,6 +282,9 @@
   .danger-card { border-color: var(--color-danger-border); background: var(--color-danger-soft); }
   .trust-note { padding-top: 0.8rem; border-top: 1px solid var(--color-border); font-size: 0.82rem; }
   .app-list { display: grid; gap: 1rem; }
+  .app-list h3 { margin: 0; }
+  .bundled-apps summary { cursor: pointer; font-weight: 600; padding: 0.25rem 0; }
+  .bundled-apps .app-list { margin-top: 0.75rem; }
   button { border: 1px solid var(--color-border-strong); border-radius: 8px; background: var(--color-surface); color: var(--color-text); padding: 0.55rem 0.9rem; cursor: pointer; }
   button.primary { border-color: transparent; background: var(--color-accent); color: var(--color-accent-contrast); }
   button.secondary { color: var(--color-accent); }

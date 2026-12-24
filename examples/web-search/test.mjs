@@ -243,3 +243,10 @@ test("the MCP loop serves one call at a time, honours cancellation and reads set
   const unknown = await call(8, "web.crawl", {});
   assert.match(unknown.content[0].text, /Unknown search tool/);
 });
+
+test("a refused search names the next step", async () => {
+  const config = settings({ backend: "searxng", searxng_url: "http://localhost:8888" });
+  for (const [status, expected] of [[403, /json under search: formats/], [429, /Wait a minute/], [302, /final address/], [502, /Try again later/]]) {
+    await assert.rejects(search({ query }, { signal, config, fetch: () => ({ status, body: Buffer.alloc(0) }) }), expected);
+  }
+});

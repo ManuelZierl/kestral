@@ -344,12 +344,24 @@ pub(crate) async fn restore_for_engine(host: &Arc<Host>, engine: &str) -> Result
             install(host, &identity).await?;
             continue;
         }
-        for request in missing {
-            // A denial is the owner's answer, not a failure to enable.
-            if let Err(error) =
-                crate::issue_grant_phased(host.clone(), principal.clone(), request).await
-            {
-                eprintln!("identity permission was not restored: {error}");
+        // One checklist per identity. A request that no longer applies is
+        // left out, and a denial is the owner's answer, not a failure to enable.
+        let holder = principal.clone();
+        let prepared = with_kernel_blocking(host.clone(), move |kernel| {
+            Ok(missing
+                .into_iter()
+                .filter_map(|request| {
+                    kernel
+                        .prepare_grant(&holder, request)
+                        .map_err(|error| eprintln!("identity permission was not restored: {error}"))
+                        .ok()
+                })
+                .collect::<Vec<_>>())
+        })
+        .await?;
+        if !prepared.is_empty() {
+            if let Err(error) = crate::approve_grant_group(host.clone(), prepared).await {
+                eprintln!("identity permissions were not restored: {error}");
             }
         }
     }

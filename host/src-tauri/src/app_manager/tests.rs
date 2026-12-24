@@ -1301,3 +1301,51 @@ fn loading_an_unsupported_update_journal_version_fails_fast() {
         "unsupported app update journal version 3; expected 2"
     );
 }
+
+#[test]
+fn a_failed_update_is_not_offered_again_and_identical_files_are_recognised() {
+    let root = workspace("failed-update-revisions");
+    let current = package_dir(&root).join("current");
+    let target = package_dir(&root).join("target");
+    for (dir, version) in [(&current, "1.0.0"), (&target, "1.1.0")] {
+        write_package(
+            dir,
+            "com.example.failed-update",
+            version,
+            "Failed update",
+            version,
+            None,
+            vec![],
+        );
+    }
+    let mut manager = open_manager(&root);
+    install_revision(&mut manager, &current);
+    assert!(manager.inspect(&current).unwrap().already_installed);
+    let inspection = manager.inspect(&target).unwrap();
+    assert!(!inspection.already_installed);
+    let plan = manager
+        .plan_managed_app_transition(ManagedAppTransitionRequest {
+            operation: ManagedAppOperation::Update,
+            staged_id: Some(inspection.staged_id),
+            package_digest: Some(inspection.package_digest),
+            app_id: None,
+            revision_id: None,
+            acknowledge_downgrade: false,
+            acknowledge_revert_data_caveat: false,
+        })
+        .unwrap();
+    let mut journal = manager.begin_journaled_transition(plan).unwrap().unwrap();
+    let previous = journal.current_revision_id.clone().unwrap();
+
+    manager
+        .finish_journaled_rollback(&mut journal, &previous)
+        .unwrap();
+
+    let revisions = &manager
+        .record("com.example.failed-update")
+        .unwrap()
+        .revisions;
+    assert_eq!(revisions.len(), 1);
+    assert_eq!(revisions[0].revision_id, previous);
+    let _ = fs::remove_dir_all(root);
+}

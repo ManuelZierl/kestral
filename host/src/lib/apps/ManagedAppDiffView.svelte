@@ -1,13 +1,19 @@
 <script lang="ts">
   import type { ManagedAppTransitionPlan } from "$lib/api";
-  import { managedAppOperationLabel } from "$lib/apps/managedAppLifecycle";
+  import { managedAppOperationLabel, permissionTitle } from "$lib/apps/managedAppLifecycle";
+  import { apps } from "$lib/stores/apps";
   import UnsandboxedBackendWarning from "$lib/apps/UnsandboxedBackendWarning.svelte";
 
   interface Props {
     plan: ManagedAppTransitionPlan;
+    currentVersion?: string;
   }
 
-  let { plan }: Props = $props();
+  let { plan, currentVersion }: Props = $props();
+
+  function appName(id: string): string {
+    return $apps.find((app) => app.manifest.app_id === id)?.manifest.display_name ?? id;
+  }
 
   const operationLabel = $derived(managedAppOperationLabel(plan.operation));
 </script>
@@ -16,9 +22,7 @@
   <header class="head">
     <div>
       <h4>{operationLabel}</h4>
-      <p>
-        Current revision {plan.current_revision_id ?? "none"} → target revision {plan.target_revision_id}
-      </p>
+      <p>{currentVersion ?? "Installed version"} → {plan.target_version}</p>
     </div>
     <span class="tag">v{plan.target_version}</span>
   </header>
@@ -103,6 +107,9 @@
     <section class="card-section">
       <h5>Manifest changes</h5>
       <ul>
+        {#if plan.operation !== "reinstall"}
+          <li>The package files are different, which can include the app's code</li>
+        {/if}
         {#if plan.diff.display_name_changed}<li>Display name changed</li>{/if}
         {#if plan.diff.description_changed}<li>Description changed</li>{/if}
         {#if plan.diff.backend_kind_changed}<li>Backend kind changed</li>{/if}
@@ -131,7 +138,7 @@
           <ul>
             {#each plan.diff.permissions.added as item}
               <li>
-                <strong>{item.scope_label}</strong>
+                <strong>{permissionTitle(item, appName)}</strong>
                 <span>{item.condition}</span>
                 <span class="muted">· {item.duration_label}</span>
                 <p>{item.reason}</p>
@@ -148,7 +155,7 @@
           <ul>
             {#each plan.diff.permissions.removed as item}
               <li>
-                <strong>{item.scope_label}</strong>
+                <strong>{permissionTitle(item, appName)}</strong>
                 <span>{item.condition}</span>
                 <span class="muted">· {item.duration_label}</span>
                 <p>{item.reason}</p>
@@ -163,7 +170,22 @@
           <ul>
             {#each plan.diff.permissions.unchanged as item}
               <li>
-                <strong>{item.scope_label}</strong>
+                <strong>{permissionTitle(item, appName)}</strong>
+                <span>{item.condition}</span>
+                <span class="muted">· {item.duration_label}</span>
+                <p>{item.reason}</p>
+              </li>
+            {/each}
+          </ul>
+        </div>
+      {/if}
+      {#if plan.diff.consumer_permissions.unchanged.length > 0}
+        <div class="diff-list">
+          <h6>Unchanged, for other apps</h6>
+          <ul>
+            {#each plan.diff.consumer_permissions.unchanged as item}
+              <li>
+                <strong>{permissionTitle(item, appName)}</strong>
                 <span>{item.condition}</span>
                 <span class="muted">· {item.duration_label}</span>
                 <p>{item.reason}</p>
@@ -182,7 +204,7 @@
             <ul>
               {#each plan.diff.consumer_permissions.added as item}
                 <li>
-                  <strong>{item.scope_label}</strong>
+                  <strong>{permissionTitle(item, appName)}</strong>
                   <span>{item.condition}</span>
                   <span class="muted">· {item.duration_label}</span>
                   <p>{item.reason}</p>
@@ -199,7 +221,7 @@
             <ul>
               {#each plan.diff.consumer_permissions.removed as item}
                 <li>
-                  <strong>{item.scope_label}</strong>
+                  <strong>{permissionTitle(item, appName)}</strong>
                   <span>{item.condition}</span>
                   <span class="muted">· {item.duration_label}</span>
                   <p>{item.reason}</p>

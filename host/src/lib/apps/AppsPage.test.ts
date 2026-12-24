@@ -153,7 +153,7 @@ function installedApp(id = "com.example.thing"): InstalledApp {
 async function openInstaller(user: ReturnType<typeof userEvent.setup>): Promise<void> {
   await screen.findByText(firstAppHeading);
   await user.click(screen.getByRole("button", { name: "Install an app" }));
-  await screen.findByLabelText("Package directory path");
+  await screen.findByLabelText("App folder on the Kestral host");
 }
 
 beforeEach(() => {
@@ -420,7 +420,7 @@ describe("Apps manager", () => {
     render(AppsPage);
 
     await openInstaller(user);
-    await user.type(screen.getByLabelText("Package directory path"), "/pkgs/new-app");
+    await user.type(screen.getByLabelText("App folder on the Kestral host"), "/pkgs/new-app");
     await user.click(screen.getByRole("button", { name: "Review app" }));
 
     // Inspection shown; install NOT yet called (no code executed on inspect).
@@ -449,7 +449,7 @@ describe("Apps manager", () => {
       multiple: false,
       title: "Choose an app package",
     });
-    expect((screen.getByLabelText("Package directory path") as HTMLInputElement).value)
+    expect((screen.getByLabelText("App folder on the Kestral host") as HTMLInputElement).value)
       .toBe("C:\\apps\\example-app");
   });
 
@@ -478,7 +478,7 @@ describe("Apps manager", () => {
     render(AppsPage);
     await openInstaller(user);
 
-    await user.type(screen.getByLabelText("Package directory path"), "/pkgs/bad");
+    await user.type(screen.getByLabelText("App folder on the Kestral host"), "/pkgs/bad");
     await user.click(screen.getByRole("button", { name: "Review app" }));
     await screen.findByTestId("package-inspection");
 

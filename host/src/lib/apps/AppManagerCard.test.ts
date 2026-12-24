@@ -119,6 +119,7 @@ const app: AppStatusView = {
   min_host_version: "0.1.0",
   installed_at: "2026-07-10T00:00:00Z",
   revisions,
+  active_revision_id: "revision-current",
   extension_contributions: [],
   removable: true,
 };
@@ -165,8 +166,9 @@ it("shows retained revisions and prepares a revert with explicit acknowledgement
   const onChanged = vi.fn(async (): Promise<void> => undefined);
   render(AppManagerCard, { props: { app, onChanged } });
 
-  expect(await screen.findByText("Retained revisions")).toBeTruthy();
-  await fireEvent.click(screen.getAllByRole("button", { name: "Revert app version" })[0]);
+  expect(await screen.findByText("Versions kept (2)")).toBeTruthy();
+  expect(screen.getByText("Installed")).toBeTruthy();
+  await fireEvent.click(screen.getByRole("button", { name: /^Review revert to / }));
   await fireEvent.click(screen.getByRole("checkbox", { name: /require a declared reverse migration/ }));
 
   await waitFor(() => expect(planManagedAppTransition).toHaveBeenCalledWith(expect.objectContaining({ operation: "revert", revision_id: "revision-old" })));
@@ -182,7 +184,7 @@ it("surfaces revision load failures without hiding the app card", async () => {
   render(AppManagerCard, { props: { app, onChanged: vi.fn(async (): Promise<void> => undefined) } });
 
   expect(listManagedAppRevisions).not.toHaveBeenCalled();
-  await fireEvent.click(screen.getByRole("button", { name: "Refresh revisions" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
   expect(await screen.findByRole("alert")).toBeTruthy();
   expect(screen.getByText(/offline/)).toBeTruthy();
 });
@@ -195,7 +197,7 @@ it("does not offer managed revisions for bundled apps", async () => {
     },
   });
 
-  expect(screen.queryByText("Retained revisions")).toBeNull();
+  expect(screen.queryByText(/Versions kept/)).toBeNull();
   expect(screen.getByRole("button", { name: "Settings for Chat" })).toBeTruthy();
   expect(listManagedAppRevisions).not.toHaveBeenCalled();
 });

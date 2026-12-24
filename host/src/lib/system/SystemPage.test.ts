@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/svelte";
+import { fireEvent, render, screen } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -59,9 +59,15 @@ beforeEach(() => {
   systemReset.set({ pending_since: null, completed_at: null });
 });
 
+function renderStorage() {
+  const view = render(SystemPage);
+  void fireEvent.click(screen.getByRole("button", { name: "Storage and reset" }));
+  return view;
+}
+
 describe("SystemPage", () => {
   it("renders storage paths returned by the backend", async () => {
-    render(SystemPage);
+    renderStorage();
 
     expect(await screen.findByText("C:/data/host-config.json")).toBeTruthy();
     expect(screen.getByText("C:/data/chat.json")).toBeTruthy();
@@ -70,7 +76,7 @@ describe("SystemPage", () => {
 
   it("renders the backend error instead of leaving storage in a loading state", async () => {
     getConfigStorageInfo.mockRejectedValueOnce(new Error("storage unavailable"));
-    render(SystemPage);
+    renderStorage();
 
     expect(await screen.findByText("Error: storage unavailable")).toBeTruthy();
     expect(screen.queryByText("Loading storage paths...")).toBeNull();
@@ -82,7 +88,7 @@ describe("SystemPage", () => {
     localStorage.setItem("host-custom-theme-profiles", '{"version":1,"profiles":[]}');
     localStorage.setItem("host-sidebar-layout", '{"version":1,"collapsed":false,"order":[],"hidden":[]}');
     localStorage.setItem("kernel.active-chat-thread", "thread-1");
-    render(SystemPage);
+    renderStorage();
 
     await user.click(await screen.findByRole("button", { name: "Review system reset" }));
     const resetButton = screen.getByRole("button", { name: "Reset and restart Kestral" }) as HTMLButtonElement;
@@ -113,7 +119,7 @@ describe("SystemPage", () => {
   it("cancels a pending reset when the owner keeps their data, also after a reload", async () => {
     const user = userEvent.setup();
     systemReset.set({ pending_since: "2026-07-26T09:00:00Z", completed_at: null });
-    render(SystemPage);
+    renderStorage();
 
     await user.click(await screen.findByRole("button", { name: "Keep my data" }));
 

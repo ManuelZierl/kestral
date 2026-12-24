@@ -11,6 +11,9 @@
     chatCanAccess: boolean;
     grantingChatAccess: boolean;
     onGrantChat: () => void;
+    memory?: { id: string; name: string; allowed: boolean }[];
+    requestingMemory?: boolean;
+    onAddToMemory?: (providerId: string) => void;
     highlighted?: boolean;
   }
 
@@ -20,6 +23,9 @@
     chatCanAccess,
     grantingChatAccess,
     onGrantChat,
+    memory = [],
+    requestingMemory = false,
+    onAddToMemory,
     highlighted = false,
   }: Props = $props();
 
@@ -123,9 +129,24 @@
           {!chatAccessReady ? "Checking…" : grantingChatAccess ? "Requesting…" : "Allow Chat"}
         </button>
       {/if}
+      {#if !artifact.purge && chatAccessReady}
+        {#each memory.filter((provider) => !provider.allowed) as provider (provider.id)}
+          <button type="button" disabled={requestingMemory} onclick={() => onAddToMemory?.(provider.id)}>
+            {memory.length > 1 ? `Add to ${provider.name}` : "Add to memory"}
+          </button>
+        {/each}
+      {/if}
     </div>
   </div>
   <p class="preview">{artifactPreview(artifact)}</p>
+  {#if !artifact.purge}
+    {#each memory.filter((provider) => provider.allowed) as provider (provider.id)}
+      <p class="memory-hint">
+        Chat may add this to {provider.name}. To copy it, ask Chat:
+        “Add artifact {artifact.artifact_id} to {provider.name}.”
+      </p>
+    {/each}
+  {/if}
   <ProvenanceLine {artifact} />
   {#if artifact.purge}
     <p class="preview">Content SHA-256: {artifact.purge.content_sha256}</p>
@@ -180,8 +201,9 @@
     gap: 0.75rem;
   }
   .heading-actions {
-    flex-shrink: 0;
+    min-width: 0;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 0.5rem;
   }
@@ -222,6 +244,11 @@
   }
   .copy-id.copied {
     color: var(--color-success-text);
+  }
+  .memory-hint {
+    overflow-wrap: anywhere;
+    color: var(--color-text-muted);
+    font-size: 0.9rem;
   }
   .access-status {
     color: var(--color-success-text);

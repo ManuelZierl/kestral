@@ -1,7 +1,7 @@
 {
   "format_version": 1,
   "id": "com.ma-zierl.dictation",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "display_name": "Local Dictation",
   "description": "Send a short microphone recording to a Whisper-compatible speech server on this host's loopback interface. Returns editable text.",
   "license": "MIT",
@@ -61,7 +61,7 @@
         "duration": {
           "kind": "non-expiring"
         },
-        "reason": "Allow Chat to send each approved microphone recording to the local speech server on this host."
+        "reason": "Allow Chat to send each approved microphone recording to the speech server at http://127.0.0.1:8080/v1/audio/transcriptions on this host."
       }
     }
   ],
@@ -70,7 +70,9 @@
     "authority_mode": "unsandboxed",
     "command": "node",
     "args": [
-      "backend/server.mjs"
+      "backend/server.mjs",
+      "--endpoint",
+      "http://127.0.0.1:8080/v1/audio/transcriptions"
     ]
   },
   "data": {
@@ -79,7 +81,7 @@
   "integrity": {
     "algorithm": "sha256",
     "assets": {
-      "backend/server.mjs": "sha256-0d4e3a09103b8b8094246d18e94ff843d41a07a4cd1de35667142ec99d980cf0"
+      "backend/server.mjs": "sha256-d3328f19d2b13d29c1a23d9442f78fd6e6a05ffe9bdf60732292009bc82164b8"
     }
   }
 }

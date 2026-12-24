@@ -707,6 +707,12 @@ pub struct PackageInspection {
     /// id rules, integrity, and signature trust all pass).
     pub installable: bool,
     pub blocking_error: Option<String>,
+    /// Exactly these files are the installed version of this app.
+    #[serde(default)]
+    pub already_installed: bool,
+    /// The app is not installed, but data of an earlier install is still here.
+    #[serde(default)]
+    pub retained_data: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -768,6 +774,10 @@ pub struct CapabilitySummary {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct GrantRequestSummary {
+    /// The other app that would be allowed to use this one. `None` means the
+    /// permission is for the package itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder: Option<String>,
     pub scope_label: String,
     pub data_scope_label: String,
     pub condition: String,
@@ -1930,6 +1940,8 @@ fn inspect_document(
     let installable = blocking_error.is_none() && integrity_ok && compatible;
 
     Ok(PackageInspection {
+        already_installed: false,
+        retained_data: false,
         staged_id,
         package_digest,
         id: document.id.clone(),
@@ -1968,7 +1980,7 @@ fn inspect_document(
             .map(grant_summary)
             .chain(document.consumer_grant_requests.iter().map(|consumer| {
                 let mut summary = grant_summary(&consumer.request);
-                summary.scope_label = format!("{} -> {}", consumer.holder, summary.scope_label);
+                summary.holder = Some(consumer.holder.to_string());
                 summary
             }))
             .collect(),
@@ -2470,7 +2482,7 @@ fn surface_kind_label(kind: &SurfaceKind) -> &'static str {
     }
 }
 
-fn grant_summary(request: &GrantRequest) -> GrantRequestSummary {
+pub(crate) fn grant_summary(request: &GrantRequest) -> GrantRequestSummary {
     let scope_label = match &request.scope {
         GrantScope::ExactCapability {
             provider,
@@ -2500,6 +2512,7 @@ fn grant_summary(request: &GrantRequest) -> GrantRequestSummary {
         GrantDuration::ExpiresAfter { seconds } => format!("expires after {seconds}s"),
     };
     GrantRequestSummary {
+        holder: None,
         scope_label,
         data_scope_label,
         condition: condition.to_string(),

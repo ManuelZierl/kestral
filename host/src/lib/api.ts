@@ -1121,6 +1121,7 @@ export interface AppStatusView {
   min_host_version: string | null;
   installed_at: string | null;
   revisions: ManagedAppRevisionView[];
+  active_revision_id?: string | null;
   extension_contributions: AppExtensionContributionView[];
   removable: boolean;
 }
@@ -1233,6 +1234,8 @@ export interface CapabilitySummary {
   effect: string;
 }
 export interface GrantRequestSummary {
+  /** The other app that would be allowed to use this one. */
+  holder?: string;
   scope_label: string;
   data_scope_label: string;
   condition: string;
@@ -1316,6 +1319,10 @@ export interface PackageInspection {
   warnings: string[];
   installable: boolean;
   blocking_error: string | null;
+  /** Exactly these files are the installed version. */
+  already_installed?: boolean;
+  /** Data of an earlier install is still here. */
+  retained_data?: boolean;
 }
 
 export interface AppDataTransitionSummary {

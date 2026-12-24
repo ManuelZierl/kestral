@@ -8,7 +8,8 @@
     changeRetention,
     grantArtifactAccessAndRefresh,
   } from "$lib/stores/artifacts";
-  import { grants, grantsLoaded } from "$lib/stores/grants";
+  import { grants, grantsLoaded, issueEditorGrantAndRefresh } from "$lib/stores/grants";
+  import { memoryProviders, missingMemoryGrants } from "$lib/stuff/memoryAccess";
   import { shellError } from "$lib/stores/hostState";
   import { artifactTarget } from "$lib/stores/navigation";
   import ArtifactCard from "$lib/stuff/ArtifactCard.svelte";
@@ -143,6 +144,33 @@
     if (highlightTimer) clearTimeout(highlightTimer);
   });
 
+  const providers = $derived(memoryProviders($apps));
+  let requestingMemory = $state<string | null>(null);
+
+  function memoryFor(artifactId: string) {
+    return providers.map((provider) => ({
+      ...provider,
+      allowed: !missingMemoryGrants($grants, provider.id, artifactId)
+        .some((request) => request.scope.kind === "exact-capability" && request.scope.capability === "memory.put"),
+    }));
+  }
+
+  async function addToMemory(providerId: string, artifactId: string) {
+    if (requestingMemory !== null) return;
+    requestingMemory = artifactId;
+    accessError = null;
+    try {
+      // One trusted dialog each; declining one leaves the other untouched.
+      for (const request of missingMemoryGrants($grants, providerId, artifactId)) {
+        await issueEditorGrantAndRefresh(request);
+      }
+    } catch (failure) {
+      accessError = String(failure);
+    } finally {
+      requestingMemory = null;
+    }
+  }
+
   async function allowChat(target: ArtifactAccessTarget) {
     const key = target.kind === "all-artifacts" ? "all" : target.artifact_id;
     if (grantingTarget !== null) return;
@@ -253,6 +281,9 @@
         chatCanAccess={chatCanAccessArtifact($grants, artifact.artifact_id)}
         grantingChatAccess={grantingTarget === artifact.artifact_id}
         onGrantChat={() => void allowChat({ kind: "artifact", artifact_id: artifact.artifact_id })}
+        memory={memoryFor(artifact.artifact_id)}
+        requestingMemory={requestingMemory !== null}
+        onAddToMemory={(providerId) => void addToMemory(providerId, artifact.artifact_id)}
       />
     {:else}
       {#if query.trim() || selectedType || selectedProducer}

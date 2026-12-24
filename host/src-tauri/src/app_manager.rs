@@ -27,7 +27,7 @@ use app_host_kernel::ids::{AppId, CapabilityName, SurfaceName};
 use app_host_kernel::invocation::CapabilityHandler;
 use app_host_kernel::kernel::{GrantApproval, Kernel, PreparedGrant, PreparedInstall};
 use app_host_kernel::manifest::{AppManifest, ExtensionContribution, GrantRequest};
-use app_host_kernel::primitives::grant::{DataScope, GrantScope};
+use app_host_kernel::primitives::grant::GrantScope;
 use mcp_adapter::stdio::{app_container_moniker, delete_app_container_profile};
 use mcp_adapter::McpClient;
 
@@ -240,6 +240,8 @@ pub struct AppStatusView {
     pub min_host_version: Option<String>,
     pub installed_at: Option<String>,
     pub revisions: Vec<AppRevision>,
+    /// Which of `revisions` is installed.
+    pub active_revision_id: Option<String>,
     pub extension_contributions: Vec<AppExtensionContributionView>,
     /// False for bundled apps — they are not removable through the manager.
     pub removable: bool,
@@ -700,6 +702,19 @@ impl AppManager {
         )?;
         let document = package::read_document(&package_dir)?;
         let mut inspection = inspection;
+        let installed = self
+            .records
+            .get(&inspection.id)
+            .filter(|record| !record.uninstalling);
+        inspection.already_installed = installed.is_some_and(|record| {
+            record.revisions.iter().any(|revision| {
+                revision.revision_id == record.active_revision_id
+                    && revision.package_digest == inspection.package_digest
+            })
+        });
+        inspection.retained_data = installed.is_none()
+            && package::id_is_valid(&inspection.id)
+            && self.apps_root.join(".data").join(&inspection.id).is_dir();
         if let Some(error) = self.backend_policy_error(&document.backend) {
             inspection.installable = false;
             if inspection.blocking_error.is_none() {
@@ -1095,6 +1110,7 @@ impl AppManager {
                     min_host_version: None,
                     installed_at: None,
                     revisions: Vec::new(),
+                    active_revision_id: None,
                     extension_contributions: extension_contribution_views(
                         &app.manifest.extension_contributions,
                         &target_contracts,
@@ -1189,6 +1205,7 @@ impl AppManager {
                         .map(|revision| revision.min_host_version.clone()),
                     installed_at: active_revision.map(|revision| revision.installed_at.clone()),
                     revisions: record.revisions.clone(),
+                    active_revision_id: Some(record.active_revision_id.clone()),
                     extension_contributions,
                     removable: true,
                 },
@@ -1546,13 +1563,7 @@ impl AppManager {
     fn summarize_grant_request(
         request: &app_host_kernel::manifest::GrantRequest,
     ) -> package::GrantRequestSummary {
-        package::GrantRequestSummary {
-            scope_label: grant_scope_label(&request.scope),
-            data_scope_label: data_scope_label(&request.data_scope),
-            condition: format!("{:?}", request.condition).to_lowercase(),
-            reason: request.reason.clone(),
-            duration_label: grant_duration_label(&request.duration),
-        }
+        package::grant_summary(request)
     }
 
     fn summarize_permissions(
@@ -1572,7 +1583,7 @@ impl AppManager {
             .iter()
             .map(|consumer| {
                 let mut summary = Self::summarize_grant_request(&consumer.request);
-                summary.scope_label = format!("{} -> {}", consumer.holder, summary.scope_label);
+                summary.holder = Some(consumer.holder.to_string());
                 summary
             })
             .collect();
@@ -2570,6 +2581,14 @@ impl AppManager {
         let previous = self.record(&journal.app_id)?.clone();
         let record = self.record_mut(&journal.app_id)?;
         record.active_revision_id = previous_revision_id.to_string();
+        // A version that was copied in for this change and failed is not
+        // offered again. A revert targets a version that had worked before.
+        if journal.operation != ManagedAppOperation::Revert {
+            record.revisions.retain(|revision| {
+                revision.revision_id != journal.target_revision.revision_id
+                    || revision.revision_id == previous_revision_id
+            });
+        }
         Self::retain_recent_revisions(&mut record.revisions, &record.active_revision_id);
         if let Err(error) = self.persist() {
             if !error.is_indeterminate() {
@@ -3040,43 +3059,10 @@ fn classify_transition(
     }
 }
 
-fn grant_scope_label(scope: &GrantScope) -> String {
-    match scope {
-        GrantScope::ExactCapability {
-            provider,
-            capability,
-        } => format!("{provider}/{capability}"),
-        GrantScope::AllProviderCapabilities { provider } => format!("{provider}/*"),
-    }
-}
-
-fn grant_duration_label(duration: &app_host_kernel::primitives::grant::GrantDuration) -> String {
-    match duration {
-        app_host_kernel::primitives::grant::GrantDuration::NonExpiring => "non-expiring".into(),
-        app_host_kernel::primitives::grant::GrantDuration::ExpiresAfter { seconds } => {
-            format!("expires-after:{seconds}s")
-        }
-    }
-}
-
-fn data_scope_label(data_scope: &DataScope) -> String {
-    match data_scope {
-        DataScope::None => "No specific files or items".into(),
-        DataScope::AllResources => "all current and future resources".into(),
-        DataScope::Resources { resource_ids } => format!(
-            "resources: {}",
-            resource_ids
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-    }
-}
-
 fn permission_key(summary: &package::GrantRequestSummary) -> String {
     format!(
-        "{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}",
+        summary.holder.as_deref().unwrap_or_default(),
         summary.scope_label,
         summary.data_scope_label,
         summary.condition,
