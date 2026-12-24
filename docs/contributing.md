@@ -316,6 +316,22 @@ never rewritten; later results for the same bytes only add records there.
 The supported installer must work from a standard Windows account. Do not run
 this acceptance pass from an elevated terminal.
 
+The **Qualify Windows standard account** workflow automates most of this pass.
+It creates a non-administrator local account on a new hosted machine and, as
+that account, installs, uses, restarts and uninstalls the exact NSIS installer,
+then repeats the use with the exact portable archive. It fails if a step needs
+elevation, if a Kestral service, program directory or installed-program entry
+appears machine-wide, or if removal alters the profile. Start it with `tag` for a published release, or with `run_id` for the
+assembled candidate of a manual **Release** run. Cite the workflow run, artifact
+hashes and result in the release evidence before tagging. After the tested core
+commit only the two release metadata files may change, so commit the JSON
+records to `release/qualification/v<version>/` once the release is published.
+The evidence report attached to a published release is never rewritten.
+
+The workflow installs silently and records SmartScreen and policy settings, not
+prompts. Do the following by hand for what it cannot see: the browser download
+with its SmartScreen warning, the installer pages, and a consumer edition.
+
 1. Build the exact Windows installer with
    `cd host && npm run tauri build -- --bundles nsis`. MSI is not declared for
    the alpha because Tauri/WiX rejects its SemVer prerelease identifier.

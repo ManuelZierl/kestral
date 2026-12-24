@@ -109,6 +109,16 @@ the current-user installer or portable archive needs no administrator rights.
 Download only from `ManuelZierl/kestral`, verify `SHA256SUMS.txt`, or build from
 source.
 
+The published installer and portable archive were qualified after publication
+under a newly created standard account on hosted Windows Server 2022, Windows
+Server 2025 and Windows 11 on Arm (x86_64 emulation) machines. Silent
+installation, first launch, provider setup with Windows Credential Manager,
+restart, silent removal and portable use passed without elevation. That does not
+change the warnings above: the files are unsigned, the interactive SmartScreen
+prompt was not observed, and no managed device was tested. The records under
+`release/qualification/v0.1.0-alpha.1/` list the exact Windows builds, artifact
+hashes, workflow run and untested cases.
+
 On Linux, the AppImage normally runs from a user's home directory after
 `chmod +x`; the `.deb` normally needs root or `sudo` for system installation.
 Desktop tools can warn about packages outside trusted repositories, and managed

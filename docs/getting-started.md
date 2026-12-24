@@ -84,6 +84,16 @@ current-user installer does not bypass corporate application control. Signing
 and administrator privileges are separate concerns: unsigned software does not
 inherently require administrator rights.
 
+Uninstall from **Settings → Apps → Installed apps**, or delete the extracted
+portable directory. The profile stays in `%APPDATA%\com.ma-zierl.host` and
+`%LOCALAPPDATA%\com.ma-zierl.host` unless you select **Delete the application
+data** in the uninstaller. The installer and portable builds share that profile.
+To delete it yourself, close Kestral and remove both directories; no
+administrator rights are needed. Credentials stay in
+Windows Credential Manager: choose **Clear key** in **Settings → Model
+providers** before you uninstall, or delete the generic credentials whose names
+end in `.ai-app-host`.
+
 Verify a download in PowerShell:
 
 ```powershell
