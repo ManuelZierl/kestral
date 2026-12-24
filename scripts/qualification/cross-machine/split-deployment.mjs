@@ -196,7 +196,7 @@ await evidence.check("custom-app-action", "A custom app installed on machine A c
     await app.getByRole("button", { name: "Add task", exact: true }).click();
     await app.getByRole("button", { name: "Label the seed trays" }).waitFor();
   });
-  return { app: "examples/daily-review", capability: "llm-provider/llm.generate", approval: "Allow once", result: "accepted into the app" };
+  return { app: "apps/daily-review", capability: "llm-provider/llm.generate", approval: "Allow once", result: "accepted into the app" };
 });
 
 await evidence.check("chat-turn", "Chat completes a scripted model turn", async () => {
