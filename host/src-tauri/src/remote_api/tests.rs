@@ -287,6 +287,7 @@ fn a_response_that_leaves_the_request_body_unread_closes_the_connection_openly()
         TrustedNoticeStore::new(path.join("trusted-notices.json")).unwrap(),
     ));
     let chrome = Arc::new(RemoteChrome {
+        sources: Default::default(),
         pending: pending.clone(),
         notices: notices.clone(),
         events: events.clone(),
