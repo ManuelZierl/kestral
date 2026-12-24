@@ -67,9 +67,11 @@ export function plannedOperationForPackage(
   inspection: PackageInspection,
   installedApp: InstalledApp | undefined,
 ): ManagedAppOperation {
-  if (!installedApp) return "install";
+  // A disabled app is not registered, but it is still installed.
+  const current = inspection.installed_version ?? installedApp?.manifest.version;
+  if (current === undefined) return "install";
   if (inspection.already_installed) return "reinstall";
-  const relation = compareManagedVersions(installedApp.manifest.version, inspection.version);
+  const relation = compareManagedVersions(current, inspection.version);
   if (relation === "higher") return "update";
   if (relation === "lower") return "downgrade";
   return "version-conflict";

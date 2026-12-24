@@ -712,6 +712,9 @@ impl AppManager {
                     && revision.package_digest == inspection.package_digest
             })
         });
+        inspection.installed_version = installed
+            .and_then(|record| self.active_revision_document(record).ok())
+            .map(|current| current.version);
         inspection.retained_data = installed.is_none()
             && package::id_is_valid(&inspection.id)
             && self.apps_root.join(".data").join(&inspection.id).is_dir();

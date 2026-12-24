@@ -710,6 +710,9 @@ pub struct PackageInspection {
     /// Exactly these files are the installed version of this app.
     #[serde(default)]
     pub already_installed: bool,
+    /// The version of this app the manager holds, also while it is disabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_version: Option<String>,
     /// The app is not installed, but data of an earlier install is still here.
     #[serde(default)]
     pub retained_data: bool,
@@ -1941,6 +1944,7 @@ fn inspect_document(
 
     Ok(PackageInspection {
         already_installed: false,
+        installed_version: None,
         retained_data: false,
         staged_id,
         package_digest,

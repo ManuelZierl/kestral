@@ -16,6 +16,19 @@
   }
 
   const operationLabel = $derived(managedAppOperationLabel(plan.operation));
+  // Anything but a reinstall replaces files, which is a change in itself.
+  const manifestChanged = $derived(
+    plan.operation !== "reinstall"
+      || plan.diff.display_name_changed
+      || plan.diff.description_changed
+      || plan.diff.backend_kind_changed
+      || [
+        plan.diff.capabilities_added,
+        plan.diff.capabilities_removed,
+        plan.diff.surfaces_added,
+        plan.diff.surfaces_removed,
+      ].some((names) => names.length > 0),
+  );
 </script>
 
 <section class="diff" aria-label="Managed app review">
@@ -104,29 +117,31 @@
   {/if}
 
   <div class="sections">
-    <section class="card-section">
-      <h5>Manifest changes</h5>
-      <ul>
-        {#if plan.operation !== "reinstall"}
-          <li>The package files are different, which can include the app's code</li>
-        {/if}
-        {#if plan.diff.display_name_changed}<li>Display name changed</li>{/if}
-        {#if plan.diff.description_changed}<li>Description changed</li>{/if}
-        {#if plan.diff.backend_kind_changed}<li>Backend kind changed</li>{/if}
-        {#if plan.diff.capabilities_added.length > 0}
-          <li>Added capabilities: {plan.diff.capabilities_added.join(", ")}</li>
-        {/if}
-        {#if plan.diff.capabilities_removed.length > 0}
-          <li>Removed capabilities: {plan.diff.capabilities_removed.join(", ")}</li>
-        {/if}
-        {#if plan.diff.surfaces_added.length > 0}
-          <li>Added surfaces: {plan.diff.surfaces_added.join(", ")}</li>
-        {/if}
-        {#if plan.diff.surfaces_removed.length > 0}
-          <li>Removed surfaces: {plan.diff.surfaces_removed.join(", ")}</li>
-        {/if}
-      </ul>
-    </section>
+    {#if manifestChanged}
+      <section class="card-section">
+        <h5>Manifest changes</h5>
+        <ul>
+          {#if plan.operation !== "reinstall"}
+            <li>The package files are different, which can include the app's code</li>
+          {/if}
+          {#if plan.diff.display_name_changed}<li>Display name changed</li>{/if}
+          {#if plan.diff.description_changed}<li>Description changed</li>{/if}
+          {#if plan.diff.backend_kind_changed}<li>Backend kind changed</li>{/if}
+          {#if plan.diff.capabilities_added.length > 0}
+            <li>Added capabilities: {plan.diff.capabilities_added.join(", ")}</li>
+          {/if}
+          {#if plan.diff.capabilities_removed.length > 0}
+            <li>Removed capabilities: {plan.diff.capabilities_removed.join(", ")}</li>
+          {/if}
+          {#if plan.diff.surfaces_added.length > 0}
+            <li>Added surfaces: {plan.diff.surfaces_added.join(", ")}</li>
+          {/if}
+          {#if plan.diff.surfaces_removed.length > 0}
+            <li>Removed surfaces: {plan.diff.surfaces_removed.join(", ")}</li>
+          {/if}
+        </ul>
+      </section>
+    {/if}
 
     <section class="card-section">
       <h5>Permission diff</h5>
