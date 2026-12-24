@@ -27,6 +27,7 @@
     getChatContentVersion,
     isNearBottomPosition,
   } from "$lib/chat/chatScroll";
+  import { currentTab } from "$lib/stores/hostState";
   import { describeChatActionError } from "$lib/chat/chatThreadsModel";
   import ChatExtensionSlot from "$lib/chat/ChatExtensionSlot.svelte";
   import KestralMark from "$lib/shell/KestralMark.svelte";
@@ -124,6 +125,7 @@
   let availableProfiles = $state<import("$lib/api").ChatProfileView[]>([]);
   let availableModelProfiles = $state<import("$lib/api").ChatModelProfileView[]>([]);
   let availableAgentEngines = $state<import("$lib/api").ChatAgentEngineView[]>([]);
+  let agentEnginesLoaded = $state(false);
   let chatChoicesError = $state<string | null>(null);
   const choices = latestRead(readChoices);
   const tools = latestRead(readTools);
@@ -146,6 +148,13 @@
   const usableProfiles = $derived(availableProfiles.filter((profile) => profile.availability === "available"));
   const usableModelProfiles = $derived(availableModelProfiles.filter((profile) => profile.available));
   const usableAgentEngines = $derived(availableAgentEngines.filter((engine) => engine.available));
+  // A selected engine that cannot run: say so before the send, not after it.
+  const unavailableEngine = $derived.by(() => {
+    const ref = $activeChatThread?.chat_agent_engine_ref;
+    if (!ref || !agentEnginesLoaded || usableAgentEngines.some((engine) => engine.app_id === ref)) return null;
+    const known = availableAgentEngines.find((engine) => engine.app_id === ref);
+    return { name: known?.display_name ?? ref, reason: known?.availability_reason ?? "It is disabled or no longer installed." };
+  });
   const selectedModelProfile = $derived.by(() => {
     const receipt = $activeChatThread?.model_profile_receipt;
     if (!receipt) return null;
@@ -349,6 +358,7 @@
       availableProfiles = [];
       availableModelProfiles = [];
       availableAgentEngines = [];
+      agentEnginesLoaded = false;
       toolsError = null;
       chatChoicesError = null;
       invalidateConfiguration();
@@ -448,7 +458,10 @@
     if (!current()) return;
     if (profiles.status === "fulfilled") availableProfiles = profiles.value;
     if (modelProfiles.status === "fulfilled") availableModelProfiles = modelProfiles.value;
-    if (engines.status === "fulfilled") availableAgentEngines = engines.value;
+    if (engines.status === "fulfilled") {
+      availableAgentEngines = engines.value;
+      agentEnginesLoaded = true;
+    }
     const failures = [profiles, modelProfiles, engines]
       .filter((result): result is PromiseRejectedResult => result.status === "rejected");
     for (const failure of failures) console.error(failure.reason);
@@ -556,6 +569,20 @@
     } finally {
       if (session === workspaceSession()) await refreshHost();
     }
+  }
+
+  async function retryWithPlainLlm() {
+    const thread = $activeChatThread;
+    const message = thread?.messages[lastUserMessageIndex];
+    if (!thread || !message) return;
+    try {
+      await selectChatAgentEngine(thread.id, null);
+    } catch (error) {
+      sendError = describeChatActionError("engine", error);
+      console.error(error);
+      return;
+    }
+    await sendAgain(message.text);
   }
 
   async function send(event: SubmitEvent) {
@@ -1196,6 +1223,12 @@
                     onSendAgain={!activeThreadWorking && chatInstalled && messageIndex === lastUserMessageIndex
                       ? sendAgain
                       : undefined}
+                    onRetryPlain={!activeThreadWorking
+                      && !$activeChatThread?.identity_id
+                      && messageIndex === ($activeChatThread?.messages.length ?? 0) - 1
+                      && lastUserMessageIndex >= 0
+                      ? retryWithPlainLlm
+                      : undefined}
                   />
                   {#if message.role === "user"}
                     {@const receipt = receiptFor(message)}
@@ -1405,14 +1438,23 @@
       {#if usableAgentEngines.length > 0 || $activeChatThread?.chat_agent_engine_ref}
         <label class="profile-select">
           <span>Agent engine</span>
-          <select value={$activeChatThread?.chat_agent_engine_ref ?? "plain-llm"} onchange={handleAgentEngineChange}>
+          <select value={unavailableEngine ? "plain-llm" : ($activeChatThread?.chat_agent_engine_ref ?? "plain-llm")} onchange={handleAgentEngineChange}>
             <option value="plain-llm">Plain LLM</option>
             {#each usableAgentEngines as engine}
               <option value={engine.app_id}>{engine.display_name} / {engine.version}</option>
             {/each}
           </select>
         </label>
-        {#if $activeChatThread?.chat_agent_engine_state?.status}
+        {#if unavailableEngine}
+          <p class="profile-help" role="status">
+            {#if $activeChatThread?.identity_id}
+              This chat's identity uses {unavailableEngine.name}, which is not available. {unavailableEngine.reason}
+            {:else}
+              <strong>Using Plain LLM.</strong> {unavailableEngine.name} is not available. {unavailableEngine.reason}
+            {/if}
+            <button type="button" class="mini-btn ghost" onclick={() => currentTab.set("apps")}>Open Apps</button>
+          </p>
+        {:else if $activeChatThread?.chat_agent_engine_state?.status}
           <p class="profile-help" role="status">
             <strong>{$activeChatThread.chat_agent_engine_state.status === "fallback" ? "Using Plain LLM." : $activeChatThread.chat_agent_engine_state.status}</strong>
             {#if $activeChatThread.chat_agent_engine_state.fallback_reason}

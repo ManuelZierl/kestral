@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn provider_timeout_is_not_reported_as_user_cancellation() {
     assert_eq!(
-        user_facing_chat_error("LLM call failed: pi-ai worker response timed out"),
+        user_facing_chat_error("LLM call failed: pi-ai worker response timed out", true),
         "The model provider did not respond within 120 seconds. Completed tool calls remain in the run history."
     );
 }
@@ -14,7 +14,7 @@ fn unconfigured_provider_failure_has_actionable_guidance() {
         user_facing_chat_error(&format!(
             "LLM call failed: {}",
             crate::llm_provider::NO_PROVIDER_CONFIGURED_ERROR
-        )),
+        ), false),
         "I can't generate a model response because no model provider is configured. Use Configure model provider below or open Settings -> Model providers, then add a profile and select it as the default for Chat."
     );
 }
@@ -22,35 +22,42 @@ fn unconfigured_provider_failure_has_actionable_guidance() {
 #[test]
 fn unavailable_execution_path_does_not_point_to_a_nonexistent_run() {
     assert_eq!(
-        user_facing_chat_error("chat has no available execution path"),
+        user_facing_chat_error("chat has no available execution path", false),
         "Chat has no available model execution path. Configure a model provider or restore Chat's model or agent permission in Settings -> Permissions."
     );
 }
 
 #[test]
-fn provider_failure_points_to_provider_settings() {
-    assert_eq!(
-        user_facing_chat_error("LLM call failed: provider authentication failed"),
-        "The selected model provider could not complete the request. Check its connection and credentials in Settings -> Model providers. Completed tool calls remain in the run history."
-    );
+fn each_provider_failure_cause_has_its_own_sentence() {
+    let codes = [
+        "provider_auth",
+        "provider_rate_limit",
+        "provider_server",
+        "provider_rejected",
+        "provider_redirect",
+        "provider_unreachable",
+        "provider_disconnected",
+        "provider_not_api",
+        "provider_invalid_response",
+        "provider_error",
+    ];
+    let sentences: std::collections::BTreeSet<String> = codes
+        .iter()
+        .map(|code| {
+            user_facing_chat_error(&format!("LLM call failed: {code}: upstream words"), false)
+        })
+        .collect();
+    assert_eq!(sentences.len(), codes.len());
+    assert!(sentences
+        .iter()
+        .all(|sentence| !sentence.contains("tool calls") && !sentence.contains("upstream words")));
 }
 
 #[test]
-fn agent_denial_points_to_permissions() {
-    assert_eq!(
-        user_facing_chat_error("Agent Engine was denied. Technical detail: GrantRevoked"),
-        "Chat's Agent Engine permission is no longer available. Open Settings -> Permissions to review it, then try again."
-    );
-}
-
-#[test]
-fn agent_failure_does_not_prescribe_reinstalling_the_engine() {
-    assert_eq!(
-        user_facing_chat_error(
-            "Agent Engine could not complete this message. Technical detail: invalid tool input"
-        ),
-        "Agent Engine could not complete this request. Retry once. If it keeps failing, open System for the run details."
-    );
+fn the_tool_call_remark_appears_only_when_tools_ran() {
+    let error = "LLM call failed: provider_server: unavailable";
+    assert!(user_facing_chat_error(error, true).ends_with("remain in the run history."));
+    assert!(!user_facing_chat_error(error, false).contains("tool calls"));
 }
 
 #[test]

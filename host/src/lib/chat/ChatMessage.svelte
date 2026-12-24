@@ -5,6 +5,8 @@
   import ArtifactInlineCard from "$lib/chat/ArtifactInlineCard.svelte";
   import PermissionProposalCard from "$lib/chat/PermissionProposalCard.svelte";
   import { renderMarkdown } from "$lib/chat/markdown";
+  import { chatRemedy } from "$lib/chat/chatRemedy";
+  import { openAppPermissions, openAppSettings } from "$lib/stores/navigation";
   import { documentSources, linkSources, searchSources } from "$lib/chat/searchSources";
   import ChatExtensionSlot from "$lib/chat/ChatExtensionSlot.svelte";
   import {
@@ -47,7 +49,7 @@
     isRunAvailable,
   } from "$lib/provenance/sessionReferences";
   import { artifacts, artifactsLoaded } from "$lib/stores/artifacts";
-  import { openArtifact } from "$lib/stores/navigation";
+  import { openActivity, openArtifact } from "$lib/stores/navigation";
   import { currentTab, records, recordsLoaded } from "$lib/stores/hostState";
 
   interface Props {
@@ -60,6 +62,8 @@
     /// Offered only for the latest turn when it was interrupted. Sending it
     /// again is the owner's explicit choice; nothing is replayed by itself.
     onSendAgain?: (text: string) => void;
+    /// Offered on the latest reply an agent engine failed to produce.
+    onRetryPlain?: () => void;
     /// Chat's single observation controller. A message registers its rendered
     /// body and forwards the aggregates it receives to the asking extension;
     /// it never observes anything itself.
@@ -82,6 +86,7 @@
     showMetadata = false,
     showThinking = false,
     onSendAgain,
+    onRetryPlain,
     readingObservation,
   }: Props = $props();
 
@@ -437,6 +442,12 @@
             : null,
   );
 
+  const remedy = $derived(
+    message.role === "assistant" && message.status === "failed" && message.run_id
+      ? chatRemedy($records, message.run_id)
+      : null,
+  );
+
   function openRun() {
     currentTab.set("system");
   }
@@ -698,6 +709,20 @@
       {#each permissionProposals as proposal (proposal.artifactId)}
         <PermissionProposalCard {proposal} />
       {/each}
+
+      {#if remedy === "providers"}
+        <button type="button" class="artifact-link" onclick={() => openAppSettings("llm-provider", "LLM Provider")}>
+          Open Model providers
+        </button>
+      {:else if remedy === "permissions"}
+        <button type="button" class="artifact-link" onclick={() => openAppPermissions("chat")}>Open Permissions</button>
+      {:else if remedy === "engine" && onRetryPlain}
+        <button type="button" class="artifact-link" onclick={onRetryPlain}>Retry with Plain LLM</button>
+      {/if}
+      {#if !showMetadata && message.status === "failed" && message.run_id && runAvailable}
+        {@const runId = message.run_id}
+        <button type="button" class="artifact-link" onclick={() => openActivity(runId)}>View activity in System</button>
+      {/if}
 
       {#if showMetadata && message.run_id}
         {#if runAvailable === true}
