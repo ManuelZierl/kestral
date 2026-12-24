@@ -6,6 +6,8 @@ import { startAddressSync } from "$lib/shell/address";
 
 afterEach(() => {
   hostInitialized.set(false);
+  currentTab.set("chat");
+  activeAppId.set(null);
   location.hash = "";
 });
 
@@ -26,6 +28,18 @@ describe("page addresses", () => {
     hostInitialized.set(false);
     currentTab.set("chat");
     await Promise.resolve();
+    expect(location.hash).toBe("#/apps/com.example.notes");
+    stop();
+  });
+
+  it("keeps a page that was opened while the workspace was loading", async () => {
+    location.hash = "#/settings";
+    activeAppId.set("com.example.notes");
+    currentTab.set("apps");
+    hostInitialized.set(true);
+    const stop = startAddressSync();
+    await Promise.resolve();
+    expect(get(currentTab)).toBe("apps");
     expect(location.hash).toBe("#/apps/com.example.notes");
     stop();
   });
