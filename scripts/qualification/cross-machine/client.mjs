@@ -68,6 +68,12 @@ export class Client {
     return (await Promise.all(this.#problems.splice(0))).filter(Boolean);
   }
 
+  /** A reload discards answers that are still arriving, so read them first. */
+  async reload() {
+    await Promise.all(this.#problems);
+    await this.page.reload();
+  }
+
   button(name) {
     return this.page.getByRole("button", { name, exact: true });
   }
