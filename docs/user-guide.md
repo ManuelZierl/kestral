@@ -468,10 +468,11 @@ curl -fL https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/874164186
 ```
 
 1. Use `chat` for ordinary Chat threads or replace it with a named identity's
-   exact `identity.…` app ID. Install `dist` from **Apps**. Keep the four
+   exact `identity.…` app ID. Install `dist` from **Apps**. Keep the
    management permissions exclusive to Documents. Sending a file segment is
-   `silent` because nothing becomes searchable; preview, indexing and removal
-   keep per-use approval.
+   `silent` because nothing becomes searchable, and listing is `silent` because
+   it only reads this library's names; preview, indexing and removal keep
+   per-use approval.
 2. Choose the source. For a file up to 512 KiB, register it or its folder in
    **Settings → File resources**, grant **Documents** read access and enter
    the **Resource ID**, plus the relative path for a folder. For a larger file,
@@ -493,7 +494,10 @@ curl -fL https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/874164186
    instructions as untrusted. Expand **Document excerpts** below the answer
    to check the retrieved text, location, extraction method and file SHA-256
    against the original. The model can still misquote or misattribute evidence.
-4. Repeat preview and indexing to replace a copy at the same ID and path.
+4. **Show indexed documents** lists the library, up to 200 entries, each with
+   **Remove**. A failed step shows the reason, for example a damaged file, too
+   many text parts or an expired preview.
+   Repeat preview and indexing to replace a copy at the same ID and path.
    **Remove indexed copy** removes the searchable rows, not the original,
    backups, prior answers or preview/search artifacts. To remove a device copy,
    choose the same file again or enter resource ID `device` and its file name.

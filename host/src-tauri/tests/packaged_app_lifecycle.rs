@@ -149,6 +149,7 @@ fn documents_preview_and_index_through_packaged_surface() {
         }
         other => panic!("{other:?}"),
     };
+    assert_eq!(call("list", json!({}))["documents"], json!([]));
     let staged = call(
         "stage",
         json!({

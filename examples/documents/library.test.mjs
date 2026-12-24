@@ -99,7 +99,7 @@ test("a device file streams in confirmed segments within the configured budget",
   assert.equal(new Set(calls.map(({ upload }) => upload)).size, 1);
   assert.equal(calls[2].chunk_chars, 400);
   assert.deepEqual(statuses, ["Sending part 1 of 3. Confirm each part in Kestral…",
-    "Sending part 2 of 3. Confirm each part in Kestral…", "Extracting text locally…"]);
+    "Sending part 2 of 3. Confirm each part in Kestral…", "Confirm in Kestral. Text is extracted on this device after that…"]);
   assert.match($("p[role]").textContent, /1 unread region\(s\)/);
   assert.match($("#gaps").textContent, /page 2 · 1 image region\(s\) not read/);
   assert.equal($("progress").hidden, true);
@@ -128,4 +128,16 @@ test("files over the configured budget are refused before any upload", async () 
   await $("form").onsubmit({ preventDefault() {} });
   assert.equal(calls, 0);
   assert.match($("p[role]").textContent, /exceeds the 1 KiB budget/);
+});
+
+test("the reason of a failure or refusal is shown", async () => {
+  for (const [outcome, expected] of [
+    [{ kind: "failed", error: "invocation failed: MCP tool failed: Preview expired or replaced" }, /^Preview expired/],
+    [{ kind: "refused", reason: "approval-denied" }, /did not approve/],
+    [{ kind: "refused", reason: "no-grant" }, /does not have permission/],
+  ]) {
+    const $ = dashboard({ invoke: async () => ({ result: outcome }) });
+    await $("#remove").onclick();
+    assert.match($("p[role]").textContent, expected);
+  }
 });

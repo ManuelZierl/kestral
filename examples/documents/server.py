@@ -118,7 +118,7 @@ class Library:
         staging = self.staging
         if (not staging or staging["key"] != key or staging["received"] != args["offset"]):
             self.discard("staging")
-            raise ValueError("Upload interrupted or expired; preview the file again")
+            raise ValueError("Upload interrupted or expired (parts are kept for 5 minutes); preview the file again")
         if not 0 < len(data) <= SEGMENT or staging["received"] + len(data) > args["total_bytes"]:
             self.discard("staging")
             raise ValueError("Invalid file segment")
@@ -157,6 +157,13 @@ class Library:
                          for location, reason in found[:8]]
                 omitted += len(found[8:])
             return {"notice": NOTICE, "sources": sources, "gaps": gaps, "gaps_omitted": omitted}
+        if tool == "list":
+            rows = self.db.execute("""
+                SELECT resource,path,count(*) FROM chunks WHERE owner=?
+                GROUP BY resource,path ORDER BY resource,path""", (self.owner,)).fetchall()
+            documents = [{"resource_id": resource, "path": path, "chunks": chunks}
+                         for resource, path, chunks in rows[:200]]
+            return {"documents": documents, "omitted": len(rows) - len(documents)}
         if tool == "stage":
             staging = self.receive(args)
             if staging["received"] == args["total_bytes"]:
@@ -191,7 +198,7 @@ class Library:
         if tool == "index":
             pending = self.pending
             if not pending or pending["token"] != args["token"]:
-                raise ValueError("Preview expired or replaced")
+                raise ValueError("Preview expired (previews are kept for 2 minutes) or was replaced; preview the file again")
             resource, path = pending["resource"], pending["path"]
         elif tool == "remove":
             resource, path, pending = args["resource_id"], args["path"], None
@@ -231,7 +238,7 @@ if __name__ == "__main__":
         method, params = request["method"], request.get("params", {})
         if method == "initialize":
             response = {"protocolVersion": params["protocolVersion"], "capabilities": {"tools": {}},
-                        "serverInfo": {"name": "documents", "version": "0.2.1"}}
+                        "serverInfo": {"name": "documents", "version": "0.3.0"}}
         elif method == "tools/list":
             response = {"tools": config["tools"]}
         elif method == "ping":
