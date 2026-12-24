@@ -367,7 +367,8 @@ and returns JSON with a `text` field. The example posts to
 `http://127.0.0.1:8080/v1/audio/transcriptions`. For another loopback port
 or path, rebuild the package before installing it, for example
 `node examples/dictation/build.mjs --endpoint http://127.0.0.1:9000/inference`.
-The endpoint becomes a visible backend argument in the package. Only `http`
+The address is shown in the package review, in the permission Chat asks for
+and in the backend arguments. Only `http`
 or `https` URLs on `127.0.0.1` or `[::1]` are accepted; the build and the
 backend refuse any other host, credentials or fragments. To change it later,
 uninstall the app and install the rebuilt package. Choose a server that

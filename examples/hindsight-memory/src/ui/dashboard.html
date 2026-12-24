@@ -192,7 +192,7 @@ async function call(capability, input, goal) {
   const outcome = response?.result;
   if (outcome?.kind === "completed") return outcome.result;
   if (outcome?.kind === "refused") throw new Error(`Kestral did not allow this (${outcome.reason}).`);
-  throw new Error(outcome?.error || "The action did not complete.");
+  throw new Error(outcome?.error?.replace(/^.*?MCP tool failed: /, "") || "The action did not complete.");
 }
 
 async function guarded(label, where, action) {

@@ -27,7 +27,9 @@ def parse(source, kind, pages, size, trained):
     command = [
         "/usr/bin/bwrap", "--unshare-all", "--die-with-parent", "--new-session",
         "--clearenv", "--ro-bind", "/usr", "/usr", "--symlink", "usr/lib", "/lib",
-        "--symlink", "usr/lib64", "/lib64", "--dev", "/dev", "--tmpfs", "/tmp",
+        "--symlink", "usr/lib64", "/lib64",
+        # On Debian, /usr/bin/python3 is a chain of links through this directory.
+        "--ro-bind-try", "/etc/alternatives", "/etc/alternatives", "--dev", "/dev", "--tmpfs", "/tmp",
         "--ro-bind", sys.prefix, "/env", "--ro-bind", str(trained), "/ocr/eng.traineddata",
         "--ro-bind", str(Path(__file__).with_name("extract.py")), "/extract.py",
         "/env/bin/python", "-I", "-B", "/extract.py", kind, str(pages), str(size),
@@ -43,7 +45,11 @@ def parse(source, kind, pages, size, trained):
         if result.returncode:
             output.close()
             errors.seek(max(0, errors.seek(0, os.SEEK_END) - 300))
-            raise ValueError(errors.read().decode(errors="replace") or "Parser stopped at resource limit")
+            message = errors.read().decode(errors="replace").strip()
+            if message.startswith("bwrap:"):
+                message = ("The document parser could not start. Check that Bubblewrap works on this host "
+                           "and rebuild the app. Details: " + message)
+            raise ValueError(message or "Parser stopped at resource limit")
     return output
 
 

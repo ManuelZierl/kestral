@@ -50,7 +50,7 @@ async function invoke(provider, capability, input, goal, dataScope) {
   const outcome = response?.result;
   if (outcome?.kind === "completed") return outcome.result;
   if (outcome?.kind === "refused") throw new Error(`not permitted (${outcome.reason})`);
-  throw new Error(outcome?.error || "did not complete");
+  throw new Error(outcome?.error?.replace(/^.*?MCP tool failed: /, "") || "did not complete");
 }
 
 const own = (capability, input, goal) => invoke(window.appHost.appId, capability, input, goal);

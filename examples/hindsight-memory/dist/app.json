@@ -1,7 +1,7 @@
 {
   "format_version": 1,
   "id": "com.ma-zierl.hindsight-memory",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "display_name": "Hindsight Memory",
   "description": "Durable, provider-independent memory backed by your own Hindsight server. Import ChatGPT, Claude, and Gemini history, optionally capture Kestral chats, and recall relevant context in any conversation.",
   "icon": {
@@ -1172,14 +1172,14 @@
     "algorithm": "sha256",
     "assets": {
       "backend/adapters.mjs": "sha256-878776cb71056a4c64079ffbaba4dec3528360d7034cd551359b7086e47e37b3",
-      "backend/hindsight.mjs": "sha256-886d0115d0ab43a3bb6ff19cb73e331cb6e33ca5c79a4e15f6afd77a818e3658",
+      "backend/hindsight.mjs": "sha256-3e4e213ef748ccd10a169e50a063977d7f373e72fa0240ca67ce0c2afc875a65",
       "backend/migrate.mjs": "sha256-1499511fa40f4fc60f9144136f9175e646dfec7290743a755b83f76511d3982c",
       "backend/server.mjs": "sha256-810ae0d3b248fbbe669e6415ea2479126009178eff449adc6ba968b208f6a649",
       "backend/service.mjs": "sha256-49a656d0bd20e97c74687d90c0c1fec059bd005e2e36063bff477c584d5d7e8d",
       "backend/store.mjs": "sha256-b93e6bdf106a59bd8ce5481a112297d8990e42bcb6e1c948aa7ed987c57deb69",
       "backend/tools.mjs": "sha256-79adbccfaf5a909a38c3bb3338cab0bc057249a70ea19e7b8dc66cc76142f79c",
-      "ui/conversation.html": "sha256-6466a23d30dbb4d9b996bdf8b6e53a31eadb571af7927a311109c79ad63a3351",
-      "ui/dashboard.html": "sha256-5bfa26683dbb406a0419f8d2c13e13db2fa9d8ac048e82bc90b814029eb74863"
+      "ui/conversation.html": "sha256-ec1be2cd2eda10f4ec5e8df365ccd349bd179401c4f19036cbdcfa55d25cbd15",
+      "ui/dashboard.html": "sha256-849326de0d39e7f24323ab1900102b9e350b63cafe51f2830a09b48f66748111"
     }
   }
 }
