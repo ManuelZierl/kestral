@@ -345,6 +345,10 @@ impl StdioTransport {
         })?;
         let stdin: Box<dyn Write + Send> = Box::new(child.stdin.take().expect("stdin is piped"));
         let stdout: Box<dyn Read + Send> = Box::new(child.stdout.take().expect("stdout is piped"));
+        let stderr = StderrTail::drain(
+            child.stderr.take().expect("stderr is piped"),
+            forward_stderr,
+        );
         let process = BackendProcess::ordinary(child)?;
         let outgoing = spawn_writer_thread(stdin);
 
@@ -353,11 +357,6 @@ impl StdioTransport {
         // anything unexpected are dropped. It ends when the pipe closes.
         let (sender, receiver) = mpsc::sync_channel::<IncomingMessage>(INCOMING_QUEUE_LIMIT);
         spawn_reader_thread(stdout, outgoing.clone(), sender);
-
-        let stderr = StderrTail::drain(
-            child.stderr.take().expect("stderr is piped"),
-            forward_stderr,
-        );
 
         Ok(Self {
             process: Mutex::new(Some(process)),
