@@ -821,6 +821,14 @@ describe("a host that stops answering", () => {
     expect(get(remoteSessionEnded)).toBe(true);
   });
 
+  it("does not tell a browser that was never signed in that its session ended", async () => {
+    sessionStorage.clear();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json({ authenticated: false })));
+
+    expect(await restoreRemoteConnection()).toBe(false);
+    expect(get(remoteSessionEnded)).toBe(false);
+  });
+
   it("asks a busy host again without bothering the owner", async () => {
     const fetch = vi.fn();
     await signedIn(fetch);
