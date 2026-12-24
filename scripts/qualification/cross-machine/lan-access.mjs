@@ -126,7 +126,7 @@ await evidence.check("backend-restart", "A backend restart ends sessions but kee
       afterSignIn = `stale "owner session is missing or expired" error ${shown ? "shown" : "not shown"}; page reloaded`;
       await client.page.reload();
     }
-    await deployment.declineChatIntegrations();
+    await deployment.declineAgainAfterStart();
     await assertWorkspaceKept();
     await chat("After the backend restart");
   });
@@ -141,7 +141,7 @@ await evidence.check("server-reboot", "After a server reboot everything returns 
   assert.notEqual(await bootId(), before, "machine A did not reboot");
   await client.page.reload();
   await client.signIn();
-  await deployment.declineChatIntegrations();
+  await deployment.declineAgainAfterStart();
   await assertWorkspaceKept();
   return { backend_and_proxy: "started at boot", certificate: "still trusted", passkey: "still valid", workspace: "kept" };
 });
@@ -168,7 +168,7 @@ await evidence.check("passkey-reset", "Owner reset revokes every passkey and ses
   const refused = await refusal.innerText();
   assert.match(refused, /no owner passkey is registered/);
   await client.pair(await deployment.pairingCode());
-  await deployment.declineChatIntegrations();
+  await deployment.declineAgainAfterStart();
   await assertWorkspaceKept();
   return {
     reset_beside_live_backend: "refused",
