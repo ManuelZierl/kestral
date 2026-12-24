@@ -519,7 +519,7 @@ fn state_change_notifications_exclude_read_commands() {
     assert_eq!(state_change_scopes("list_artifacts"), None);
     assert_eq!(
         state_change_scopes("send_chat_message"),
-        Some(&["artifacts", "chat", "records"][..])
+        Some(&["artifacts", "chat", "grants", "records"][..])
     );
     assert!(state_change_scopes("update_host_config")
         .unwrap()

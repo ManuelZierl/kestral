@@ -996,7 +996,9 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         "create_identity" | "delete_identity" | "bind_thread_identity" => {
             Some(&["chat", "config", "grants", "records"])
         }
-        "send_chat_message" | "cancel_chat_message" => Some(&["artifacts", "chat", "records"]),
+        // A send may issue the chosen model's permission.
+        "send_chat_message" => Some(&["artifacts", "chat", "grants", "records"]),
+        "cancel_chat_message" => Some(&["artifacts", "chat", "records"]),
         // An event-triggered routine installs its host subscription app.
         "create_routine" => Some(&["apps", "grants", "records"]),
         "test_routine" | "resolve_routine_approval" => Some(&["artifacts", "records"]),
