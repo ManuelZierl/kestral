@@ -697,7 +697,7 @@ The `manifest` can declare:
 | `artifacts.query` / `artifacts.read` | Read-only artifact access exposed by the bundled artifact browser app. Query returns metadata and provenance only; read returns bounded content for an exact authorized artifact ID. |
 | `extension_points` | Versioned contextual presentation seams exposed to other apps. |
 | `extension_contributions` | A declared surface contributed to another app's extension point without creating direct app RPC. |
-| `config_declarations` | One host-stored config section in the 0.1 series. The generic host editor supports scalar fields; apps with structured values edit them through a standalone dashboard. Packaged MCP backends receive the current value with each call (see [Backend kinds](#backend-kinds)). |
+| `config_declarations` | One host-stored config section in the 0.1 series. The generic host editor supports scalar fields, and shows a string `enum` as a menu; apps with structured values edit them through a standalone dashboard. Packaged MCP backends receive the current value with each call (see [Backend kinds](#backend-kinds)). |
 | `grant_requests` | Permissions the app needs; requests confer no authority. |
 | `event_subscriptions` | Limited minimized host event topics, not cross-app RPC. |
 

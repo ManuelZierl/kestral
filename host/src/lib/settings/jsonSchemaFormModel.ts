@@ -7,6 +7,8 @@ export interface JsonSchemaField {
   input: "single-line" | "multiline";
   description: string;
   required: boolean;
+  /** The choices of a string property with an `enum`; shown as a menu. */
+  options?: string[];
   minLength?: number;
   maxLength?: number;
   minimum?: number;
@@ -21,6 +23,7 @@ interface PropertySchema {
   maxLength?: number;
   minimum?: number;
   maximum?: number;
+  enum?: unknown;
   "x-kestral-input"?: string;
 }
 
@@ -48,7 +51,6 @@ const unsupportedObjectFormKeywords = [
 ];
 const unsupportedPropertyFormKeywords = [
   "const",
-  "enum",
   "pattern",
   "format",
   "multipleOf",
@@ -66,6 +68,13 @@ function usesUnsupportedObjectFormKeyword(schema: Record<string, unknown>): bool
 
 function usesUnsupportedPropertyFormKeyword(schema: Record<string, unknown>): boolean {
   return unsupportedPropertyFormKeywords.some((keyword) => keyword in schema);
+}
+
+function isStringMenu(property: PropertySchema): boolean {
+  return property.type === "string"
+    && Array.isArray(property.enum)
+    && property.enum.length > 0
+    && property.enum.every((option) => typeof option === "string" && option !== "");
 }
 
 export function supportsJsonSchemaForm(schema: JsonObject): boolean {
@@ -91,6 +100,7 @@ export function supportsJsonSchemaForm(schema: JsonObject): boolean {
     const propertySchema = property as PropertySchema & Record<string, unknown>;
     return !usesSchemaComposition(propertySchema)
       && !usesUnsupportedPropertyFormKeyword(propertySchema)
+      && (!("enum" in propertySchema) || isStringMenu(propertySchema))
       && typeof propertySchema.type === "string"
       && supportedFieldTypes.has(propertySchema.type);
   });
@@ -146,6 +156,7 @@ export function schemaFields(schema: JsonObject): JsonSchemaField[] {
     maxLength: property.maxLength,
     minimum: property.minimum,
     maximum: property.maximum,
+    ...(isStringMenu(property) ? { options: property.enum as string[] } : {}),
   }));
 }
 
@@ -200,6 +211,9 @@ export function collectJsonObject(
     }
     try {
       const coerced = coerceFieldValue(field.type, raw);
+      if (field.options && !field.options.includes(raw)) {
+        throw new Error(`must be one of ${field.options.join(", ")}`);
+      }
       if (typeof coerced === "string") {
         const length = Array.from(coerced).length;
         if (field.minLength !== undefined && length < field.minLength) {

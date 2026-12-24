@@ -406,7 +406,7 @@ limits**, then select **Save**. Chat and the model cannot change it.
 
 | Setting | Meaning | Default and bounds |
 |---|---|---|
-| **Search service** | `wikipedia`, `stackoverflow` or `searxng` | `wikipedia` |
+| **Search service** | A menu of `wikipedia`, `stackoverflow` and `searxng`. A failed search names the next step. | `wikipedia` |
 | **SearXNG address** | Your SearXNG instance, used by `searxng`. It must allow JSON output (`search.formats` includes `json`). Use `https://`, or `http://` only for `localhost` or `127.0.0.1`. | empty |
 | **Results per search** | Most sources one search returns | 3, from 1 to 5 |
 | **Time limit in seconds** | Limit for one search or page read | 10, from 1 to 30 |
