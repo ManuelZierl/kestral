@@ -73,14 +73,18 @@ export async function send(page: Page, text: string): Promise<void> {
 /** Call a host command with the owner session of a page. */
 export function command<T>(page: Page, name: string, args: Record<string, unknown> = {}): Promise<T> {
   return page.evaluate(async ([name, args]) => {
-    const response = await fetch(`/api/invoke/${name}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(args),
-    });
-    const body = await response.json();
-    if (!response.ok) throw new Error(`${name}: ${JSON.stringify(body)}`);
-    return body;
+    for (let attempt = 0; ; attempt += 1) {
+      const response = await fetch(`/api/invoke/${name}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(args),
+      });
+      const body = await response.json();
+      if (response.ok) return body;
+      // The page itself may be using the kernel; the app retries this answer too.
+      if (body?.code !== "kernel_busy" || attempt === 25) throw new Error(`${name}: ${JSON.stringify(body)}`);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
   }, [name, args] as const);
 }
 
