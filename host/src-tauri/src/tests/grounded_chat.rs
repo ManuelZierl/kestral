@@ -1,4 +1,4 @@
-//! Driver for `examples/documents/qualify.py`: real startup apps, the installed
+//! Driver for `apps/documents/qualify.py`: real startup apps, the installed
 //! Documents package, File Broker reads and Chat turns against a real model
 //! endpoint. It records what happened; the script judges the answers.
 
@@ -13,7 +13,7 @@ const DOCUMENTS: &str = "com.ma-zierl.documents";
 const PROFILE: &str = "llm-provider/qualification";
 
 fn setting(name: &str) -> String {
-    std::env::var(name).unwrap_or_else(|_| panic!("set {name}; see examples/documents/README.md"))
+    std::env::var(name).unwrap_or_else(|_| panic!("set {name}; see apps/documents/README.md"))
 }
 
 /// One confirmed action of the installed Documents surface.
@@ -84,11 +84,11 @@ async fn index(host: &Arc<Host>, binding: &SurfaceBinding, folder: &str, name: &
 }
 
 #[test]
-#[ignore = "run by examples/documents/qualify.py with a model endpoint"]
+#[ignore = "run by apps/documents/qualify.py with a model endpoint"]
 fn grounded_chat_answers_from_indexed_documents() {
     let questions: Vec<String> = serde_json::from_str(&setting("KESTRAL_QA_QUESTIONS")).unwrap();
     let fixtures = PathBuf::from(setting("KESTRAL_QA_FIXTURES"));
-    let package = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/documents/dist");
+    let package = concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/documents/dist");
     let path = startup_test_dir("grounded-chat");
     let host = build_test_host(path.clone()).unwrap();
     let documents = AppId::new(DOCUMENTS);
@@ -184,7 +184,9 @@ fn grounded_chat_answers_from_indexed_documents() {
             let seen = evidence(&host, &documents).len();
             let logged = host.kernel.lock().unwrap().records().len();
             let started = std::time::Instant::now();
-            let thread = create_chat_thread(HostState::direct(&host)).await.unwrap();
+            let thread = create_chat_thread(HostState::direct(&host), None)
+                .await
+                .unwrap();
             let sent = send_chat_message_with_progress(
                 HostState::direct(&host),
                 thread.id,

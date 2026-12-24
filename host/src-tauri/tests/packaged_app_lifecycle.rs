@@ -118,7 +118,7 @@ fn submit(
 /// On Windows and macOS the whole backend, parser included, runs in Kestral's
 /// sandbox here; on Linux the package starts Bubblewrap for each parse.
 #[test]
-#[ignore = "requires examples/documents/build.py and fixtures.py"]
+#[ignore = "requires apps/documents/build.py and fixtures.py"]
 fn documents_preview_and_index_through_packaged_surface() {
     let scratch = Scratch::new();
     let mut kernel = Kernel::new(Arc::new(ApproveAll));
@@ -131,7 +131,7 @@ fn documents_preview_and_index_through_packaged_surface() {
         true,
     )
     .unwrap();
-    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/documents/dist");
+    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/documents/dist");
     let inspection = manager.inspect(&package).unwrap();
     assert!(inspection.installable, "{:?}", inspection.blocking_error);
     let expected = if cfg!(target_os = "linux") {
@@ -157,6 +157,7 @@ fn documents_preview_and_index_through_packaged_surface() {
         }
         other => panic!("{other:?}"),
     };
+    assert_eq!(call("list", json!({}))["documents"], json!([]));
     use base64::Engine as _;
     let encode = |data: &[u8]| base64::engine::general_purpose::STANDARD.encode(data);
 
@@ -451,7 +452,7 @@ fn scoped_memory_rejects_cross_identity_reads_and_spoofed_scopes() {
     .unwrap();
     let fixture = scratch.root.join("fixture");
     write_mcp_lifecycle_package(&fixture, None);
-    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/scoped-memory/dist");
+    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/scoped-memory/dist");
     for path in [fixture, package] {
         let inspection = manager.inspect(&path).unwrap();
         assert!(inspection.installable, "{:?}", inspection.blocking_error);
@@ -663,8 +664,7 @@ fn hindsight_memory_denies_cross_identity_recall() {
             .collect();
         kernel.install(seal(manifest), handlers).unwrap();
     }
-    let package =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/hindsight-memory/dist");
+    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/hindsight-memory/dist");
     let inspection = manager.inspect(&package).unwrap();
     assert!(inspection.installable, "{:?}", inspection.blocking_error);
     manager

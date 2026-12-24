@@ -190,6 +190,8 @@ pub enum RefusalReason {
     GrantExpired,
     GrantRevoked,
     ApprovalDenied,
+    /// A parked approval request reached its deadline without an answer.
+    ApprovalExpired,
     /// The invocation was cancelled — by an explicit cancel signal or by
     /// crossing its deadline — after grant authorization but before its
     /// result could be committed. This is distinct from a grant denial: the

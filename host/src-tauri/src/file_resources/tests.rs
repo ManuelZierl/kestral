@@ -24,9 +24,10 @@ use uuid::Uuid;
 use crate::atomic_json::{AtomicFileWriter, FailingAtomicFileWriter, FailingFileOperation};
 
 use super::{
-    file_broker_app_id, file_broker_handlers, file_broker_manifest, file_resource_grant_request,
-    file_resource_registry_path, FileResourceGrantOperation, FileResourceRangeRequest,
-    FileResourceRegistryService,
+    constrain_tool_schema_to_grants, file_broker_app_id, file_broker_handlers,
+    file_broker_manifest, file_resource_grant_request, file_resource_registry_path,
+    name_tool_resources, refuse_accepted_call, FileResourceGrantOperation,
+    FileResourceRangeRequest, FileResourceRegistryService, FileResourceStatus,
 };
 
 #[test]
@@ -1146,4 +1147,143 @@ fn create_symlink_file(target: &Path, link: &Path) -> io::Result<()> {
     {
         std::os::windows::fs::symlink_file(target, link)
     }
+}
+
+#[test]
+fn errors_name_the_resource_and_relative_path_but_never_the_host_path() {
+    let temp = temp_dir("redaction");
+    let folder = temp.path().join("docs");
+    write_file(&folder.join("kept.txt"), "kept");
+    let mut service = registry_service(temp.path());
+    let resource_id = service
+        .register_resource(&folder)
+        .unwrap()
+        .resource
+        .resource_id;
+    let registry = Arc::new(Mutex::new(service));
+    let mut kernel = new_kernel();
+    install_file_broker(&mut kernel, registry);
+    install_app(&mut kernel, "reader");
+    let reader = AppId::new("reader");
+    grant_read(&mut kernel, &reader, resource_id.clone());
+
+    let result = invoke_file_read_with_data_scope(
+        &mut kernel,
+        &reader,
+        resource_id.clone(),
+        resource_id.clone(),
+    );
+
+    let text = format!("{result:?}");
+    assert!(text.contains("docs"), "{text}");
+    let host_path = temp.path().canonicalize().unwrap();
+    assert!(
+        !text.contains(host_path.to_str().unwrap()),
+        "host path leaked: {text}"
+    );
+}
+
+#[test]
+fn a_missing_file_is_shown_refused_before_approval_and_named_to_the_model() {
+    let temp = temp_dir("missing");
+    let file = temp.path().join("notes.txt");
+    write_file(&file, "hello");
+    let mut service = registry_service(temp.path());
+    let resource_id = service
+        .register_resource(&file)
+        .unwrap()
+        .resource
+        .resource_id;
+    let registry = Arc::new(Mutex::new(service));
+    let mut kernel = new_kernel();
+    install_file_broker(&mut kernel, registry.clone());
+    install_app(&mut kernel, "reader");
+    let reader = AppId::new("reader");
+    grant_read(&mut kernel, &reader, resource_id.clone());
+    let described = |kernel: &Kernel| {
+        let mut available = kernel.available_capabilities_for(&reader).unwrap();
+        name_tool_resources(Some(&registry), &mut available);
+        available[0].description.clone()
+    };
+    assert!(described(&kernel).contains(&format!("{resource_id} is the file \"notes.txt\".")));
+
+    fs::remove_file(&file).unwrap();
+
+    assert!(described(&kernel).contains("\"notes.txt\", missing"));
+    assert_eq!(
+        registry.lock().unwrap().list_resources()[0].status,
+        FileResourceStatus::Missing
+    );
+    let capability = app_host_kernel::primitives::capability::CapabilityRef {
+        provider: file_broker_app_id(),
+        capability: CapabilityName::new("file.read"),
+    };
+    let input = json!({ "resource_id": resource_id })
+        .as_object()
+        .unwrap()
+        .clone();
+    let run_id = kernel
+        .start_run(
+            Initiator::App {
+                app_id: reader.clone(),
+                reason: "test".into(),
+            },
+            "read resource",
+        )
+        .unwrap();
+    let prepared = kernel
+        .prepare_invocation(
+            &run_id,
+            &capability,
+            InvocationRequest {
+                input: input.clone(),
+                data_scope: DataScope::resources(vec![resource_id.clone()]).unwrap(),
+            },
+        )
+        .unwrap();
+    let refusal = refuse_accepted_call(Some(&registry), &capability, &input, prepared)
+        .err()
+        .unwrap();
+    assert!(refusal.contains("'notes.txt' is missing"), "{refusal}");
+}
+
+#[test]
+fn a_grant_on_all_resources_still_names_what_is_registered() {
+    let temp = temp_dir("all-resources");
+    let file = temp.path().join("notes.txt");
+    write_file(&file, "hello");
+    let mut service = registry_service(temp.path());
+    let resource_id = service
+        .register_resource(&file)
+        .unwrap()
+        .resource
+        .resource_id;
+    let registry = Arc::new(Mutex::new(service));
+    let mut kernel = new_kernel();
+    install_file_broker(&mut kernel, registry.clone());
+    install_app(&mut kernel, "reader");
+    let reader = AppId::new("reader");
+    let mut request = file_resource_grant_request(
+        reader.clone(),
+        resource_id.clone(),
+        FileResourceGrantOperation::Read,
+    );
+    request.data_scope = DataScope::AllResources;
+    kernel.issue_grant(&reader, &request).unwrap();
+
+    let mut available = kernel.available_capabilities_for(&reader).unwrap();
+    name_tool_resources(Some(&registry), &mut available);
+
+    assert!(available[0]
+        .description
+        .contains(&format!("{resource_id} is the file \"notes.txt\"")));
+    let schema = constrain_tool_schema_to_grants(
+        &app_host_kernel::primitives::capability::CapabilityRef {
+            provider: file_broker_app_id(),
+            capability: CapabilityName::new("file.read"),
+        },
+        &available[0].input_schema,
+        &[DataScope::AllResources],
+    );
+    assert_eq!(schema, available[0].input_schema);
 }

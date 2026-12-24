@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { credentialName, serverStartSteps } from "$lib/settings/profileCommands";
+  import { apps } from "$lib/stores/apps";
   import { isRemoteTransport } from "$lib/hostTransport";
   import {
     exportPortableProfile,
@@ -7,6 +9,7 @@
     getPortableRecoveryStatus,
     importPortableProfile,
     type KestralProfileView,
+    type PortableSecretRecovery,
     type PortableExportResult,
     type PortableImportResult,
     type PortableRecoveryStatus,
@@ -25,7 +28,10 @@
   let confirmation = $state("");
   let busy = $state(false);
   let error = $state<string | null>(null);
+  let occupied = $state(false);
   const remote = isRemoteTransport();
+  const names = (secrets: PortableSecretRecovery[]) =>
+    secrets.map((secret) => credentialName(secret, $apps)).join(", ");
   const overwritePhrase = $derived(activeProfile ? `RESTORE ${activeProfile.slug}` : "");
 
   onMount(() => {
@@ -65,15 +71,18 @@
     }
   }
 
-  async function runExport() {
+  // The desktop save dialog has already asked about replacing a file.
+  async function runExport(replaceExisting = !remote) {
     if (!exportPath) return;
     busy = true;
     error = null;
     exportResult = null;
+    occupied = false;
     try {
-      exportResult = await exportPortableProfile(exportPath);
+      exportResult = await exportPortableProfile(exportPath, replaceExisting);
     } catch (failure) {
-      error = String(failure);
+      error = failure instanceof Error ? failure.message : String(failure);
+      occupied = error.includes("a file already exists");
     } finally {
       busy = false;
     }
@@ -126,10 +135,10 @@
         <p class="hint">Imported {new Date(recovery.imported_at).toLocaleString()}.</p>
       </div>
       {#if recovery.secrets.length}
-        <p><strong>Re-enter credentials:</strong> {recovery.secrets.map((secret) => `${secret.owner}/${secret.name}`).join(", ")}</p>
+        <p><strong>Re-enter credentials:</strong> {names(recovery.secrets)}</p>
       {/if}
       {#if recovery.apps.length}
-        <p><strong>Reinstall matching app packages:</strong> {recovery.apps.map((app) => `${app.display_name} ${app.version} (${app.package_digest})`).join(", ")}</p>
+        <p><strong>Reinstall matching app packages:</strong> {recovery.apps.map((app) => `${app.display_name} ${app.version}`).join(", ")}</p>
       {/if}
       {#if recovery.file_resources.length}
         <p><strong>Re-register file resources:</strong> {recovery.file_resources.map((resource) => resource.display_name).join(", ")}</p>
@@ -149,9 +158,16 @@
       {#if exportPath}<code>{exportPath}</code>{/if}
     {/if}
     <button type="button" class="primary" disabled={busy || !exportPath} onclick={() => void runExport()}>Export workspace</button>
+    {#if occupied}
+      <div class="danger-review" role="alert">
+        <span>{error}</span>
+        <button type="button" class="danger" disabled={busy} onclick={() => void runExport(true)}>Replace that file</button>
+      </div>
+    {/if}
     {#if exportResult}
       <div class="success" role="status">
         <strong>Portable workspace created</strong>
+        <span>Saved to <code>{exportResult.path}</code></span>
         <span>{exportResult.files} files · SHA-256 <code>{exportResult.sha256}</code></span>
         <span>{exportResult.excluded_secrets} credentials excluded · {exportResult.reinstall_apps} apps require reinstallation</span>
       </div>
@@ -190,7 +206,7 @@
       {#if target === "fresh"}
         <div class="fields">
           <label>Profile name <input bind:value={displayName} required /></label>
-          <label>Short name <input bind:value={slug} pattern="[a-z0-9][a-z0-9-]*" required /></label>
+          <label>Short name <input bind:value={slug} pattern={"[a-z0-9]([a-z0-9\\-]*[a-z0-9])?"} required /></label>
         </div>
       {:else}
         <div class="danger-review">
@@ -210,14 +226,20 @@
     {#if importResult}
       <div class="success" role="status">
         <strong>Import prepared</strong>
-        <span>{importResult.restart_instructions}</span>
-        {#if importResult.secrets.length}<span>Re-enter credentials for: {importResult.secrets.map((secret) => `${secret.owner}/${secret.name}`).join(", ")}</span>{/if}
+        {#if remote && importResult.target === "fresh-profile"}
+          {@const steps = serverStartSteps(slug.trim())}
+          <span>Stop host-server, then start it with the same environment and <code>{steps.start}</code>.</span>
+          <span>The new profile has no passkey yet: run <code>{steps.pair}</code> and pair this browser again.</span>
+        {:else}
+          <span>{importResult.restart_instructions}</span>
+        {/if}
+        {#if importResult.secrets.length}<span>Re-enter credentials for: {names(importResult.secrets)}</span>{/if}
       </div>
     {/if}
   </section>
 
   {#if busy}<p role="status">Working…</p>{/if}
-  {#if error}<p class="error" role="alert">{error}</p>{/if}
+  {#if error && !occupied}<p class="error" role="alert">{error}</p>{/if}
 </div>
 
 <style>

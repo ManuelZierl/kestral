@@ -1,6 +1,6 @@
 //! Per-thread admission. Never acquire the kernel or await while holding
 //! the registry lock. A reservation, unlike the lock, can span a send.
-use crate::chat_store::{ChatMessageStatus, ChatRequestState, ChatStore, ChatThread};
+use crate::chat_store::{ChatRequestState, ChatStore, ChatThread};
 use app_host_kernel::ids::RunId;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -61,9 +61,10 @@ impl ChatOperations {
         if matches!(active.get(thread_id), Some(Operation::Deleting)) {
             return Err("this chat is being deleted".into());
         }
-        let store = store
+        let mut store = store
             .lock()
             .map_err(|_| "chat store lock poisoned".to_string())?;
+        close_abandoned_request(&active, &mut store, thread_id)?;
         match store.request_state(thread_id, request_id, message)? {
             Some(ChatRequestState::Completed) => {
                 return Ok(Admission::Completed(Box::new(store.get_thread(thread_id)?)));
@@ -81,17 +82,6 @@ impl ChatOperations {
         if active.contains_key(thread_id) {
             return Err("a message is already running for this chat".into());
         }
-        if store
-            .get_thread(thread_id)?
-            .messages()
-            .iter()
-            .any(|message| {
-                message.client_request_id.is_some()
-                    && message.status == Some(ChatMessageStatus::Pending)
-            })
-        {
-            return Err("this chat has an interrupted request; start a new chat to avoid repeating possible external effects".into());
-        }
         active.insert(
             thread_id.into(),
             Operation::Sending(SendState {
@@ -102,6 +92,21 @@ impl ChatOperations {
             }),
         );
         Ok(Admission::Started(self.reservation(thread_id)))
+    }
+
+    /// Reads a chat, so that a message whose send was lost is shown as
+    /// interrupted right away and not only at the next send.
+    pub fn read_thread(
+        &self,
+        store: &Mutex<ChatStore>,
+        thread_id: &str,
+    ) -> Result<ChatThread, String> {
+        let active = self.lock()?;
+        let mut store = store
+            .lock()
+            .map_err(|_| "chat store lock poisoned".to_string())?;
+        close_abandoned_request(&active, &mut store, thread_id)?;
+        store.get_thread(thread_id)
     }
 
     pub fn reserve_delete(self: &Arc<Self>, thread_id: &str) -> Result<Reservation, String> {
@@ -149,6 +154,19 @@ impl ChatOperations {
         }
         update()
     }
+}
+
+/// Without a reservation, a pending request lost its send (for example because
+/// the client's request was dropped). Close it so the chat can continue.
+fn close_abandoned_request(
+    active: &HashMap<String, Operation>,
+    store: &mut ChatStore,
+    thread_id: &str,
+) -> Result<(), String> {
+    if active.contains_key(thread_id) {
+        return Ok(());
+    }
+    store.interrupt_abandoned_requests(thread_id)
 }
 
 pub(crate) enum Admission {

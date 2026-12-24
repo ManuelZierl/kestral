@@ -61,7 +61,7 @@ needs that mode.
 
 ## Optional Antigravity ACP example
 
-The [Antigravity example](https://github.com/ManuelZierl/kestral/tree/develop/examples/antigravity)
+The [Antigravity app](https://github.com/ManuelZierl/kestral/tree/main/apps/antigravity)
 delegates a task to the official CLI using
 [Google's ACP interface](https://antigravity.google/docs/ide/extensions/acp/).
 It is an external agent. The Google AI connector remains a separately
@@ -74,7 +74,7 @@ entitlement for direct Google AI Ultra inference.
    overages and paid provider overrides if you require plan-only usage.
    [Google's plans](https://antigravity.google/docs/plans/) govern quota,
    model availability and any overages.
-2. From `examples/antigravity` run `node build.mjs /absolute/path/to/agy`
+2. From `apps/antigravity` run `node build.mjs /absolute/path/to/agy`
    using Node.js 22+. On Windows use the absolute path to the executable.
    Inspect the generated `dist` package. It pins the path, not the CLI bytes.
 3. Use **Apps → Install an app** with that directory. The unsigned
@@ -160,7 +160,11 @@ backpressures the worker. Requests are capped at 16 MiB before the newline;
 writes time out after at most two seconds. Captured stderr is capped at
 16 KiB and omitted from exit diagnostics. On teardown the host terminates
 the worker's Unix process group or Windows job. A callback
-resets the idle deadline. Cancellation sends `cancel`, waits one second, and
+resets the idle deadline. Inside a routine, a `tool-request` that needs approval
+can stay unanswered for hours while the owner decides. That time counts toward
+neither the idle deadline nor `max_duration_secs`, so a worker must not apply a
+short timeout of its own. A denied or expired request arrives as a `refused`
+tool result. Cancellation sends `cancel`, waits one second, and
 then terminates the process if needed. Shutdown has a two-second deadline.
 Late output cannot commit after cancellation because kernel finalization
 revalidates the Run, grant, app identity, and deadline.

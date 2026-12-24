@@ -2,8 +2,14 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/sve
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import RoutinesSurface from "./RoutinesSurface.svelte";
 import type { Routine } from "$lib/routinesApi";
+import type { InstalledApp } from "$lib/api";
+import { apps } from "$lib/stores/apps";
+import { grants } from "$lib/stores/grants";
+import { approvalsAnswered } from "$lib/stores/routineReview";
 
-const { listRoutines, listIdentities, createRoutine, setRoutinePaused, testRoutine } = vi.hoisted(() => ({
+const { listRoutines, listIdentities, createRoutine, setRoutinePaused, testRoutine, updateRoutine, deleteRoutine } = vi.hoisted(() => ({
+  updateRoutine: vi.fn(),
+  deleteRoutine: vi.fn(),
   listRoutines: vi.fn(),
   listIdentities: vi.fn(),
   createRoutine: vi.fn(),
@@ -18,7 +24,30 @@ vi.mock("$lib/routinesApi", async (importOriginal) => ({
   createRoutine,
   setRoutinePaused,
   testRoutine,
+  updateRoutine,
+  deleteRoutine,
+  listRoutineApprovals: vi.fn(async () => []),
+  previewRoutine: vi.fn(async () => ({ data_scope: null, next_at: null })),
 }));
+vi.mock("$lib/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("$lib/api")>()),
+  listApps: vi.fn(async () => [workspace()]),
+  listFileResources: vi.fn(async () => []),
+  listConnectorConfigs: vi.fn(async () => []),
+}));
+
+function workspace(): InstalledApp {
+  const capability = (name: string) => ({ name, description: `Does ${name}`, effect: "read-only", input_schema: { type: "object", properties: {} } });
+  return {
+    manifest: { app_id: "com.example.workspace", display_name: "Workspace", capabilities: [capability("list"), capability("tidy_up")] },
+  } as unknown as InstalledApp;
+}
+
+async function chooseAction(name: string): Promise<void> {
+  await fireEvent.input(screen.getByLabelText("Name"), { target: { value: name } });
+  await fireEvent.change(screen.getByLabelText("App"), { target: { value: "com.example.workspace" } });
+  await fireEvent.change(screen.getByLabelText("Action"), { target: { value: "list" } });
+}
 
 function routine(overrides: Partial<Routine> = {}): Routine {
   return {
@@ -50,6 +79,10 @@ beforeEach(() => {
   createRoutine.mockResolvedValue(undefined);
   setRoutinePaused.mockResolvedValue(undefined);
   testRoutine.mockResolvedValue(undefined);
+  updateRoutine.mockResolvedValue(undefined);
+  deleteRoutine.mockResolvedValue(undefined);
+  apps.set([workspace()]);
+  grants.set([]);
 });
 
 describe("RoutinesSurface", () => {
@@ -58,10 +91,8 @@ describe("RoutinesSurface", () => {
     render(RoutinesSurface);
     await screen.findByText("No routines yet");
     await fireEvent.click(screen.getByRole("button", { name: "Create routine" }));
-    await fireEvent.input(screen.getByLabelText("Name"), { target: { value: "New export" } });
-    await fireEvent.input(screen.getByLabelText("Capability provider"), { target: { value: "com.example.workspace" } });
-    await fireEvent.input(screen.getByLabelText("Capability name"), { target: { value: "list" } });
-    await fireEvent.change(screen.getByLabelText("Trigger"), { target: { value: "event" } });
+    await chooseAction("New export");
+    await fireEvent.change(screen.getByLabelText("Repeat"), { target: { value: "event" } });
 
     const topic = screen.getByLabelText("Topic") as HTMLSelectElement;
     const topics = [...topic.options].map((option) => option.value);
@@ -86,10 +117,8 @@ describe("RoutinesSurface", () => {
     render(RoutinesSurface);
     await screen.findByText("No routines yet");
     await fireEvent.click(screen.getByRole("button", { name: "Create routine" }));
-    await fireEvent.input(screen.getByLabelText("Name"), { target: { value: "After runs" } });
-    await fireEvent.input(screen.getByLabelText("Capability provider"), { target: { value: "p" } });
-    await fireEvent.input(screen.getByLabelText("Capability name"), { target: { value: "c" } });
-    await fireEvent.change(screen.getByLabelText("Trigger"), { target: { value: "event" } });
+    await chooseAction("After runs");
+    await fireEvent.change(screen.getByLabelText("Repeat"), { target: { value: "event" } });
     await fireEvent.input(screen.getByLabelText("Resource reference (optional)"), { target: { value: "folder-1" } });
     await fireEvent.click(screen.getByLabelText("deleted"));
     await fireEvent.change(screen.getByLabelText("Topic"), { target: { value: "run-ended" } });
@@ -131,9 +160,56 @@ describe("RoutinesSurface", () => {
     const history = within(card).getByText("History (2)").closest("details")!;
     const entries = within(history).getAllByRole("listitem").map((item) => item.textContent);
 
+    // Local times, not the stored UTC text.
     expect(entries).toEqual([
-      "2026-01-01T10:01:00Z — Completed · 1 artifacts",
-      "2026-01-01T10:00:00Z — Triggered",
+      expect.stringMatching(/ — Completed · 1 artifacts$/),
+      expect.stringMatching(/ — Triggered$/),
     ]);
+    expect(entries.join()).not.toContain("2026-01-01T");
+  });
+
+  it("leads with the schedule and offers what a new routine needs", async () => {
+    render(RoutinesSurface);
+    const card = (await screen.findByText("Inbox sweep")).closest("article")!;
+    expect(within(card).getByText("Every minute")).toBeTruthy();
+    expect(within(card).getByText(/may not use this yet/)).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Create routine" }));
+    await chooseAction("Nightly");
+    expect(screen.getByText(/Without permission every run is refused/)).toBeTruthy();
+    await fireEvent.change(screen.getByLabelText("Repeat"), { target: { value: "daily" } });
+    await fireEvent.submit(screen.getByRole("button", { name: "Create routine" }).closest("form")!);
+    await waitFor(() => expect(createRoutine).toHaveBeenCalledTimes(1));
+    const created = createRoutine.mock.calls[0][0];
+    expect(created.trigger.kind).toBe("cron");
+    expect(created.budget.max_children).toBeGreaterThan(0);
+
+    // The next form starts clean.
+    await fireEvent.click(screen.getByRole("button", { name: "Create routine" }));
+    expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("");
+  });
+
+  it("edits and deletes a routine", async () => {
+    vi.stubGlobal("confirm", () => true);
+    render(RoutinesSurface);
+    const card = (await screen.findByText("Inbox sweep")).closest("article")!;
+    await fireEvent.click(within(card).getByRole("button", { name: "Edit" }));
+    await fireEvent.input(screen.getByLabelText("Name"), { target: { value: "Renamed" } });
+    await fireEvent.submit(screen.getByRole("button", { name: "Save changes" }).closest("form")!);
+    await waitFor(() => expect(updateRoutine).toHaveBeenCalledWith("routine-1", expect.objectContaining({
+      name: "Renamed",
+      trigger: { kind: "interval", seconds: 60 },
+    })));
+    await fireEvent.click(within(card).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(deleteRoutine).toHaveBeenCalledWith("routine-1"));
+    vi.unstubAllGlobals();
+  });
+
+  it("reloads as soon as an approval is answered in trusted chrome", async () => {
+    render(RoutinesSurface);
+    await screen.findByText("Inbox sweep");
+    const before = listRoutines.mock.calls.length;
+    approvalsAnswered.update((count) => count + 1);
+    await waitFor(() => expect(listRoutines.mock.calls.length).toBe(before + 1));
   });
 });

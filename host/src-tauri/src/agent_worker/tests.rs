@@ -110,10 +110,10 @@ fn install(
 }
 
 #[test]
-fn antigravity_example_matches_the_native_agent_contract() {
+fn antigravity_app_matches_the_native_agent_contract() {
     let dest = std::env::temp_dir().join(format!("acp-package-{}", uuid::Uuid::new_v4()));
-    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../examples/antigravity/build.mjs");
+    let script =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/antigravity/build.mjs");
     // The builder pins a local executable path. Inspection never launches it.
     let status = std::process::Command::new("node")
         .arg(script)
@@ -433,6 +433,8 @@ fn agent_tools_never_include_or_dispatch_speech_transcription() {
     let (reply, available) = mpsc::channel();
     handle_request(
         &weak,
+        &Arc::default(),
+        None,
         None,
         InvokerRequest::Available {
             app_id: AppId::new("caller"),

@@ -1,6 +1,6 @@
 name: Qualify Documents with a real model
 
-# Asks small local models about the synthetic documents in examples/documents
+# Asks small local models about the synthetic documents in apps/documents
 # through Kestral Chat. Slow and not a merge gate: a wrong answer is a result.
 on:
   workflow_dispatch:
@@ -53,7 +53,7 @@ jobs:
           nohup "$RUNNER_TEMP/llama/llama-server" --model "$RUNNER_TEMP/model.gguf" --host 127.0.0.1 --port 8080 --ctx-size 16384 --parallel 1 --jinja --reasoning-budget 0 --temp 0 --seed 7 >"$RUNNER_TEMP/llama.log" 2>&1 &
           curl --fail --silent --retry 60 --retry-delay 2 --retry-all-errors http://127.0.0.1:8080/health
       - name: Build the Documents package
-        working-directory: examples/documents
+        working-directory: apps/documents
         run: |
           envdir="$RUNNER_TEMP/document-parser"
           /usr/bin/python3 -m venv "$envdir"
@@ -67,7 +67,7 @@ jobs:
           npm run --prefix host provider-worker:package
       - name: Ask the questions
         run: |
-          "$RUNNER_TEMP/document-parser/bin/python" examples/documents/qualify.py http://127.0.0.1:8080/v1 "${{ matrix.file }}" "$RUNNER_TEMP/answers.json" | tee "$RUNNER_TEMP/answers.txt"
+          "$RUNNER_TEMP/document-parser/bin/python" apps/documents/qualify.py http://127.0.0.1:8080/v1 "${{ matrix.file }}" "$RUNNER_TEMP/answers.json" | tee "$RUNNER_TEMP/answers.txt"
           sed -n '/^${{ matrix.file }}$/,$p' "$RUNNER_TEMP/answers.txt" >>"$GITHUB_STEP_SUMMARY"
       - name: Model server log
         if: always()

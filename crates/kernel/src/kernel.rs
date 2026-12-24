@@ -39,7 +39,7 @@ use crate::invocation::{
     CancellationHandle, CapabilityHandler, CapabilityOutcome, HandlerFailure, InvocationContext,
     InvocationRequest, InvocationResult, ProgressReporter, RefusalReason,
 };
-use crate::manifest::{GrantRequest, SealedManifest};
+use crate::manifest::{seal, GrantRequest, SealedManifest};
 use crate::primitives::artifact::{Artifact, ArtifactDataClass, ArtifactDraft, Provenance};
 use crate::primitives::capability::{CapabilityDeclaration, CapabilityRef};
 use crate::primitives::grant::{
@@ -113,6 +113,12 @@ fn resolves_parked(event: &LedgerEvent, pending: &PendingInvocation) -> bool {
             ..
         }
         | LedgerEvent::ApprovalDenied {
+            run_id,
+            capability,
+            data_scope,
+            ..
+        }
+        | LedgerEvent::ApprovalExpired {
             run_id,
             capability,
             data_scope,
@@ -269,6 +275,25 @@ pub struct GrantApproval {
 }
 
 impl PreparedInstall {
+    /// Whether this restores an app that is already registered, keeping its
+    /// grants, rather than installing or replacing one.
+    pub fn restores_registered_app(&self) -> bool {
+        matches!(self.mode, InstallMode::Rebind | InstallMode::Upgrade { .. })
+    }
+
+    /// Remove questions the shell does not want trusted chrome to ask now and
+    /// return them. Nothing is ever issued for a removed request.
+    pub fn withhold_grant_prompts(
+        &mut self,
+        mut withhold: impl FnMut(&GrantIssuancePrompt) -> bool,
+    ) -> Vec<GrantIssuancePrompt> {
+        let (withheld, asked) = std::mem::take(&mut self.grant_prompts)
+            .into_iter()
+            .partition(|prompt| withhold(prompt));
+        self.grant_prompts = asked;
+        withheld
+    }
+
     /// Wait for all install prompts without a kernel reference or mutex.
     pub fn await_approval(self) -> InstallApproval {
         let prompt = InstallApprovalPrompt {
@@ -423,6 +448,15 @@ pub struct PendingApprovalView {
     pub prompt: CapabilityApprovalPrompt,
     pub input: JsonObject,
     pub deadline: chrono::DateTime<chrono::Utc>,
+}
+
+/// A parked request that ended without an owner decision.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SettledApproval {
+    pub request_id: u64,
+    pub run_id: RunId,
+    pub capability: CapabilityRef,
+    pub reason: RefusalReason,
 }
 
 enum PendingInvocationState {
@@ -1469,6 +1503,29 @@ impl Kernel {
         Ok(view)
     }
 
+    /// A Run followed by its ancestors, nearest first.
+    pub fn run_lineage(&self, run_id: &RunId) -> KernelResult<Vec<RunId>> {
+        self.ledger.lineage(run_id)
+    }
+
+    pub fn active_run_ids(&self) -> Vec<RunId> {
+        self.ledger.active_run_ids()
+    }
+
+    /// The deadline of the invocation a Run is executing now, if any.
+    pub fn executing_deadline(&self, run_id: &RunId) -> Option<chrono::DateTime<chrono::Utc>> {
+        self.pending_invocations
+            .values()
+            .find(|pending| {
+                pending.run_id == *run_id
+                    && matches!(
+                        pending.state,
+                        PendingInvocationState::AuthorizedForExecution
+                    )
+            })
+            .map(|pending| pending.deadline_at)
+    }
+
     // -- the action path -----------------------------------------------------
 
     pub fn prepare_invocation(
@@ -1516,17 +1573,7 @@ impl Kernel {
         // Both deadline forms must be representable before any start record:
         // a durable ApprovalRequested/CapabilityInvoked without a pending
         // invocation would leave the Run unable to end.
-        let deadline = Instant::now()
-            .checked_add(timeout)
-            .ok_or(KernelError::InvalidInvocationTimeout)?;
-        let deadline_at = self
-            .clock
-            .now()
-            .checked_add_signed(
-                chrono::Duration::from_std(timeout)
-                    .map_err(|_| KernelError::InvalidInvocationTimeout)?,
-            )
-            .ok_or(KernelError::InvalidInvocationTimeout)?;
+        let (deadline, deadline_at) = self.deadlines(timeout)?;
         let run = self.ledger.run_view(run_id)?;
         if !run.is_active() {
             return Err(KernelError::RunAlreadyEnded(run_id.clone()));
@@ -1628,6 +1675,9 @@ impl Kernel {
                 grant_id: grant.grant_id.clone(),
                 run_id: run_id.clone(),
                 goal: run.goal.clone(),
+                // Filled in below for the live prompt only, so the stored
+                // copy of a parked approval holds the input once.
+                input: Default::default(),
             };
             self.record(LedgerEvent::ApprovalRequested {
                 run_id: run_id.clone(),
@@ -1674,6 +1724,10 @@ impl Kernel {
         );
         // The handler and context leave the trusted core only after approval
         // and authority revalidation in authorize_invocation.
+        let approval = approval.map(|mut prompt| {
+            prompt.input = self.pending_invocations[&id].input.clone();
+            prompt
+        });
         Ok(PrepareInvocation::Prepared(PreparedInvocation {
             id,
             approval,
@@ -1683,10 +1737,53 @@ impl Kernel {
         }))
     }
 
+    fn deadlines(
+        &self,
+        timeout: StdDuration,
+    ) -> KernelResult<(Instant, chrono::DateTime<chrono::Utc>)> {
+        let deadline = Instant::now()
+            .checked_add(timeout)
+            .ok_or(KernelError::InvalidInvocationTimeout)?;
+        let deadline_at = self
+            .clock
+            .now()
+            .checked_add_signed(
+                chrono::Duration::from_std(timeout)
+                    .map_err(|_| KernelError::InvalidInvocationTimeout)?,
+            )
+            .ok_or(KernelError::InvalidInvocationTimeout)?;
+        Ok((deadline, deadline_at))
+    }
+
     /// Persist a validated approval request. No trusted-chrome call is made.
     /// The token is consumed even when persistence fails; callers must recover
     /// from the durable store before attempting another transition.
-    pub fn park_invocation(&mut self, mut token: PreparedInvocation) -> KernelResult<u64> {
+    pub fn park_invocation(&mut self, token: PreparedInvocation) -> KernelResult<u64> {
+        let Some(pending) = self.pending_invocations.get(&token.id) else {
+            return Err(KernelError::PreparedInvocationConsumed);
+        };
+        let (deadline, deadline_at) = (pending.deadline, pending.deadline_at);
+        self.park_until(token, deadline, deadline_at)
+    }
+
+    /// Park with a deadline for the owner's answer instead of the shorter
+    /// budget the caller prepared the invocation with. The request, its input
+    /// and its grant stay exactly as prepared.
+    pub fn park_invocation_with_timeout(
+        &mut self,
+        token: PreparedInvocation,
+        timeout: StdDuration,
+    ) -> KernelResult<u64> {
+        let (deadline, deadline_at) = self.deadlines(timeout)?;
+        self.park_until(token, deadline, deadline_at)
+    }
+
+    fn park_until(
+        &mut self,
+        mut token: PreparedInvocation,
+        deadline: Instant,
+        deadline_at: chrono::DateTime<chrono::Utc>,
+    ) -> KernelResult<u64> {
         let Some(pending) = self.pending_invocations.get(&token.id) else {
             return Err(KernelError::PreparedInvocationConsumed);
         };
@@ -1695,10 +1792,13 @@ impl Kernel {
         {
             return Err(KernelError::InvocationDoesNotRequireApproval);
         }
-        self.pending_invocations
+        let pending = self
+            .pending_invocations
             .get_mut(&token.id)
-            .expect("pending entry checked above")
-            .parked = true;
+            .expect("pending entry checked above");
+        pending.parked = true;
+        pending.deadline = deadline;
+        pending.deadline_at = deadline_at;
         let result = self.commit_parts(&self.registry, &self.ledger, &self.broker, &self.artifacts);
         if let Err(error) = result {
             self.pending_invocations
@@ -1731,6 +1831,8 @@ impl Kernel {
             .collect()
     }
 
+    /// Approve one parked request. An answer that arrives after the deadline
+    /// is recorded as the expiry it is, never as consent.
     pub fn approve_waiting(&mut self, request_id: u64) -> KernelResult<AuthorizeInvocation> {
         let pending = self
             .pending_invocations
@@ -1749,6 +1851,12 @@ impl Kernel {
                 app: pending.capability.provider.clone(),
                 capability: pending.capability.capability.clone(),
             });
+        }
+        if self.clock.now() >= pending.deadline_at {
+            let reason = self.settle_unanswered(request_id)?;
+            return Ok(AuthorizeInvocation::Refused(InvocationResult::Refused {
+                reason,
+            }));
         }
         let cancelled = pending.cancelled.clone();
         let approval = ApprovalResult {
@@ -1780,35 +1888,95 @@ impl Kernel {
         }
     }
 
-    pub fn expire_waiting(&mut self) -> KernelResult<Vec<u64>> {
-        let ids: Vec<_> = self
+    /// Settle every parked request nobody can answer any more: the deadline
+    /// passed, its grant ended, or its Run was cancelled. No handler runs.
+    pub fn expire_waiting(&mut self) -> KernelResult<Vec<SettledApproval>> {
+        let now = self.clock.now();
+        let due: Vec<_> = self
             .pending_invocations
             .iter()
             .filter(|(_, pending)| {
                 pending.parked
-                    && (self.clock.now() >= pending.deadline_at
+                    && (now >= pending.deadline_at
                         || pending.cancelled.load(Ordering::Acquire)
-                        || pending.grant.is_expired(self.clock.now()))
+                        || pending.grant.is_expired(now))
             })
-            .map(|(id, _)| *id)
+            .map(|(id, pending)| (*id, pending.run_id.clone(), pending.capability.clone()))
             .collect();
-        let mut expired = Vec::new();
-        for id in ids {
-            self.pending_invocations
-                .get_mut(&id)
-                .ok_or(KernelError::UnknownPendingApproval(id))?
-                .parked = false;
-            let result = self.abort_pending(id)?;
-            if matches!(
-                result,
-                InvocationResult::Refused {
-                    reason: RefusalReason::Cancelled
-                }
-            ) {
-                expired.push(id);
+        let mut settled = Vec::new();
+        for (request_id, run_id, capability) in due {
+            match self.settle_unanswered(request_id) {
+                Ok(reason) => settled.push(SettledApproval {
+                    request_id,
+                    run_id,
+                    capability,
+                    reason,
+                }),
+                // The caller must learn what already committed. The rest
+                // stays parked and is due again on the next call.
+                Err(_) if !settled.is_empty() => break,
+                Err(error) => return Err(error),
             }
         }
-        Ok(expired)
+        Ok(settled)
+    }
+
+    /// Withdraw one parked request because the work waiting for it stopped.
+    /// Nothing is recorded if the request already ended with its Run or app.
+    pub fn abandon_waiting(&mut self, request_id: u64) -> KernelResult<InvocationResult> {
+        let reason = match self.pending_invocations.get(&request_id) {
+            None => RefusalReason::Cancelled,
+            Some(pending) if pending.parked => self.settle_unanswered(request_id)?,
+            Some(_) => return Err(KernelError::PreparedInvocationConsumed),
+        };
+        Ok(InvocationResult::Refused { reason })
+    }
+
+    /// Close a parked request with the reason that really ended it. The entry
+    /// stays parked until the record commits, so a failed write leaves the
+    /// request answerable; the committed snapshot no longer contains it.
+    fn settle_unanswered(&mut self, id: u64) -> KernelResult<RefusalReason> {
+        let pending = self
+            .pending_invocations
+            .get(&id)
+            .ok_or(KernelError::UnknownPendingApproval(id))?;
+        let run_id = pending.run_id.clone();
+        let capability = pending.capability.clone();
+        let data_scope = pending.requested_data_scope.clone();
+        let check = self
+            .broker
+            .check(&pending.acting_app, &capability, &data_scope);
+        let (event, reason) = match check {
+            GrantCheck::Denied(reason) => (
+                LedgerEvent::InvocationRefused {
+                    run_id,
+                    capability,
+                    reason,
+                    data_scope,
+                },
+                refusal_for(reason),
+            ),
+            _ if self.clock.now() >= pending.deadline_at => (
+                LedgerEvent::ApprovalExpired {
+                    run_id,
+                    capability,
+                    grant_id: pending.grant.grant_id.clone(),
+                    data_scope,
+                },
+                RefusalReason::ApprovalExpired,
+            ),
+            _ => (
+                LedgerEvent::InvocationCancelled {
+                    run_id,
+                    capability,
+                    data_scope,
+                },
+                RefusalReason::Cancelled,
+            ),
+        };
+        self.record(event)?;
+        self.pending_invocations.remove(&id);
+        Ok(reason)
     }
 
     /// Consume an approval response and atomically revalidate the invocation
@@ -2654,6 +2822,19 @@ impl Kernel {
     /// state; late handler output cannot commit after this flag is set.
     pub fn cancel_pending_invocations_for_run(&mut self, run_id: &RunId) {
         self.cancel_pending_for_run(run_id);
+    }
+
+    /// Change the name trusted chrome and records show for an installed app.
+    /// Nothing else in its declaration moves, so grants and handlers stay.
+    pub fn rename_app(&mut self, app_id: &AppId, display_name: &str) -> KernelResult<()> {
+        let mut manifest = self.registry.app(app_id)?.manifest.clone();
+        manifest.display_name = display_name.into();
+        manifest.require_consistent()?;
+        let mut registry = self.registry.clone();
+        registry.upgrade(seal(manifest))?;
+        self.commit_parts(&registry, &self.ledger, &self.broker, &self.artifacts)?;
+        self.registry = registry;
+        Ok(())
     }
 
     // -- read views ------------------------------------------------------------
