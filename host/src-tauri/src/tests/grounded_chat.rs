@@ -93,9 +93,7 @@ fn grounded_chat_answers_from_indexed_documents() {
     let host = build_test_host(path.clone()).unwrap();
     let documents = AppId::new(DOCUMENTS);
     let report = tauri::async_runtime::block_on(async {
-        initialize_startup_apps(HostState::direct(&host))
-            .await
-            .unwrap();
+        crate::startup::initialize(host.clone()).await.unwrap();
         upsert_connector_config(
             HostState::direct(&host),
             ConnectorConfigView {
@@ -126,7 +124,12 @@ fn grounded_chat_answers_from_indexed_documents() {
         .await
         .unwrap();
         let installed = apps.iter().find(|app| app.id == DOCUMENTS).unwrap();
-        assert_eq!(installed.status, "active", "{:?}", installed.status_detail);
+        assert_eq!(
+            installed.status,
+            crate::app_manager::AppStatus::Active,
+            "{:?}",
+            installed.status_detail
+        );
 
         let folder =
             register_file_resource(HostState::direct(&host), fixtures.to_str().unwrap().into())

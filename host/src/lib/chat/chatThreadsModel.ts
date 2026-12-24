@@ -51,6 +51,20 @@ function sortByLatest(threadSummaries: ChatThreadSummary[]): ChatThreadSummary[]
   return [...threadSummaries].sort((left, right) => right.updated_at.localeCompare(left.updated_at));
 }
 
+/// A send whose outcome only the host could tell. The message is for the owner.
+export class ChatSendOutcomeError extends Error {
+  constructor(readonly outcome: "unreceived", message: string) {
+    super(message);
+  }
+}
+
+export const unreceivedSend = (textRestored: boolean) => new ChatSendOutcomeError(
+  "unreceived",
+  textRestored
+    ? "Kestral did not receive your last message. Its text is back in the composer."
+    : "Kestral did not accept your last message in this chat. If it is not in the composer, enter it again.",
+);
+
 export type ChatThreadAction =
   | "create"
   | "open"

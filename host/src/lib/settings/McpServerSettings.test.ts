@@ -22,6 +22,7 @@ vi.mock("$lib/api", () => ({
 
 vi.mock("$lib/stores/hostState", () => ({ refreshHost: mocks.refreshHost }));
 
+import { CommandError } from "$lib/commandError";
 import McpServerSettings from "$lib/settings/McpServerSettings.svelte";
 
 const server = {
@@ -35,6 +36,13 @@ const server = {
   connected: false,
 };
 
+const local = {
+  id: "local",
+  display_name: "Local tools",
+  transport: { kind: "stdio" as const, command: "node", args: [] },
+  connected: false,
+};
+
 describe("McpServerSettings", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -43,29 +51,43 @@ describe("McpServerSettings", () => {
 
   it("keeps a failed connection visible through the final status refresh and retries the connection", async () => {
     mocks.connectMcpServer
-      .mockRejectedValueOnce(new Error("MCP endpoint answered HTTP 401 Unauthorized"))
+      .mockRejectedValueOnce(
+        new CommandError("mcp_authentication_failed", "The endpoint refused the credential", false),
+      )
       .mockResolvedValueOnce(undefined);
     render(McpServerSettings);
 
     await fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
 
-    expect((await screen.findByRole("alert")).textContent).toContain("Authentication failed");
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Authentication failed (401 Unauthorized). Update the stored credential, then retry.",
+    );
     expect(mocks.listMcpServers).toHaveBeenCalledTimes(2);
     const retry = screen.getByRole("button", { name: "Retry connection" });
     await fireEvent.click(retry);
     await vi.waitFor(() => expect(mocks.connectMcpServer).toHaveBeenCalledTimes(2));
     expect(screen.queryByText(/Authentication failed/)).toBeNull();
   });
+
+  it("offers an unisolated connection only for the sandbox error code", async () => {
+    mocks.connectMcpServer
+      .mockRejectedValueOnce(new CommandError("command_failed", "MCP stdio sandbox unavailable: HTTP 401", false))
+      .mockRejectedValueOnce(new CommandError("mcp_sandbox_unavailable", "reworded", false))
+      .mockResolvedValueOnce(undefined);
+    mocks.listMcpServers.mockResolvedValue([local]);
+    render(McpServerSettings);
+
+    await fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("MCP stdio sandbox unavailable: HTTP 401");
+    expect(screen.queryByRole("button", { name: "Connect without isolation" })).toBeNull();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Retry connection" }));
+    await fireEvent.click(await screen.findByRole("button", { name: "Connect without isolation" }));
+    await vi.waitFor(() => expect(mocks.connectMcpServer).toHaveBeenLastCalledWith("local", true));
+  });
 });
 
 describe("McpServerSettings isolation choice", () => {
-  const local = {
-    id: "local",
-    display_name: "Local tools",
-    transport: { kind: "stdio" as const, command: "node", args: [] },
-    connected: false,
-  };
-
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.listMcpServers.mockResolvedValue([local]);
@@ -83,7 +105,7 @@ describe("McpServerSettings isolation choice", () => {
 
   it("offers it separately after an isolated failure and keeps retry isolated", async () => {
     mocks.connectMcpServer.mockRejectedValue(
-      new Error("The server ran isolated (no network) and failed: stopped.\nIts last output:\nboom"),
+      new CommandError("mcp_isolated_start_failed", "It stopped.\nIts last output:\nboom", false),
     );
     render(McpServerSettings);
     await fireEvent.click(await screen.findByRole("button", { name: "Connect" }));

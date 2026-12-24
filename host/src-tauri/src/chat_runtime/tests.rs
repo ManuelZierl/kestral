@@ -124,7 +124,7 @@ fn post_dispatch_recording_failure_warns_against_blind_retry() {
     let thread = host.chat_store.lock().unwrap().create_thread().unwrap();
 
     let result = tauri::async_runtime::block_on(send_chat_message_with_progress(
-        host.clone(),
+        host.chat.clone(),
         thread.id,
         "hello".into(),
         "request-1".into(),
@@ -145,17 +145,52 @@ fn post_dispatch_recording_failure_warns_against_blind_retry() {
 }
 
 #[test]
+fn a_send_that_cannot_be_planned_stores_no_message() {
+    use crate::tests::{build_test_host, startup_test_dir};
+
+    let path = startup_test_dir("chat-unplannable");
+    let host = build_test_host(path.clone()).unwrap();
+    let thread = {
+        let mut store = host.chat_store.lock().unwrap();
+        let thread = store.create_thread().unwrap();
+        store
+            .bind_identity(&thread.id, Some("identity.missing".into()))
+            .unwrap();
+        thread
+    };
+
+    let error = tauri::async_runtime::block_on(send_chat_message_with_progress(
+        host.chat.clone(),
+        thread.id.clone(),
+        "Hello".into(),
+        "request-1".into(),
+        Arc::new(|_| {}),
+    ))
+    .unwrap_err();
+
+    assert!(
+        error.contains("identity this chat uses was deleted"),
+        "{error}"
+    );
+    let stored = host.chat_store.lock().unwrap();
+    assert!(stored.get_thread(&thread.id).unwrap().messages().is_empty());
+    drop(stored);
+    drop(host);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn a_cancelled_reply_keeps_the_streamed_text_and_says_it_is_incomplete() {
     let mut partial = PartialReply::default();
     for (kind, content) in [
-        ("llm-stream-start", ""),
-        ("llm-stream-delta", "earlier step"),
-        ("llm-stream-start", ""),
-        ("llm-stream-delta", "Half an "),
-        ("llm-stream-delta", "answer"),
+        (ChatStreamEventKind::LlmStreamStart, ""),
+        (ChatStreamEventKind::LlmStreamDelta, "earlier step"),
+        (ChatStreamEventKind::LlmStreamStart, ""),
+        (ChatStreamEventKind::LlmStreamDelta, "Half an "),
+        (ChatStreamEventKind::LlmStreamDelta, "answer"),
     ] {
         partial.record(&ChatStreamEvent {
-            kind: kind.into(),
+            kind,
             content: content.into(),
             reasoning: String::new(),
         });

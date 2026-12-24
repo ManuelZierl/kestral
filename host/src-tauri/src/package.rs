@@ -299,7 +299,7 @@ impl AppData {
     pub fn summary(&self) -> AppDataSummary {
         match self {
             Self::None => AppDataSummary {
-                kind: "none".into(),
+                kind: AppDataKind::None,
                 format_version: None,
                 migration_protocol_version: None,
                 transitions: Vec::new(),
@@ -314,7 +314,7 @@ impl AppData {
                 format_version,
                 migration,
             } => AppDataSummary {
-                kind: "versioned".into(),
+                kind: AppDataKind::Versioned,
                 format_version: Some(*format_version),
                 migration_protocol_version: Some(migration.protocol_version),
                 transitions: migration.transitions.clone(),
@@ -333,7 +333,7 @@ impl AppData {
                 proposals,
                 ..
             } => AppDataSummary {
-                kind: "host-managed".into(),
+                kind: AppDataKind::HostManaged,
                 format_version: None,
                 migration_protocol_version: None,
                 transitions: Vec::new(),
@@ -521,12 +521,20 @@ pub enum ManagedDataProposalTarget {
     Document { document_collection: String },
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum ManagedDataProposalTargetKind {
+    Collection,
+    Record,
+    Document,
+}
+
 impl ManagedDataProposalTarget {
-    pub fn kind(&self) -> &'static str {
+    pub fn kind(&self) -> ManagedDataProposalTargetKind {
         match self {
-            Self::Collection { .. } => "collection",
-            Self::Record { .. } => "record",
-            Self::Document { .. } => "document",
+            Self::Collection { .. } => ManagedDataProposalTargetKind::Collection,
+            Self::Record { .. } => ManagedDataProposalTargetKind::Record,
+            Self::Document { .. } => ManagedDataProposalTargetKind::Document,
         }
     }
 
@@ -559,7 +567,7 @@ pub struct ManagedDataProposalSummary {
     pub artifact_type: String,
     pub title: String,
     pub description: String,
-    pub target_kind: String,
+    pub target_kind: ManagedDataProposalTargetKind,
     pub collection: String,
     pub max_payload_bytes: u32,
     pub payload_schema: app_host_kernel::JsonObject,
@@ -572,7 +580,7 @@ impl From<&ManagedDataProposal> for ManagedDataProposalSummary {
             artifact_type: proposal.artifact_type.to_string(),
             title: proposal.title.clone(),
             description: proposal.description.clone(),
-            target_kind: proposal.target.kind().into(),
+            target_kind: proposal.target.kind(),
             collection: proposal.target.collection().into(),
             max_payload_bytes: proposal.max_payload_bytes,
             payload_schema: proposal.payload_schema.clone(),
@@ -718,10 +726,18 @@ pub struct PackageInspection {
     pub retained_data: bool,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum AppDataKind {
+    None,
+    Versioned,
+    HostManaged,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct AppDataSummary {
-    pub kind: String,
+    pub kind: AppDataKind,
     pub format_version: Option<u32>,
     pub migration_protocol_version: Option<u32>,
     pub transitions: Vec<AppDataTransition>,

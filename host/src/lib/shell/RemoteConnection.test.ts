@@ -11,6 +11,7 @@ vi.mock("$lib/remotePasskeys", () => ({
   passkeysAvailable: vi.fn(() => true),
 }));
 
+import { CommandError } from "$lib/commandError";
 import { pairRemoteConnection, signInRemoteConnection } from "$lib/hostTransport";
 import RemoteConnection from "./RemoteConnection.svelte";
 
@@ -42,7 +43,9 @@ describe("browser Host URL connection screen", () => {
   });
 
   it("gives actionable guidance when the backend cannot be reached", async () => {
-    vi.mocked(signInRemoteConnection).mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    vi.mocked(signInRemoteConnection).mockRejectedValueOnce(
+      new CommandError("host_unreachable", "Failed to fetch", false),
+    );
     render(RemoteConnection, { onConnected: vi.fn() });
 
     await fireEvent.click(screen.getByRole("button", { name: "Sign in with passkey" }));

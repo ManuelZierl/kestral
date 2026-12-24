@@ -448,6 +448,11 @@ async fn dispatch(
             state!(),
             argument(&arguments, "threadId")?
         )),
+        "get_chat_request_status" => done!(crate::get_chat_request_status(
+            state!(),
+            argument(&arguments, "threadId")?,
+            argument(&arguments, "requestId")?
+        )),
         "get_chat_prompt_preview" => done!(
             crate::get_chat_prompt_preview(
                 state!(),
@@ -508,7 +513,10 @@ async fn dispatch(
                     .await
             )
         }
-        "list_identities" => done!(crate::list_identities(state!())),
+        "list_identities" => done!(crate::list_identities(state!()).await),
+        "get_thread_identity" => {
+            done!(crate::get_thread_identity(state!(), argument(&arguments, "threadId")?).await)
+        }
         "update_identity" => {
             done!(
                 crate::update_identity(
@@ -886,7 +894,7 @@ async fn dispatch(
             crate::set_artifact_retention(
                 state!(),
                 argument(&arguments, "kind")?,
-                argument(&arguments, "days")?
+                optional_argument(&arguments, "days")?
             )
             .await
         ),
@@ -1058,12 +1066,37 @@ struct ServerState {
     active_commands: AtomicUsize,
 }
 
-struct ActiveCommandGuard<'a>(&'a AtomicUsize);
+struct ActiveCommandGuard(Arc<ServerState>);
 
-impl Drop for ActiveCommandGuard<'_> {
+impl Drop for ActiveCommandGuard {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Release);
+        self.0.active_commands.fetch_sub(1, Ordering::Release);
     }
+}
+
+/// Run an accepted command to its end even if the client goes away. The HTTP
+/// server drops the request future when the connection closes, which would
+/// otherwise abandon a Chat send between steps whenever a phone locks or
+/// changes networks, leaving it neither finished nor safe to repeat.
+async fn run_command(
+    host: Arc<Host>,
+    events: Arc<RemoteEventHub>,
+    active_command: Option<ActiveCommandGuard>,
+    command: String,
+    arguments: Map<String, Value>,
+) -> Result<Value, CommandError> {
+    tokio::spawn(async move {
+        let _active_command = active_command;
+        let result = dispatch(&host, &events, &command, arguments).await;
+        // A command may fail after committing a change (e.g. status refresh).
+        // Invalidate conservatively; this event never authorizes a replay.
+        if let Some(scopes) = state_change_scopes(&command) {
+            let _ = events.publish(HOST_STATE_CHANGED_EVENT, &HostStateChanged { scopes });
+        }
+        result
+    })
+    .await
+    .map_err(|error| format!("host command stopped unexpectedly: {error}"))?
 }
 
 fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
@@ -1086,7 +1119,7 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "set_chat_agent_engine"
         | "remove_chat_contribution" => Some(&["chat"]),
         "create_identity" | "update_identity" | "delete_identity" | "bind_thread_identity" => {
-            Some(&["chat", "config", "grants", "records"])
+            Some(&["apps", "chat", "config", "grants", "records"])
         }
         // A send may issue the chosen model's permission.
         "send_chat_message" => Some(&["artifacts", "chat", "grants", "records"]),
@@ -1151,12 +1184,14 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "get_active_kestral_profile"
         | "get_app_config"
         | "get_chat_prompt_preview"
+        | "get_chat_request_status"
         | "get_chat_thread"
         | "get_config_storage_info"
         | "get_host_config"
         | "get_portable_recovery_status"
         | "get_surface_state"
         | "get_surface_ui"
+        | "get_thread_identity"
         | "has_mcp_export_token"
         | "has_mcp_http_auth_secret"
         | "check_credential_store"
@@ -1710,9 +1745,10 @@ async fn route_request(
             origin.as_deref(),
         );
     }
-    let _active_command = if matches!(
+    let active_command = if matches!(
         command,
-        "resolve_approval"
+        "get_chat_request_status"
+            | "resolve_approval"
             | "resolve_install_approval"
             | "cancel_chat_message"
             | "cancel_chat_audio"
@@ -1730,20 +1766,20 @@ async fn route_request(
                 origin.as_deref(),
             );
         }
-        Some(ActiveCommandGuard(&state.active_commands))
+        Some(ActiveCommandGuard(state.clone()))
     };
     let arguments = match read_json_body::<Map<String, Value>>(body).await {
         Ok(arguments) => arguments,
         Err(failure) => return auth_failure_response(failure, origin.as_deref()),
     };
-    let result = dispatch(&state.host, &state.events, command, arguments).await;
-    // A command may fail after committing a change (e.g. status refresh).
-    // Invalidate conservatively; this event never authorizes a replay.
-    if let Some(scopes) = state_change_scopes(command) {
-        let _ = state
-            .events
-            .publish(HOST_STATE_CHANGED_EVENT, &HostStateChanged { scopes });
-    }
+    let result = run_command(
+        state.host.clone(),
+        state.events.clone(),
+        active_command,
+        command.to_string(),
+        arguments,
+    )
+    .await;
     match result {
         Ok(value) => json_response(200, value, origin.as_deref()),
         Err(error) => {
@@ -1757,7 +1793,7 @@ async fn route_request(
 /// Routines must run before any browser connects. Bootstrapping startup apps
 /// is what starts the scheduler, so do it here when routines exist.
 pub(crate) async fn start_background_routines(host: Arc<crate::Host>) -> Result<(), String> {
-    if crate::routines::list(&host)?.is_empty() {
+    if crate::routines::list(&host.routines)?.is_empty() {
         return Ok(());
     }
     crate::bootstrap_startup_apps(crate::HostState::direct(&host)).await

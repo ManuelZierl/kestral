@@ -10,6 +10,10 @@ pub enum McpError {
     #[error("MCP transport failure: {0}")]
     Transport(String),
 
+    /// The endpoint refused a request at the HTTP level.
+    #[error("MCP transport failure: MCP endpoint answered HTTP {0}")]
+    HttpStatus(reqwest::StatusCode),
+
     /// The server answered, but not in the shape the protocol requires.
     #[error("MCP protocol violation: {0}")]
     Protocol(String),

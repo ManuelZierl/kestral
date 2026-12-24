@@ -88,6 +88,8 @@ function signatureLine(app: AppStatusView): string {
       return "Part of Kestral";
     case "unsigned":
       return "Unsigned package";
+    default:
+      return `Unknown package signature: ${app.signature}`;
   }
 }
 

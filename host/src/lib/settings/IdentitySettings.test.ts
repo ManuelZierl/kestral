@@ -1,16 +1,20 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import IdentitySettings from "./IdentitySettings.svelte";
 import type { GrantView, Identity } from "$lib/api";
 import { apps } from "$lib/stores/apps";
-import { grants } from "$lib/stores/grants";
+import { grants, grantsLoaded, grantsRevision } from "$lib/stores/grants";
 import { identities } from "$lib/stores/identities";
+import { currentTab } from "$lib/stores/hostState";
+import { permissionTarget } from "$lib/stores/navigation";
 
-const { listConnectorConfigs, createIdentity, deleteIdentity, listIdentities, updateIdentity, listChatThreads, listRoutines, requestAppGrants } = vi.hoisted(() => ({
+const { listConnectorConfigs, createIdentity, deleteIdentity, listIdentities, updateIdentity, listChatThreads, listRoutines, requestAppGrants, listApps, listGrants } = vi.hoisted(() => ({
   requestAppGrants: vi.fn(async () => {}),
   updateIdentity: vi.fn(),
   listChatThreads: vi.fn(),
   listRoutines: vi.fn(),
+  listApps: vi.fn(),
+  listGrants: vi.fn(),
   listConnectorConfigs: vi.fn(),
   createIdentity: vi.fn(),
   deleteIdentity: vi.fn(),
@@ -26,8 +30,8 @@ vi.mock("$lib/api", async (importOriginal) => ({
   updateIdentity,
   listChatThreads,
   requestAppGrants,
-  listApps: vi.fn(async () => [{ manifest: { app_id: "agent-app", display_name: "Agent App", agents: [], capabilities: [{ name: "agent.run" }] } }]),
-  listGrants: vi.fn(async () => []),
+  listApps,
+  listGrants,
 }));
 vi.mock("$lib/routinesApi", async (importOriginal) => ({
   ...(await importOriginal<typeof import("$lib/routinesApi")>()),
@@ -46,6 +50,7 @@ const identity: Identity = {
   instructions: "Be precise.",
   skills: ["research"],
   zone: "local",
+  model_access: "local-only",
 };
 
 const grant = {
@@ -80,6 +85,9 @@ beforeEach(() => {
   deleteIdentity.mockResolvedValue(undefined);
   apps.set([agentApp()]);
   grants.set([grant]);
+  grantsLoaded.set(true);
+  listApps.mockResolvedValue([agentApp()]);
+  listGrants.mockResolvedValue([grant]);
   identities.set([]);
 });
 
@@ -88,9 +96,10 @@ describe("IdentitySettings", () => {
     grants.set([grant, { ...grant, grant_id: "other", holder: "identity-2", condition: "silent" }]);
     render(IdentitySettings);
     await waitFor(() => expect(screen.getByText("Researcher")).toBeTruthy());
-    await fireEvent.click(screen.getByText(/Inspect grants/));
-    expect(screen.getByText(/requires-approval/)).toBeTruthy();
-    expect(screen.queryByText(/silent/)).toBeNull();
+    await fireEvent.click(screen.getByText("Permissions (1 active)"));
+    expect(screen.getByText("Ask me every time")).toBeTruthy();
+    expect(screen.getByText("agent-app/*")).toBeTruthy();
+    expect(screen.queryByText("Don’t ask")).toBeNull();
 
     await fireEvent.input(screen.getByLabelText("Display name"), { target: { value: "Writer" } });
     await fireEvent.change(screen.getByLabelText("Agent app"), { target: { value: "agent-app" } });
@@ -110,8 +119,68 @@ describe("IdentitySettings", () => {
     vi.stubGlobal("confirm", () => true);
     render(IdentitySettings);
     await waitFor(() => screen.getByText("Researcher"));
-    await fireEvent.click(screen.getByRole("button", { name: "Delete identity" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Delete identity Researcher" }));
     await waitFor(() => expect(deleteIdentity).toHaveBeenCalledWith("identity-1"));
+  });
+
+  it("shows the zone the host derived, whatever the identity is called", async () => {
+    listIdentities.mockResolvedValue([
+      { ...identity, display_name: "Finance Local", model_access: "cloud-enabled", zone: "cloud" },
+      { ...identity, id: "identity-2", display_name: "Revoked", model_access: "none" },
+    ]);
+    render(IdentitySettings);
+    const finance = (await screen.findByText("Finance Local")).closest("article")!;
+    expect(within(finance).getByText("Cloud-enabled")).toBeTruthy();
+    expect(within(finance).queryByText("Local-only")).toBeNull();
+    expect(within(finance).getByText(/can be sent to a cloud provider/)).toBeTruthy();
+    expect(within(screen.getByText("Revoked").closest("article")!).getByText("No model access")).toBeTruthy();
+  });
+
+  it("reads the zone again when permissions change", async () => {
+    render(IdentitySettings);
+    await screen.findByText("Local-only");
+    listIdentities.mockResolvedValue([{ ...identity, model_access: "cloud-enabled" }]);
+    grantsRevision.update((revision) => revision + 1);
+    await screen.findByText("Cloud-enabled");
+    expect(screen.getByText(/moved between local and cloud/)).toBeTruthy();
+  });
+
+  it("says where a connector sends requests before an identity is created", async () => {
+    listIdentities.mockResolvedValue([]);
+    listConnectorConfigs.mockResolvedValue([{
+      id: "llm:remote",
+      kind: "open-ai-compatible",
+      base_url: "https://models.example.com/v1",
+      default_model: "remote",
+      default_variant: null,
+      default_text_verbosity: null,
+      secret_refs: {},
+    }]);
+    render(IdentitySettings);
+    await screen.findByRole("option", { name: /llm:remote/ });
+    expect(screen.queryByText("Cloud-enabled")).toBeNull();
+    await fireEvent.change(screen.getByLabelText("Model connector"), { target: { value: "llm:remote" } });
+    expect(screen.getByText("Cloud-enabled")).toBeTruthy();
+  });
+
+  it("lists who may ask an identity and opens its permissions", async () => {
+    grants.set([grant, {
+      ...grant,
+      grant_id: "ask",
+      holder: "identity-2",
+      holder_display_name: "General Cloud",
+      scope: { kind: "exact-capability", provider: "identity-1", capability: "identity.ask" },
+    }]);
+    render(IdentitySettings);
+    await screen.findByText("Who may ask this identity");
+    expect(screen.getByText("General Cloud")).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "Manage permissions for Researcher" }));
+    let target: unknown;
+    permissionTarget.subscribe((value) => (target = value))();
+    expect(target).toMatchObject({ kind: "app", appId: "identity-1" });
+    let tab: unknown;
+    currentTab.subscribe((value) => (tab = value))();
+    expect(tab).toBe("settings");
   });
 
   it("edits an identity and asks before a change that drops its permissions", async () => {
@@ -143,7 +212,7 @@ describe("IdentitySettings", () => {
     listRoutines.mockResolvedValue([{ spec: { name: "Morning", identity_id: "identity-1" } }]);
     render(IdentitySettings);
     await waitFor(() => screen.getByText("Researcher"));
-    await fireEvent.click(screen.getByRole("button", { name: "Delete identity" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Delete identity Researcher" }));
     await waitFor(() => expect(confirmed).toHaveBeenCalled());
     const message = confirmed.mock.calls[0][0];
     expect(message).toContain("can no longer send: Budget.");

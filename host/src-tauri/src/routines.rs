@@ -6,7 +6,7 @@ mod store;
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use app_host_kernel::ids::{AppId, EventTopic, RunId, SurfaceName};
@@ -17,16 +17,30 @@ use app_host_kernel::primitives::capability::CapabilityRef;
 use app_host_kernel::primitives::grant::{DataScope, GrantOrigin};
 use app_host_kernel::primitives::run::{Initiator, RunTerminalState};
 use app_host_kernel::primitives::surface::{SurfaceDeclaration, SurfaceKind};
-use app_host_kernel::services::chrome::ChromeNotice;
+use app_host_kernel::services::chrome::{ChromeNotice, TrustedChrome};
 use app_host_kernel::services::ledger::LedgerEvent;
 use app_host_kernel::services::router::AppEventEnvelope;
 use app_host_kernel::JsonObject;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::Host;
+use crate::agent_worker::KernelInvokerClient;
+use crate::config::HostConfigService;
+use crate::identities;
+use crate::startup_grants::PermissionMemory;
 use store::Trigger;
 pub(crate) use store::{Routine, RoutineSpec, Store};
+
+/// What routines may touch. The store lock is taken before the kernel's.
+pub(crate) struct RoutineHost {
+    pub(crate) store: Mutex<Store>,
+    pub(crate) chrome: Arc<dyn TrustedChrome>,
+    pub(crate) kernel: Arc<Mutex<Kernel>>,
+    pub(crate) kernel_invoker: KernelInvokerClient,
+    pub(crate) config: Arc<Mutex<HostConfigService>>,
+    pub(crate) identities: Arc<Mutex<identities::Store>>,
+    pub(crate) permission_memory: Arc<PermissionMemory>,
+}
 
 fn app_id() -> AppId {
     AppId::new("routines")
@@ -70,23 +84,23 @@ pub fn manifest(topic: Option<&str>) -> AppManifest {
     }
 }
 
-fn store(host: &Host) -> Result<MutexGuard<'_, Store>, String> {
-    host.routines
+fn store(host: &RoutineHost) -> Result<MutexGuard<'_, Store>, String> {
+    host.store
         .lock()
         .map_err(|_| "routine store lock poisoned".into())
 }
 
-fn kernel(host: &Host) -> Result<MutexGuard<'_, Kernel>, String> {
+fn kernel(host: &RoutineHost) -> Result<MutexGuard<'_, Kernel>, String> {
     host.kernel
         .lock()
         .map_err(|_| "kernel lock poisoned".into())
 }
 
-pub fn list(host: &Host) -> Result<Vec<Routine>, String> {
+pub fn list(host: &RoutineHost) -> Result<Vec<Routine>, String> {
     Ok(store(host)?.all().to_vec())
 }
 
-fn validate_identity(host: &Host, request: &RoutineSpec) -> Result<(), String> {
+fn validate_identity(host: &RoutineHost, request: &RoutineSpec) -> Result<(), String> {
     if let Some(identity_id) = &request.identity_id {
         let identity = host
             .identities
@@ -125,11 +139,11 @@ fn validate_identity(host: &Host, request: &RoutineSpec) -> Result<(), String> {
 
 /// Validate a definition against the installed target, and give an event
 /// trigger its host feed.
-async fn prepare_definition(host: &Arc<Host>, request: &RoutineSpec) -> Result<(), String> {
+async fn prepare_definition(host: &Arc<RoutineHost>, request: &RoutineSpec) -> Result<(), String> {
     request.validate()?;
     validate_identity(host, request)?;
     let target = request.clone();
-    crate::with_kernel_blocking(host.clone(), move |kernel| {
+    crate::kernel_access::with_kernel_blocking(host.kernel.clone(), move |kernel| {
         kernel
             .installed_app(&target.holder())
             .map_err(|e| e.to_string())?;
@@ -146,8 +160,9 @@ async fn prepare_definition(host: &Arc<Host>, request: &RoutineSpec) -> Result<(
     })
     .await?;
     if let Trigger::Event { topic, .. } = &request.trigger {
-        crate::install_kernel_app_phased(
-            host.clone(),
+        crate::kernel_access::install_kernel_app_phased(
+            host.kernel.clone(),
+            host.permission_memory.clone(),
             seal(manifest(Some(topic))),
             BTreeMap::new(),
             GrantOrigin::SystemBundled,
@@ -157,7 +172,7 @@ async fn prepare_definition(host: &Arc<Host>, request: &RoutineSpec) -> Result<(
     Ok(())
 }
 
-pub async fn create(host: Arc<Host>, request: RoutineSpec) -> Result<(), String> {
+pub async fn create(host: Arc<RoutineHost>, request: RoutineSpec) -> Result<(), String> {
     prepare_definition(&host, &request).await?;
     let routine = Routine::new(request)?;
     blocking(move || store(&host)?.add(routine)).await
@@ -165,13 +180,17 @@ pub async fn create(host: Arc<Host>, request: RoutineSpec) -> Result<(), String>
 
 /// Replace a definition. It grants nothing, and it keeps history, the pause
 /// state and the runs already charged to the budget.
-pub async fn update(host: Arc<Host>, id: String, request: RoutineSpec) -> Result<(), String> {
+pub async fn update(
+    host: Arc<RoutineHost>,
+    id: String,
+    request: RoutineSpec,
+) -> Result<(), String> {
     prepare_definition(&host, &request).await?;
     blocking(move || store(&host)?.update(&id, |r| r.redefine(request))).await
 }
 
 /// Cancel whatever the routine still has open, then forget it.
-pub fn delete(host: &Host, id: &str) -> Result<(), String> {
+pub fn delete(host: &RoutineHost, id: &str) -> Result<(), String> {
     set_paused(host, id, true, "Deleted by owner")?;
     store(host)?.remove(id)
 }
@@ -185,29 +204,31 @@ pub(crate) struct Preview {
 }
 
 /// What an unsaved definition would ask for and when it would first run.
-pub async fn preview(host: Arc<Host>, request: RoutineSpec) -> Result<Preview, String> {
+pub async fn preview(host: Arc<RoutineHost>, request: RoutineSpec) -> Result<Preview, String> {
     let next_at = request.trigger.next(Utc::now())?;
-    let data_scope = crate::with_kernel_blocking(host, move |kernel| {
-        let scope = if request.capability.provider == crate::llm_provider::llm_provider_app_id() {
-            request
-                .input
-                .get("profile")
-                .and_then(|value| value.as_str())
-                .map(|profile| DataScope::Resources {
-                    resource_ids: vec![crate::llm_provider::llm_profile_resource_id(profile)],
-                })
-        } else {
-            Some(crate::tool_mapping::invocation_data_scope(
-                kernel,
-                &request.holder(),
-                &request.capability,
-                &request.input,
-            ))
-            .filter(|scope| *scope != DataScope::None)
-        };
-        Ok(scope)
-    })
-    .await?;
+    let data_scope =
+        crate::kernel_access::with_kernel_blocking(host.kernel.clone(), move |kernel| {
+            let scope = if request.capability.provider == crate::llm_provider::llm_provider_app_id()
+            {
+                request
+                    .input
+                    .get("profile")
+                    .and_then(|value| value.as_str())
+                    .map(|profile| DataScope::Resources {
+                        resource_ids: vec![crate::llm_provider::llm_profile_resource_id(profile)],
+                    })
+            } else {
+                Some(crate::tool_mapping::invocation_data_scope(
+                    kernel,
+                    &request.holder(),
+                    &request.capability,
+                    &request.input,
+                ))
+                .filter(|scope| *scope != DataScope::None)
+            };
+            Ok(scope)
+        })
+        .await?;
     Ok(Preview {
         data_scope,
         next_at,
@@ -222,8 +243,13 @@ pub async fn blocking<T: Send + 'static>(
         .map_err(|e| e.to_string())?
 }
 
-fn notify(host: &Host, name: String, run_id: Option<RunId>, message: String) -> Result<(), String> {
-    host.routine_chrome
+fn notify(
+    host: &RoutineHost,
+    name: String,
+    run_id: Option<RunId>,
+    message: String,
+) -> Result<(), String> {
+    host.chrome
         .show_notice(ChromeNotice::RoutineStatus {
             routine_name: name,
             run_id,
@@ -232,7 +258,7 @@ fn notify(host: &Host, name: String, run_id: Option<RunId>, message: String) -> 
         .map_err(|e| e.to_string())
 }
 
-pub fn pause(host: &Host, id: &str, paused: bool) -> Result<(), String> {
+pub fn pause(host: &RoutineHost, id: &str, paused: bool) -> Result<(), String> {
     if !paused {
         let spec = store(host)?.get(id)?.spec.clone();
         validate_identity(host, &spec)?;
@@ -241,7 +267,11 @@ pub fn pause(host: &Host, id: &str, paused: bool) -> Result<(), String> {
 }
 
 /// Stop the routines that act as an identity which no longer exists.
-pub(crate) fn pause_for_identity(host: &Host, identity: &str, reason: &str) -> Result<(), String> {
+pub(crate) fn pause_for_identity(
+    host: &RoutineHost,
+    identity: &str,
+    reason: &str,
+) -> Result<(), String> {
     let affected = store(host)?
         .all()
         .iter()
@@ -259,7 +289,7 @@ pub(crate) fn pause_for_identity(host: &Host, identity: &str, reason: &str) -> R
     Ok(())
 }
 
-fn set_paused(host: &Host, id: &str, paused: bool, reason: &str) -> Result<(), String> {
+fn set_paused(host: &RoutineHost, id: &str, paused: bool, reason: &str) -> Result<(), String> {
     let active = {
         let mut state = store(host)?;
         state.update(id, |r| {
@@ -327,7 +357,7 @@ enum Dispatch {
     Done(InvocationResult),
 }
 
-fn execute(host: &Host, authorization: AuthorizeInvocation) -> Result<Dispatch, String> {
+fn execute(host: &RoutineHost, authorization: AuthorizeInvocation) -> Result<Dispatch, String> {
     match authorization {
         AuthorizeInvocation::Refused(result) => Ok(Dispatch::Done(result)),
         AuthorizeInvocation::Authorized(token) => {
@@ -340,7 +370,7 @@ fn execute(host: &Host, authorization: AuthorizeInvocation) -> Result<Dispatch, 
     }
 }
 
-fn invoke(host: &Host, spec: &RoutineSpec, run_id: &RunId) -> Result<Dispatch, String> {
+fn invoke(host: &RoutineHost, spec: &RoutineSpec, run_id: &RunId) -> Result<Dispatch, String> {
     validate_identity(host, spec)?;
     let prepared = {
         let mut kernel = kernel(host)?;
@@ -386,7 +416,7 @@ fn invoke(host: &Host, spec: &RoutineSpec, run_id: &RunId) -> Result<Dispatch, S
 
 /// Execute an admitted Run and record how it ended.
 fn run(
-    host: &Host,
+    host: &RoutineHost,
     id: &str,
     run_id: RunId,
     action: impl FnOnce() -> Result<Dispatch, String>,
@@ -399,7 +429,7 @@ fn run(
 }
 
 fn finish(
-    host: &Host,
+    host: &RoutineHost,
     id: &str,
     run_id: RunId,
     outcome: Result<Dispatch, String>,
@@ -499,7 +529,7 @@ struct Decided {
 }
 
 impl Decided {
-    fn settle(self, host: &Host) -> Result<(), String> {
+    fn settle(self, host: &RoutineHost) -> Result<(), String> {
         if self.run_id == self.root {
             let authorization = self.authorization;
             return run(host, &self.id, self.root, || execute(host, authorization));
@@ -628,7 +658,7 @@ enum Origin {
     InterruptedStep,
 }
 
-pub fn approvals(host: &Host) -> Result<Vec<Pending>, String> {
+pub fn approvals(host: &RoutineHost) -> Result<Vec<Pending>, String> {
     let state = store(host)?;
     let kernel = kernel(host)?;
     let mut pending = Vec::new();
@@ -661,7 +691,7 @@ pub fn approvals(host: &Host) -> Result<Vec<Pending>, String> {
 
 /// Record the owner's decision and return. Approved work continues in the
 /// background: it may itself wait for another answer from the same inbox.
-pub fn resolve(host: &Arc<Host>, run_id: RunId, approved: bool) -> Result<(), String> {
+pub fn resolve(host: &Arc<RoutineHost>, run_id: RunId, approved: bool) -> Result<(), String> {
     if let Some(decided) = decide(host, run_id, approved)? {
         let host = host.clone();
         tauri::async_runtime::spawn_blocking(move || {
@@ -674,7 +704,7 @@ pub fn resolve(host: &Arc<Host>, run_id: RunId, approved: bool) -> Result<(), St
     Ok(())
 }
 
-fn decide(host: &Host, run_id: RunId, approved: bool) -> Result<Option<Decided>, String> {
+fn decide(host: &RoutineHost, run_id: RunId, approved: bool) -> Result<Option<Decided>, String> {
     let state = store(host)?;
     let (r, root) = owner(&state, &*kernel(host)?, &run_id).ok_or("Unknown routine Run")?;
     if approved {
@@ -750,7 +780,7 @@ fn children_started(kernel: &Kernel, root: &RunId) -> Result<u32, String> {
     u32::try_from(below.len() - 1).map_err(|e| e.to_string())
 }
 
-fn tick(host: &Arc<Host>) -> Result<(), String> {
+fn tick(host: &Arc<RoutineHost>) -> Result<(), String> {
     for id in due(host)? {
         let host = host.clone();
         tauri::async_runtime::spawn_blocking(move || {
@@ -764,7 +794,7 @@ fn tick(host: &Arc<Host>) -> Result<(), String> {
 
 /// Settle expired approvals, drain event feeds and return the routines whose
 /// schedule or event trigger is due now.
-fn due(host: &Host) -> Result<BTreeSet<String>, String> {
+fn due(host: &RoutineHost) -> Result<BTreeSet<String>, String> {
     let state = store(host)?;
     if state.all().is_empty() {
         return Ok(BTreeSet::new());
@@ -869,7 +899,7 @@ const INTERRUPTED_STEP: &str =
 
 /// On restart only durable waiting requests may survive. Never replay a
 /// provider effect whose outcome was interrupted by a crash.
-fn recover(host: &Host) -> Result<(), String> {
+fn recover(host: &RoutineHost) -> Result<(), String> {
     let mut state = store(host)?;
     let mut k = kernel(host)?;
     // Work this process already owns: parked requests, and any of them the
@@ -913,7 +943,7 @@ fn recover(host: &Host) -> Result<(), String> {
     Ok(())
 }
 
-pub fn start(host: &Arc<Host>) -> Result<(), String> {
+pub fn start(host: &Arc<RoutineHost>) -> Result<(), String> {
     recover(host)?;
     let weak = Arc::downgrade(host);
     std::thread::Builder::new()
@@ -933,7 +963,7 @@ pub fn start(host: &Arc<Host>) -> Result<(), String> {
 
 /// Start an owner test. Admission errors are reported; the Run itself goes on
 /// in the background because it may wait for an approval.
-pub fn test(host: &Arc<Host>, id: &str) -> Result<(), String> {
+pub fn test(host: &Arc<RoutineHost>, id: &str) -> Result<(), String> {
     if let Some((spec, run_id)) = admit(host, id, true)? {
         let (host, id) = (host.clone(), id.to_string());
         tauri::async_runtime::spawn_blocking(move || {
@@ -945,7 +975,7 @@ pub fn test(host: &Arc<Host>, id: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn fire(host: &Host, id: &str, manual: bool) -> Result<(), String> {
+pub fn fire(host: &RoutineHost, id: &str, manual: bool) -> Result<(), String> {
     match admit(host, id, manual)? {
         Some((spec, run_id)) => run(host, id, run_id.clone(), || invoke(host, &spec, &run_id)),
         None => Ok(()),
@@ -954,7 +984,11 @@ pub fn fire(host: &Host, id: &str, manual: bool) -> Result<(), String> {
 
 // The store serializes admissions, including owner test runs. Persist the
 // rolling charge and active Run before any provider can execute.
-fn admit(host: &Host, id: &str, manual: bool) -> Result<Option<(RoutineSpec, RunId)>, String> {
+fn admit(
+    host: &RoutineHost,
+    id: &str,
+    manual: bool,
+) -> Result<Option<(RoutineSpec, RunId)>, String> {
     let now = Utc::now();
     let mut state = store(host)?;
     let r = state.get(id)?;

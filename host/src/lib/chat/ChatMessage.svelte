@@ -860,6 +860,7 @@
   }
   .bubble {
     display: grid;
+    /* Not `auto`: code and tables must scroll inside the bubble instead. */
     grid-template-columns: minmax(0, 1fr);
     gap: 0.7rem;
     word-break: break-word;

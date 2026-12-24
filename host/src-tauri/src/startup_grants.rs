@@ -6,19 +6,20 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
-use app_host_kernel::ids::AppId;
+use app_host_kernel::ids::{AppId, GrantId};
+use app_host_kernel::kernel::{Kernel, PreparedInstall};
 use app_host_kernel::manifest::GrantRequest;
 use app_host_kernel::primitives::grant::{
     DataScope, Grant, GrantCondition, GrantDuration, GrantScope,
 };
 use app_host_kernel::services::chrome::GrantIssuancePrompt;
-use app_host_kernel::Kernel;
 
 use crate::atomic_json::{load_json_document, persist_json_document, standard_writer};
+use crate::grants;
 
 const LABEL: &str = "declined permission store";
 const VERSION: u32 = 1;
@@ -81,7 +82,7 @@ struct Document {
 
 /// Permissions the owner refused, revoked or replaced, kept so a restart does
 /// not ask for them again.
-pub(crate) struct DeclinedPermissions {
+struct DeclinedPermissions {
     path: PathBuf,
     document: Document,
 }
@@ -149,7 +150,7 @@ pub(crate) fn names_no_model(scope: &GrantScope, data_scope: &DataScope) -> bool
 
 /// Requests of restored apps that are still worth asking about: not refused,
 /// and not already held under any origin.
-pub(crate) fn still_wanted(
+fn still_wanted(
     kernel: &Kernel,
     declined: &DeclinedPermissions,
     holder: &AppId,
@@ -164,9 +165,114 @@ pub(crate) fn still_wanted(
         })
 }
 
+/// What the owner answered before, and what still waits to be asked.
+pub(crate) struct PermissionMemory {
+    declined: Mutex<DeclinedPermissions>,
+    /// Questions about restored apps, asked once startup no longer waits.
+    deferred: Mutex<Vec<(AppId, GrantRequest)>>,
+}
+
+impl PermissionMemory {
+    pub(crate) fn open(path: PathBuf) -> Result<Self, String> {
+        Ok(Self {
+            declined: Mutex::new(DeclinedPermissions::open(path)?),
+            deferred: Mutex::default(),
+        })
+    }
+
+    /// Restoring a registered app never waits for an answer: its open questions
+    /// are kept for after startup. Model requests that name no model are dropped.
+    pub(crate) fn defer_restored_prompts(
+        &self,
+        kernel: &Kernel,
+        prepared: &mut PreparedInstall,
+    ) -> Result<(), String> {
+        let restoring = prepared.restores_registered_app();
+        let withheld = prepared.withhold_grant_prompts(|prompt| {
+            restoring || names_no_model(&prompt.scope, &prompt.data_scope)
+        });
+        if !restoring {
+            return Ok(());
+        }
+        let requests = withheld.into_iter().map(|prompt| {
+            let request = GrantRequest {
+                scope: prompt.scope,
+                data_scope: prompt.data_scope,
+                condition: prompt.condition,
+                duration: prompt.duration,
+                reason: prompt.reason,
+            };
+            (prompt.app_id, request)
+        });
+        self.defer_requests(kernel, requests)
+    }
+
+    pub(crate) fn defer_requests(
+        &self,
+        kernel: &Kernel,
+        requests: impl IntoIterator<Item = (AppId, GrantRequest)>,
+    ) -> Result<(), String> {
+        let declined = self
+            .declined
+            .lock()
+            .map_err(|_| "declined permission lock poisoned".to_string())?;
+        let mut deferred = self
+            .deferred
+            .lock()
+            .map_err(|_| "deferred permission lock poisoned".to_string())?;
+        deferred.extend(
+            requests
+                .into_iter()
+                .filter(|(holder, request)| still_wanted(kernel, &declined, holder, request)),
+        );
+        Ok(())
+    }
+
+    pub(crate) fn take_deferred(&self) -> Result<Vec<(AppId, GrantRequest)>, String> {
+        self.deferred
+            .lock()
+            .map(|mut deferred| std::mem::take(&mut *deferred))
+            .map_err(|_| "deferred permission lock poisoned".to_string())
+    }
+
+    /// The owner's own revocation: a restart must not ask for it again.
+    pub(crate) fn revoke(&self, kernel: &mut Kernel, grant_id: &GrantId) -> Result<(), String> {
+        let grant = kernel
+            .installed_apps()
+            .flat_map(|app| kernel.grants_for(&app.manifest.app_id))
+            .find(|grant| &grant.grant_id == grant_id)
+            .cloned();
+        kernel
+            .revoke_grant(grant_id)
+            .map_err(|error| error.to_string())?;
+        if let Some(grant) = grant {
+            self.declined
+                .lock()
+                .map_err(|_| "declined permission lock poisoned".to_string())?
+                .revoked(&grant)?;
+        }
+        Ok(())
+    }
+
+    /// Only an answer counts. A request that timed out is not remembered.
+    pub(crate) fn remember_answers(
+        &self,
+        answers: impl IntoIterator<Item = (GrantIssuancePrompt, bool)>,
+    ) {
+        let Ok(mut declined) = self.declined.lock() else {
+            return;
+        };
+        for (prompt, approved) in answers {
+            if let Err(error) = declined.answered(&prompt, approved) {
+                eprintln!("remembering a permission answer failed: {error}");
+            }
+        }
+    }
+}
+
 /// Ask, one checklist per app, after startup has finished. Nothing waits on
 /// the answers, and an unanswered question grants nothing.
-pub(crate) fn ask_later(host: Arc<crate::Host>, wanted: Vec<(AppId, GrantRequest)>) {
+pub(crate) fn ask_later(kernel: Arc<Mutex<Kernel>>, wanted: Vec<(AppId, GrantRequest)>) {
     let mut by_holder: BTreeMap<AppId, Vec<GrantRequest>> = BTreeMap::new();
     for (holder, request) in wanted {
         by_holder.entry(holder).or_default().push(request);
@@ -176,7 +282,7 @@ pub(crate) fn ask_later(host: Arc<crate::Host>, wanted: Vec<(AppId, GrantRequest
     }
     tauri::async_runtime::spawn(async move {
         for (holder, requests) in by_holder {
-            if let Err(error) = crate::issue_grant_group(host.clone(), holder, requests).await {
+            if let Err(error) = grants::issue_grant_group(kernel.clone(), holder, requests).await {
                 eprintln!("restoring permissions failed: {error}");
             }
         }

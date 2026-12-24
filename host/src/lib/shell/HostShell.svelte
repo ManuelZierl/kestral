@@ -23,9 +23,37 @@
   }
 
   let { tab, error, onRetry, onSelectTab, onReady, children }: Props = $props();
+
+  // Android resizes the page for its keyboard (`interactive-widget` in
+  // app.html). iOS lays the keyboard over an unchanged page instead, so the
+  // shell has to follow the part that is still visible. Browser toolbars also
+  // change that part a little and are left to `dvh`; pinch zoom is ignored.
+  const SMALLEST_KEYBOARD_PX = 120;
+  let aboveKeyboard = $state<{ top: number; height: number } | null>(null);
+  $effect(() => {
+    const seen = window.visualViewport;
+    if (!seen) return;
+    const follow = () => {
+      const covered = document.documentElement.clientHeight - seen.height;
+      aboveKeyboard = seen.scale < 1.01 && covered > SMALLEST_KEYBOARD_PX
+        ? { top: seen.offsetTop, height: seen.height }
+        : null;
+    };
+    follow();
+    seen.addEventListener("resize", follow);
+    seen.addEventListener("scroll", follow);
+    return () => {
+      seen.removeEventListener("resize", follow);
+      seen.removeEventListener("scroll", follow);
+    };
+  });
 </script>
 
-<div class="frame">
+<div
+  class="frame"
+  style:height={aboveKeyboard ? `${aboveKeyboard.height}px` : undefined}
+  style:top={aboveKeyboard ? `${aboveKeyboard.top}px` : undefined}
+>
 <button type="button" class="skip" onclick={() => document.querySelector<HTMLElement>("main")?.focus()}>
   Skip to content
 </button>
@@ -100,7 +128,16 @@
       transition: none !important;
     }
   }
+  /* iOS zooms the whole page into any smaller field that receives focus. */
+  @media (pointer: coarse) {
+    :global(input),
+    :global(select),
+    :global(textarea) {
+      font-size: max(1rem, 1em) !important;
+    }
+  }
   .frame {
+    position: relative;
     height: 100vh;
     /* dvh tracks the real visible height when browser UI overlays shrink
        the viewport; the vh line above is the fallback for older engines. */
@@ -153,6 +190,9 @@
     transform: none;
   }
   .shell {
+    /* Lets views compact themselves for the height left by a keyboard, on
+       browsers that resize the page and on those that do not. */
+    container: shell / size;
     flex: 1;
     min-height: 0;
     padding: env(safe-area-inset-top, 0) env(safe-area-inset-right, 0)
@@ -197,6 +237,13 @@
   @media (max-width: 30em) {
     .shell {
       flex-direction: column;
+    }
+  }
+  @media (pointer: coarse) {
+    @container shell (max-height: 30em) {
+      .workspace:has(:global(.composer:focus-within)) :global(.topbar) {
+        display: none;
+      }
     }
   }
 </style>

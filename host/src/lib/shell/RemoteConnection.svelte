@@ -1,5 +1,6 @@
 <script lang="ts">
   import "$lib/stores/theme";
+  import { hasErrorCode } from "$lib/commandError";
   import {
     pairRemoteConnection,
     remoteSessionEnded,
@@ -67,15 +68,15 @@
     }
   }
 
-  // A failed `fetch` to an unreachable host throws a bare "TypeError: Failed to
-  // fetch", which tells the user nothing actionable. Validation and auth
-  // failures already carry human-readable messages, so pass those through.
+  // A failed `fetch` to an unreachable host carries a bare browser message such
+  // as "Failed to fetch", which tells the user nothing actionable. Validation and
+  // auth failures already carry human-readable messages, so pass those through.
   function connectionErrorMessage(failure: unknown, action: "sign-in" | "pair"): string {
     if (failure instanceof DOMException) return passkeyErrorMessage(failure.name, action);
-    const message = failure instanceof Error ? failure.message : String(failure);
-    if (/failed to fetch|networkerror|load failed/i.test(message)) {
+    if (hasErrorCode(failure, "host_unreachable")) {
       return `Could not connect to the Kestral backend at ${url}. Check the Host URL, backend, and tunnel. If the origins differ, verify HOST_REMOTE_ORIGIN matches this page.`;
     }
+    const message = failure instanceof Error ? failure.message : String(failure);
     if (/pairing code is invalid or expired/i.test(message)) {
       return "That pairing code is wrong, expired or already used. Run host-server owner pair for a new one.";
     }

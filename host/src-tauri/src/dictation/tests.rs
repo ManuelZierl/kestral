@@ -4,6 +4,7 @@ use crate::tests::{
     build_test_host, failing_kernel, install_counted_provider, install_holder, startup_test_dir,
     FailAt, FailingStore, INJECTED_FAILURE,
 };
+use crate::Host;
 use app_host_kernel::invocation::{CapabilityHandler, CapabilityOutcome, HandlerFailure};
 use app_host_kernel::manifest::{seal, AppManifest, GrantRequest};
 use app_host_kernel::primitives::capability::{CapabilityDeclaration, CapabilityEffect};
@@ -104,7 +105,7 @@ fn transcribe_with(
     recording: Recording,
 ) -> Result<String, String> {
     transcribe(
-        host.clone(),
+        host.dictation.clone(),
         AppId::new(PROVIDER),
         request_id.into(),
         recording,
@@ -181,7 +182,7 @@ fn invalid_recordings_and_request_ids_never_reach_the_provider() {
             "Invalid dictation request ID"
         );
     }
-    assert!(host.dictation.lock().unwrap().is_none());
+    assert!(host.dictation.active.lock().unwrap().is_none());
 }
 
 #[test]
@@ -193,7 +194,7 @@ fn completed_transcript_is_trimmed_and_releases_the_active_slot() {
         transcribe_with(&host, "clip", recording()).unwrap(),
         "hello world"
     );
-    assert!(host.dictation.lock().unwrap().is_none());
+    assert!(host.dictation.active.lock().unwrap().is_none());
     assert_eq!(
         transcribe_with(&host, "next", recording()).unwrap(),
         "hello world"
@@ -232,13 +233,13 @@ fn a_second_transcription_is_refused_while_one_is_active() {
             )
             .unwrap()
     };
-    *host.dictation.lock().unwrap() = Some(("first".into(), run.clone()));
+    *host.dictation.active.lock().unwrap() = Some(("first".into(), run.clone()));
     assert_eq!(
         transcribe_with(&host, "second", recording()).unwrap_err(),
         "Another transcription is already running"
     );
     assert_eq!(
-        host.dictation.lock().unwrap().as_ref(),
+        host.dictation.active.lock().unwrap().as_ref(),
         Some(&("first".to_string(), run))
     );
 }
@@ -252,7 +253,7 @@ fn missing_grant_maps_to_a_refusal() {
         transcribe_with(&host, "clip", recording()).unwrap_err(),
         "Transcription was refused or cancelled"
     );
-    assert!(host.dictation.lock().unwrap().is_none());
+    assert!(host.dictation.active.lock().unwrap().is_none());
 }
 
 #[test]
@@ -262,7 +263,7 @@ fn provider_failure_is_returned_and_releases_the_active_slot() {
     });
     let error = transcribe_with(&host, "clip", recording()).unwrap_err();
     assert!(error.contains("speech server unavailable"), "{error}");
-    assert!(host.dictation.lock().unwrap().is_none());
+    assert!(host.dictation.active.lock().unwrap().is_none());
 }
 
 #[test]
@@ -282,11 +283,24 @@ fn cancel_stops_only_the_matching_request() {
             thread::spawn(move || transcribe_with(&host, "clip", recording()))
         };
         wait_started.recv().unwrap();
-        let run = host.dictation.lock().unwrap().as_ref().unwrap().1.clone();
-        cancel(&host, &mut host.kernel.lock().unwrap(), request_id).unwrap();
+        let run = host
+            .dictation
+            .active
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .1
+            .clone();
+        cancel(
+            &host.dictation,
+            &mut host.kernel.lock().unwrap(),
+            request_id,
+        )
+        .unwrap();
         release.send(()).unwrap();
         let result = worker.join().unwrap();
-        assert!(host.dictation.lock().unwrap().is_none());
+        assert!(host.dictation.active.lock().unwrap().is_none());
         let terminal = host
             .kernel
             .lock()
@@ -337,12 +351,18 @@ fn recording_failure_says_whether_audio_reached_the_provider() {
         }))
         .unwrap();
 
-        let error = transcribe(host.clone(), provider, "request-1".into(), recording).unwrap_err();
+        let error = transcribe(
+            host.dictation.clone(),
+            provider,
+            "request-1".into(),
+            recording,
+        )
+        .unwrap_err();
 
         assert!(error.contains(INJECTED_FAILURE), "{error}");
         assert_eq!(error.contains("may have executed"), dispatched, "{error}");
         assert_eq!(calls.load(Ordering::SeqCst), usize::from(dispatched));
-        assert!(host.dictation.lock().unwrap().is_none());
+        assert!(host.dictation.active.lock().unwrap().is_none());
         assert!(host.kernel.try_lock().is_ok());
         drop(host);
         let _ = std::fs::remove_dir_all(path);

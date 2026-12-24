@@ -1,8 +1,9 @@
 import { HostUnreachableError, isKernelBusy } from "$lib/commandError";
+import type { HostStateChanged } from "$lib/hostContract";
 import { get, writable } from "svelte/store";
 import { bootstrapStartupApps, getActiveKestralProfile, ledgerRecords, type LedgerRecord } from "$lib/api";
-import { isRemoteTransport, listenHostEvent, remoteUrlDefault } from "$lib/hostTransport";
-import { chatDrafts, ensureChatThread, refreshChatThreads, resetChatThreads } from "$lib/stores/chatThreads";
+import { isRemoteTransport, listenHostEvent, reconnectRemoteEvents, remoteUrlDefault } from "$lib/hostTransport";
+import { chatDrafts, ensureChatThread, reconcileSends, refreshChatThreads, resetChatThreads } from "$lib/stores/chatThreads";
 import { holdDrafts } from "$lib/stores/tabDrafts";
 import { refreshApps, resetApps } from "$lib/stores/apps";
 import { refreshArtifacts, resetArtifacts } from "$lib/stores/artifacts";
@@ -158,6 +159,17 @@ function refreshVisibleHost(): void {
   void refreshHost({ includeRecords: get(currentTab) === "system" });
 }
 
+/// The page may have been suspended or moved to another network. Nothing
+/// reports work or events lost in between, so read them again.
+function resumeHost(): void {
+  if (document.visibilityState !== "visible") return;
+  if (isRemoteTransport()) {
+    reconnectRemoteEvents();
+    reconcileSends();
+  }
+  refreshVisibleHost();
+}
+
 export async function initializeHost() {
   if (initialized) return;
   const session = workspaceSession();
@@ -202,28 +214,30 @@ export function startPolling() {
   if (poller || stateUnlisten) return;
   const session = workspaceSession();
   stateUnlisten = Promise.all([
-    listenHostEvent<{ scopes?: unknown }>("host-state:changed", (payload) => {
+    listenHostEvent<HostStateChanged>("host-state:changed", (payload) => {
       if (session === workspaceSession()) stateChanged(payload);
     }),
     listenHostEvent("host-remote:event-gap", () => {
-      if (session === workspaceSession()) queueStateRefresh(STATE_SCOPES);
+      if (session !== workspaceSession()) return;
+      reconcileSends();
+      queueStateRefresh(STATE_SCOPES);
     }),
   ]).then(([unlistenState, unlistenGap]) => () => {
     unlistenState();
     unlistenGap();
   });
   poller = setInterval(refreshVisibleHost, SAFETY_REFRESH_MS);
-  document.addEventListener("visibilitychange", refreshVisibleHost);
-  window.addEventListener("online", refreshVisibleHost);
-  window.addEventListener("pageshow", refreshVisibleHost);
+  document.addEventListener("visibilitychange", resumeHost);
+  window.addEventListener("online", resumeHost);
+  window.addEventListener("pageshow", resumeHost);
 }
 
 export function stopPolling() {
   if (poller) clearInterval(poller);
   poller = null;
-  document.removeEventListener("visibilitychange", refreshVisibleHost);
-  window.removeEventListener("online", refreshVisibleHost);
-  window.removeEventListener("pageshow", refreshVisibleHost);
+  document.removeEventListener("visibilitychange", resumeHost);
+  window.removeEventListener("online", resumeHost);
+  window.removeEventListener("pageshow", resumeHost);
   const unlisten = stateUnlisten;
   stateUnlisten = null;
   void unlisten?.then((stop) => stop());

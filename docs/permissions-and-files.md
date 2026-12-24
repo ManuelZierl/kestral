@@ -5,6 +5,8 @@ parent: Using Kestral
 nav_order: 4
 ---
 
+{% assign internal_link_prefix = "" %}{% assign jekyll_major = jekyll.version | split: "." | first %}{% if jekyll_major == "3" %}{% assign internal_link_prefix = site.baseurl %}{% endif %}
+
 # Permissions, artifacts, and file resources
 {: .no_toc }
 
@@ -13,27 +15,77 @@ nav_order: 4
 
 ## Named identities
 
-In **Settings → Identities**, choose a name, installed agent engine, model
-connector, instructions and skills. Review the engine and model permissions in
-Trusted Chrome. Select the identity in an empty Chat thread. Start a new thread
-to change identities after sending messages. Unbound threads use Chat's own
-permissions. The zone identifies the pinned model endpoint; it does not
-isolate a native worker's operating-system access.
+An identity is a named assistant with its own model, instructions and
+permissions. It is not a Kestral profile, which separates whole workspaces, or
+a model profile, which only chooses a model for Chat.
 
-Names are unique and have at most 40 characters. **Edit** changes the name,
-instructions and skills without touching permissions. Changing the agent app or
-model removes every permission of the identity after you confirm, then asks for
-the two it needs to run; grant files and tools again. A local identity cannot
-move to a cloud model, because its chats would be sent there.
+In **Settings → Identities**, choose a name, installed agent app, model
+connector, instructions and skills. The form shows whether the selected
+connector is local or cloud. Review the engine and model permissions in
+Trusted Chrome. Names are unique and have at most 40 characters.
+
+### Use an identity in Chat
+
+Choose the identity under **Identity** in an empty Chat thread. The choice
+cannot change after the first message or while a message is running. Start a new
+chat to use another identity. Threads without a named identity run as Chat with
+Chat's own permissions. Dictation always uses Chat's own transcription
+permission.
+
+A thread bound to an identity can use only the tools, files, artifacts and
+model granted to that identity. Permissions of Chat and of other identities do
+not apply, also for work that the agent engine starts. Chat's **Model profile**
+and **Agent engine** choices do not apply either, so Chat hides them there.
+The identity's instructions and skills replace Chat's assistant instructions.
+Without them, the identity uses the instructions from **Settings → Chat**.
+
+### Local-only and Cloud-enabled
+
+Chat's header names who runs the next message and shows one of these labels.
+**Settings → Identities** shows the same label for each identity.
+
+| Label | Meaning |
+|:------|:--------|
+| **Local-only** | Every active model permission is for a model on this device or your local network. |
+| **Cloud-enabled** | At least one active permission allows a cloud model. |
+| **No model access** | No model is available with the current permissions and settings. |
+
+Kestral derives the label from the active permissions, not from the identity's
+name. It changes when you grant or revoke a permission, or when one expires. For
+a thread without a named identity, the label also covers the model that the next
+message would ask to use. Chat can be **Cloud-enabled** with a local model
+selected, because it still holds permission for a cloud model.
+
+The label covers model requests only. Other apps and tool servers that the
+identity may use can still reach the internet, and the label does not isolate a
+native worker's operating-system access. See the
+[trust model]({{ internal_link_prefix }}{% link trust-model.md %}).
+
+If a connector moves between local and cloud after you created the identity,
+Kestral refuses new messages with it. Delete the identity and create a new one.
+
+### Manage an identity
+
+Open **Permissions** on an identity to see everything granted to it, and who may
+ask it. **Manage permissions** opens its section in **Settings → Permissions**,
+where you grant files, artifacts and tools to each identity separately.
+
+**Edit** changes the name, instructions and skills without touching
+permissions. Changing the agent app or model removes every permission of the
+identity after you confirm, then asks for the two it needs to run; grant files
+and tools again. A local identity cannot move to a cloud model, because its
+chats would be sent there.
 
 An identity whose permission or agent app is missing says **Cannot run**.
 Turning an agent app off lists the identities that use it, and turning it on
 again asks for their permissions. **Delete identity** lists its chats, which
 stay readable but cannot send, and its routines, which are paused.
 
-Use **Settings → Permissions** to grant files, artifacts and tools to each
-identity separately. For example, give Finance Local access to a statement
-artifact and a local model. To ask from another identity, grant the caller
+### Ask another identity
+
+For example, give Finance Local access to a statement
+artifact and a local model. Only an identity created with a local model can be
+asked. To ask from another identity, grant the caller
 Finance Local's exact `identity.ask` capability with no resource scope and
 **Requires approval**. Supply `question` and `artifact_id`. The target must
 have its own `artifacts.read` permission for that ID, and its own approved

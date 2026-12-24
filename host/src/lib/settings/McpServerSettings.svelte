@@ -12,6 +12,7 @@
     upsertMcpServer,
     type McpServerStatusView,
   } from "$lib/api";
+  import { hasErrorCode } from "$lib/commandError";
   import {
     draftFromServer,
     draftToServer,
@@ -130,8 +131,7 @@
       if (server.id === "kestral-docs") setSidebarDestinationHidden("app:mcp-kestral-docs", false);
       await refreshHost();
     } catch (failure) {
-      const message = failure instanceof Error ? failure.message : String(failure);
-      if (cancellingId !== server.id) recordFailure(server, message);
+      if (cancellingId !== server.id) recordFailure(server, failure);
     } finally {
       busyServerId = null;
       cancellingId = null;
@@ -148,23 +148,16 @@
     }
   }
 
-  function recordFailure(server: McpServerStatusView, message: string) {
-    let shown = message;
-    if (message.startsWith("MCP stdio sandbox unavailable")) {
+  function recordFailure(server: McpServerStatusView, failure: unknown) {
+    let shown = failure instanceof Error ? failure.message : String(failure);
+    if (hasErrorCode(failure, "mcp_sandbox_unavailable")) {
       shown =
         "OS isolation is unavailable on this platform or host. Connecting without filesystem and network isolation requires an explicit owner confirmation.";
-    } else if (server.transport.kind === "streamable-http" && message.includes("401")) {
+    } else if (hasErrorCode(failure, "mcp_authentication_failed")) {
       shown = "Authentication failed (401 Unauthorized). Update the stored credential, then retry.";
     }
     connectionErrors = { ...connectionErrors, [server.id]: shown };
-    if (
-      server.transport.kind === "stdio" &&
-      [
-        "MCP stdio sandbox unavailable",
-        "MCP stdio isolation cannot run this command",
-        "The server ran isolated",
-      ].some((prefix) => message.startsWith(prefix))
-    ) {
+    if (hasErrorCode(failure, "mcp_sandbox_unavailable") || hasErrorCode(failure, "mcp_isolated_start_failed")) {
       unisolatedOffers = { ...unisolatedOffers, [server.id]: true };
     }
   }

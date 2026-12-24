@@ -5,6 +5,8 @@ parent: Operations
 nav_order: 3
 ---
 
+{% assign internal_link_prefix = "" %}{% assign jekyll_major = jekyll.version | split: "." | first %}{% if jekyll_major == "3" %}{% assign internal_link_prefix = site.baseurl %}{% endif %}
+
 # Alpha limitations
 
 The following limits are part of the `0.1.0-alpha.1` testing boundary, not
@@ -185,6 +187,12 @@ These limits apply to the optional Documents app (`apps/documents`).
   feed. Under sustained event pressure the browser detects a sequence gap and
   refreshes authoritative state, but evicted transient progress cannot be
   reconstructed.
+- The browser client is tested in desktop Chromium with phone viewports.
+  Safari's engine is untested, iOS keyboard behavior is only simulated, and no
+  physical iOS or Android device has been qualified. The checklist is in
+  [Deployment modes]({{ internal_link_prefix }}{% link deployment-modes.md %}#what-has-been-checked).
+- The host keeps the text streamed so far only while a send runs. A backend
+  restart ends that send without a reply and marks the message as interrupted.
 - Event delivery remains lossy by design for the minimized host event feed and
   does not guarantee every `run-event` or `app-data-changed` envelope reaches
   every subscriber.

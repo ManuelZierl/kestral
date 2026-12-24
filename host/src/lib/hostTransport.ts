@@ -1,6 +1,8 @@
 import { Channel, invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { CommandError, HostUnreachableError, decodeCommandError, isKernelBusy } from "./commandError";
 import { listen as tauriListen } from "@tauri-apps/api/event";
+import type { HostCall, HostEventName, HostProgressArgs } from "./hostCall";
+import type { HostStateScope } from "./hostContract";
 import { openUrl as tauriOpenUrl } from "@tauri-apps/plugin-opener";
 import { createPasskey, getPasskey } from "$lib/remotePasskeys";
 import { writable } from "svelte/store";
@@ -23,6 +25,9 @@ const REMOTE_EVENT_GAP = "host-remote:event-gap";
 const MAX_DELIVERED_APPROVAL_IDS = 1_024;
 const APPROVAL_REFRESH_RETRY_INITIAL_MS = 250;
 const APPROVAL_REFRESH_RETRY_MAX_MS = 4_000;
+const STREAM_RESTART_INITIAL_MS = 1_000;
+const STREAM_RESTART_MAX_MS = 30_000;
+const EVENT_REQUEST_TIMEOUT_MS = 15_000;
 const REFUSED_RETRY_MS = 200;
 const REFUSED_RETRIES = 50;
 let eventCursor = 0;
@@ -35,6 +40,8 @@ const deliveredApprovalOrder: number[] = [];
 let approvalRefreshPending = false;
 let approvalRefreshRetry: ReturnType<typeof setTimeout> | null = null;
 let approvalRefreshRetryDelay = APPROVAL_REFRESH_RETRY_INITIAL_MS;
+let streamRestart: ReturnType<typeof setTimeout> | null = null;
+let streamRestartDelay = STREAM_RESTART_INITIAL_MS;
 let remoteAuthenticated = false;
 export const remoteConnectionAuthenticated = writable(false);
 /** The host stopped answering. Cleared by the next answer. */
@@ -150,6 +157,9 @@ async function authFetch(baseUrl: string, path: string, init?: RequestInit): Pro
       ...(init?.body ? { "Content-Type": "application/json" } : {}),
       ...init?.headers,
     },
+  }).catch((error: unknown) => {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new CommandError("host_unreachable", message, false);
   });
 }
 
@@ -181,7 +191,11 @@ async function responseValue<T>(response: Response): Promise<T> {
  * A busy host has done nothing yet, so asking again is safe. It usually frees
  * up within moments, and the owner has nothing to do about it meanwhile.
  */
-export async function invokeHost<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
+export function invokeHost<T>(...[command, args]: HostCall<T>): Promise<T> {
+  return invokeCommand<T>(command, args);
+}
+
+async function invokeCommand<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
   for (const delay of BUSY_RETRY_MS) {
     try {
       return await invokeHostOnce<T>(command, args);
@@ -357,6 +371,12 @@ function processRemoteEvents(
   if (approvalRefreshNeeded) requestApprovalRefresh();
 }
 
+// A socket that died while the page was suspended may never report an error.
+// Later polls join the current one, so it has to end by itself.
+function eventRequestInit(): RequestInit {
+  return { signal: AbortSignal.timeout(EVENT_REQUEST_TIMEOUT_MS) };
+}
+
 async function requestRemoteEvents(generation: number): Promise<void> {
   let pending: RemoteApprovalBatch | null = null;
   // Recovery is incomplete until both authoritative snapshots have been read
@@ -364,7 +384,7 @@ async function requestRemoteEvents(generation: number): Promise<void> {
   approvalRefreshPending = true;
   try {
     try {
-      const pendingResponse = await remoteFetch("/api/approvals");
+      const pendingResponse = await remoteFetch("/api/approvals", eventRequestInit());
       pending = approvalBatch(await answer(pendingResponse));
       if (generation !== eventGeneration) return;
       adoptRemoteInstance(pending.instance_id);
@@ -373,7 +393,7 @@ async function requestRemoteEvents(generation: number): Promise<void> {
       console.error("Remote host approval recovery failed", error);
     }
     const requestedSequence = eventCursor;
-    const response = await remoteFetch(`/api/events?after=${requestedSequence}`);
+    const response = await remoteFetch(`/api/events?after=${requestedSequence}`, eventRequestInit());
     const batch = eventBatch(await answer(response));
     if (generation !== eventGeneration) return;
     if (pending && pending.instance_id === batch.instance_id) {
@@ -424,11 +444,20 @@ function startEventStream(): void {
   eventSource = source;
   source.addEventListener("open", () => {
     if (generation !== eventGeneration || source !== eventSource) return;
+    streamRestartDelay = STREAM_RESTART_INITIAL_MS;
     void pollEvents();
   });
   source.addEventListener("error", () => {
+    if (generation !== eventGeneration || source !== eventSource) return;
+    // Browsers resume a dropped stream themselves but give up for good on an
+    // HTTP error, for example while a proxy has no backend. 2 is CLOSED.
+    if (source.readyState === 2) {
+      stopEventStream();
+      streamRestart = setTimeout(startEventStream, streamRestartDelay);
+      streamRestartDelay = Math.min(streamRestartDelay * 2, STREAM_RESTART_MAX_MS);
+    }
     // Says whether the host is gone or the session has ended.
-    if (generation === eventGeneration && source === eventSource) void pollEvents();
+    void pollEvents();
   });
   source.addEventListener("remote-events", (event) => {
     if (generation !== eventGeneration || source !== eventSource) return;
@@ -446,8 +475,20 @@ function startEventStream(): void {
 }
 
 function stopEventStream(): void {
+  if (streamRestart !== null) clearTimeout(streamRestart);
+  streamRestart = null;
   eventSource?.close();
   eventSource = null;
+}
+
+/// Replace a stream that may have died unnoticed while the page was suspended
+/// or the network changed. Replay continues from the last processed event.
+export function reconnectRemoteEvents(): void {
+  if (listeners.size === 0 || !isRemoteConnectionReady()) return;
+  stopEventStream();
+  streamRestartDelay = STREAM_RESTART_INITIAL_MS;
+  eventRequest = null;
+  startEventStream();
 }
 
 function stopEventStreamIfIdle(): void {
@@ -455,7 +496,11 @@ function stopEventStreamIfIdle(): void {
   stopEventStream();
 }
 
-export async function listenHostEvent<T>(event: string, handler: EventHandler<T>): Promise<Unlisten> {
+export function listenHostEvent<T>(event: HostEventName<T>, handler: EventHandler<T>): Promise<Unlisten> {
+  return listenEvent(event, handler);
+}
+
+async function listenEvent<T>(event: string, handler: EventHandler<T>): Promise<Unlisten> {
   if (!isRemoteTransport()) {
     return tauriListen<T>(event, ({ payload }) => handler(payload));
   }
@@ -470,16 +515,16 @@ export async function listenHostEvent<T>(event: string, handler: EventHandler<T>
   };
 }
 
-export function listenHostStateScope(scope: string, handler: () => void): Promise<Unlisten> {
+export function listenHostStateScope(scope: HostStateScope, handler: () => void): Promise<Unlisten> {
   if (!isRemoteTransport()) return Promise.resolve(() => {});
-  return listenHostEvent<{ scopes?: unknown }>("host-state:changed", (payload) => {
+  return listenEvent<{ scopes?: unknown }>("host-state:changed", (payload) => {
     if (Array.isArray(payload?.scopes) && payload.scopes.includes(scope)) handler();
   });
 }
 
 export async function invokeChatWithProgress<T, TEvent>(
   requestId: string,
-  args: Record<string, unknown>,
+  args: HostProgressArgs<"send_chat_message", T, TEvent> & object,
   onStream: (event: TEvent) => void,
 ): Promise<T> {
   if (!isRemoteTransport()) {
@@ -489,12 +534,12 @@ export async function invokeChatWithProgress<T, TEvent>(
   }
   const eventName = `chat-stream:${requestId}`;
   const generation = eventGeneration;
-  const unlisten = await listenHostEvent<TEvent>(eventName, (event) => {
+  const unlisten = await listenEvent<TEvent>(eventName, (event) => {
     if (generation === eventGeneration) onStream(event);
   });
   try {
     requireCurrentConnection(generation);
-    return await invokeHost<T>("send_chat_message", { ...args, requestId });
+    return await invokeCommand<T>("send_chat_message", { ...args, requestId });
   } finally {
     try {
       if (generation === eventGeneration) await flushRemoteEvents();
@@ -505,20 +550,20 @@ export async function invokeChatWithProgress<T, TEvent>(
 }
 
 export async function invokeHostWithProgress<T, TEvent>(
-  command: string,
-  args: Record<string, unknown>,
+  command: "submit_action_with_progress",
+  args: HostProgressArgs<"submit_action_with_progress", T, TEvent> & object,
   onProgress: ((event: TEvent) => void) | undefined,
 ): Promise<T> {
-  if (!onProgress) return invokeHost<T>(command, args);
+  if (!onProgress) return invokeCommand<T>(command, { ...args });
   if (isRemoteTransport()) {
     const requestId = crypto.randomUUID();
     const generation = eventGeneration;
-    const unlisten = await listenHostEvent<TEvent>(`host-progress:${command}:${requestId}`, (event) => {
+    const unlisten = await listenEvent<TEvent>(`host-progress:${command}:${requestId}`, (event) => {
       if (generation === eventGeneration) onProgress(event);
     });
     try {
       requireCurrentConnection(generation);
-      return await invokeHost<T>(command, { ...args, requestId });
+      return await invokeCommand<T>(command, { ...args, requestId });
     } finally {
       try {
         if (generation === eventGeneration) await flushRemoteEvents();
@@ -588,8 +633,11 @@ export function clearRemoteConnection(): void {
 
 export async function restoreRemoteConnection(): Promise<boolean> {
   if (isTauriRuntime()) return true;
-  const baseUrl = remoteUrl();
-  if (!baseUrl) return false;
+  // The address lives in tab storage, which a relaunched home-screen app or a
+  // new tab does not have, while the owner's session cookie is still valid.
+  const baseUrl = normalizedUrl(remoteUrlDefault());
+  // Tab storage names the host only after this tab was signed in to it.
+  const wasSignedIn = sessionStorage.getItem(REMOTE_URL_KEY) !== null;
   const generation = invalidateConnection();
   try {
     const status = await responseValue<{ authenticated: boolean; draft_scope?: string }>(
@@ -597,9 +645,9 @@ export async function restoreRemoteConnection(): Promise<boolean> {
     );
     if (generation !== eventGeneration) return false;
     bindDraftSession(status.authenticated ? status.draft_scope : null);
+    if (status.authenticated) sessionStorage.setItem(REMOTE_URL_KEY, baseUrl);
     setRemoteAuthenticated(status.authenticated);
-    // The address is only remembered for a tab that was signed in.
-    remoteSessionEnded.set(!status.authenticated);
+    remoteSessionEnded.set(wasSignedIn && !status.authenticated);
     if (remoteAuthenticated && listeners.size > 0) startEventStream();
     return status.authenticated;
   } catch {

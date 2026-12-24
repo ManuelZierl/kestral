@@ -17,6 +17,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::atomic_json::{load_json_document, persist_json_document, standard_writer};
+use crate::grants;
+use crate::kernel_access::with_kernel_blocking;
 
 const FILE: &str = "mcp-remembered-access.json";
 const LABEL: &str = "remembered tool server access";
@@ -162,12 +164,15 @@ fn requests(
 
 /// Ask again for the access lost with this server, one dialog per app. The
 /// list is cleared once asked, so a refusal is not repeated.
-pub(crate) async fn offer(host: Arc<crate::Host>, server_id: String) -> Result<(), String> {
-    let root = host.paths.root().to_path_buf();
-    let Some(lost) = load(&root)?.servers.remove(&server_id) else {
+pub(crate) async fn offer(
+    kernel: Arc<Mutex<Kernel>>,
+    root: &Path,
+    server_id: String,
+) -> Result<(), String> {
+    let Some(lost) = load(root)?.servers.remove(&server_id) else {
         return Ok(());
     };
-    let groups = crate::with_kernel_blocking(host.clone(), move |kernel| {
+    let groups = with_kernel_blocking(kernel.clone(), move |kernel| {
         Ok(requests(kernel, lost, Utc::now())
             .into_iter()
             .map(|(holder, requests)| {
@@ -181,9 +186,9 @@ pub(crate) async fn offer(host: Arc<crate::Host>, server_id: String) -> Result<(
     })
     .await?;
     for prepared in groups {
-        crate::approve_grant_group(host.clone(), prepared).await?;
+        grants::approve_grant_group(kernel.clone(), prepared).await?;
     }
-    forget(&root, &server_id)
+    forget(root, &server_id)
 }
 
 #[cfg(test)]

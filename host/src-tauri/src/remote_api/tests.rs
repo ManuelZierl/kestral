@@ -11,6 +11,7 @@ use futures_util::StreamExt;
 use uuid::Uuid;
 
 mod action_script;
+mod contract;
 
 /// Command names registered with `tauri::generate_handler!` in `lib.rs`.
 fn tauri_command_handlers() -> Vec<String> {
@@ -118,7 +119,8 @@ fn desktop_and_remote_argument_keys_match() {
         }
         fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
             if let Expr::Path(path) = call.func.as_ref() {
-                if path.path.is_ident("optional_argument")
+                let optional = path.path.is_ident("optional_argument");
+                if optional
                     || path
                         .path
                         .segments
@@ -131,7 +133,8 @@ fn desktop_and_remote_argument_keys_match() {
                     let Lit::Str(name) = &key.lit else {
                         panic!("non-string command argument")
                     };
-                    self.0.push(name.value());
+                    let optional = if optional { "?" } else { "" };
+                    self.0.push(name.value() + optional);
                 }
             }
             syn::visit::visit_expr_call(self, call);
@@ -181,7 +184,12 @@ fn desktop_and_remote_argument_keys_match() {
             let Pat::Ident(name) = arg.pat.as_ref() else {
                 panic!("unexpected argument")
             };
+            // Tauri reads a missing `Option` as `None`; HTTP must do the same.
+            let mut optional = "";
             if let syn::Type::Path(ty) = arg.ty.as_ref() {
+                if ty.path.segments.last().is_some_and(|s| s.ident == "Option") {
+                    optional = "?";
+                }
                 // Tauri injects state and handles; streams use SSE over HTTP.
                 if ty.path.segments.last().is_some_and(|s| {
                     matches!(
@@ -195,7 +203,7 @@ fn desktop_and_remote_argument_keys_match() {
             match name.ident.to_string().as_str() {
                 // HTTP always selects authenticated surface routes itself.
                 "remote" if command == "get_surface_ui" => (),
-                key => expected.push(key.to_lower_camel_case()),
+                key => expected.push(key.to_lower_camel_case() + optional),
             }
         }
         // HTTP correlates progress over the event stream instead of IPC Channels.
@@ -219,9 +227,8 @@ fn desktop_and_remote_argument_keys_match() {
     }
 }
 
-#[test]
-fn remote_create_chat_thread_does_not_nest_async_runtimes() {
-    let path = std::env::temp_dir().join(format!("remote-create-chat-{}", Uuid::new_v4()));
+fn chat_host() -> (PathBuf, Arc<Host>, Arc<RemoteEventHub>) {
+    let path = std::env::temp_dir().join(format!("remote-chat-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&path).unwrap();
     let events = Arc::new(RemoteEventHub::default());
     let pending = Arc::new(PendingApprovals::default());
@@ -251,6 +258,12 @@ fn remote_create_chat_thread_does_not_nest_async_runtimes() {
             .unwrap();
         kernel.commit_install(prepared.await_approval()).unwrap();
     }
+    (path, host, events)
+}
+
+#[test]
+fn remote_create_chat_thread_does_not_nest_async_runtimes() {
+    let (path, host, events) = chat_host();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -273,6 +286,39 @@ fn remote_create_chat_thread_does_not_nest_async_runtimes() {
             false
         );
     }
+    drop(host);
+    let _ = std::fs::remove_dir_all(path);
+}
+
+#[test]
+fn an_accepted_command_finishes_after_its_client_disconnects() {
+    let (path, host, events) = chat_host();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    runtime.block_on(async {
+        let mut request = Box::pin(run_command(
+            host.clone(),
+            events.clone(),
+            None,
+            "create_chat_thread".into(),
+            Map::new(),
+        ));
+        assert!(futures_util::poll!(request.as_mut()).is_pending());
+        // The HTTP server does exactly this when the connection closes.
+        drop(request);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while events.since(0).unwrap().events.is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the command reports its state change without a client");
+    });
+
+    assert_eq!(host.chat_store.lock().unwrap().list_threads().len(), 1);
     drop(host);
     let _ = std::fs::remove_dir_all(path);
 }
@@ -645,6 +691,56 @@ fn state_change_notifications_exclude_read_commands() {
         state_change_scopes("create_kestral_profile"),
         Some(&["profiles"][..])
     );
+}
+
+/// A forgotten refresh leaves every other browser on stale data, so a command
+/// without scopes must either read, by name, or be listed here on purpose.
+#[test]
+fn commands_without_refresh_scopes_are_reads_or_deliberate_exceptions() {
+    const READS: &[&str] = &["list_", "get_", "has_", "inspect_"];
+    const EXCEPTIONS: &[&str] = &[
+        // Reads whose names do not say so.
+        "app_surface_events",
+        "artifact_retention",
+        "available_capabilities_for",
+        "check_credential_store",
+        "discover_connector_models_draft",
+        "event_inbox_status",
+        "ledger_records",
+        "mcp_export_recent_activity",
+        "mcp_gateway_status",
+        "plan_managed_app_transition",
+        "preview_routine",
+        "test_connector_config",
+        "validate_extension_context",
+        // Each window keeps a missed request until its reader dismisses it.
+        "dismiss_timed_out_request",
+        // Private to one surface or caller.
+        "close_surface",
+        "drain_event_inbox",
+        "export_portable_profile",
+        "managed_data_request",
+        "open_surface",
+        "put_surface_state",
+        // Changes routine state, which no scope covers yet.
+        "set_routine_paused",
+        // Ends in the result of the `connect_mcp_server` it stops.
+        "cancel_mcp_connect",
+        // Reported on their own event channel.
+        "cancel_llm_oauth",
+        "resolve_approval",
+        "resolve_install_approval",
+        "resolve_llm_oauth_prompt",
+        "start_llm_oauth",
+    ];
+    for command in tauri_command_handlers() {
+        let reads = READS.iter().any(|prefix| command.starts_with(prefix));
+        let excepted = EXCEPTIONS.contains(&command.as_str());
+        assert!(
+            state_change_scopes(&command).is_some() != (reads || excepted),
+            "{command}: give it scopes in `state_change_scopes`, or list it here if no other view can go stale"
+        );
+    }
 }
 
 #[test]

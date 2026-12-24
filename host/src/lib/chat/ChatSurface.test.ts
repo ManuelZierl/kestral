@@ -1,10 +1,11 @@
 import { CommandError } from "$lib/commandError";
+import { unreceivedSend } from "$lib/chat/chatThreadsModel";
 import { render, screen, fireEvent } from "@testing-library/svelte";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as microphone from "./recording";
 import { get, type Writable } from "svelte/store";
 
-import type { ChatCompositionReceipt, ChatMessageView, ChatPromptPreview, ChatThread, ChatThreadSummary, HostConfig, InstalledApp } from "$lib/api";
+import type { Identity, ThreadIdentity, ChatCompositionReceipt, ChatMessageView, ChatPromptPreview, ChatThread, ChatThreadSummary, HostConfig, InstalledApp } from "$lib/api";
 import { newChatEngine } from "$lib/stores/newChatEngine";
 import { bindWorkspaceStorage } from "$lib/stores/workspace";
 import ChatSurface from "./ChatSurface.svelte";
@@ -56,7 +57,7 @@ function promptPreview(modelId: string, layerTitle: string): ChatPromptPreview {
 
 vi.mock("$lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("$lib/api")>();
-  return { ...actual, availableCapabilitiesFor: vi.fn(async () => []), listChatProfiles: vi.fn(async () => []), listChatModelProfiles: vi.fn(async () => []), listChatAgentEngines: vi.fn(async () => []), listIdentities: vi.fn(async () => []), getChatPromptPreview: vi.fn(async () => ({
+  return { ...actual, availableCapabilitiesFor: vi.fn(async () => []), listChatProfiles: vi.fn(async () => []), listChatModelProfiles: vi.fn(async () => []), listChatAgentEngines: vi.fn(async () => []), listIdentities: vi.fn(async () => []), bindThreadIdentity: vi.fn(async () => {}), getThreadIdentity: vi.fn(async () => ({ identity_id: null, display_name: "Chat", model_access: "local-only" })), getChatPromptPreview: vi.fn(async () => ({
     system_prompt: "system",
     digest: "digest",
     layers: [],
@@ -80,6 +81,7 @@ vi.mock("$lib/stores/chatThreads", async () => {
     chatDrafts,
     sendingChatThreadIds: writable(new Set()),
     streamingChatReplies: writable(new Map()),
+    chatSendNotices: writable(new Map()),
     ensureChatThread: vi.fn(async () => {}),
     createNewChatThread: vi.fn(async () => {}),
     deleteExistingChatThread: vi.fn(async () => {}),
@@ -115,6 +117,7 @@ const activeChatThread = chatStores.activeChatThread as Writable<ChatThread | nu
 const activeChatThreadId = chatStores.activeChatThreadId as Writable<string | null>;
 const chatDrafts = chatStores.chatDrafts as Writable<ReadonlyMap<string, import("$lib/stores/chatThreads").ChatDraft>>;
 const sendingChatThreadIds = chatStores.sendingChatThreadIds as Writable<ReadonlySet<string>>;
+const chatSendNotices = chatStores.chatSendNotices as Writable<ReadonlyMap<string, string>>;
 const ensureChatThread = vi.mocked(chatStores.ensureChatThread);
 const sendMessageToActiveThread = vi.mocked(chatStores.sendMessageToActiveThread);
 const renameExistingChatThread = vi.mocked(chatStores.renameExistingChatThread);
@@ -128,8 +131,11 @@ const { pendingChromeRequests } = await import("$lib/stores/chromeState");
 const api = await import("$lib/api");
 const availableCapabilitiesFor = vi.mocked(api.availableCapabilitiesFor);
 const getChatPromptPreview = vi.mocked(api.getChatPromptPreview);
+const getThreadIdentity = vi.mocked(api.getThreadIdentity);
+const listIdentities = vi.mocked(api.listIdentities);
 const validateExtensionContext = vi.mocked(api.validateExtensionContext);
 const { apps } = await import("$lib/stores/apps");
+const { grantsRevision } = await import("$lib/stores/grants");
 const { hostConfig } = await import("$lib/stores/config");
 const { hostInitialized } = await import("$lib/stores/hostState");
 const { currentTab, records } = await import("$lib/stores/hostState");
@@ -907,6 +913,54 @@ describe("ChatSurface composer", () => {
     expect((composer as HTMLTextAreaElement).value).toBe("important message");
   });
 
+  it("keeps text typed before the first conversation opened", async () => {
+    render(ChatSurface);
+    const composer = screen.getByLabelText("chat message") as HTMLTextAreaElement;
+    await fireEvent.input(composer, { target: { value: "typed early" } });
+
+    chatDrafts.set(new Map([["thread-1", { text: "recovered draft", contributions: [] }]]));
+    seedActiveThread();
+
+    await vi.waitFor(() => expect(get(chatDrafts).get("thread-1")?.text).toBe("recovered draft\n\ntyped early"));
+    expect(composer.value).toBe("recovered draft\n\ntyped early");
+  });
+
+  it("gives text typed while a new chat opens to that chat, not the old one", async () => {
+    seedActiveThread();
+    let opened!: () => void;
+    createNewChatThread.mockReturnValueOnce(new Promise((resolve) => { opened = resolve as () => void; }));
+    render(ChatSurface);
+    const composer = screen.getByLabelText("chat message") as HTMLTextAreaElement;
+
+    await fireEvent.click(screen.getByRole("button", { name: "New chat" }));
+    await fireEvent.input(composer, { target: { value: "for the new chat" } });
+    await fireEvent.keyDown(composer, { key: "Enter" });
+    expect(sendMessageToActiveThread).not.toHaveBeenCalled();
+
+    seedActiveThread({ ...thread(), id: "thread-2" });
+    opened();
+    await vi.waitFor(() => expect(get(chatDrafts).get("thread-2")?.text).toBe("for the new chat"));
+    expect(get(chatDrafts).get("thread-1")?.text ?? "").toBe("");
+    expect(composer.value).toBe("for the new chat");
+  });
+
+  it("explains an undelivered message once and returns its text", async () => {
+    seedActiveThread();
+    const outcome = unreceivedSend(true);
+    chatSendNotices.set(new Map([["thread-1", outcome.message]]));
+    sendMessageToActiveThread.mockRejectedValueOnce(outcome);
+    render(ChatSurface);
+    const composer = screen.getByLabelText("chat message") as HTMLTextAreaElement;
+
+    await fireEvent.input(composer, { target: { value: "lost on the way" } });
+    await fireEvent.keyDown(composer, { key: "Enter" });
+
+    await vi.waitFor(() => expect(composer.value).toBe("lost on the way"));
+    expect(screen.getAllByText(/did not receive your last message/)).toHaveLength(1);
+    expect(screen.queryByText(/Couldn't send your message/)).toBeNull();
+    chatSendNotices.set(new Map());
+  });
+
   it("restores failed context without discarding text typed during the send", async () => {
     seedActiveThread();
     let rejectSend!: (error: Error) => void;
@@ -1270,5 +1324,94 @@ describe("ChatSurface after a reply stopped", () => {
     records.set([]);
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(scrollTo).not.toHaveBeenCalled();
+  });
+});
+
+describe("ChatSurface identity", () => {
+  const finance: Identity = {
+    id: "identity-finance",
+    display_name: "Finance",
+    agent_app_id: "engine",
+    profile_id: "llm-provider/finance",
+    instructions: "",
+    skills: [],
+    zone: "local",
+    model_access: "local-only",
+  };
+  const asChat = (model_access: ThreadIdentity["model_access"]): ThreadIdentity =>
+    ({ identity_id: null, display_name: "Chat", model_access });
+  const asFinance = (model_access: ThreadIdentity["model_access"]): ThreadIdentity =>
+    ({ identity_id: finance.id, display_name: "Finance", model_access });
+  const badge = () => screen.getByLabelText("Active identity").textContent?.replace(/\s+/g, " ").trim();
+
+  beforeEach(() => {
+    listIdentities.mockResolvedValue([finance]);
+    getThreadIdentity.mockResolvedValue(asChat("local-only"));
+  });
+
+  it("names Chat and its own zone on an unbound thread", async () => {
+    getThreadIdentity.mockResolvedValue(asChat("cloud-enabled"));
+    seedActiveThread();
+    render(ChatSurface);
+    await vi.waitFor(() => expect(badge()).toBe("Chat Cloud-enabled"));
+    expect(screen.getByRole("option", { name: "Finance · Local-only" })).toBeTruthy();
+  });
+
+  it("updates the zone when grants change", async () => {
+    getThreadIdentity.mockResolvedValue(asFinance("local-only"));
+    seedActiveThread(thread({ identity_id: finance.id }));
+    render(ChatSurface);
+    await vi.waitFor(() => expect(badge()).toBe("Finance Local-only"));
+    getThreadIdentity.mockResolvedValue(asFinance("none"));
+    grantsRevision.update((revision) => revision + 1);
+    await vi.waitFor(() => expect(badge()).toBe("Finance No model access"));
+  });
+
+  it("never shows one thread's answer on another", async () => {
+    seedActiveThread(thread({ identity_id: finance.id }));
+    let late!: (value: ThreadIdentity) => void;
+    getThreadIdentity.mockReturnValue(new Promise((resolve) => (late = resolve)));
+    render(ChatSurface);
+    await vi.waitFor(() => expect(getThreadIdentity).toHaveBeenCalledWith("thread-1"));
+    getThreadIdentity.mockReturnValue(new Promise(() => {}));
+    seedActiveThread(thread({ id: "thread-2" }));
+    late(asFinance("local-only"));
+    await vi.waitFor(() => expect(getThreadIdentity).toHaveBeenCalledWith("thread-2"));
+    expect(screen.queryByLabelText("Active identity")).toBeNull();
+  });
+
+  it("removes the zone when the host cannot confirm it", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    seedActiveThread();
+    render(ChatSurface);
+    await vi.waitFor(() => expect(badge()).toBe("Chat Local-only"));
+    getThreadIdentity.mockRejectedValue(new Error("unreachable"));
+    grantsRevision.update((revision) => revision + 1);
+    await vi.waitFor(() => expect(screen.queryByLabelText("Active identity")).toBeNull());
+  });
+
+  it("hides Chat's model and engine choices, which a bound thread ignores", async () => {
+    vi.mocked(api.listChatAgentEngines).mockResolvedValueOnce([{
+      app_id: "engine", display_name: "Engine", version: "1", contract: "agent.run",
+      features: [], available: true, availability_reason: null,
+    }]);
+    getThreadIdentity.mockResolvedValue(asFinance("local-only"));
+    seedActiveThread(thread({ identity_id: finance.id }));
+    render(ChatSurface);
+    await screen.findByText(/always uses engine with llm-provider\/finance/);
+    expect(screen.queryByLabelText("Agent engine")).toBeNull();
+  });
+
+  it("stops a chat whose identity was deleted", async () => {
+    getThreadIdentity.mockResolvedValue({ identity_id: "identity-gone", display_name: null, model_access: "none" });
+    const gone = thread({ identity_id: "identity-gone", messages: [chatMessage({ id: "m1", role: "user", text: "hi" })] });
+    chatDrafts.set(new Map([[gone.id, { text: "next", contributions: [] }]]));
+    seedActiveThread(gone);
+    render(ChatSurface);
+    await screen.findByText(/identity was deleted. You can still read the chat/);
+    expect(badge()).toBe("Deleted identity No model access");
+    expect(screen.queryByRole("button", { name: "Tools" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Model context" })).toBeNull();
+    expect((screen.getByLabelText("send message") as HTMLButtonElement).disabled).toBe(true);
   });
 });

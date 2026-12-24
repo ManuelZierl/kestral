@@ -1,7 +1,9 @@
 //! Per-thread admission. Never acquire the kernel or await while holding
 //! the registry lock. A reservation, unlike the lock, can span a send.
-use crate::chat_store::{ChatRequestState, ChatStore, ChatThread};
+use crate::chat_store::{ChatMessageStatus, ChatRequestState, ChatStore, ChatThread};
+use crate::ChatStreamEvent;
 use app_host_kernel::ids::RunId;
+use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -11,6 +13,30 @@ struct SendState {
     run_ids: Vec<RunId>,
     request_id: String,
     message: String,
+    reply: StreamedReply,
+}
+
+/// The reply text streamed so far. Held only while the send runs, so a client
+/// that lost its connection can catch up without depending on the event feed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub(crate) struct StreamedReply {
+    text: String,
+    reasoning: String,
+}
+
+/// What the host knows about one client request. Reading it never starts,
+/// repeats or cancels work.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+pub(crate) enum ChatRequestStatus {
+    Running(StreamedReply),
+    Completed,
+    /// Accepted, but no longer running and without an outcome. External
+    /// effects are ambiguous, so it must not be replayed. The owner can send
+    /// the same text again as a new request.
+    Interrupted,
+    /// The host has no record of accepting this request.
+    Unknown,
 }
 
 enum Operation {
@@ -89,6 +115,7 @@ impl ChatOperations {
                 run_ids: vec![],
                 request_id: request_id.into(),
                 message: message.into(),
+                reply: StreamedReply::default(),
             }),
         );
         Ok(Admission::Started(self.reservation(thread_id)))
@@ -130,6 +157,51 @@ impl ChatOperations {
         }
     }
 
+    pub fn record_stream(&self, thread_id: &str, event: &ChatStreamEvent) {
+        if let Ok(mut active) = self.lock() {
+            if let Some(Operation::Sending(send)) = active.get_mut(thread_id) {
+                if event.kind == crate::ChatStreamEventKind::LlmStreamStart {
+                    send.reply = StreamedReply::default();
+                }
+                send.reply.text.push_str(&event.content);
+                send.reply.reasoning.push_str(&event.reasoning);
+            }
+        }
+    }
+
+    /// The durable outcome wins over the reservation, which outlives it until
+    /// the send has finished publishing its result.
+    pub fn request_status(
+        &self,
+        store: &Mutex<ChatStore>,
+        thread_id: &str,
+        request_id: &str,
+    ) -> Result<ChatRequestStatus, String> {
+        let active = self.lock()?;
+        let recorded = store
+            .lock()
+            .map_err(|_| "chat store lock poisoned".to_string())?
+            .get_thread(thread_id)?
+            .messages()
+            .into_iter()
+            .find(|message| message.client_request_id.as_deref() == Some(request_id));
+        let pending = match recorded.map(|message| message.status) {
+            Some(Some(ChatMessageStatus::Pending)) => true,
+            Some(Some(ChatMessageStatus::Interrupted)) => {
+                return Ok(ChatRequestStatus::Interrupted)
+            }
+            Some(_) => return Ok(ChatRequestStatus::Completed),
+            None => false,
+        };
+        Ok(match active.get(thread_id) {
+            Some(Operation::Sending(send)) if send.request_id == request_id => {
+                ChatRequestStatus::Running(send.reply.clone())
+            }
+            _ if pending => ChatRequestStatus::Interrupted,
+            _ => ChatRequestStatus::Unknown,
+        })
+    }
+
     pub fn cancel(&self, thread_id: &str) -> Result<Vec<RunId>, String> {
         let active = self.lock()?;
         let Some(Operation::Sending(send)) = active.get(thread_id) else {
@@ -137,6 +209,19 @@ impl ChatOperations {
         };
         send.cancelled.store(true, Ordering::Release);
         Ok(send.run_ids.clone())
+    }
+
+    /// Change something the running send of this thread already read.
+    pub fn without_send<T>(
+        &self,
+        thread_id: &str,
+        update: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let active = self.lock()?;
+        if active.contains_key(thread_id) {
+            return Err("cancel or finish the running message before changing this chat".into());
+        }
+        update()
     }
 
     /// Caller already holds the kernel lock. Exclude new sends until the

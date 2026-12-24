@@ -1,14 +1,14 @@
 <script lang="ts">
-  import type { AppIcon, KestralIconName } from "$lib/api";
+  import type { KestralIconName, ShellIcon } from "$lib/api";
 
   interface Props {
-    icon?: AppIcon | null;
+    icon?: ShellIcon | null;
     fallback: string;
   }
 
   let { icon = null, fallback }: Props = $props();
 
-  const paths: Record<KestralIconName, string> = {
+  const paths: Record<KestralIconName | "clock", string> = {
     activity: "M3 12h4l3-8 4 16 3-8h4",
     "app-grid": "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z",
     "artifact-box": "M21 8l-9-5-9 5 9 5 9-5ZM3 8v8l9 5 9-5V8M12 13v8",
@@ -20,11 +20,11 @@
     settings: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm7.5-3a7.5 7.5 0 0 0-.1-1.2l2-1.6-2-3.4-2.4 1a7.6 7.6 0 0 0-2-1.2L14.5 3h-5l-.5 2.6a7.6 7.6 0 0 0-2 1.2l-2.4-1-2 3.4 2 1.6a7.6 7.6 0 0 0 0 2.4l-2 1.6 2 3.4 2.4-1a7.6 7.6 0 0 0 2 1.2l.5 2.6h5l.5-2.6a7.6 7.6 0 0 0 2-1.2l2.4 1 2-3.4-2-1.6c.1-.4.1-.8.1-1.2Z",
   };
 
-  function assetSource(value: Extract<AppIcon, { kind: "asset" }>): string {
+  function assetSource(value: Extract<ShellIcon, { kind: "asset" }>): string {
     return `data:${value.media_type};base64,${value.data_base64}`;
   }
 
-  function currentColorMask(value: Extract<AppIcon, { kind: "asset" }>): string | null {
+  function currentColorMask(value: Extract<ShellIcon, { kind: "asset" }>): string | null {
     if (!value.media_type.startsWith("image/svg+xml")) return null;
     try {
       return /currentcolor/i.test(atob(value.data_base64)) ? assetSource(value) : null;

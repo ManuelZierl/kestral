@@ -6,6 +6,7 @@
   import {
     getChatPromptPreview,
     bindThreadIdentity,
+    getThreadIdentity,
     availableCapabilitiesFor,
     type CapabilityUseView,
     type ChatPromptPreview,
@@ -13,6 +14,7 @@
     type ChatThreadSummary,
     type Provenance,
     type GrantCondition,
+    type ThreadIdentity,
   } from "$lib/api";
   import { mostInteractiveCondition } from "$lib/apps/capabilityAccess";
   import ChatMessage from "$lib/chat/ChatMessage.svelte";
@@ -29,9 +31,9 @@
     getChatContentVersion,
     isNearBottomPosition,
   } from "$lib/chat/chatScroll";
+  import { ChatSendOutcomeError, describeChatActionError } from "$lib/chat/chatThreadsModel";
   import { incompleteReplyNote, isCutOffNote, isIncompleteReplyNote } from "$lib/chat/partialReply";
   import { currentTab, records } from "$lib/stores/hostState";
-  import { describeChatActionError } from "$lib/chat/chatThreadsModel";
   import ChatExtensionSlot from "$lib/chat/ChatExtensionSlot.svelte";
   import KestralMark from "$lib/shell/KestralMark.svelte";
   import { hostInitialized, refreshHost } from "$lib/stores/hostState";
@@ -42,10 +44,13 @@
   import { appConfigEntry, hostConfig } from "$lib/stores/config";
   import { openAppSettings } from "$lib/stores/navigation";
   import { grantsRevision } from "$lib/stores/grants";
+  import ModelAccessBadge from "$lib/identities/ModelAccessBadge.svelte";
+  import { modelAccessCopy } from "$lib/identities/modelAccess";
   import { identities, refreshIdentities } from "$lib/stores/identities";
   import {
     activeChatThread,
     chatDrafts,
+    chatSendNotices,
     chatThreads,
     cancelMessageForActiveThread,
     createNewChatThread,
@@ -145,9 +150,12 @@
   onDestroy(() => {
     invalidateConfiguration();
     promptPreviewRequest.invalidate();
+    threadIdentityRequest.invalidate();
     scrollRequest.invalidate();
   });
   let identityError = $state<string | null>(null);
+  let threadIdentity = $state<(ThreadIdentity & { thread_id: string }) | null>(null);
+  const threadIdentityRequest = latestRequest();
   let selectedAssistantProfile = $derived($activeChatThread?.assistant_profile_ref ?? "standard");
   const usableProfiles = $derived(availableProfiles.filter((profile) => profile.availability === "available"));
   const usableModelProfiles = $derived(availableModelProfiles.filter((profile) => profile.available));
@@ -196,7 +204,8 @@
   );
   const activeTools = $derived.by(() => {
     const receipt = $activeChatThread?.model_profile_receipt;
-    if (!receipt || !selectedModelProfileIsCurrent) return availableTools;
+    // A model profile narrows Chat's tools only; an identity pins its own model.
+    if ($activeChatThread?.identity_id || !receipt || !selectedModelProfileIsCurrent) return availableTools;
     const allowed = new Set(receipt.tool_refs);
     return availableTools.filter((tool) => allowed.has(`${tool.provider_app_id}/${tool.capability}`));
   });
@@ -239,7 +248,9 @@
   const waitingForApproval = $derived($pendingChromeRequests > 0);
   const chatInstalled = $derived($apps.some((app) => app.manifest.app_id === "chat"));
   const modelProviderConfigured = $derived(
-    $hostConfig?.host.default_llm_profile != null || selectedModelProfileIsCurrent,
+    $activeChatThread?.identity_id != null
+      || $hostConfig?.host.default_llm_profile != null
+      || selectedModelProfileIsCurrent,
   );
   const showMetadata = $derived(appConfigEntry($hostConfig, "chat").settings.show_metadata === true);
   const showThinking = $derived(appConfigEntry($hostConfig, "chat").settings.show_thinking === true);
@@ -294,21 +305,22 @@
           ? "Thinking"
           : "Waiting for the reply",
   );
-  // Text typed before there is a chat to hold it, for example while the
-  // startup permission question is still open.
-  let unboundText = $state("");
+  // Opening a conversation takes a moment on a phone. Text typed meanwhile
+  // belongs to the one being opened, not to the one still on screen.
+  let opening = $state(0);
+  let earlyText = $state("");
+  const composerThreadId = $derived(opening > 0 ? undefined : $activeChatThread?.id);
   const activeDraft = $derived(
-    $activeChatThread
-      ? ($chatDrafts.get($activeChatThread.id) ?? { text: "", contributions: [] })
-      : { text: unboundText, contributions: [] },
+    composerThreadId
+      ? ($chatDrafts.get(composerThreadId) ?? { text: "", contributions: [] })
+      : { text: earlyText, contributions: [] },
   );
   $effect(() => {
-    const threadId = $activeChatThread?.id;
-    if (!threadId) return;
-    const typed = untrack(() => unboundText);
-    if (typed === "") return;
-    unboundText = "";
-    untrack(() => setChatDraftText(threadId, typed));
+    const threadId = composerThreadId;
+    if (!threadId || earlyText === "") return;
+    const stored = untrack(() => $chatDrafts.get(threadId)?.text);
+    setChatDraftText(threadId, [stored, earlyText].filter(Boolean).join("\n\n"));
+    earlyText = "";
   });
 
   // Chat is only mounted while it is the active destination, so the component's
@@ -411,7 +423,21 @@
   onMount(() => {
     resizeComposer();
     if (activeDraft.contributions.length > 0) composer?.focus();
+  });
+
+  $effect(() => {
+    $grantsRevision;
     void refreshIdentities().catch((failure) => (identityError = String(failure)));
+  });
+
+  $effect(() => {
+    // Everything that can change who sends next, or which models it reaches.
+    $grantsRevision;
+    $hostConfig;
+    $identities;
+    $activeChatThread?.identity_id;
+    $activeChatThread?.model_profile_receipt;
+    void loadThreadIdentity($activeChatThread?.id);
   });
 
   $effect(() => {
@@ -466,6 +492,29 @@
   const activeIdentity = $derived(
     $identities.find((identity) => identity.id === $activeChatThread?.identity_id) ?? null,
   );
+  // Never label one thread with the answer for another, or for an older binding.
+  const shownIdentity = $derived(
+    threadIdentity
+      && threadIdentity.thread_id === $activeChatThread?.id
+      && threadIdentity.identity_id === ($activeChatThread?.identity_id ?? null)
+      ? threadIdentity
+      : null,
+  );
+  const identityDeleted = $derived(shownIdentity !== null && shownIdentity.display_name === null);
+
+  async function loadThreadIdentity(threadId: string | undefined) {
+    const current = threadIdentityRequest.begin();
+    if (!threadId) return;
+    try {
+      const next = await retryKernelBusy(() => getThreadIdentity(threadId), current);
+      if (current()) threadIdentity = { ...next, thread_id: threadId };
+    } catch (failure) {
+      if (!current()) return;
+      // An old label may no longer be true, so show none.
+      threadIdentity = null;
+      console.error(failure);
+    }
+  }
 
   async function bindIdentity(identityId: string) {
     const thread = $activeChatThread;
@@ -480,6 +529,10 @@
     }
   }
 
+  function engineName(appId: string): string {
+    return $apps.find((app) => app.manifest.app_id === appId)?.manifest.display_name ?? appId;
+  }
+
   function toolHolder() {
     return $activeChatThread?.identity_id ?? "chat";
   }
@@ -487,7 +540,9 @@
   async function readTools(current: () => boolean) {
     const holder = toolHolder();
     try {
-      const result = await retryKernelBusy(() => availableCapabilitiesFor(holder), current);
+      const result = identityDeleted
+        ? []
+        : await retryKernelBusy(() => availableCapabilitiesFor(holder), current);
       // Dictation is a composer operation that always runs as Chat, even in a
       // thread bound to an identity.
       const chatTools =
@@ -600,10 +655,10 @@
   }
 
   async function sendCurrentMessage() {
-    const threadId = $activeChatThread?.id;
+    const threadId = composerThreadId;
     // Gate on this specific thread being in flight, not a component-wide flag —
     // otherwise a slow reply in one thread would block sending in every other.
-    if (!threadId || $sendingChatThreadIds.has(threadId) || !chatInstalled) return;
+    if (!threadId || $sendingChatThreadIds.has(threadId) || !chatInstalled || identityDeleted) return;
     const submittedDraft = activeDraft;
     if (submittedDraft.text.trim() === "" && submittedDraft.contributions.length === 0) return;
     forceScrollToBottom = true;
@@ -623,7 +678,13 @@
         contributions: [...submittedDraft.contributions, ...(currentDraft?.contributions ?? [])],
       });
       forceScrollToBottom = false;
-      sendError = describeChatActionError("send", error);
+      // Its thread shows what became of the message.
+      if (!(error instanceof ChatSendOutcomeError)) {
+        sendError = describeChatActionError("send", error);
+        if ($activeChatThread?.id === threadId && $activeChatThread.identity_id) {
+          sendError += " If it keeps failing, check this identity's permissions in Settings.";
+        }
+      }
       console.error(error);
     } finally {
       if (session === workspaceSession()) await refreshHost();
@@ -640,7 +701,12 @@
       await sendMessageAgain(text);
     } catch (error) {
       if (session !== workspaceSession()) return;
-      sendError = describeChatActionError("send", error);
+      if (error instanceof ChatSendOutcomeError) {
+        const draft = $chatDrafts.get(threadId)?.text;
+        setChatDraftText(threadId, [text, draft].filter(Boolean).join("\n\n"));
+      } else {
+        sendError = describeChatActionError("send", error);
+      }
       console.error(error);
     } finally {
       if (session === workspaceSession()) await refreshHost();
@@ -746,9 +812,9 @@
   }
 
   function updateDraftText(text: string) {
-    const threadId = $activeChatThread?.id;
+    const threadId = composerThreadId;
     if (threadId) setChatDraftText(threadId, text);
-    else unboundText = text;
+    else earlyText = text;
   }
 
   /** A starter idea fills an empty box and never replaces what was typed. */
@@ -842,20 +908,26 @@
 
   async function handleNewChat() {
     threadActionError = null;
+    opening += 1;
     try {
       await createNewChatThread();
     } catch (error) {
       threadActionError = describeChatActionError("create", error);
+    } finally {
+      opening -= 1;
     }
   }
 
   async function handleSelectThread(threadId: string) {
     threadActionError = null;
+    opening += 1;
     try {
       await selectChatThread(threadId);
       threadListOpen = false;
     } catch (error) {
       threadActionError = describeChatActionError("open", error);
+    } finally {
+      opening -= 1;
     }
   }
 
@@ -1156,46 +1228,45 @@
     <header class="conversation-header">
       <div class="conversation-title">
         <h2>{$activeChatThread?.title ?? "New chat"}</h2>
-        {#if activeIdentity || $identities.length > 0}
-          <span class="identity-zone" title="Host-owned active thread identity">
-            {#if activeIdentity}
-              {activeIdentity.display_name} · {activeIdentity.zone}
-            {:else}
-              No identity
-            {/if}
-          </span>
+        {#if shownIdentity}
+          <div class="active-identity" role="group" aria-label="Active identity">
+            <span class="identity-name">{shownIdentity.display_name ?? "Deleted identity"}</span>
+            <ModelAccessBadge access={shownIdentity.model_access} />
+          </div>
         {/if}
       </div>
       <div class="header-right">
-        <button
-          type="button"
-          class="tools-toggle"
-          aria-expanded={toolsOpen}
-          aria-controls="chat-tools-inspector"
-          onclick={toggleTools}
-        >
-          Tools
-          <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true" class:open={toolsOpen}>
-            <path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
-        </button>
-        <button
-          type="button"
-          class="tools-toggle"
-          aria-expanded={modelContextOpen}
-          aria-controls="chat-model-context-inspector"
-          onclick={toggleModelContext}
-        >
-          Model context
-          <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true" class:open={modelContextOpen}>
-            <path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
-        </button>
+        {#if !identityDeleted}
+          <button
+            type="button"
+            class="tools-toggle"
+            aria-expanded={toolsOpen}
+            aria-controls="chat-tools-inspector"
+            onclick={toggleTools}
+          >
+            Tools
+            <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true" class:open={toolsOpen}>
+              <path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            class="tools-toggle"
+            aria-expanded={modelContextOpen}
+            aria-controls="chat-model-context-inspector"
+            onclick={toggleModelContext}
+          >
+            Model context
+            <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true" class:open={modelContextOpen}>
+              <path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+        {/if}
       </div>
     </header>
 
     {#if $activeChatThread && $activeChatThread.messages.length === 0 && ($identities.length > 0 || $activeChatThread.identity_id)}
-      <div class="identity-binding" aria-label="Bind an identity to this empty thread">
+      <div class="identity-binding" role="group" aria-label="Identity for this chat">
         <label for="active-identity">Identity</label>
         <select
           id="active-identity"
@@ -1204,13 +1275,26 @@
             void bindIdentity(event.currentTarget.value);
           }}
         >
-          <option value="">No identity</option>
-          {#each $identities as identity}
-            <option value={identity.id}>{identity.display_name} · {identity.zone}</option>
+          <option value="">Chat (no named identity)</option>
+          {#each $identities as identity (identity.id)}
+            <option value={identity.id}>{identity.display_name} · {modelAccessCopy[identity.model_access].label}</option>
           {/each}
+          {#if identityDeleted}
+            <option value={$activeChatThread.identity_id} disabled>Deleted identity</option>
+          {/if}
         </select>
-        <span class="binding-note">Identity binding is available only before the first message.</span>
+        <span class="binding-note">
+          {#if shownIdentity}{modelAccessCopy[shownIdentity.model_access].detail}{/if}
+          You can change the identity only before the first message.
+        </span>
       </div>
+    {/if}
+    {#if identityDeleted}
+      <p class="identity-error" role="status">
+        {$activeChatThread?.messages.length
+          ? "This chat's identity was deleted. You can still read the chat. Start a new chat to continue."
+          : "This chat's identity was deleted. Choose another one to continue."}
+      </p>
     {/if}
     {#if identityError && !$hostUnreachable}<p class="identity-error" role="alert">{identityError}</p>{/if}
 
@@ -1237,7 +1321,7 @@
       {/key}
     {/if}
 
-    {#if toolsOpen}
+    {#if toolsOpen && !identityDeleted}
       <section id="chat-tools-inspector" class="tools-inspector">
         {#if toolsError}
           <p class="tools-empty" role="alert">
@@ -1276,7 +1360,7 @@
       </section>
     {/if}
 
-    {#if modelContextOpen}
+    {#if modelContextOpen && !identityDeleted}
       <section
         id="chat-model-context-inspector"
         class="tools-inspector"
@@ -1501,6 +1585,9 @@
           </button>
         </div>
       {/if}
+      {#if $activeChatThread && $chatSendNotices.has($activeChatThread.id)}
+        <p class="send-error" role="status">{$chatSendNotices.get($activeChatThread.id)}</p>
+      {/if}
       {#if sendError}
         <p class="send-error" role="alert">{sendError}</p>
       {/if}
@@ -1568,7 +1655,13 @@
             {/each}
           </div>
         {/if}
-        {#if availableModelProfiles.length > 0 || $activeChatThread?.model_profile_receipt}
+        {#if $activeChatThread?.identity_id}
+          {#if activeIdentity}
+            <p class="pinned-setup">
+              {activeIdentity.display_name} always uses {engineName(activeIdentity.agent_app_id)} with {activeIdentity.profile_id}.
+            </p>
+          {/if}
+        {:else if availableModelProfiles.length > 0 || $activeChatThread?.model_profile_receipt}
           <section class="model-profile-choice" aria-labelledby="model-profile-label">
             <label class="profile-select">
               <span id="model-profile-label">Model profile</span>
@@ -1615,7 +1708,7 @@
           </section>
         {/if}
         <div class="composer-tools">
-          {#if usableAgentEngines.length > 0 || $activeChatThread?.chat_agent_engine_ref}
+          {#if !$activeChatThread?.identity_id && (usableAgentEngines.length > 0 || $activeChatThread?.chat_agent_engine_ref)}
             <label class="engine-select">
               <span>Agent engine</span>
               <select value={unavailableEngine ? "plain-llm" : (threadEngine ?? "plain-llm")} onchange={handleAgentEngineChange}>
@@ -1685,7 +1778,7 @@
         <button
           type="submit"
           class="send-btn"
-          disabled={activeThreadWorking || !chatInstalled || !$activeChatThread || (activeDraft.text.trim() === "" && activeDraft.contributions.length === 0) || activeDraft.contributions.some((contribution) => contribution.completeness === "unavailable" || (contribution.kind === "resource-ref" && contribution.lifecycle !== "accepted"))}
+          disabled={activeThreadWorking || !chatInstalled || identityDeleted || !composerThreadId || (activeDraft.text.trim() === "" && activeDraft.contributions.length === 0) || activeDraft.contributions.some((contribution) => contribution.completeness === "unavailable" || (contribution.kind === "resource-ref" && contribution.lifecycle !== "accepted"))}
           aria-label="send message"
         >
           <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
@@ -1967,7 +2060,9 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 1rem;
+    flex: none;
+    flex-wrap: wrap;
+    gap: 0.5rem 1rem;
     padding: 0.85rem 1.25rem;
     border-bottom: 1px solid var(--color-border-subtle);
     min-height: 3.4rem;
@@ -1985,23 +2080,24 @@
     white-space: nowrap;
   }
   .conversation-title {
+    flex: 1 1 16rem;
     min-width: 0;
     display: grid;
     gap: 0.18rem;
   }
-  .identity-zone {
-    width: fit-content;
-    max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    border: 1px solid var(--color-accent-border);
-    border-radius: 999px;
-    background: var(--color-accent-soft);
-    color: var(--color-accent-text);
-    padding: 0.16rem 0.5rem;
-    font-size: 0.7rem;
-    font-weight: 700;
+  .active-identity {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.2rem 0.45rem;
+    min-width: 0;
+  }
+  .identity-name {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    color: var(--color-text-muted);
+    font-size: 0.8rem;
+    font-weight: 600;
   }
   .identity-binding {
     display: flex;
@@ -2025,6 +2121,12 @@
     font: inherit;
   }
   .binding-note { color: var(--color-text-faint); }
+  .pinned-setup {
+    margin: 0;
+    color: var(--color-text-muted);
+    font-size: 0.78rem;
+    overflow-wrap: anywhere;
+  }
   .identity-error { margin: 0; padding: 0.5rem 1.25rem; color: var(--color-danger-text); font-size: 0.8rem; }
   .header-right {
     display: flex;
@@ -2601,6 +2703,13 @@
       grid-template-columns: minmax(10rem, 12rem) minmax(0, 1fr);
     }
   }
+  /* Short viewports, such as 400% zoom: keep a usable height and let the page
+     scroll instead of clipping the composer. */
+  @media (max-height: 30em) {
+    .chat {
+      min-height: 36rem;
+    }
+  }
   /* Phone-width: stack. The thread list becomes a horizontal strip above
      the conversation so the conversation keeps the full width. */
   @media (max-width: 40em) {
@@ -2709,6 +2818,28 @@
     }
     .composer-box .send-btn {
       order: 2;
+    }
+  }
+  /* While typing above a phone keyboard, the conversation and the composer
+     matter more than controls that return with the full height. Limited to
+     touch, so keyboard users at high zoom keep every control in tab order. */
+  @media (pointer: coarse) {
+    @container shell (max-height: 30em) {
+      .chat:has(.composer:focus-within) {
+        min-height: 0;
+        grid-template-rows: minmax(0, 1fr);
+      }
+      .chat:has(.composer:focus-within) :is(.threads, .conversation-header, .identity-binding, .draft-recovery, .composer-hint) {
+        display: none;
+      }
+      .composer:focus-within {
+        padding-block: 0.4rem;
+      }
+      .composer:focus-within textarea {
+        max-height: 5rem;
+        /* The inline value was chosen for the taller limit above. */
+        overflow-y: auto !important;
+      }
     }
   }
 </style>

@@ -27,12 +27,12 @@ use mcp_adapter::{
     McpToolDefinition, McpTransport, StderrTail, StdioTransport, StreamableHttpTransport,
 };
 
+use crate::command_error::{CommandError, CommandErrorCode};
 use crate::config::{McpServerConfig, McpTransportConfig};
 
+pub(crate) mod lifecycle;
 pub(crate) mod remembered_access;
 
-/// The server list offers running without isolation only for these failures.
-/// The frontend matches the same prefixes.
 const SANDBOX_UNAVAILABLE: &str = "MCP stdio sandbox unavailable";
 const ISOLATION_CANNOT_RUN: &str = "MCP stdio isolation cannot run this command";
 const FAILED_ISOLATED: &str = "The server ran isolated";
@@ -401,7 +401,7 @@ pub fn dial_server(
     http_auth_header: Option<(String, String)>,
     allow_unsafe_stdio: bool,
     cancel: CancelProbe,
-) -> Result<(Arc<McpClient>, Vec<McpToolDefinition>), String> {
+) -> Result<(Arc<McpClient>, Vec<McpToolDefinition>), CommandError> {
     let (transport, launched): (Box<dyn McpTransport>, Option<(StderrTail, bool)>) =
         match &config.transport {
             McpTransportConfig::Stdio { command, args } => {
@@ -449,14 +449,16 @@ pub fn dial_server(
     });
     loop {
         if cancel() {
-            return Err(CANCELLED.into());
+            return Err(CANCELLED.to_string().into());
         }
         match receiver.recv_timeout(Duration::from_millis(100)) {
             Ok(Ok(dialed)) => return Ok(dialed),
-            Ok(Err(McpError::Cancelled)) => return Err(CANCELLED.into()),
+            Ok(Err(McpError::Cancelled)) => return Err(CANCELLED.to_string().into()),
             Ok(Err(error)) => return Err(dial_failure(&error, launched.as_ref())),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => return Err("MCP dial task failed".into()),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err("MCP dial task failed".to_string().into())
+            }
         }
     }
 }
@@ -468,7 +470,7 @@ fn isolated_stdio(
     args: &[&str],
     data_dir: &Path,
     program: &Path,
-) -> Result<StdioTransport, String> {
+) -> Result<StdioTransport, CommandError> {
     let support = mcp_adapter::stdio::native_backend_sandbox_support();
     if !support.supports_sandboxed_execution() {
         let reason = support
@@ -476,7 +478,10 @@ fn isolated_stdio(
             .reason()
             .or(support.network.reason())
             .unwrap_or("not supported on this platform");
-        return Err(format!("{SANDBOX_UNAVAILABLE}: {reason}"));
+        return Err(CommandError::new(
+            CommandErrorCode::McpSandboxUnavailable,
+            format!("{SANDBOX_UNAVAILABLE}: {reason}"),
+        ));
     }
     if cfg!(target_os = "linux")
         && !command.contains(std::path::MAIN_SEPARATOR)
@@ -484,14 +489,21 @@ fn isolated_stdio(
             .iter()
             .any(|dir| Path::new(dir).join(command).is_file())
     {
-        return Err(format!(
-            "{ISOLATION_CANNOT_RUN}: '{command}' is installed at {}, which an isolated \
-             server cannot see. Enter that full path as the command.",
-            program.display()
+        return Err(CommandError::new(
+            CommandErrorCode::McpIsolatedStartFailed,
+            format!(
+                "{ISOLATION_CANNOT_RUN}: '{command}' is installed at {}, which an isolated \
+                 server cannot see. Enter that full path as the command.",
+                program.display()
+            ),
         ));
     }
-    StdioTransport::spawn_sandboxed_stdio(command, args, data_dir)
-        .map_err(|error| format!("{ISOLATION_CANNOT_RUN}: {error}"))
+    StdioTransport::spawn_sandboxed_stdio(command, args, data_dir).map_err(|error| {
+        CommandError::new(
+            CommandErrorCode::McpIsolatedStartFailed,
+            format!("{ISOLATION_CANNOT_RUN}: {error}"),
+        )
+    })
 }
 
 /// Where a configured command would start from, if it exists at all.
@@ -516,14 +528,29 @@ fn find_program(command: &str, working_dir: &Path) -> Option<PathBuf> {
 }
 
 /// For a local process, its last output says far more than the transport error.
-fn dial_failure(error: &McpError, launched: Option<&(StderrTail, bool)>) -> String {
+fn dial_failure(error: &McpError, launched: Option<&(StderrTail, bool)>) -> CommandError {
     let Some((tail, isolated)) = launched else {
-        return error.to_string();
+        return if matches!(error, McpError::HttpStatus(status) if *status == reqwest::StatusCode::UNAUTHORIZED)
+        {
+            CommandError::new(
+                CommandErrorCode::McpAuthenticationFailed,
+                "The server rejected the credential (HTTP 401 Unauthorized). \
+                 Add or update it, then retry.",
+            )
+        } else {
+            error.to_string().into()
+        };
     };
-    let how = if *isolated {
-        format!("{FAILED_ISOLATED} (no network, and only the files it names)")
+    let (code, how) = if *isolated {
+        (
+            CommandErrorCode::McpIsolatedStartFailed,
+            format!("{FAILED_ISOLATED} (no network, and only the files it names)"),
+        )
     } else {
-        "The server ran without isolation".to_string()
+        (
+            CommandErrorCode::CommandFailed,
+            "The server ran without isolation".to_string(),
+        )
     };
     let error = error.to_string();
     let error = error.trim_start_matches("MCP transport failure: ");
@@ -531,7 +558,7 @@ fn dial_failure(error: &McpError, launched: Option<&(StderrTail, bool)>) -> Stri
         output if output.is_empty() => "It printed nothing.".to_string(),
         output => format!("Its last output:\n{output}"),
     };
-    format!("{how} and failed: {error}.\n{output}")
+    CommandError::new(code, format!("{how} and failed: {error}.\n{output}"))
 }
 
 pub fn dialed_server_install_parts(

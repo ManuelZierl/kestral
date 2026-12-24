@@ -5,6 +5,7 @@ use crate::{
     identities::IdentitySpec,
     test_app,
     tests::{build_test_host, startup_test_dir},
+    Host,
 };
 use app_host_kernel::ids::ArtifactId;
 use app_host_kernel::primitives::grant::GrantCondition::{RequiresApproval, Silent};
@@ -81,8 +82,8 @@ fn handoff() -> Handoff {
                 agent_worker::test_agent_sealed_manifest(),
                 BTreeMap::from([(CapabilityName::new("agent.run"), stub)]),
             ),
-            install_parts(&host, &target),
-            install_parts(&host, &caller),
+            install_parts(&host.identities, &target),
+            install_parts(&host.identities, &caller),
         ] {
             let token = kernel.prepare_install(app, handlers).unwrap();
             kernel.commit_install(token.await_approval()).unwrap();
@@ -122,7 +123,7 @@ fn handoff() -> Handoff {
             .unwrap()
     };
     invoke(
-        &host,
+        &host.identities,
         &run,
         create.provider,
         "create",
@@ -182,7 +183,7 @@ fn local_handoff_reads_only_with_target_permission_and_releases_a_linked_summary
     } = handoff();
     let question = json!({"artifact_id":source,"question":"What was the total?"});
     assert!(invoke(
-        &host,
+        &host.identities,
         &parent,
         local.clone(),
         IDENTITY_ASK,
@@ -201,7 +202,7 @@ fn local_handoff_reads_only_with_target_permission_and_releases_a_linked_summary
         .issue_grant(&local, &artifact_read(&source))
         .unwrap();
     let answer = invoke(
-        &host,
+        &host.identities,
         &parent,
         local.clone(),
         IDENTITY_ASK,
@@ -212,7 +213,7 @@ fn local_handoff_reads_only_with_target_permission_and_releases_a_linked_summary
     .unwrap();
     assert_eq!(answer, json!({"summary":"Total: 42"}));
     assert!(invoke(
-        &host,
+        &host.identities,
         &parent,
         artifacts_app::artifacts_app_id(),
         "artifacts.read",
@@ -237,7 +238,11 @@ fn local_handoff_reads_only_with_target_permission_and_releases_a_linked_summary
         }
     );
     drop(k);
+    // The kernel owns the identity handlers, so a handler that kept the kernel
+    // alive would also keep the profile locked after the host is gone.
+    let kernel = Arc::downgrade(&host.kernel);
     drop(host);
+    assert!(kernel.upgrade().is_none());
     std::fs::remove_dir_all(path).unwrap();
 }
 
@@ -290,7 +295,7 @@ fn ask_unattended(
     };
     let (asker, parent) = (host.clone(), fixture.parent.clone());
     let answer = std::thread::spawn(move || {
-        let _unattended = asker.kernel_invoker.approvals().enter(&parent);
+        let _unattended = asker.chat.kernel_invoker.approvals().enter(&parent);
         let executed = token.execute();
         let mut kernel = asker.kernel.lock().unwrap();
         kernel.finalize_invocation(executed).unwrap()
@@ -315,7 +320,7 @@ fn unattended_release_waits_for_the_owner_and_returns_only_the_approved_summary(
     {
         let mut kernel = fixture.host.kernel.lock().unwrap();
         let approved = kernel.approve_waiting(waiting.request_id).unwrap();
-        let approvals = fixture.host.kernel_invoker.approvals();
+        let approvals = fixture.host.chat.kernel_invoker.approvals();
         assert!(approvals.deliver(waiting.request_id, approved).is_none());
     }
 
@@ -331,7 +336,7 @@ fn denied_unattended_release_shares_nothing() {
     let fixture = handoff();
     let (answer, waiting) = ask_unattended(&fixture);
 
-    let approvals = fixture.host.kernel_invoker.approvals();
+    let approvals = fixture.host.chat.kernel_invoker.approvals();
     let denied = AuthorizeInvocation::Refused(InvocationResult::Refused {
         reason: app_host_kernel::invocation::RefusalReason::ApprovalDenied,
     });

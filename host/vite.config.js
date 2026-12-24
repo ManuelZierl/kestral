@@ -66,7 +66,7 @@ export default defineConfig(async () => ({
 
   test: {
     environment: "jsdom",
-    exclude: [...configDefaults.exclude, "provider-worker/**"],
+    exclude: [...configDefaults.exclude, "provider-worker/**", "e2e/**"],
     // Mounted Svelte component tests (GrantPolicyEditor, AppSidebar,
     // ChatExtensionSlot, …) legitimately take several seconds under jsdom, and
     // on a loaded machine or Windows CI runner they intermittently exceeded the

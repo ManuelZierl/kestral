@@ -214,6 +214,14 @@ pub struct PackagePermissionRequest {
     pub request: GrantRequest,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum AppStatus {
+    Active,
+    Disabled,
+    Failed,
+}
+
 /// One row of the manager list, combining bundled + third-party apps.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -224,9 +232,9 @@ pub struct AppStatusView {
     pub description: String,
     pub bundled: bool,
     pub enabled: bool,
-    /// active | disabled | failed. An active app may still have
-    /// `missing_permissions`; that does not stop it from running.
-    pub status: String,
+    /// An active app may still have `missing_permissions`; that does not stop
+    /// it from running.
+    pub status: AppStatus,
     /// The app's native code runs with the full access of the user account.
     pub unsandboxed: bool,
     pub status_detail: Option<String>,
@@ -1092,7 +1100,7 @@ impl AppManager {
                     description: app.manifest.description.clone(),
                     bundled: true,
                     enabled: true,
-                    status: "active".into(),
+                    status: AppStatus::Active,
                     unsandboxed: false,
                     status_detail: Some("Bundled app".into()),
                     backend_kind: "bundled".into(),
@@ -1134,7 +1142,7 @@ impl AppManager {
             let running = active.filter(|_| kernel.is_app_live(&app_id));
             let (status, detail, missing, surfaces) = if !record.enabled {
                 (
-                    "disabled".to_string(),
+                    AppStatus::Disabled,
                     None,
                     0,
                     self.record_surfaces(record, surface_ui),
@@ -1145,7 +1153,7 @@ impl AppManager {
                     .map(|document| missing_consumer_permissions(kernel, document))
                     .unwrap_or(0);
                 (
-                    "active".to_string(),
+                    AppStatus::Active,
                     None,
                     missing_permissions(kernel, &app_id, app) + incoming_missing,
                     surface_infos(surface_ui, &app.manifest),
@@ -1157,7 +1165,7 @@ impl AppManager {
                     .cloned()
                     .unwrap_or_else(|| "not running".into());
                 (
-                    "failed".to_string(),
+                    AppStatus::Failed,
                     Some(reason),
                     0,
                     self.record_surfaces(record, surface_ui),
@@ -2596,156 +2604,6 @@ impl AppManager {
             .map_err(AtomicJsonError::into_message)
     }
 
-    #[cfg(test)]
-    pub(crate) fn recover_managed_app_transition(
-        &mut self,
-        kernel: &mut Kernel,
-        surface_ui: &mut SurfaceUiRegistry,
-        kernel_invoker: KernelInvokerClient,
-    ) -> Result<(), String> {
-        let Some(journal) = self.update_journal.clone() else {
-            return Ok(());
-        };
-        match journal.phase {
-            UpdatePhase::Prepared | UpdatePhase::Deactivated => {
-                self.apply_update_journal(kernel, surface_ui, kernel_invoker, journal)
-            }
-            UpdatePhase::Activated | UpdatePhase::RollingBack => {
-                self.complete_update_journal(kernel, surface_ui, kernel_invoker, journal)
-            }
-            UpdatePhase::DataCandidateValidated | UpdatePhase::DataCommitted => Err(
-                "test-only recovery helper cannot drive an app-data transition; use phased recovery"
-                    .into(),
-            ),
-            UpdatePhase::DataRollbackCommitted => {
-                self.complete_update_journal(kernel, surface_ui, kernel_invoker, journal)
-            }
-            UpdatePhase::RolledBack | UpdatePhase::Committed => self
-                .write_update_journal(None)
-                .map_err(AtomicJsonError::into_message),
-        }
-    }
-
-    #[cfg(test)]
-    fn apply_update_journal(
-        &mut self,
-        kernel: &mut Kernel,
-        surface_ui: &mut SurfaceUiRegistry,
-        kernel_invoker: KernelInvokerClient,
-        mut journal: UpdateJournal,
-    ) -> Result<(), String> {
-        if !journal.enabled {
-            self.commit_revision_transition(&journal)?;
-            return self
-                .write_update_journal(None)
-                .map_err(AtomicJsonError::into_message);
-        }
-        if journal.phase == UpdatePhase::Prepared {
-            let _ = self.deactivate(kernel, surface_ui, &journal.app_id);
-            journal.phase = UpdatePhase::Deactivated;
-            self.write_update_journal(Some(journal.clone()))
-                .map_err(AtomicJsonError::into_message)?;
-        }
-        // Activate the target revision. If it fails after the old revision was
-        // already torn down, roll back to the previous revision instead of
-        // leaving the app permanently deactivated with the journal wedged at
-        // `Deactivated` (which `recover_managed_app_transition` would only ever
-        // retry against the same broken target).
-        match self.activate_journal_target(kernel, surface_ui, kernel_invoker.clone(), &journal) {
-            Ok(()) => {
-                journal.phase = UpdatePhase::Activated;
-                self.write_update_journal(Some(journal.clone()))
-                    .map_err(AtomicJsonError::into_message)?;
-                self.commit_revision_transition(&journal)?;
-                self.write_update_journal(None)
-                    .map_err(AtomicJsonError::into_message)
-            }
-            Err(activation_error) => {
-                // No recorded previous revision to restore (e.g. a first
-                // install): surface the failure as-is.
-                if journal.current_revision_id.is_none() {
-                    return Err(activation_error);
-                }
-                journal.phase = UpdatePhase::RollingBack;
-                self.write_update_journal(Some(journal.clone()))
-                    .map_err(AtomicJsonError::into_message)?;
-                match self.restore_previous_revision(kernel, surface_ui, kernel_invoker, &journal) {
-                    Ok(()) => {
-                        self.write_update_journal(None)
-                            .map_err(AtomicJsonError::into_message)?;
-                        Err(format!(
-                            "update activation failed and was rolled back to the previous revision: {activation_error}"
-                        ))
-                    }
-                    Err(rollback_error) => Err(format!(
-                        "update activation failed ({activation_error}); rollback also failed ({rollback_error})"
-                    )),
-                }
-            }
-        }
-    }
-
-    /// Activate the journal's target revision through the phased action path.
-    /// Extracted so `apply_update_journal` can attempt a rollback if any step
-    /// fails after the previous revision has already been deactivated.
-    #[cfg(test)]
-    fn activate_journal_target(
-        &mut self,
-        kernel: &mut Kernel,
-        surface_ui: &mut SurfaceUiRegistry,
-        kernel_invoker: KernelInvokerClient,
-        journal: &UpdateJournal,
-    ) -> Result<(), String> {
-        let target_revision_id = journal.target_revision.revision_id.clone();
-        let prepared = self.prepare_activation_for_revision(
-            &journal.app_id,
-            &target_revision_id,
-            Some(kernel_invoker),
-        )?;
-        let prepared_kernel = self
-            .prepare_kernel_activation(kernel, &journal.app_id, prepared)
-            .map_err(|failure| failure.reason)?;
-        let approval = prepared_kernel.install.await_approval();
-        let continuation = self
-            .commit_kernel_activation(
-                kernel,
-                &journal.app_id,
-                approval,
-                prepared_kernel.continuation,
-            )
-            .map_err(|failure| failure.reason)?;
-        let consumer_approvals =
-            self.prepare_consumer_grants(kernel, continuation.consumer_grant_requests.clone())?;
-        self.finish_kernel_activation(
-            kernel,
-            surface_ui,
-            &journal.app_id,
-            continuation,
-            PreparedGrant::await_grouped_approvals(consumer_approvals)
-                .map_err(|error| error.to_string())?,
-        )
-        .map_err(|failure| failure.reason)
-    }
-
-    #[cfg(test)]
-    fn complete_update_journal(
-        &mut self,
-        kernel: &mut Kernel,
-        surface_ui: &mut SurfaceUiRegistry,
-        kernel_invoker: KernelInvokerClient,
-        journal: UpdateJournal,
-    ) -> Result<(), String> {
-        match journal.phase {
-            UpdatePhase::Activated => self.commit_revision_transition(&journal),
-            UpdatePhase::RollingBack => {
-                self.restore_previous_revision(kernel, surface_ui, kernel_invoker, &journal)
-            }
-            _ => Ok(()),
-        }?;
-        self.write_update_journal(None)
-            .map_err(AtomicJsonError::into_message)
-    }
-
     fn commit_revision_transition(&mut self, journal: &UpdateJournal) -> Result<(), String> {
         let previous = self.record(&journal.app_id)?.clone();
         let new_revision = {
@@ -2768,60 +2626,6 @@ impl AppManager {
             new_revision
         };
         let _ = new_revision;
-        match self.persist() {
-            Ok(()) => Ok(()),
-            Err(error) if error.is_indeterminate() => Err(error.into_message()),
-            Err(error) => {
-                self.records.insert(journal.app_id.clone(), previous);
-                Err(error.into_message())
-            }
-        }
-    }
-
-    #[cfg(test)]
-    fn restore_previous_revision(
-        &mut self,
-        kernel: &mut Kernel,
-        surface_ui: &mut SurfaceUiRegistry,
-        kernel_invoker: KernelInvokerClient,
-        journal: &UpdateJournal,
-    ) -> Result<(), String> {
-        let previous_revision_id = journal
-            .current_revision_id
-            .as_deref()
-            .ok_or_else(|| "rollback journal is missing the previous revision".to_string())?;
-        let prepared = self.prepare_activation_for_revision(
-            &journal.app_id,
-            previous_revision_id,
-            Some(kernel_invoker),
-        )?;
-        let prepared_kernel = self
-            .prepare_kernel_activation(kernel, &journal.app_id, prepared)
-            .map_err(|failure| failure.reason)?;
-        let approval = prepared_kernel.install.await_approval();
-        let continuation = self
-            .commit_kernel_activation(
-                kernel,
-                &journal.app_id,
-                approval,
-                prepared_kernel.continuation,
-            )
-            .map_err(|failure| failure.reason)?;
-        let consumer_approvals =
-            self.prepare_consumer_grants(kernel, continuation.consumer_grant_requests.clone())?;
-        self.finish_kernel_activation(
-            kernel,
-            surface_ui,
-            &journal.app_id,
-            continuation,
-            PreparedGrant::await_grouped_approvals(consumer_approvals)
-                .map_err(|error| error.to_string())?,
-        )
-        .map_err(|failure| failure.reason)?;
-        let previous = self.record(&journal.app_id)?.clone();
-        let record = self.record_mut(&journal.app_id)?;
-        record.active_revision_id = previous_revision_id.to_string();
-        Self::retain_recent_revisions(&mut record.revisions, &record.active_revision_id);
         match self.persist() {
             Ok(()) => Ok(()),
             Err(error) if error.is_indeterminate() => Err(error.into_message()),

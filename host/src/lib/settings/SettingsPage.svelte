@@ -98,6 +98,16 @@
     if (appSettingsHighlightTimer) clearTimeout(appSettingsHighlightTimer);
   });
 
+  let sectionContent = $state<HTMLElement | null>(null);
+
+  // On a phone the section list fills the first screen, so choosing one would
+  // otherwise change nothing the owner can see.
+  async function selectSection(section: SettingsSection) {
+    $settingsSection = section;
+    await tick();
+    if (window.matchMedia?.("(max-width: 30em)").matches) scrollTargetIntoView(sectionContent, "start");
+  }
+
   const otherApps = $derived($apps.filter((app) => !dedicatedAppSettings[app.manifest.app_id]));
   const appsWithSettings = $derived(otherApps.filter((app) => app.manifest.config_declarations.length > 0));
   const appsWithoutSettings = $derived(otherApps.filter((app) => app.manifest.config_declarations.length === 0));
@@ -153,7 +163,7 @@
             type="button"
             class:active={$settingsSection === section.id}
             aria-current={$settingsSection === section.id ? "page" : undefined}
-            onclick={() => ($settingsSection = section.id)}
+            onclick={() => void selectSection(section.id)}
           >
             {section.label}
           </button>
@@ -162,7 +172,7 @@
     {/each}
   </nav>
 
-  <div class="settings">
+  <div class="settings" bind:this={sectionContent}>
   {#if $settingsSection === "general"}
   <section class="group">
     <header class="group-header">
@@ -211,7 +221,7 @@
   <section class="group">
     <header class="group-header">
       <h2>Identities</h2>
-      <p>Create reusable assistant configurations and inspect the grants held by their agent apps.</p>
+      <p>Create named assistants. Each one has its own model, instructions and permissions.</p>
     </header>
     <article class="card">
       <IdentitySettings />
@@ -561,7 +571,7 @@
   @media (max-width: 30em) {
     .settings-nav {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
       align-items: start;
       gap: 0.75rem 0.5rem;
       overflow-x: visible;

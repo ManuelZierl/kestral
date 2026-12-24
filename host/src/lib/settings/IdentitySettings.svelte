@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
+  import { get } from "svelte/store";
   import {
     createIdentity,
     deleteIdentity,
@@ -10,10 +11,14 @@
     type Identity,
   } from "$lib/api";
   import { apps, refreshApps } from "$lib/stores/apps";
-  import { grants, refreshGrants, requestAppGrantsAndRefresh } from "$lib/stores/grants";
+  import { grants, grantsRevision, refreshGrants, requestAppGrantsAndRefresh } from "$lib/stores/grants";
   import { currentTab } from "$lib/stores/hostState";
+  import { openAppPermissions } from "$lib/stores/navigation";
   import { dataScopeCovers, scopeCovers } from "$lib/apps/appMetadata";
   import { listRoutines } from "$lib/routinesApi";
+  import GrantTable from "$lib/grants/GrantTable.svelte";
+  import ModelAccessBadge from "$lib/identities/ModelAccessBadge.svelte";
+  import { connectorModelAccess, modelAccessCopy, modelZoneMoved } from "$lib/identities/modelAccess";
   import { identities, refreshIdentities } from "$lib/stores/identities";
 
   let profiles = $state<ConnectorConfigView[]>([]);
@@ -31,9 +36,23 @@
     $apps.filter((app) => app.manifest.capabilities.some((cap) => cap.name === "agent.run")),
   );
 
+  const draftProfile = $derived(profiles.find((profile) => profile.id === draft.profile_id) ?? null);
+
   onMount(() => {
     void load();
+    // Granting, revoking or expiry changes which models an identity reaches.
+    const shown = get(grantsRevision);
+    return grantsRevision.subscribe((revision) => {
+      if (revision !== shown) void refreshIdentities().catch((failure) => (error = String(failure)));
+    });
   });
+
+  // Identities are installed principals, so three host reads change together.
+  async function refreshPrincipals() {
+    await refreshIdentities();
+    await refreshApps();
+    await refreshGrants(true);
+  }
 
   async function load() {
     loading = true;
@@ -48,13 +67,6 @@
     } finally {
       loading = false;
     }
-  }
-
-  // Identities are installed principals, so three host reads change together.
-  async function refreshPrincipals() {
-    await refreshIdentities();
-    await refreshApps();
-    await refreshGrants(true);
   }
 
   function edit(identity: Identity) {
@@ -172,15 +184,23 @@
     return $apps.find((app) => app.manifest.app_id === appId)?.manifest.display_name ?? appId;
   }
 
-  function grantCount(appId: string): number {
-    return $grants.filter((grant) => grant.holder === appId || grant.scope.provider === appId).length;
+  function activeGrants(holder: string): number {
+    return $grants.filter((grant) => grant.holder === holder && grant.status === "active").length;
+  }
+
+  function callers(provider: string): number {
+    return $grants.filter((grant) =>
+      grant.scope.provider === provider && grant.holder !== provider && grant.status === "active").length;
   }
 </script>
 
 <div class="identities">
   <div class="intro">
-    <p>Identities are reusable assistant configurations for new conversations.</p>
-    <p class="hint">A thread can be bound only while it is empty. The host keeps the active identity and its zone visible in Chat.</p>
+    <p>
+      An identity is a named assistant with its own model, instructions and permissions. It is not a
+      Kestral profile, which separates whole workspaces, or a model profile, which only chooses a model.
+    </p>
+    <p>Choose an identity in Chat before the first message. Chat then shows its name and whether it can use cloud models.</p>
   </div>
 
   {#if error}<p class="error" role="alert">{error}</p>{/if}
@@ -210,7 +230,7 @@
       </label>
       <label>
         Model connector
-        <select bind:value={draft.profile_id} required>
+        <select bind:value={draft.profile_id} required aria-describedby="identity-model-access">
           <option value="" disabled>Select a profile</option>
           {#each profiles as profile}
             <option value={profile.id}>{profile.id} · {profile.default_model}</option>
@@ -218,9 +238,16 @@
         </select>
       </label>
       <label>
-        Skills <span class="hint">(comma-separated)</span>
+        <span>Skills <span class="hint">(comma-separated)</span></span>
         <input bind:value={draft.skills} placeholder="research, writing" />
       </label>
+      <div class="wide access" id="identity-model-access">
+        {#if draftProfile}
+          {@const access = connectorModelAccess(draftProfile)}
+          <ModelAccessBadge {access} />
+          <p class="hint">{modelAccessCopy[access].detail}</p>
+        {/if}
+      </div>
       <label class="wide">
         Instructions
         <textarea bind:value={draft.instructions} rows="4" maxlength="8000"></textarea>
@@ -250,8 +277,15 @@
               <h4>{identity.display_name}</h4>
               <p>{appName(identity.agent_app_id)} · {identity.profile_id}</p>
             </div>
-            <span class:cloud={identity.zone === "cloud"} class="zone-badge">{identity.zone}</span>
+            <ModelAccessBadge access={identity.model_access} />
           </div>
+          <p class="hint">{modelAccessCopy[identity.model_access].detail}</p>
+          {#if modelZoneMoved(identity)}
+            <p class="error" role="status">
+              The model connector moved between local and cloud after you created this identity. Kestral refuses new
+              messages with it. Delete it and create a new one.
+            </p>
+          {/if}
           {#if !agentApps.some((app) => app.manifest.app_id === identity.agent_app_id)}
             <p class="error" role="status">Cannot run: its agent app is turned off or not installed.</p>
           {:else if missingRequests(identity).length > 0}
@@ -265,18 +299,27 @@
           {#if identity.instructions}<p class="instructions">{identity.instructions}</p>{/if}
           {#if identity.skills.length}<p class="skills">Skills: {identity.skills.join(", ")}</p>{/if}
           <details>
-            <summary>Inspect grants ({grantCount(identity.id)})</summary>
-            <div class="grant-list">
-              {#each $grants.filter((grant) => grant.holder === identity.id || grant.scope.provider === identity.id) as grant}
-                <div><strong>{grant.scope.kind}</strong> · {grant.condition} · {grant.status}</div>
-              {:else}
-                <p class="hint">No grants currently visible for this identity.</p>
-              {/each}
-            </div>
+            <summary>Permissions ({activeGrants(identity.id)} active)</summary>
+            <GrantTable holder={identity.id} />
+            {#if callers(identity.id) > 0}
+              <h5>Who may ask this identity</h5>
+              <GrantTable provider={identity.id} />
+            {/if}
           </details>
+          <p class="hint identity-id">Identity ID <code>{identity.id}</code></p>
           <div class="actions">
+            <button
+              type="button"
+              aria-label={`Manage permissions for ${identity.display_name}`}
+              onclick={() => openAppPermissions(identity.id)}
+            >Manage permissions</button>
             <button type="button" aria-label={`Edit identity ${identity.display_name}`} onclick={() => edit(identity)}>Edit</button>
-            <button type="button" class="danger-button" onclick={() => void remove(identity)}>Delete identity</button>
+            <button
+              type="button"
+              class="danger-button"
+              aria-label={`Delete identity ${identity.display_name}`}
+              onclick={() => void remove(identity)}
+            >Delete identity</button>
           </div>
         </article>
       {/each}
@@ -286,6 +329,8 @@
 
 <style>
   .identities, .form-grid, .list { display: grid; gap: 0.9rem; min-width: 0; }
+  /* The permissions table scrolls inside its card instead of widening it. */
+  .identities, .list, .identity-card { grid-template-columns: minmax(0, 1fr); }
   .intro p, .hint, .identity-heading p, .skills { margin: 0; color: var(--color-text-muted); font-size: 0.88rem; }
   .create-card, .identity-card { display: grid; gap: 0.85rem; padding: 1rem; border: 1px solid var(--color-border); border-radius: 0.75rem; background: var(--color-surface-raised); }
   h3, h4 { margin: 0; color: var(--color-text); }
@@ -293,7 +338,7 @@
   .form-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); }
   label { display: grid; gap: 0.35rem; color: var(--color-text); font-size: 0.86rem; font-weight: 650; }
   .wide { grid-column: 1 / -1; }
-  input, select, textarea { box-sizing: border-box; width: 100%; border: 1px solid var(--color-border-strong); border-radius: 0.45rem; background: var(--color-surface-raised); color: var(--color-text); padding: 0.55rem 0.65rem; font: inherit; }
+  input, select, textarea { box-sizing: border-box; width: 100%; border: 1px solid var(--color-border-strong); border-radius: 0.45rem; background: var(--color-surface-raised); color: var(--color-text); padding: 0.55rem 0.65rem; font: inherit; font-weight: 400; }
   textarea { resize: vertical; }
   button { border: 1px solid var(--color-border); border-radius: 0.45rem; background: var(--color-surface); color: var(--color-text); padding: 0.55rem 0.75rem; font: inherit; cursor: pointer; }
   button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
@@ -302,11 +347,14 @@
   .primary { justify-self: start; border-color: var(--color-accent); background: var(--color-accent); color: var(--color-accent-contrast); }
   .danger-button { justify-self: start; color: var(--color-danger-text); }
   .identity-heading { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: 0.75rem; }
-  .zone-badge { border: 1px solid var(--color-success-border); border-radius: 999px; background: var(--color-success-soft); color: var(--color-success-text); padding: 0.18rem 0.55rem; font-size: 0.72rem; font-weight: 700; text-transform: uppercase; }
-  .zone-badge.cloud { border-color: var(--color-warning-border); background: var(--color-warning-soft); color: var(--color-warning-text); }
+  .identity-heading > div { min-width: 0; }
+  .identity-heading h4, .identity-heading p, .instructions, .skills, .identity-id { overflow-wrap: anywhere; }
+  .access, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; }
+  .access:empty { display: none; }
+  .instructions { margin: 0; white-space: pre-wrap; }
+  h5 { margin: 0.9rem 0 0.3rem; color: var(--color-text); font-size: 0.86rem; }
   details { border-top: 1px solid var(--color-border-subtle); padding-top: 0.7rem; }
   summary { cursor: pointer; color: var(--color-accent-text); font-size: 0.88rem; }
-  .grant-list { display: grid; gap: 0.3rem; padding-top: 0.6rem; color: var(--color-text-muted); font-size: 0.82rem; }
   .error { margin: 0; color: var(--color-danger-text); }
   @media (max-width: 42em) { .form-grid { grid-template-columns: 1fr; } .wide { grid-column: auto; } }
 </style>
