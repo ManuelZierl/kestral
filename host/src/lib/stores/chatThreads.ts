@@ -58,6 +58,7 @@ export function resetChatThreads() {
   sendingChatThreadIds.set(new Set());
   streamingChatReplies.set(new Map());
   chatDrafts.set(new Map());
+  chatSendStartedAt.clear();
 }
 
 function beginThreadMutation(threadId: string): () => void {
@@ -129,7 +130,12 @@ function updateStreamingReply(threadId: string, value: StreamingChatReply | null
   });
 }
 
+/// When each running send began, for the elapsed time shown beside Cancel.
+export const chatSendStartedAt = new Map<string, number>();
+
 function markThreadSending(threadId: string, sending: boolean) {
+  if (sending) chatSendStartedAt.set(threadId, Date.now());
+  else chatSendStartedAt.delete(threadId);
   sendingChatThreadIds.update((current) => {
     const next = new Set(current);
     if (sending) {
@@ -196,10 +202,12 @@ export async function selectChatThread(threadId: string) {
     // store remains not-loaded, so the UI does not mislabel unresolved ids as
     // removed or inconsistent.
   }
+  // While a change is in flight, a re-read of the open thread would undo what
+  // the view already shows. Opening that thread from elsewhere must still work.
   if (
     requestId !== selectRequestSequence ||
     mutationEpoch !== (threadMutationEpochs.get(threadId) ?? 0) ||
-    threadMutationsInFlight.has(threadId)
+    (threadMutationsInFlight.has(threadId) && get(activeChatThreadId) === threadId)
   ) {
     return;
   }
@@ -320,6 +328,25 @@ async function mutateThread(threadId: string, updateDraft: boolean, mutate: () =
 
 export function renameExistingChatThread(threadId: string, title: string) {
   return mutateThread(threadId, false, () => renameChatThread(threadId, title));
+}
+
+/// Stop the running reply, wait for it to end, then delete the conversation.
+export async function cancelAndDeleteChatThread(threadId: string) {
+  const session = workspaceSession();
+  await cancelChatMessage(threadId);
+  await new Promise<void>((resolve) => {
+    let unsubscribe: (() => void) | null = null;
+    let done = false;
+    unsubscribe = sendingChatThreadIds.subscribe((sending) => {
+      if (done || sending.has(threadId)) return;
+      done = true;
+      unsubscribe?.();
+      resolve();
+    });
+    if (done) unsubscribe();
+  });
+  if (session !== workspaceSession()) return;
+  await deleteExistingChatThread(threadId);
 }
 
 export async function deleteExistingChatThread(threadId: string) {

@@ -46,6 +46,8 @@
     cancelMessageForActiveThread,
     createNewChatThread,
     clearChatDraft,
+    cancelAndDeleteChatThread,
+    chatSendStartedAt,
     deleteExistingChatThread,
     renameExistingChatThread,
     removeChatContributionFromThread,
@@ -210,9 +212,32 @@
   const activeThreadWorking = $derived(
     $activeChatThread !== null && $sendingChatThreadIds.has($activeChatThread.id),
   );
+  // One indicator for a running reply: what it is waiting for and how long.
+  let now = $state(Date.now());
+  $effect(() => {
+    if (!activeThreadWorking) return;
+    now = Date.now();
+    const timer = setInterval(() => (now = Date.now()), 1000);
+    return () => clearInterval(timer);
+  });
+  const elapsed = $derived.by(() => {
+    const started = $activeChatThread ? chatSendStartedAt.get($activeChatThread.id) : undefined;
+    if (!activeThreadWorking || started === undefined) return "";
+    const seconds = Math.max(0, Math.floor((now - started) / 1000));
+    return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+  });
   const isEmpty = $derived(!$activeChatThread || $activeChatThread.messages.length === 0);
   const streamingReply = $derived(
     $activeChatThread ? ($streamingChatReplies.get($activeChatThread.id) ?? null) : null,
+  );
+  const replyPhase = $derived(
+    waitingForApproval
+      ? "Waiting for approval"
+      : streamingReply?.text
+        ? "Writing the reply"
+        : streamingReply?.reasoning
+          ? "Thinking"
+          : "Waiting for the reply",
   );
   const activeDraft = $derived(
     $activeChatThread
@@ -748,15 +773,21 @@
     deleteConfirmThreadId = null;
   }
 
+  let deletingThreadId = $state<string | null>(null);
+
   async function handleDelete(threadId: string) {
+    deletingThreadId = threadId;
     try {
-      await deleteExistingChatThread(threadId);
+      if ($sendingChatThreadIds.has(threadId)) await cancelAndDeleteChatThread(threadId);
+      else await deleteExistingChatThread(threadId);
       // Success closes the confirmation; failure keeps it open for a retry.
       deleteConfirmThreadId = null;
       threadActionError = null;
     } catch (error) {
       threadActionError = describeChatActionError("delete", error);
       return;
+    } finally {
+      deletingThreadId = null;
     }
     if (!$activeChatThread) {
       await handleNewChat();
@@ -871,7 +902,7 @@
             <button type="button" class="thread-button" onclick={() => void handleSelectThread(thread.id)}>
               <span class="thread-title">
                 {thread.title}
-                {#if $sendingChatThreadIds.has(thread.id)}
+                {#if $sendingChatThreadIds.has(thread.id) && thread.id !== $activeChatThread?.id}
                   <span class="thread-working" aria-hidden="true" title="Working on a reply"></span>
                   <span class="sr-only">Working on a reply</span>
                 {/if}
@@ -880,9 +911,20 @@
             </button>
             {#if deleteConfirmThreadId === thread.id}
               <div class="thread-confirm-delete">
-                <span>Delete this chat?</span>
+                {#if $sendingChatThreadIds.has(thread.id)}
+                  <span>This chat is still replying. Deleting it stops the reply first.</span>
+                {:else}
+                  <span>Delete this chat?</span>
+                {/if}
                 <div class="thread-confirm-actions">
-                  <button type="button" class="mini-btn danger" onclick={() => void handleDelete(thread.id)}>Delete</button>
+                  <button
+                    type="button"
+                    class="mini-btn danger"
+                    disabled={deletingThreadId === thread.id}
+                    onclick={() => void handleDelete(thread.id)}
+                  >
+                    {$sendingChatThreadIds.has(thread.id) ? "Cancel and delete" : "Delete"}
+                  </button>
                   <button type="button" class="mini-btn ghost" onclick={cancelDelete}>Cancel</button>
                 </div>
               </div>
@@ -942,12 +984,6 @@
         </span>
       </div>
       <div class="header-right">
-        {#if activeThreadWorking || waitingForApproval}
-          <span class="running {waitingForApproval ? 'waiting' : ''}">
-            <span class="dots"><i></i><i></i><i></i></span>
-            {waitingForApproval ? "Waiting for approval" : "Working"}
-          </span>
-        {/if}
         <button
           type="button"
           class="tools-toggle"
@@ -997,11 +1033,12 @@
 
     {#if activeThreadWorking || waitingForApproval}
       <div class="activity-banner" class:waiting={waitingForApproval} role="status" aria-live="polite">
-        <strong>{waitingForApproval ? "Waiting for approval" : "Working"}</strong>
+        <strong>{replyPhase}</strong>
         <span>
-          {waitingForApproval
-            ? "Respond to the approval prompt to continue."
-            : "Working on your request…"}
+          {#if waitingForApproval}
+            Respond to the approval prompt to continue.
+          {/if}
+          <span class="elapsed" aria-hidden="true">{elapsed}</span>
         </span>
         <button type="button" class="cancel-run" onclick={() => void cancelActiveMessage()}>Cancel</button>
       </div>
@@ -1211,7 +1248,7 @@
                 </div>
               {/if}
             {/each}
-            {#if activeThreadWorking}
+            {#if activeThreadWorking && (streamingReply?.text || (showThinking && streamingReply?.reasoning))}
               <ChatMessage
                 message={{
                   id: "active-assistant-work",
@@ -1723,43 +1760,8 @@
     flex-wrap: wrap;
     justify-content: flex-end;
   }
-  .running {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.45rem;
-    border-radius: 999px;
-    padding: 0.3rem 0.7rem;
-    background: var(--color-accent-soft);
-    color: var(--color-accent-text);
-    font-size: 0.78rem;
-    font-weight: 500;
-    white-space: nowrap;
-  }
-  .running.waiting {
-    background: var(--color-warning-soft);
-    color: var(--color-warning-text);
-  }
-  .dots {
-    display: inline-flex;
-    gap: 0.18rem;
-  }
-  .dots i {
-    width: 0.32rem;
-    height: 0.32rem;
-    border-radius: 50%;
-    background: currentColor;
-    display: inline-block;
-    animation: blink 1.2s infinite ease-in-out;
-  }
-  .dots i:nth-child(2) {
-    animation-delay: 0.2s;
-  }
-  .dots i:nth-child(3) {
-    animation-delay: 0.4s;
-  }
-  @keyframes blink {
-    0%, 60%, 100% { opacity: 0.25; }
-    30% { opacity: 1; }
+  .elapsed {
+    font-variant-numeric: tabular-nums;
   }
   .tools-toggle {
     display: inline-flex;
@@ -2350,9 +2352,6 @@
     }
     .composer-box .send-btn {
       order: 2;
-    }
-    .running {
-      display: none;
     }
   }
 </style>

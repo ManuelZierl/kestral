@@ -81,6 +81,8 @@ vi.mock("$lib/stores/chatThreads", async () => {
     ensureChatThread: vi.fn(async () => {}),
     createNewChatThread: vi.fn(async () => {}),
     deleteExistingChatThread: vi.fn(async () => {}),
+    cancelAndDeleteChatThread: vi.fn(async () => {}),
+    chatSendStartedAt: new Map(),
     renameExistingChatThread: vi.fn(async () => {}),
     selectChatThread: vi.fn(async () => {}),
     sendMessageToActiveThread: vi.fn(async () => {}),
@@ -115,6 +117,7 @@ const ensureChatThread = vi.mocked(chatStores.ensureChatThread);
 const sendMessageToActiveThread = vi.mocked(chatStores.sendMessageToActiveThread);
 const renameExistingChatThread = vi.mocked(chatStores.renameExistingChatThread);
 const deleteExistingChatThread = vi.mocked(chatStores.deleteExistingChatThread);
+const cancelAndDeleteChatThread = vi.mocked(chatStores.cancelAndDeleteChatThread);
 const createNewChatThread = vi.mocked(chatStores.createNewChatThread);
 const selectChatAgentEngine = vi.mocked(chatStores.selectChatAgentEngine);
 const selectModelProfile = vi.mocked(chatStores.selectModelProfile);
@@ -1011,16 +1014,30 @@ describe("ChatSurface thread management", () => {
     expect(screen.queryByText(/Couldn't create a new chat/)).toBeNull();
   });
 
-  it("marks threads that are still working on a reply", async () => {
+  it("marks only other threads in the list as working, the open one has its own indicator", async () => {
     const active = thread();
     seedActiveThread(active);
     sendingChatThreadIds.set(new Set([active.id]));
     render(ChatSurface);
 
-    await vi.waitFor(() => {
-      expect(screen.getByTitle("Working on a reply")).toBeTruthy();
-    });
-    expect(get(sendingChatThreadIds).has(active.id)).toBe(true);
+    expect(await screen.findByText("Waiting for the reply")).toBeTruthy();
+    expect(screen.queryByTitle("Working on a reply")).toBeNull();
+    expect(screen.queryByText("Working")).toBeNull();
+    expect(screen.queryByText("Thinking")).toBeNull();
+  });
+
+  it("explains that a running chat is stopped before it is deleted", async () => {
+    const active = thread();
+    seedActiveThread(active);
+    sendingChatThreadIds.set(new Set([active.id]));
+    render(ChatSurface);
+
+    await fireEvent.click(screen.getByLabelText("delete chat"));
+    expect(screen.getByText(/still replying/)).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "Cancel and delete" }));
+
+    expect(cancelAndDeleteChatThread).toHaveBeenCalledWith(active.id);
+    expect(deleteExistingChatThread).not.toHaveBeenCalled();
   });
 });
 

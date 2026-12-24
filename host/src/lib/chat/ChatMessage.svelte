@@ -459,7 +459,7 @@
     {/if}
 
     <div class="bubble">
-      {#if message.status === "pending" && message.role !== "user"}
+      {#if message.status === "pending" && message.role !== "user" && !message.text && !message.reasoning}
         <div class="status status-pending" role="status" aria-live="polite">Thinking</div>
       {:else if message.status === "failed" || message.status === "interrupted" || message.status === "cancelled"}
         <div class="status status-{message.status}" role="status" aria-live="polite">

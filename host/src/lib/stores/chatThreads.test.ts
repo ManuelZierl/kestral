@@ -115,7 +115,9 @@ vi.mock("$lib/api", () => ({
 }));
 
 import {
+  cancelChatMessage,
   createChatThread,
+  deleteChatThread,
   getChatThread,
   listArtifacts,
   listChatThreads,
@@ -127,6 +129,7 @@ import {
   activeChatThread,
   activeChatThreadId,
   chatThreads,
+  cancelAndDeleteChatThread,
   createNewChatThread,
   deleteExistingChatThread,
   ensureChatThread,
@@ -557,5 +560,40 @@ describe("chatThreads store", () => {
     await sendMessageToActiveThread(draft.text);
 
     expect(vi.mocked(sendChatMessage).mock.calls.at(-1)?.[1]).toBe("Please review this");
+  });
+});
+
+describe("a chat that is still replying", () => {
+  beforeEach(() => {
+    vi.stubGlobal("crypto", webcrypto);
+    resetChatThreads();
+    backend.threads = [];
+    activeChatThread.set(null);
+    activeChatThreadId.set(null);
+  });
+
+  it("can be left and opened again, and is stopped before it is deleted", async () => {
+    await createNewChatThread();
+    const running = get(activeChatThreadId)!;
+    let finish!: () => void;
+    const gate = new Promise<void>((resolve) => (finish = resolve));
+    vi.mocked(sendChatMessage).mockImplementationOnce(async () => {
+      await gate;
+      throw new Error("cancelled");
+    });
+    const send = sendMessageToActiveThread("slow question").catch(() => {});
+    await vi.waitFor(() => expect(sendChatMessage).toHaveBeenCalled());
+    backend.threads.unshift({ ...backend.threads[0], id: "other", messages: [] });
+    await selectChatThread("other");
+
+    await selectChatThread(running);
+    expect(get(activeChatThreadId)).toBe(running);
+
+    vi.mocked(cancelChatMessage).mockImplementationOnce(async () => finish());
+    await cancelAndDeleteChatThread(running);
+    await send;
+    expect(cancelChatMessage).toHaveBeenCalledWith(running);
+    expect(deleteChatThread).toHaveBeenCalledWith(running);
+    expect(get(activeChatThreadId)).toBe("other");
   });
 });
