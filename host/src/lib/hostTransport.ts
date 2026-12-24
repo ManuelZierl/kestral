@@ -642,6 +642,8 @@ export async function restoreRemoteConnection(): Promise<boolean> {
   // The address lives in tab storage, which a relaunched home-screen app or a
   // new tab does not have, while the owner's session cookie is still valid.
   const baseUrl = normalizedUrl(remoteUrlDefault());
+  // Tab storage names the host only after this tab was signed in to it.
+  const wasSignedIn = sessionStorage.getItem(REMOTE_URL_KEY) !== null;
   const generation = invalidateConnection();
   try {
     const status = await responseValue<{ authenticated: boolean; draft_scope?: string }>(
@@ -651,8 +653,7 @@ export async function restoreRemoteConnection(): Promise<boolean> {
     bindDraftSession(status.authenticated ? status.draft_scope : null);
     if (status.authenticated) sessionStorage.setItem(REMOTE_URL_KEY, baseUrl);
     setRemoteAuthenticated(status.authenticated);
-    // The address is only remembered for a tab that was signed in.
-    remoteSessionEnded.set(!status.authenticated);
+    remoteSessionEnded.set(wasSignedIn && !status.authenticated);
     if (remoteAuthenticated && listeners.size > 0) startEventStream();
     return status.authenticated;
   } catch {
