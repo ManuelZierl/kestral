@@ -1274,7 +1274,7 @@ destructive work as `local-write`.
 
 ## Scoped Memory v1
 
-The [Scoped Memory example](https://github.com/ManuelZierl/kestral/tree/develop/apps/scoped-memory)
+The [Scoped Memory app](https://github.com/ManuelZierl/kestral/tree/main/apps/scoped-memory)
 implements four package MCP tools. Opt in on each capability with
 `"x-kestral-memory-v1": true` at the root of its input schema. Use a closed
 object with required string `namespace` (1–128 ASCII letters, digits,
@@ -1296,7 +1296,7 @@ is the authorized artifact snapshot with content, provenance, class and
 derivation links. Purged, unknown and oversized sources fail. The backend
 must accept these additional host fields, never declare them as user inputs.
 
-The example's SQLite FTS5 index stores a copy per namespace and artifact.
+Its SQLite FTS5 index stores a copy per namespace and artifact.
 Repeated put replaces it. Searches match all 1–16 keyword tokens, returning
 up to eight ranked facts with `artifact_id`, `source_run`, `writer`,
 `indexed_run`, `excerpt` and `truncated`. Private namespaces must equal the
@@ -1622,15 +1622,16 @@ empty) and the surface gets no network access at all.
 
 ## Build and test
 
-An app repository owns its compiler/runtime dependencies, lockfiles, tests,
+An app owns its compiler/runtime dependencies, lockfiles, tests,
 reproducible package build, notices, and release artifacts. It may consume a
 versioned Kestral crate, schema, or SDK through a normal package-manager or Git
-dependency. Do not resolve tools or source files from a Kestral checkout: the
-host and app repositories must be buildable and testable independently.
+dependency. Do not resolve tools or source files from a Kestral checkout: host
+and app must be buildable and testable independently. Kestral's own apps in
+`apps/` follow the same rule although they share the repository.
 
 The build output is an installable directory containing `app.json` and every
 integrity-listed asset. Install it through **Apps → Install an app**. Kestral
-does not install or start source-built examples in a normal profile.
+does not install or start apps from `apps/` by itself.
 
 Before distributing a package:
 
@@ -1644,16 +1645,16 @@ Before distributing a package:
    uninstall with both keep-data and purge-data choices.
 6. Verify the custom surface at 320 CSS pixels and keyboard-only operation.
 7. Inspect Runs and artifacts for correct attribution.
-8. Run these checks in the app repository's own CI from a clean immutable
+8. Run these checks in the app's own CI from a clean immutable
    commit. If the app is promoted for a Kestral release, publish a format-1
    evidence document matching
    `schemas/external-app-release-evidence.schema.json`. Pin the exact source
    commit, Kestral package digest, host commit/version, workflow, platforms, and
    concrete observation for every lifecycle check.
 
-Kestral's release record stores only the external repository, commit, package
-digest, evidence URL, and evidence SHA-256. Core CI validates those records and
-exact extension versions without resolving the app repository or package. A
+Kestral's release record stores only the repository, commit, package digest,
+evidence URL, and evidence SHA-256, and CI validates those records and exact
+extension versions. A
 normal app test may consume a versioned Kestral schema or SDK through a pinned
 Git or package-manager dependency; it must not depend on a developer's local
 Kestral checkout.
@@ -1665,7 +1666,8 @@ child Runs, consume minimized host events, or propose multiple independently
 typed artifacts through the child protocol. Build those behaviors through
 host-mediated capabilities rather than bypassing the boundary.
 
-Kestral 0.1 accepts package directories and public HTTPS Git repositories.
+Kestral 0.1 accepts package directories, public HTTPS Git repositories, and
+folders in them.
 The `.ahpkg` archive form is a reserved transport design, not an implemented
 install source. Runtime restart policies and a cross-platform native process
 sandbox are also outside the current package guarantee.

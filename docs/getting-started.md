@@ -237,9 +237,9 @@ to use its capabilities.
 ## Chat and optional Kestral Pi
 
 Chat works without Kestral Pi through its built-in grant-aware model/tool path.
-An independently distributed compatible Kestral Pi package adds multi-turn
-agent behavior and holds zero grants itself. Obtain it from that app's publisher;
-the Kestral core release does not build or bundle external app artifacts.
+The optional Kestral Pi app adds multi-turn agent behavior and holds zero grants
+itself. Install it from the
+[curated apps]({{ internal_link_prefix }}{% link curated-apps.md %}); Kestral's installers do not contain it.
 
 ### Agent Engine opt-in
 

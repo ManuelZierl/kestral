@@ -374,10 +374,10 @@ trusted HTTPS origin for browser access. A reverse proxy that sends a
 permissions and mobile recording formats vary; these environments are not
 yet qualified.
 
-The [Local Dictation example](https://github.com/ManuelZierl/kestral/tree/develop/apps/dictation)
+The [Local Dictation app](https://github.com/ManuelZierl/kestral/tree/main/apps/dictation)
 requires Node.js 22 on the host. Run a trusted Whisper-compatible server
 that accepts multipart `file`, `model=whisper-1` and optional `language`
-and returns JSON with a `text` field. The example posts to
+and returns JSON with a `text` field. The app posts to
 `http://127.0.0.1:8080/v1/audio/transcriptions`. For another loopback port
 or path, rebuild the package before installing it, for example
 `node apps/dictation/build.mjs --endpoint http://127.0.0.1:9000/inference`.
@@ -386,7 +386,7 @@ and in the backend arguments. Only `http`
 or `https` URLs on `127.0.0.1` or `[::1]` are accepted; the build and the
 backend refuse any other host, credentials or fragments. To change it later,
 uninstall the app and install the rebuilt package. Choose a server that
-accepts your browser's WebM, MP4 or Ogg audio. Install the example's `dist`
+accepts your browser's WebM, MP4 or Ogg audio. Install the app's `dist`
 directory under **Apps → Install an app**.
 It requires the unsafe native backend opt-in. Review its unsandboxed authority
 and grant Chat the requested approval-required transcription permission.
@@ -395,7 +395,7 @@ Choose **Dictate**, allow microphone access, then **Stop**. Recording ends
 after two minutes and clips over 720 KB are rejected. Choose a language or
 automatic detection. **Transcribe** sends audio to the host and the selected
 app for processing. Review the provider before approving; a different app
-may send audio off-device. The example uses host loopback only, keeps audio
+may send audio off-device. The app uses host loopback only, keeps audio
 in memory and creates no recording artifact. Check the speech server's own
 retention policy. The transcript is inserted at the cursor for editing and is
 not sent as a Chat message until you send it.
@@ -407,12 +407,12 @@ a bounded preview of encoded audio.
 
 ### Optional web search
 
-The [Web Search example](https://github.com/ManuelZierl/kestral/tree/develop/apps/web-search)
+The [Web Search app](https://github.com/ManuelZierl/kestral/tree/main/apps/web-search)
 searches English Wikipedia articles, Stack Overflow questions, or the general
 web through a [SearXNG](https://docs.searxng.org/) instance you choose, and can
 read the text of a page a search returned. It is not a crawler. On the host,
-install Node.js 22 and download the example. In **Apps → Install an app**,
-select its `dist` directory. This unsigned network backend runs
+install Node.js 22. In **Apps → Install an app → Public Git URL**, enter
+`https://github.com/ManuelZierl/kestral/tree/main/apps/web-search`. This unsigned network backend runs
 **unsandboxed** and requires the host's unsafe native backend opt-in. Review
 its source and permissions before installing.
 
@@ -461,7 +461,7 @@ workspace.
 
 ### Search local documents
 
-The optional [Documents example](https://github.com/ManuelZierl/kestral/tree/develop/apps/documents)
+The optional [Documents app](https://github.com/ManuelZierl/kestral/tree/main/apps/documents)
 indexes reviewed copies for one Chat principal. A text model can search them
 without receiving whole files. The parser runs in a disposable, offline
 Bubblewrap namespace. The Python server itself is **unsandboxed** and needs
@@ -547,12 +547,12 @@ The parser requires Linux Bubblewrap. On Windows and macOS, `build.py` refuses
 to build the package, so Documents is unavailable there; there is no
 unsandboxed parser fallback. The plan is to run the same `extract.py` contract
 under Kestral's packaged-backend isolation once that covers those platforms,
-instead of the example launching Bubblewrap itself. See
+instead of the app launching Bubblewrap itself. See
 [Alpha limitations]({{ internal_link_prefix }}{% link honest-gaps.md %}#document-retrieval).
 
 ### Scoped memory
 
-Install the [Scoped Memory example](https://github.com/ManuelZierl/kestral/tree/develop/apps/scoped-memory)
+Install the [Scoped Memory app](https://github.com/ManuelZierl/kestral/tree/main/apps/scoped-memory)
 from its `dist` directory with Node.js 22.13+ on the host. This unsigned
 app runs unsandboxed and requires the unsafe native backend opt-in. It
 starts without permissions.

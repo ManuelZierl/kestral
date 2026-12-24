@@ -42,7 +42,7 @@ neither policy field can add authority.
 
 ## Optional Antigravity ACP example
 
-The [Antigravity example](https://github.com/ManuelZierl/kestral/tree/develop/apps/antigravity)
+The [Antigravity app](https://github.com/ManuelZierl/kestral/tree/main/apps/antigravity)
 delegates a task to the official CLI using
 [Google's ACP interface](https://antigravity.google/docs/ide/extensions/acp/).
 It is an external agent. The Google AI connector remains a separately

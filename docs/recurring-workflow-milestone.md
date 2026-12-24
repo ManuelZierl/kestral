@@ -9,7 +9,7 @@ nav_order: 4
 
 This milestone tests two claims together: Kestral can become useful for a recurring job, and that job can remain an ordinary independently authored app rather than host product logic.
 
-The reference workflow is **Daily Review** under `apps/daily-review`. This in-tree authoring example deliberately uses only public package, surface, host-managed-data, capability, grant, artifact, and model paths. Task hierarchy, daily-note behavior, archive semantics, and proposal presentation stay app-owned. It is never bundled or auto-installed and is not an independently released app. No Daily Review concept belongs in the kernel.
+The reference workflow is **Daily Review** under `apps/daily-review`. This app deliberately uses only public package, surface, host-managed-data, capability, grant, artifact, and model paths. Task hierarchy, daily-note behavior, archive semantics, and proposal presentation stay app-owned. It is never bundled or auto-installed and is not an independently released app. No Daily Review concept belongs in the kernel.
 
 ## Acceptance gates
 

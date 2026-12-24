@@ -28,13 +28,15 @@ hidden fallback behavior.
 - The frontend dependency audit can still report moderate advisories in
   development tooling, including Vitest's mocker and the MCP SDK's Hono
   dependency. High-severity npm audit findings remain a release failure.
-- App packages install from directories or public HTTPS Git repositories.
+- App packages install from directories, public HTTPS Git repositories, or one
+  folder of such a repository. In a folder address the branch or tag name cannot
+  contain a slash.
   `.ahpkg` archive ingestion and private Git authentication are not supported.
 - External source-built apps can require their own runtimes; normal product
   startup does not.
 - The base installer bundles the provider worker, its pinned provider SDK graph,
-  and a Node runtime. External apps are independently built, tested, and
-  released. CI now enforces release-artifact size ceilings for the Linux
+  and a Node runtime. Apps are built and tested on their own and are not
+  part of the installer. CI now enforces release-artifact size ceilings for the Linux
   AppImage, Debian package, backend archive, browser client, Windows portable
   archive, and NSIS installer. Complete release validation after
   `0.1.0-alpha.1` also enforces p95 ceilings for fresh and retained desktop
@@ -83,14 +85,14 @@ hidden fallback behavior.
   another local process can modify its directory entries concurrently.
 - Packaged MCP backends do not yet receive broker-mediated own secrets,
   initiate child Runs, consume minimized events, or propose multiple typed
-  artifacts through the child protocol. The Web Search example therefore
+  artifacts through the child protocol. The Web Search app therefore
   cannot use API-key search services such as the Brave Search API.
 - Local-only content can reach a search service through model-written query
   text. The cloud attachment egress check covers artifact resources, not the
   text a model writes into a capability input with data scope `none`, so a
   query such as Web Search's `web.search` can carry anything the model saw.
   Only the per-use `requires-approval` review of each query protects it.
-- The Hindsight Memory example (`apps/hindsight-memory`) binds each
+- The Hindsight Memory app (`apps/hindsight-memory`) binds each
   namespace to Chat or one named identity, and its memory tools require an
   exact `memory-ns:<namespace>` grant held by that principal. Its dashboard
   tools, such as `search` and `apply_retention`, are not namespace-scoped: a
@@ -106,7 +108,7 @@ hidden fallback behavior.
 
 ## Document retrieval
 
-These limits apply to the optional Documents example (`apps/documents`).
+These limits apply to the optional Documents app (`apps/documents`).
 
 - The parser runs only under Linux Bubblewrap. On Windows and macOS the
   package does not build, and there is no unsandboxed fallback. The planned
