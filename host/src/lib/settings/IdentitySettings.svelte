@@ -292,7 +292,7 @@
   .create-card, .identity-card { display: grid; gap: 0.85rem; padding: 1rem; border: 1px solid var(--color-border); border-radius: 0.75rem; background: var(--color-surface-raised); }
   h3, h4 { margin: 0; color: var(--color-text); }
   h4 { font-size: 1rem; }
-  .form-grid { grid-template-columns: repeat(2, minmax(min(100%, 14rem), 1fr)); }
+  .form-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); }
   label { display: grid; gap: 0.35rem; color: var(--color-text); font-size: 0.86rem; font-weight: 650; }
   .wide { grid-column: 1 / -1; }
   input, select, textarea { box-sizing: border-box; width: 100%; border: 1px solid var(--color-border-strong); border-radius: 0.45rem; background: var(--color-surface-raised); color: var(--color-text); padding: 0.55rem 0.65rem; font: inherit; }

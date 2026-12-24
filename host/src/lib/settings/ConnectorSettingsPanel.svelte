@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { reveal } from "$lib/a11y/reveal";
   import type { ConnectorConfigView, ModelVariant, TextVerbosity } from "$lib/api";
   import ActionIcon from "$lib/settings/ActionIcon.svelte";
   import SecretInput from "$lib/settings/SecretInput.svelte";
@@ -561,6 +562,7 @@
       <span
         class="message {card.messageKind ?? ''}"
         role={card.messageKind === "error" ? "alert" : "status"}
+        use:reveal
       >
         {card.message}
       </span>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { counted } from "$lib/plural";
   import { artifacts } from "$lib/stores/artifacts";
   import { apps } from "$lib/stores/apps";
   import { chatThreads } from "$lib/stores/chatThreads";
@@ -30,9 +31,9 @@
 
 <footer class="status" class:compact aria-label="Host status">
   <div class="counts">
-    <span>{ $chatThreads.length } chats</span>
-    <span>{ $apps.filter((app) => !isInternalPrincipal(app.manifest.app_id)).length } apps</span>
-    <span>{ $artifacts.length } artifacts</span>
+    <span>{counted($chatThreads.length, "chat")}</span>
+    <span>{counted($apps.filter((app) => !isInternalPrincipal(app.manifest.app_id)).length, "app")}</span>
+    <span>{counted($artifacts.length, "artifact")}</span>
   </div>
   <div
     class="connection"

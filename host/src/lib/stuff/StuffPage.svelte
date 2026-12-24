@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { counted } from "$lib/plural";
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import { scrollTargetIntoView } from "$lib/a11y/scroll";
   import {
@@ -53,7 +54,7 @@
     saving = true;
     try {
       await changeRetention(kind, next);
-      policyStatus = next ? `Retention set to ${next} days.` : "Automatic purge disabled.";
+      policyStatus = next ? `Retention set to ${counted(next, "day")}.` : "Automatic purge disabled.";
       await loadRules();
     } catch (error) {
       policyStatus = String(error);
@@ -286,8 +287,8 @@
     gap: 0.5rem;
   }
   .toggle input {
-    width: auto;
-    min-height: 0;
+    width: 1.5rem;
+    min-height: 1.5rem;
   }
   .retention {
     display: flex;
@@ -336,10 +337,16 @@
     justify-content: center;
     gap: 0.75rem;
   }
+  .filters > label {
+    flex: 1 1 10rem;
+  }
+  .filters > .search {
+    flex: 2 1 16rem;
+  }
   .filters {
     min-width: 0;
-    display: grid;
-    grid-template-columns: minmax(min(100%, 16rem), 2fr) repeat(2, minmax(min(100%, 10rem), 1fr));
+    display: flex;
+    flex-wrap: wrap;
     gap: 0.7rem;
     padding: 0.85rem;
     border: 1px solid var(--color-border);
@@ -435,8 +442,8 @@
     gap: 0.5rem;
   }
   .toggle input {
-    width: auto;
-    min-height: 0;
+    width: 1.5rem;
+    min-height: 1.5rem;
   }
   .retention {
     display: flex;

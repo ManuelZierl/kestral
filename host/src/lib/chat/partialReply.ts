@@ -22,3 +22,8 @@ export function isIncompleteReplyNote(messages: ChatMessageView[], index: number
 export function incompleteReplyNote(messages: ChatMessageView[], index: number): string | null {
   return isIncompleteReplyNote(messages, index + 1) ? messages[index + 1].text : null;
 }
+
+/** The host's notice that the model stopped at a length limit. */
+export function isCutOffNote(message: ChatMessageView): boolean {
+  return message.role === "system" && message.text.startsWith("This reply was cut off");
+}

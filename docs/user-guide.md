@@ -44,9 +44,13 @@ settings shortcut plus a shield button that opens **Settings → Permissions**,
 then scrolls to and briefly highlights that app's permission group when it has
 permissions to show.
 
+The open page and Settings section are part of the address, so reloading, a
+bookmark, and the browser's Back button return to them. Pressing Tab on a
+freshly loaded page offers **Skip to content**.
+
 Use **Customize navigation** at the bottom of the sidebar to show or hide any
-host screen or installed-app destination and move it up or down. The editor is
-always available even when every destination is hidden, and **Reset to default**
+host screen or installed-app destination and move it up or down. **Settings**
+cannot be hidden. The editor is always available, and **Reset to default**
 restores the standard order and visibility. Sidebar order, visibility, and
 collapsed state are stored only in the current browser or desktop webview; newly
 installed apps are appended automatically, except for the default-hidden Kestral
@@ -81,7 +85,9 @@ desktop webview and are removed by a current-profile system reset.
 
 Use a profile's **Export** icon to save a portable JSON copy, or the **Import**
 icon to validate, create, and select a profile from a file. An imported name
-must not duplicate an existing profile. Installed apps can contribute clearly
+must not duplicate an existing profile. A profile whose text could not be read
+against its background, including in approval dialogs, is not saved or
+imported. Installed apps can contribute clearly
 named app-specific colors; these appear as additional groups while editing a
 custom profile. Apps otherwise use Kestral's existing semantic colors, so one
 profile applies to both the shell and sandboxed app surfaces.
@@ -155,8 +161,10 @@ discovery cannot present a model from the previous provider as current.
 
 ## Chat
 
-Create, rename, and delete threads from the thread list. An untouched new chat
-remains a draft and is not saved; choosing **New chat** again reuses that draft.
+Create, rename, and delete threads from the thread list, which is grouped by
+date. With more than five chats, **Search chats** filters it by title. Deleting
+a chat is permanent. An untouched new chat is kept in the list; choosing **New
+chat** again while it is still empty reuses it.
 Enter sends a message; use Shift+Enter for a line break. A running send can be cancelled, although
 blocking network work may finish before cancellation takes effect. Late results
 from a cancelled Run are not committed.
@@ -172,6 +180,11 @@ stays in the chat marked **Interrupted** and the chat remains usable. It is
 never replayed automatically, because what it already did is unknown; ambiguous
 work is never reported as completed. **Send again** on the latest interrupted
 message is your explicit choice to send it as a new request.
+**Copy** is available on messages and code blocks. A failed or cancelled reply
+at the end of a chat offers **Retry**, which sends your message again as a new
+request, and **Edit**, which puts it back in the message box. Neither removes
+the earlier turn, undoes actions it already ran, or reattaches context that was
+attached to it. A reply cut off at a length limit offers **Continue**.
 A cancelled or failed reply keeps the text that had already arrived, followed by
 a note that it is incomplete.
 A failed reply says what went wrong: a refused key, a rate limit, a provider

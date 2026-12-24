@@ -988,6 +988,9 @@
         <p class="detail">Provider-declared effect: {capabilityEffectSummary(currentRoutineApproval.effect)}</p>
         <p class="detail">Data scope: {scopeText(currentRoutineApproval.data_scope, provider.id, directory).summary}</p>
         <section class="approval-input" aria-label="Routine action input">
+          {#each mentionedSubjects(JSON.stringify(currentRoutineApproval.input), directory) as subject (subject.id)}
+            <p>Refers to {subject.name}</p>
+          {/each}
           <strong>Exact inputs</strong>
           <pre>{JSON.stringify(currentRoutineApproval.input, null, 2)}</pre>
         </section>
@@ -1443,7 +1446,8 @@
     border: 1px solid var(--color-chrome-panel-border);
   }
   .pending-hint {
-    flex-basis: 100%;
+    min-width: 0;
+    text-align: center;
     font-size: 0.78rem;
   }
   /* In the page flow, above the shell, so it never covers the message box. */

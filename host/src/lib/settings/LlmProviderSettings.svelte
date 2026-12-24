@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { revealForm } from "$lib/a11y/reveal";
   import { startLlmOAuth, type ConnectorConfigView } from "$lib/api";
   import ConnectorSettingsPanel from "$lib/settings/ConnectorSettingsPanel.svelte";
   import { validateConnectorConfig } from "$lib/settings/configValidation";
@@ -122,9 +123,19 @@
     return cards.find((card) => card.key === key);
   }
 
+  let addActions = $state<HTMLElement | null>(null);
+
+  /** The new card is the one just above the buttons that made it. */
+  async function revealNewCard() {
+    await tick();
+    const card = addActions?.previousElementSibling;
+    if (card instanceof HTMLElement) revealForm(card);
+  }
+
   function addProfile() {
     nextDraftKey += 1;
     cards = [...cards, createDraftConnectorCard(blankLlmProviderProfile(), `draft:${nextDraftKey}`)];
+    void revealNewCard();
   }
 
   function addChatGptProfile() {
@@ -145,6 +156,7 @@
       default_variant: null,
       default_text_verbosity: null,
     }, `draft:${nextDraftKey}`)];
+    void revealNewCard();
   }
 
   async function updateDefaultLlmProfile(connectorId: string, fromCard = false) {
@@ -610,7 +622,7 @@
   {:else}
     <p class="empty-copy">No provider profiles configured.</p>
   {/each}
-  <div class="add-actions">
+  <div class="add-actions" bind:this={addActions}>
     <button class="add chatgpt" onclick={addChatGptProfile}>Add ChatGPT account</button>
     <button class="add" onclick={addProfile}>Add another provider</button>
   </div>

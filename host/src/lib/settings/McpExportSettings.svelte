@@ -433,7 +433,7 @@
   .token code { user-select: all; padding: 0.5rem; background: var(--color-surface-muted); }
   .activity { display: grid; gap: 0.5rem; }
   .activity-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
-  .link { border: none; background: transparent; color: var(--color-accent); padding: 0; min-height: 0; width: auto; cursor: pointer; }
+  .link { border: none; background: transparent; color: var(--color-accent); padding: 0; min-height: 1.5rem; width: auto; cursor: pointer; }
   .activity-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.2rem; max-height: 14rem; overflow-y: auto; }
   .activity-list li { display: flex; gap: 0.6rem; align-items: baseline; font-size: 0.85rem; padding: 0.3rem 0.4rem; border-radius: 6px; background: var(--color-surface-muted); }
   .activity-list li.failed { background: var(--color-warning-soft); color: var(--color-warning-text); }

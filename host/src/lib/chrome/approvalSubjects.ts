@@ -96,7 +96,13 @@ export interface Named {
   name: string;
 }
 
-/** A registered file or folder, an artifact, an identity or a model. */
+/** What an app keeps for itself: "tasks saved by Daily Review". */
+export function appDataName(id: string, appName: (appId: string) => string | undefined): string | null {
+  const data = /^app-data:([^:]+):(.+)$/.exec(id);
+  return data ? `${data[2]} saved by ${appName(data[1]) ?? data[1]}` : null;
+}
+
+/** A registered file or folder, an artifact, app data, an identity or a model. */
 export function namedResource(id: string, directory: ApprovalDirectory): Named | null {
   const resource = directory.resources.find((entry) => entry.resource_id === id);
   if (resource) {
@@ -109,6 +115,8 @@ export function namedResource(id: string, directory: ApprovalDirectory): Named |
   }
   const identity = directory.identities.find((entry) => entry.id === id);
   if (identity) return { id, name: `Identity “${identity.display_name}”` };
+  const data = appDataName(id, (appId) => directory.apps.find((app) => app.id === appId)?.display_name);
+  if (data) return { id, name: data };
   if (id.startsWith("llm-profile:")) return { id, name: `Model provider “${id.slice("llm-profile:".length).replace(/^llm-provider\//, "")}”` };
   if (id === "llm-zone:local") return { id, name: "Models on this computer" };
   if (id === "llm-zone:cloud") return { id, name: "Cloud models" };
@@ -159,6 +167,7 @@ export function mentionedSubjects(input: string, directory: ApprovalDirectory): 
     ...directory.resources.map((entry) => entry.resource_id),
     ...directory.artifacts.map((entry) => entry.artifact_id),
     ...directory.identities.map((entry) => entry.id),
+    ...(input.match(/(?<=")app-data:[^"\\]+(?=")/g) ?? []),
   ];
   return ids
     .filter((id) => input.includes(`"${id}"`))

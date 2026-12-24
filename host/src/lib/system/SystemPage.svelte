@@ -244,6 +244,9 @@
   .error {
     margin-bottom: 0;
   }
+  h2 + .muted {
+    margin-bottom: 0.75rem;
+  }
   .danger-zone {
     border-color: var(--color-danger-border);
   }

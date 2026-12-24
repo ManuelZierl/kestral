@@ -14,7 +14,7 @@ import { bindWorkspaceStorage, endWorkspaceSession, workspaceSession, isWorkspac
 import { fileResources, fileResourcesLoaded } from "./fileResources";
 import { trustedNotices } from "./trustedNotices";
 import { pendingChromeRequests, startedOAuthSessions, oauthSessionResults } from "./chromeState";
-import { activityTarget, appSettingsTarget, artifactTarget, permissionTarget } from "./navigation";
+import { activityTarget, appSettingsTarget, artifactTarget, permissionTarget, settingsSection } from "./navigation";
 
 export type Tab = "chat" | "apps" | "stuff" | "settings" | "system";
 
@@ -241,6 +241,7 @@ export function disconnectWorkspace() {
   hostInitialized.set(false);
   bootstrapFailed.set(false);
   currentTab.set("chat");
+  settingsSection.set("general");
   activeAppId.set(null);
   shellError.set(null);
   records.set([]);

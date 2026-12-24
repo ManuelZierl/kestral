@@ -52,10 +52,10 @@ describe("ThemeSettings", () => {
 
     await fireEvent.click(screen.getByRole("button", { name: "Edit Ocean" }));
     const accentValue = screen.getByLabelText("Accent color value") as HTMLInputElement;
-    await fireEvent.input(accentValue, { target: { value: "#123456" } });
+    await fireEvent.input(accentValue, { target: { value: "#c0d8ff" } });
     await fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     expect(await screen.findByText("Ocean saved.")).toBeTruthy();
-    expect(get(customThemeProfiles)[0].colors.accent).toBe("#123456");
+    expect(get(customThemeProfiles)[0].colors.accent).toBe("#c0d8ff");
 
     await fireEvent.click(screen.getByRole("button", { name: "Delete Ocean" }));
     expect(screen.getByText("Delete Ocean?")).toBeTruthy();
@@ -173,13 +173,13 @@ describe("ThemeSettings", () => {
     expect(screen.getByText("Weather")).toBeTruthy();
     await fireEvent.click(screen.getByText("Weather"));
     await fireEvent.input(screen.getByLabelText("Accent color value"), {
-      target: { value: "#654321" },
+      target: { value: "#c0d8ff" },
     });
     await fireEvent.input(screen.getByLabelText("Weather Storm track color value"), {
       target: { value: "#123456" },
     });
     await fireEvent.change(screen.getByLabelText("Start from"), { target: { value: "dark" } });
-    expect((screen.getByLabelText("Accent color value") as HTMLInputElement).value).toBe("#654321");
+    expect((screen.getByLabelText("Accent color value") as HTMLInputElement).value).toBe("#c0d8ff");
     expect((screen.getByLabelText("Weather Storm track color value") as HTMLInputElement).value).toBe("#123456");
     await fireEvent.input(screen.getByLabelText("Profile name"), { target: { value: "Storm" } });
     await fireEvent.click(screen.getByRole("button", { name: "Create and use profile" }));
@@ -187,5 +187,16 @@ describe("ThemeSettings", () => {
     expect(get(customThemeProfiles)[0].appColors).toEqual({
       "com.example.weather": { "storm-track": "#123456" },
     });
+  });
+
+  it("refuses colors that would hide the text", async () => {
+    render(ThemeSettings);
+    await fireEvent.click(screen.getByRole("button", { name: "Create profile" }));
+    await fireEvent.input(screen.getByLabelText("Profile name"), { target: { value: "Ghost" } });
+    await fireEvent.input(screen.getByLabelText("Text color value"), { target: { value: "#fefefe" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Create and use profile" }));
+
+    expect(screen.getByRole("alert").textContent).toContain("could not be read");
+    expect(get(customThemeProfiles)).toEqual([]);
   });
 });

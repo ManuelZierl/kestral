@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { appDataName } from "$lib/chrome/approvalSubjects";
   import { onMount, untrack } from "svelte";
   import { listConnectorConfigs, listFileResources, type ConnectorConfigView, type DataScope, type FileResourceView, type JsonObject } from "$lib/api";
   import { humanName } from "$lib/apps/humanName";
@@ -204,10 +205,7 @@
   function resourceName(id: string): string {
     const file = resources.find((resource) => resource.resource_id === id);
     if (file) return file.display_name;
-    const data = /^app-data:([^:]+):(.+)$/.exec(id);
-    if (!data) return id;
-    const owner = $apps.find((app) => app.manifest.app_id === data[1])?.manifest.display_name ?? data[1];
-    return `${data[2]} saved by ${owner}`;
+    return appDataName(id, (appId) => $apps.find((app) => app.manifest.app_id === appId)?.manifest.display_name) ?? id;
   }
 
   const neededScope = $derived<DataScope>(

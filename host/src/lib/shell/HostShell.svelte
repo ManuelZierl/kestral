@@ -26,6 +26,10 @@
 </script>
 
 <div class="frame">
+<button type="button" class="skip" onclick={() => document.querySelector<HTMLElement>("main")?.focus()}>
+  Skip to content
+</button>
+
 <TrustedChrome {onReady} />
 
 <div class="shell">
@@ -103,6 +107,50 @@
     height: 100dvh;
     display: flex;
     flex-direction: column;
+  }
+  /* Summaries laid out as boxes lose the browser's triangle. */
+  :global(summary.chevron::before) {
+    content: "";
+    display: inline-block;
+    flex-shrink: 0;
+    align-self: center;
+    width: 0;
+    height: 0;
+    margin-right: 0.5rem;
+    border-block: 0.32rem solid transparent;
+    border-left: 0.55rem solid currentColor;
+  }
+  :global(details[open] > summary.chevron::before) {
+    transform: rotate(90deg);
+  }
+  /* The 24px touch target floor, for controls that set no size of their own. */
+  :global(:where(button, summary, select, input:not([type="checkbox"], [type="radio"]))) {
+    min-block-size: 1.5rem;
+    align-content: center;
+  }
+  :global(:where(input[type="checkbox"], input[type="radio"])) {
+    width: 1.5rem;
+    height: 1.5rem;
+    flex-shrink: 0;
+  }
+  /* Controls use the interface font, not the browser's. */
+  :global(:where(button, input, select, textarea)) {
+    font-family: inherit;
+  }
+  .skip {
+    position: fixed;
+    top: 0.5rem;
+    left: 0.5rem;
+    z-index: 900;
+    transform: translateY(-200%);
+    border: 1px solid var(--color-border-strong);
+    border-radius: 8px;
+    padding: 0.5rem 0.8rem;
+    background: var(--color-surface-raised);
+    color: var(--color-text);
+  }
+  .skip:focus {
+    transform: none;
   }
   .shell {
     flex: 1;
