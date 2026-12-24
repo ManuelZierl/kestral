@@ -14,7 +14,7 @@ use crate::protocol::{
     extract_tool_result, is_supported_protocol_version, parse_tool, validate_tools,
     McpToolDefinition, LATEST_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS,
 };
-use crate::transport::{McpTransport, RequestOptions};
+use crate::transport::{CancelProbe, McpTransport, RequestOptions};
 
 /// Produces the `_meta` object sent with each `tools/call`, if any, from the
 /// invocation being served. An error fails that call before anything is sent.
@@ -33,6 +33,13 @@ const MAX_TOOL_LIST_PAGES: usize = 1_000;
 const MAX_TOOLS: usize = 10_000;
 const MAX_TOOL_DISCOVERY_BYTES: usize = 16 * 1024 * 1024;
 
+fn discovery_options(cancel: &Option<CancelProbe>) -> RequestOptions {
+    RequestOptions {
+        timeout: HANDSHAKE_TIMEOUT,
+        cancel: cancel.clone(),
+    }
+}
+
 /// A ready (initialized) MCP session. Construction performs the handshake;
 /// a value of this type always represents a server that answered it.
 pub struct McpClient {
@@ -45,6 +52,14 @@ impl McpClient {
     /// Perform the MCP initialize handshake and protocol-version
     /// negotiation over the given transport.
     pub fn connect(transport: Box<dyn McpTransport>) -> Result<Self, McpError> {
+        Self::connect_cancellable(transport, None)
+    }
+
+    /// [`Self::connect`] that gives up as soon as `cancel` reports true.
+    pub fn connect_cancellable(
+        transport: Box<dyn McpTransport>,
+        cancel: Option<CancelProbe>,
+    ) -> Result<Self, McpError> {
         let result = transport.request(
             "initialize",
             json!({
@@ -52,7 +67,7 @@ impl McpClient {
                 "capabilities": {},
                 "clientInfo": {"name": "ai-app-host", "version": env!("CARGO_PKG_VERSION")},
             }),
-            &RequestOptions::with_timeout(HANDSHAKE_TIMEOUT),
+            &discovery_options(&cancel),
         )?;
         let (negotiated, server_name) = match validate_initialize_result(&result) {
             Ok(validated) => validated,
@@ -83,6 +98,14 @@ impl McpClient {
     /// All advertised tools, following `nextCursor` pagination, with every
     /// schema validated before anything can reach an install path.
     pub fn list_tools(&self) -> Result<Vec<McpToolDefinition>, McpError> {
+        self.list_tools_cancellable(None)
+    }
+
+    /// [`Self::list_tools`] that gives up as soon as `cancel` reports true.
+    pub fn list_tools_cancellable(
+        &self,
+        cancel: Option<CancelProbe>,
+    ) -> Result<Vec<McpToolDefinition>, McpError> {
         let mut tools = Vec::new();
         let mut cursor: Option<String> = None;
         let mut seen_cursors = std::collections::HashSet::new();
@@ -92,11 +115,9 @@ impl McpClient {
                 Some(cursor) => json!({"cursor": cursor}),
                 None => json!({}),
             };
-            let result = self.transport.request(
-                "tools/list",
-                params,
-                &RequestOptions::with_timeout(HANDSHAKE_TIMEOUT),
-            )?;
+            let result =
+                self.transport
+                    .request("tools/list", params, &discovery_options(&cancel))?;
             let page = result
                 .get("tools")
                 .and_then(Value::as_array)

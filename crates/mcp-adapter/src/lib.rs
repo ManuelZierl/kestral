@@ -41,5 +41,5 @@ pub use client::{McpClient, ToolCallMeta};
 pub use errors::McpError;
 pub use http::StreamableHttpTransport;
 pub use protocol::McpToolDefinition;
-pub use stdio::StdioTransport;
-pub use transport::{McpTransport, RequestOptions};
+pub use stdio::{StderrTail, StdioTransport};
+pub use transport::{CancelProbe, McpTransport, RequestOptions};

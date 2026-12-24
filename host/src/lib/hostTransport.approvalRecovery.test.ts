@@ -49,7 +49,7 @@ describe("authoritative approval recovery", () => {
     async (failure) => {
       let approvalPolls = 0;
       let eventPolls = 0;
-      const request = { kind: "grant-issuance", request_id: 77, prompt: { app_id: "notes" } };
+      const request = { kind: "grant-issuance", request_id: 77, expires_at: "2030-01-01T00:00:00Z", prompt: { app_id: "notes" } };
       const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
       vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
         const url = String(input);

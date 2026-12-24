@@ -745,6 +745,12 @@ fn startup_refuses_oversized_stores_before_parsing() {
 
 #[test]
 fn generated_reads_use_exact_resource_grants_and_the_kernel_action_path() {
+    for contract_version in [1, 2] {
+        generated_reads_for(contract_version);
+    }
+}
+
+fn generated_reads_for(contract_version: u32) {
     let apps_root = temp_root();
     let root = super::data_root(&apps_root);
     let app = AppId::new("com.example.data");
@@ -755,8 +761,10 @@ fn generated_reads_use_exact_resource_grants_and_the_kernel_action_path() {
             collections,
             documents: _,
             exports,
+            contract_version: declared_version,
             ..
         } => {
+            *declared_version = contract_version;
             exports.push(ManagedDataExport {
                 capability: app_host_kernel::ids::CapabilityName::new("list_items"),
                 operation: ManagedDataExportOperation::List,
@@ -787,7 +795,22 @@ fn generated_reads_use_exact_resource_grants_and_the_kernel_action_path() {
         )),
     };
     let store = ManagedDataStore::new(root.clone());
-    create(&store, &app, &data, "one", "First");
+    if contract_version == 1 {
+        create(&store, &app, &data, "one", "First");
+    } else {
+        store
+            .request_v2(
+                &app,
+                data.host_managed().unwrap(),
+                ManagedDataV2Request::Create {
+                    mutation_id: "create-item".into(),
+                    expected_generation: 0,
+                    collection: "items".into(),
+                    value: object(json!({"group": "one", "title": "First"})),
+                },
+            )
+            .unwrap();
+    }
 
     let handlers = super::handlers_for_exports(&apps_root, &app, &data).unwrap();
     let mut kernel = Kernel::new(Arc::new(AllowChrome));
@@ -854,6 +877,9 @@ fn generated_reads_use_exact_resource_grants_and_the_kernel_action_path() {
             panic!("generated managed-data read should complete: {result:?}");
         };
         assert_eq!(result["records"][0]["value"]["title"], "First");
+        // The declared output shape, whichever contract version wrote the data.
+        assert!(result["records"][0]["created_at"].is_string());
+        assert!(result["next_after"].is_null());
         kernel.revoke_grant(&grant.grant_id).unwrap();
         assert!(matches!(
             invoke(

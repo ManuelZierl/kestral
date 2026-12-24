@@ -32,6 +32,8 @@ describe("host route connection state", () => {
 
   it("returns to the connection screen after a remote owner signs out", async () => {
     const fetch = vi.fn()
+      // A page without a stored address first asks its own origin for a session.
+      .mockResolvedValueOnce(new Response(JSON.stringify({ authenticated: false }), { status: 200 }))
       .mockResolvedValueOnce(
         new Response(JSON.stringify({ ceremony_id: "login-1", options: {} }), { status: 200 }),
       )

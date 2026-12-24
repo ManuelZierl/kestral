@@ -79,7 +79,20 @@
         <span>{field.title}</span>
       {:else}
         <span>{field.title}</span>
-        {#if field.type === "string" && field.input === "multiline"}
+        {#if field.options}
+          <select
+            value={values[field.name]}
+            onchange={(event) => updateValue(field.name, event.currentTarget.value)}
+            required={field.required}
+          >
+            {#if !field.options.includes(values[field.name])}
+              <option value={values[field.name]}>{values[field.name] || "Choose…"}</option>
+            {/if}
+            {#each field.options as option (option)}
+              <option value={option}>{option}</option>
+            {/each}
+          </select>
+        {:else if field.type === "string" && field.input === "multiline"}
           <textarea
             minlength={field.minLength}
             maxlength={field.maxLength}
@@ -141,6 +154,7 @@
     height: 1.1rem;
   }
   input,
+  select,
   textarea {
     border: 1px solid var(--color-border-strong);
     border-radius: 10px;

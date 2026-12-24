@@ -162,3 +162,28 @@ function isLocalIpv6(host: string): boolean {
   const isLinkLocal = (value & 0xffc0) === 0xfe80;
   return isUniqueLocal || isLinkLocal;
 }
+
+/** The id stored for a profile the owner named. The name is kept as typed,
+ *  except for "/", which separates the provider from the profile. */
+export function connectorIdForName(name: string): string {
+  return `llm-provider/${name.replace(/\//g, "-")}`;
+}
+
+/** Where a cloud profile sends chat content, for the data-sharing notice. */
+export function connectorDestination(connector: ConnectorConfigView): string {
+  try {
+    return new URL(connector.base_url).host || connectorKindSemantics(connector.kind).label;
+  } catch {
+    return connectorKindSemantics(connector.kind).label;
+  }
+}
+
+export function connectorModelPlaceholder(kind: ConnectorKind): string {
+  switch (kind) {
+    case "ollama": return "llama3.1";
+    case "openai":
+    case "open-ai-compatible": return "Model id, or use Discover models";
+    case "openai-codex": return CHATGPT_CODEX_DEFAULT_MODEL;
+    default: return "Model id";
+  }
+}

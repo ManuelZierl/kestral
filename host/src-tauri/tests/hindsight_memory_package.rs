@@ -5,7 +5,7 @@ use std::path::PathBuf;
 fn hindsight_memory_reference_package_passes_host_inspection() {
     let package = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
-        .join("examples/hindsight-memory/dist");
+        .join("apps/hindsight-memory/dist");
     let staging = std::env::temp_dir().join(format!(
         "kestral-hindsight-memory-inspection-{}",
         std::process::id()

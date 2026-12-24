@@ -88,12 +88,15 @@
             <input
               type="checkbox"
               aria-label={`Show ${destination.label}`}
-              checked={!$sidebarLayout.hidden.includes(destination.id)}
+              checked={destination.id === "host:settings" || !$sidebarLayout.hidden.includes(destination.id)}
+              disabled={destination.id === "host:settings"}
               onchange={(event) => setSidebarDestinationHidden(destination.id, !event.currentTarget.checked)}
             />
             <span>
               <strong>{destination.label}</strong>
-              <small>{destination.kind === "host" ? "Kestral screen" : "Installed app"}</small>
+              <small>{destination.id === "host:settings"
+                ? "Kestral screen, always shown"
+                : destination.kind === "host" ? "Kestral screen" : "Installed app"}</small>
             </span>
           </label>
           <div class="move-actions">
