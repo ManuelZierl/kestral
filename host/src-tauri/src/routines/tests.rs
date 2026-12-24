@@ -538,3 +538,39 @@ fn a_refused_run_says_what_is_not_permitted() {
     drop(host);
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+fn an_unreadable_cron_schedule_is_explained() {
+    let trigger = Trigger::Cron {
+        expression: "99 * * * *".into(),
+    };
+
+    let error = trigger.next(Utc::now()).unwrap_err();
+
+    assert!(error.contains("five fields"), "{error}");
+}
+
+#[test]
+fn a_run_skipped_while_one_is_open_leaves_one_trace() {
+    let path = startup_test_dir("routine-skipped");
+    let host = open(&path);
+    grant_target(&host, GrantCondition::RequiresApproval);
+    tauri::async_runtime::block_on(create(host.clone(), spec())).unwrap();
+    let id = list(&host).unwrap().remove(0).id;
+    fire(&host, &id, true).unwrap();
+
+    fire(&host, &id, true).unwrap();
+    fire(&host, &id, true).unwrap();
+
+    let skipped = store(&host)
+        .unwrap()
+        .get(&id)
+        .unwrap()
+        .history
+        .iter()
+        .filter(|entry| entry.message.starts_with("Skipped:"))
+        .count();
+    assert_eq!(skipped, 1);
+    drop(host);
+    std::fs::remove_dir_all(path).unwrap();
+}

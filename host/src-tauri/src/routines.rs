@@ -683,6 +683,14 @@ pub fn fire(host: &Host, id: &str, manual: bool) -> Result<(), String> {
     let result = state.update(id, |r| {
         if !r.reserve(now, manual)? {
             skipped = true;
+            // Once per stretch, so a fast schedule does not fill the history.
+            const SKIPPED: &str = "Skipped: the previous run is still open";
+            if r.history
+                .first()
+                .is_none_or(|entry| entry.message != SKIPPED)
+            {
+                r.record(None, SKIPPED);
+            }
             return Ok(());
         }
         if r.paused {

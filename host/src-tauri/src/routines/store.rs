@@ -51,11 +51,14 @@ impl Trigger {
             Self::Cron { expression }
                 if expression.len() <= 128 && expression.split_whitespace().count() == 5 =>
             {
+                const INVALID: &str =
+                    "That cron schedule is not valid. Use five fields: minute, hour, \
+                    day, month and weekday, for example 0 9 * * 1-5.";
                 Cron::from_str(expression)
-                    .map_err(|e| e.to_string())?
+                    .map_err(|_| INVALID)?
                     .find_next_occurrence(&now, false)
                     .map(Some)
-                    .map_err(|e| e.to_string())
+                    .map_err(|_| INVALID.into())
             }
             Self::Event {
                 topic,
