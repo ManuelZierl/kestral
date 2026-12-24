@@ -186,18 +186,26 @@ impl AppManifest {
     /// Compare declarations for the in-place upgrade boundary.
     ///
     /// Version and top-level presentation text may change. New extension
-    /// points may be appended: advertising an additional UI integration slot
-    /// does not issue a grant or change an existing capability. Existing
-    /// extension points (including their schemas and order), all other
+    /// points and new capabilities may be appended. Neither issues a grant or
+    /// changes an existing contract: an added capability is unreachable until
+    /// someone is granted exactly that capability. Existing entries of both
+    /// lists (including their schemas, effects, and order), all other
     /// declarations, and all authority must remain byte-for-byte equivalent.
+    ///
+    /// Grants with provider-wide scope would reach an added capability on
+    /// their own, so the kernel narrows them in the same transition; see
+    /// [`PermissionBroker::pin_provider_wide_grants`].
     ///
     /// This is deliberately append-only: deleting, reordering, or changing an
     /// existing contract is a breaking upgrade, not a presentation update.
     /// Callers must still validate the candidate manifest for unique names.
+    ///
+    /// [`PermissionBroker::pin_provider_wide_grants`]: crate::services::broker::PermissionBroker::pin_provider_wide_grants
     pub fn has_same_upgrade_contract(&self, candidate: &Self) -> bool {
         if !candidate
             .extension_points
             .starts_with(&self.extension_points)
+            || !candidate.capabilities.starts_with(&self.capabilities)
         {
             return false;
         }
@@ -207,6 +215,7 @@ impl AppManifest {
         candidate
             .extension_points
             .truncate(current.extension_points.len());
+        candidate.capabilities.truncate(current.capabilities.len());
         for manifest in [&mut current, &mut candidate] {
             manifest.version.clear();
             manifest.display_name.clear();

@@ -26,9 +26,8 @@ use uuid::Uuid;
 use app_host_kernel::ids::{AppId, CapabilityName, SurfaceName};
 use app_host_kernel::invocation::CapabilityHandler;
 use app_host_kernel::kernel::{GrantApproval, Kernel, PreparedGrant, PreparedInstall};
-use app_host_kernel::manifest::{AppManifest, ExtensionContribution};
-use app_host_kernel::primitives::grant::{DataScope, GrantScope};
-use mcp_adapter::stdio::{app_container_moniker, delete_app_container_profile};
+use app_host_kernel::manifest::{AppManifest, ExtensionContribution, GrantRequest};
+use app_host_kernel::primitives::grant::GrantScope;
 use mcp_adapter::McpClient;
 
 use crate::agent_worker::KernelInvokerClient;
@@ -36,7 +35,7 @@ use crate::atomic_json::{
     load_json_document, persist_json_document, standard_writer, AtomicJsonError,
 };
 use crate::config::HostConfigService;
-use crate::package::{self, Backend};
+use crate::package::{self, Backend, BackendAuthorityMode};
 use crate::publisher_trust::{
     PackageSignatureDocument, PublisherTrustStore, SignatureState, TrustRecord, TrustScope,
 };
@@ -207,13 +206,20 @@ struct StoreDocument {
     apps: Vec<InstallRecord>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PackagePermissionRequest {
+    /// The app whose package declares the request.
+    pub app_id: AppId,
+    pub holder: AppId,
+    pub request: GrantRequest,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum AppStatus {
     Active,
     Disabled,
     Failed,
-    NeedsPermissions,
 }
 
 /// One row of the manager list, combining bundled + third-party apps.
@@ -226,7 +232,11 @@ pub struct AppStatusView {
     pub description: String,
     pub bundled: bool,
     pub enabled: bool,
+    /// An active app may still have `missing_permissions`; that does not stop
+    /// it from running.
     pub status: AppStatus,
+    /// The app's native code runs with the full access of the user account.
+    pub unsandboxed: bool,
     pub status_detail: Option<String>,
     pub backend_kind: String,
     /// bundled | unsigned | valid-unknown-key | trusted | invalid | revoked
@@ -237,6 +247,8 @@ pub struct AppStatusView {
     pub min_host_version: Option<String>,
     pub installed_at: Option<String>,
     pub revisions: Vec<AppRevision>,
+    /// Which of `revisions` is installed.
+    pub active_revision_id: Option<String>,
     pub extension_contributions: Vec<AppExtensionContributionView>,
     /// False for bundled apps — they are not removable through the manager.
     pub removable: bool,
@@ -697,6 +709,22 @@ impl AppManager {
         )?;
         let document = package::read_document(&package_dir)?;
         let mut inspection = inspection;
+        let installed = self
+            .records
+            .get(&inspection.id)
+            .filter(|record| !record.uninstalling);
+        inspection.already_installed = installed.is_some_and(|record| {
+            record.revisions.iter().any(|revision| {
+                revision.revision_id == record.active_revision_id
+                    && revision.package_digest == inspection.package_digest
+            })
+        });
+        inspection.installed_version = installed
+            .and_then(|record| self.active_revision_document(record).ok())
+            .map(|current| current.version);
+        inspection.retained_data = installed.is_none()
+            && package::id_is_valid(&inspection.id)
+            && self.apps_root.join(".data").join(&inspection.id).is_dir();
         if let Some(error) = self.backend_policy_error(&document.backend) {
             inspection.installable = false;
             if inspection.blocking_error.is_none() {
@@ -945,15 +973,6 @@ impl AppManager {
                 config.clear_secret_persisted(&owner, name)?;
             }
         }
-        let payload_dir = PathBuf::from(&self.active_revision(&record)?.payload_dir);
-        if let Ok(document) = package::read_document(&payload_dir) {
-            if matches!(
-                document.backend,
-                Backend::McpStdio { .. } | Backend::Executable { .. } | Backend::AgentWorker { .. }
-            ) {
-                let _ = delete_app_container_profile(&app_container_moniker(id));
-            }
-        }
         if record.purge_data {
             config.remove_app_config(id)?;
             let data_dir = self.apps_root.join(".data").join(id);
@@ -1032,6 +1051,30 @@ impl AppManager {
 
     // -- status --------------------------------------------------------------
 
+    /// Permissions an enabled package asks for on behalf of another app (Chat
+    /// using its actions, for example), which that app's manifest does not list.
+    pub fn package_permission_requests(&self) -> Vec<PackagePermissionRequest> {
+        self.records
+            .values()
+            .filter(|record| record.enabled)
+            .filter_map(|record| {
+                let revision = self.active_revision(record).ok()?;
+                let document = package::read_document(Path::new(&revision.payload_dir)).ok()?;
+                Some((record.id.clone(), document))
+            })
+            .flat_map(|(app_id, document)| {
+                document
+                    .consumer_grant_requests
+                    .into_iter()
+                    .map(move |consumer| PackagePermissionRequest {
+                        app_id: AppId::new(&app_id),
+                        holder: consumer.holder,
+                        request: consumer.request,
+                    })
+            })
+            .collect()
+    }
+
     /// The full manager list: bundled apps (read-only) plus every managed app,
     /// active or not.
     pub fn status_views(
@@ -1058,6 +1101,7 @@ impl AppManager {
                     bundled: true,
                     enabled: true,
                     status: AppStatus::Active,
+                    unsandboxed: false,
                     status_detail: Some("Bundled app".into()),
                     backend_kind: "bundled".into(),
                     signature: "bundled".into(),
@@ -1067,6 +1111,7 @@ impl AppManager {
                     min_host_version: None,
                     installed_at: None,
                     revisions: Vec::new(),
+                    active_revision_id: None,
                     extension_contributions: extension_contribution_views(
                         &app.manifest.extension_contributions,
                         &target_contracts,
@@ -1092,6 +1137,9 @@ impl AppManager {
                 })
                 .map(|contributions| extension_contribution_views(contributions, &target_contracts))
                 .unwrap_or_default();
+            // An app restored from durable state whose backend did not start is
+            // still registered, but has no handlers: it is not running.
+            let running = active.filter(|_| kernel.is_app_live(&app_id));
             let (status, detail, missing, surfaces) = if !record.enabled {
                 (
                     AppStatus::Disabled,
@@ -1099,21 +1147,15 @@ impl AppManager {
                     0,
                     self.record_surfaces(record, surface_ui),
                 )
-            } else if let Some(app) = active {
+            } else if let Some(app) = running {
                 let incoming_missing = active_revision
                     .and(retained_document.as_ref())
                     .map(|document| missing_consumer_permissions(kernel, document))
                     .unwrap_or(0);
-                let missing = missing_permissions(kernel, &app_id, app) + incoming_missing;
-                let status = if missing > 0 {
-                    AppStatus::NeedsPermissions
-                } else {
-                    AppStatus::Active
-                };
                 (
-                    status,
+                    AppStatus::Active,
                     None,
-                    missing,
+                    missing_permissions(kernel, &app_id, app) + incoming_missing,
                     surface_infos(surface_ui, &app.manifest),
                 )
             } else {
@@ -1129,6 +1171,9 @@ impl AppManager {
                     self.record_surfaces(record, surface_ui),
                 )
             };
+            let unsandboxed = retained_document.as_ref().is_some_and(|document| {
+                document.backend.authority_mode() == Some(BackendAuthorityMode::Unsandboxed)
+            });
 
             views.insert(
                 record.id.clone(),
@@ -1146,6 +1191,7 @@ impl AppManager {
                     bundled: false,
                     enabled: record.enabled,
                     status,
+                    unsandboxed,
                     status_detail: detail,
                     backend_kind: active_revision
                         .map(|revision| revision.backend_kind.clone())
@@ -1160,6 +1206,7 @@ impl AppManager {
                         .map(|revision| revision.min_host_version.clone()),
                     installed_at: active_revision.map(|revision| revision.installed_at.clone()),
                     revisions: record.revisions.clone(),
+                    active_revision_id: Some(record.active_revision_id.clone()),
                     extension_contributions,
                     removable: true,
                 },
@@ -1517,13 +1564,7 @@ impl AppManager {
     fn summarize_grant_request(
         request: &app_host_kernel::manifest::GrantRequest,
     ) -> package::GrantRequestSummary {
-        package::GrantRequestSummary {
-            scope_label: grant_scope_label(&request.scope),
-            data_scope_label: data_scope_label(&request.data_scope),
-            condition: format!("{:?}", request.condition).to_lowercase(),
-            reason: request.reason.clone(),
-            duration_label: grant_duration_label(&request.duration),
-        }
+        package::grant_summary(request)
     }
 
     fn summarize_permissions(
@@ -1543,7 +1584,7 @@ impl AppManager {
             .iter()
             .map(|consumer| {
                 let mut summary = Self::summarize_grant_request(&consumer.request);
-                summary.scope_label = format!("{} -> {}", consumer.holder, summary.scope_label);
+                summary.holder = Some(consumer.holder.to_string());
                 summary
             })
             .collect();
@@ -2541,6 +2582,14 @@ impl AppManager {
         let previous = self.record(&journal.app_id)?.clone();
         let record = self.record_mut(&journal.app_id)?;
         record.active_revision_id = previous_revision_id.to_string();
+        // A version that was copied in for this change and failed is not
+        // offered again. A revert targets a version that had worked before.
+        if journal.operation != ManagedAppOperation::Revert {
+            record.revisions.retain(|revision| {
+                revision.revision_id != journal.target_revision.revision_id
+                    || revision.revision_id == previous_revision_id
+            });
+        }
         Self::retain_recent_revisions(&mut record.revisions, &record.active_revision_id);
         if let Err(error) = self.persist() {
             if !error.is_indeterminate() {
@@ -3011,43 +3060,10 @@ fn classify_transition(
     }
 }
 
-fn grant_scope_label(scope: &GrantScope) -> String {
-    match scope {
-        GrantScope::ExactCapability {
-            provider,
-            capability,
-        } => format!("{provider}/{capability}"),
-        GrantScope::AllProviderCapabilities { provider } => format!("{provider}/*"),
-    }
-}
-
-fn grant_duration_label(duration: &app_host_kernel::primitives::grant::GrantDuration) -> String {
-    match duration {
-        app_host_kernel::primitives::grant::GrantDuration::NonExpiring => "non-expiring".into(),
-        app_host_kernel::primitives::grant::GrantDuration::ExpiresAfter { seconds } => {
-            format!("expires-after:{seconds}s")
-        }
-    }
-}
-
-fn data_scope_label(data_scope: &DataScope) -> String {
-    match data_scope {
-        DataScope::None => "all data".into(),
-        DataScope::AllResources => "all current and future resources".into(),
-        DataScope::Resources { resource_ids } => format!(
-            "resources: {}",
-            resource_ids
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-    }
-}
-
 fn permission_key(summary: &package::GrantRequestSummary) -> String {
     format!(
-        "{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}",
+        summary.holder.as_deref().unwrap_or_default(),
         summary.scope_label,
         summary.data_scope_label,
         summary.condition,

@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Action Scripts</title>
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; padding: 1rem; color: var(--color-text); background: var(--color-surface); font: 1rem/1.45 system-ui, sans-serif; }
+main { max-width: 52rem; margin: auto; display: grid; gap: 1rem; }
+section { min-width: 0; padding: 1rem; border: 1px solid var(--color-border); border-radius: .75rem; background: var(--color-surface-raised); }
+h1, h2, p, pre, ol { margin: 0 0 .75rem; }
+h1 { font-size: 1.4rem; } h2 { font-size: 1.1rem; }
+label { display: block; margin-bottom: .25rem; font-weight: 600; }
+textarea { width: 100%; padding: .55rem; border: 1px solid var(--color-border); border-radius: .45rem; color: var(--color-text); background: var(--color-surface); font: inherit; resize: vertical; }
+#source, pre, code { font-family: ui-monospace, monospace; font-size: .9rem; }
+pre, #tools li { white-space: pre-wrap; overflow-wrap: anywhere; }
+pre { padding: .6rem; border-radius: .45rem; background: var(--color-surface); }
+.actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }
+button { min-height: 2.25rem; padding: .45rem .8rem; border: 0; border-radius: .45rem; font: inherit; color: var(--color-accent-contrast); background: var(--color-accent); cursor: pointer; }
+button.secondary { color: var(--color-text); background: var(--color-surface-hover); }
+button:disabled { opacity: .55; cursor: not-allowed; }
+:focus-visible { outline: .2rem solid var(--color-focus-ring); outline-offset: .1rem; }
+.muted { color: var(--color-text-muted); }
+.warning { color: var(--color-warning-text); }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body><main>
+<section>
+  <h1>Action Scripts</h1>
+  <p class="muted">A script calls tools of your other apps, step by step. Each step uses the permission you gave this app under Settings, Permissions. Steps that can change something always ask you first and show the exact values.</p>
+  <details id="tools"><summary>Tools a script can use</summary><ul></ul></details>
+</section>
+<section>
+  <label for="goal">What should happen?</label>
+  <textarea id="goal" rows="2" maxlength="4000"></textarea>
+  <div class="actions"><button id="write" class="secondary" type="button">Write a script with the local model</button></div>
+  <label for="source" style="margin-top:1rem">Script</label>
+  <textarea id="source" rows="7" spellcheck="false" autocapitalize="off" maxlength="8192"></textarea>
+  <div class="actions"><button id="start" type="button">Check script</button></div>
+</section>
+<section id="run" hidden>
+  <h2>Current run</h2>
+  <ol id="steps"></ol>
+  <div id="next">
+    <p id="next-title"></p>
+    <pre id="arguments"></pre>
+    <p id="doubt" class="warning"></p>
+  </div>
+  <div id="done"><p>Finished. Result:</p><pre id="result"></pre></div>
+  <div class="actions">
+    <button id="continue" type="button">Run</button>
+    <button id="repeat" type="button">Run this step again</button>
+    <button id="discard" class="secondary" type="button">Discard run</button>
+  </div>
+</section>
+<p id="status" role="status" aria-live="polite"></p>
+<div class="actions"><button id="stop" class="secondary" type="button" hidden>Stop</button></div>
+</main>
+<script type="module">
+/* runs.mjs */
+
+const $ = (selector) => document.querySelector(selector);
+const host = window.appHost;
+const engine = { provider: "com.ma-zierl.action-script", capability: "agent.run" };
+let activeRun = null;
+let stopping = false;
+
+/** One engine job. Rejects when Kestral gives no report. */
+async function job(request) {
+  const settings = await host.getConfig();
+  const local_apps = (settings.local_apps ?? "").split(",").map((id) => id.trim()).filter(Boolean);
+  const message = { role: "user", content: JSON.stringify({ ...request, local_apps }) };
+  const { result } = await host.invoke(
+    engine,
+    { messages: [message], max_duration_secs: 600 },
+    `Action script: ${request.job}`,
+    (event) => { if (event?.kind === "invocation-start") activeRun = event.run_id; },
+  );
+  if (result.kind === "completed") return JSON.parse(result.result.text);
+  throw new Error(result.error ?? `Kestral did not run the engine (${result.reason}).`);
+}
+
+const run = new ScriptRun(host, job);
+
+function render() {
+  const report = run.report;
+  $("#run").hidden = run.saved === null;
+  const next = report?.next;
+  const step = next?.kind === "step" ? next : null;
+  $("#steps").replaceChildren(...(report?.steps ?? []).map((item, index) => {
+    const line = document.createElement("li");
+    const number = step?.number ?? report.steps.length + 1;
+    const state = index + 1 < number ? "done" : index + 1 === number ? "next" : "waiting";
+    const from = item.sources.length ? `, receives data from ${item.sources.join(", ")}` : "";
+    line.textContent = `${item.alias} (${item.effect}${item.asks ? ", asks you" : ""}${from}): ${state}`;
+    return line;
+  }));
+  $("#next").hidden = step === null;
+  if (step) {
+    $("#next-title").textContent = `Step ${step.number} calls ${step.alias} with these values:`;
+    $("#arguments").textContent = step.arguments;
+    const doubt = run.uncertain
+      ? "The last try of this step did not finish cleanly. It may have taken effect. Check that before you run it again."
+      : step.previous
+        ? "The last try of this step did not run."
+        : "";
+    // The detail belongs to the last answered try, not to one without an answer.
+    const detail = run.saved.attempt === null ? step.previous?.detail : "";
+    $("#doubt").textContent = [doubt, detail].filter(Boolean).join(" ");
+  }
+  $("#done").hidden = next?.kind !== "done";
+  if (next?.kind === "done") $("#result").textContent = next.result;
+  $("#continue").hidden = step === null || run.uncertain;
+  $("#repeat").hidden = step === null || !run.uncertain;
+}
+
+async function busy(text, action) {
+  const controls = document.querySelectorAll("button:not(#stop), textarea");
+  controls.forEach((control) => { control.disabled = true; });
+  stopping = false;
+  $("#stop").hidden = false;
+  $("#status").textContent = text;
+  try {
+    $("#status").textContent = (await action()) ?? "";
+  } catch (error) {
+    $("#status").textContent = error.message;
+  } finally {
+    controls.forEach((control) => { control.disabled = false; });
+    $("#stop").hidden = true;
+    activeRun = null;
+    render();
+  }
+}
+
+/** Run steps until one does not finish, the owner stops, or none is left. */
+async function advance(repeat) {
+  do {
+    const report = await run.step(repeat);
+    repeat = false;
+    render();
+    if (report.kind === "rejected") return `Not run: ${report.error}`;
+    if (report.next.kind === "done") return "Finished.";
+    if (report.next.previous) return "Stopped at this step.";
+  } while (!stopping);
+  return "Stopped before the next step.";
+}
+
+$("#write").addEventListener("click", () => busy("The model is writing…", async () => {
+  const goal = $("#goal").value.trim();
+  if (!goal) return "Say what should happen first.";
+  const report = await job({ job: "write", goal });
+  if (report.kind === "rejected") return report.error;
+  $("#source").value = report.source;
+  return report.error
+    ? `The model's script is not valid: ${report.error}`
+    : "Read the script before you check and run it.";
+}));
+$("#start").addEventListener("click", () => busy("Checking…", async () => {
+  if (run.uncertain) return "Discard the current run first: one of its steps is unresolved.";
+  const report = await run.start($("#source").value, $("#goal").value.trim());
+  return report.kind === "rejected"
+    ? `Not accepted: ${report.error}`
+    : "The script is valid. Nothing has run yet.";
+}));
+$("#continue").addEventListener("click", () => busy("Running…", () => advance(false)));
+$("#repeat").addEventListener("click", () => busy("Running again…", () => advance(true)));
+$("#discard").addEventListener("click", () => busy("Discarding…", () => run.discard()));
+$("#stop").addEventListener("click", () => {
+  stopping = true;
+  $("#status").textContent = "Stopping…";
+  if (activeRun) host.cancelRun(activeRun).catch(() => {});
+});
+$("#tools").addEventListener("toggle", (event) => {
+  if (!event.target.open) return;
+  busy("Loading tools…", async () => {
+    const report = await job({ job: "tools" });
+    const lines = [
+      ...report.tools.map((tool) => `${tool.signature}: ${tool.effect}${tool.asks ? ", asks you" : ""}`),
+      ...Object.entries(report.unavailable).map(([name, reason]) => `${name} is not usable: ${reason}`),
+    ];
+    if (!lines.length) lines.push("None yet. Give this app access to tools under Settings, Permissions.");
+    $("#tools ul").replaceChildren(...lines.map((text) => {
+      const line = document.createElement("li");
+      line.textContent = text;
+      return line;
+    }));
+  });
+});
+
+host.ready();
+busy("Loading…", async () => {
+  await run.load();
+  if (run.saved) $("#goal").value = run.saved.goal;
+  if (run.saved) $("#source").value = JSON.parse(run.saved.journal).source;
+});
+</script>
+</body>
+</html>

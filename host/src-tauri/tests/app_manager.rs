@@ -438,7 +438,7 @@ fn deny_installs_the_app_but_issues_no_grant() {
     assert!(harness.kernel.installed_app(&app_id).is_ok());
     assert_eq!(harness.kernel.grants_for(&app_id).len(), 0);
     let view = harness.view("com.example.denied").unwrap();
-    assert_eq!(view.status, AppStatus::NeedsPermissions);
+    assert_eq!(view.status, AppStatus::Active);
     assert_eq!(view.missing_permissions, 1);
 }
 
@@ -740,3 +740,28 @@ fn bundled_apps_are_marked_and_not_removable() {
 }
 mod support;
 use support::*;
+
+#[test]
+fn a_restored_app_whose_backend_did_not_start_is_failed_not_active() {
+    let mut harness = Harness::new("dormant", true);
+    let store = Arc::new(app_host_kernel::durable::MemoryKernelStateStore::default());
+    let chrome = harness.chrome.clone();
+    harness.kernel = Kernel::with_state_store(chrome.clone(), store.clone()).unwrap();
+    install_notes_provider(&mut harness.kernel);
+    let dir = harness.scratch_root().join("pkg");
+    write_package(&dir, none_package("com.example.dormant", "1.0.0"));
+    harness.install(&dir).unwrap();
+
+    // A restart restores the registration; handlers return only on activation.
+    harness.kernel = Kernel::with_state_store(chrome, store).unwrap();
+    harness
+        .manager
+        .record_failure("com.example.dormant", "backend would not start".into());
+
+    let view = harness.view("com.example.dormant").unwrap();
+    assert_eq!(view.status, AppStatus::Failed);
+    assert_eq!(
+        view.status_detail.as_deref(),
+        Some("backend would not start")
+    );
+}

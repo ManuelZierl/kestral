@@ -34,6 +34,9 @@ pub(crate) fn requires_protocol_version_header(version: &str) -> bool {
 #[serde(deny_unknown_fields)]
 pub struct McpToolDefinition {
     pub name: String,
+    /// Human-readable name the server offers for the tool, if any.
+    #[serde(default)]
+    pub title: Option<String>,
     pub description: String,
     pub input_schema: JsonObject,
     #[serde(default)]
@@ -69,8 +72,16 @@ pub fn parse_tool(tool: &Value) -> Result<McpToolDefinition, McpError> {
             )))
         }
     };
+    let title = tool
+        .get("title")
+        .or_else(|| tool.pointer("/annotations/title"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|title| !title.is_empty() && title.chars().count() <= 80)
+        .map(str::to_string);
     Ok(McpToolDefinition {
         name: name.to_string(),
+        title,
         description: tool
             .get("description")
             .and_then(Value::as_str)

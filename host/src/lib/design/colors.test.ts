@@ -72,6 +72,7 @@ const TEXT_PAIRS: Pair[] = [
   { foreground: "textMuted", background: "surface", label: "secondary text on cards" },
   { foreground: "textMuted", background: "surfaceRaised", label: "secondary text on panels" },
   { foreground: "textMuted", background: "bgGradientB", label: "secondary text on workspace" },
+  { foreground: "textMuted", background: "surfaceMuted", label: "neutral chip" },
   { foreground: "textSoft", background: "surfaceRaised", label: "chat secondary text" },
   { foreground: "textSoft", background: "surfaceMuted", label: "chat secondary on muted" },
   // Timestamps, hints and placeholders are body text for contrast purposes.

@@ -26,6 +26,7 @@ const EVENTS: &[(&str, &str)] = &[
     (super::CHROME_OAUTH_EVENT, "OAuthPublicEvent"),
     (super::CHROME_REQUEST_EVENT, "ChromeRequest"),
     (super::CHROME_REQUEST_EXPIRED_EVENT, "u64"),
+    (super::CHROME_REQUEST_RESOLVED_EVENT, "ResolvedRequest"),
 ];
 
 /// A host command name and the state scopes it invalidates.

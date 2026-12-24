@@ -4,7 +4,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use mcp_adapter::stdio::{app_container_moniker, StdioTransport};
+use mcp_adapter::stdio::StdioTransport;
 use mcp_adapter::{McpTransport, RequestOptions};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -207,12 +207,11 @@ pub(crate) fn run_migration_command(
             let command = resolve_sandboxed_command(&command, payload_dir)?;
             Box::new(
                 StdioTransport::spawn_sandboxed(
-                    &app_container_moniker(app_id),
+                    app_id,
                     &command,
                     &args,
                     payload_dir,
                     candidate_dir,
-                    &environment,
                 )
                 .map_err(|error| format!("start sandboxed app-data migration failed: {error}"))?,
             )

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("$lib/hostTransport", () => ({
   pairRemoteConnection: vi.fn(),
+  remoteSessionEnded: { subscribe: (run: (ended: boolean) => void) => (run(false), () => {}) },
   remoteUrlDefault: vi.fn(() => "http://localhost:1420"),
   signInRemoteConnection: vi.fn(),
 }));
@@ -11,7 +12,7 @@ vi.mock("$lib/remotePasskeys", () => ({
 }));
 
 import { CommandError } from "$lib/commandError";
-import { signInRemoteConnection } from "$lib/hostTransport";
+import { pairRemoteConnection, signInRemoteConnection } from "$lib/hostTransport";
 import RemoteConnection from "./RemoteConnection.svelte";
 
 describe("browser Host URL connection screen", () => {
@@ -23,7 +24,7 @@ describe("browser Host URL connection screen", () => {
     const input = screen.getByLabelText("Host URL") as HTMLInputElement;
     expect(input.value).toBe("http://localhost:1420");
     expect(input.getAttribute("aria-describedby")).toBe("host-url-help");
-    expect(screen.getByText(/The page address works only if it proxies/)).toBeTruthy();
+    expect(screen.getByText(/Usually this is the address of this page/)).toBeTruthy();
     expect(screen.getByText(/http:\/\/localhost:4310/)).toBeTruthy();
 
     await fireEvent.click(screen.getByRole("button", { name: "Sign in with passkey" }));
@@ -77,6 +78,8 @@ describe("browser Host URL connection screen", () => {
 
     it("reports a reachable API and the next pairing step without signing in", async () => {
       const request = stubFetch(Response.json({ paired: false, authenticated: false }));
+      // The page also asks once on opening, to lead with the likely step.
+      request.mockImplementation(async () => Response.json({ paired: false, authenticated: false }));
 
       const status = await checkConnection();
 
@@ -93,7 +96,8 @@ describe("browser Host URL connection screen", () => {
 
       const status = await checkConnection("http://kestral.home.arpa");
 
-      expect(request).not.toHaveBeenCalled();
+      // Only the check made on opening, for the page's own loopback address.
+      expect(request.mock.calls.every((call: unknown[]) => String(call[0]).startsWith("http://localhost:1420"))).toBe(true);
       expect(status.textContent).toContain("Remote passkeys require HTTPS");
       expect(status.textContent).toContain("LAN HTTP is not a secure alternative");
       expect(status.classList.contains("check-error")).toBe(true);
@@ -128,5 +132,18 @@ describe("browser Host URL connection screen", () => {
       await fireEvent.input(screen.getByLabelText("Host URL"), { target: { value: "https://other.home.arpa" } });
       expect(screen.queryByRole("status")).toBeNull();
     });
+  });
+
+  it("says in plain words that a cancelled pairing used up its code", async () => {
+    vi.mocked(pairRemoteConnection).mockRejectedValueOnce(
+      new DOMException("The operation either timed out or was not allowed. See: https://www.w3.org/", "NotAllowedError"),
+    );
+    render(RemoteConnection, { onConnected: vi.fn() });
+    await fireEvent.input(screen.getByLabelText("Pairing code"), { target: { value: "code" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Pair this browser" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("No passkey was created. The pairing code is now used up.");
+    expect(alert.textContent).not.toContain("w3.org");
   });
 });

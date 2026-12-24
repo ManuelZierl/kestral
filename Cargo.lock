@@ -2706,6 +2706,7 @@ dependencies = [
  "reqwest 0.12.28",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "thiserror 2.0.21",
  "tiny_http",
  "windows-sys 0.59.0",

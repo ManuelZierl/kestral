@@ -1,8 +1,15 @@
 <script lang="ts">
   import "$lib/stores/theme";
   import { hasErrorCode } from "$lib/commandError";
-  import { pairRemoteConnection, remoteUrlDefault, signInRemoteConnection } from "$lib/hostTransport";
-  import { passkeysAvailable } from "$lib/remotePasskeys";
+  import {
+    pairRemoteConnection,
+    remoteSessionEnded,
+    remoteUrlDefault,
+    signInRemoteConnection,
+  } from "$lib/hostTransport";
+  import { cancelPasskey, passkeysAvailable } from "$lib/remotePasskeys";
+  import { onMount } from "svelte";
+  import { hasUnsentText } from "$lib/stores/tabDrafts";
   import { checkRemoteSetup, type RemoteSetupCheck } from "$lib/remoteSetupCheck";
 
   interface Props {
@@ -16,6 +23,14 @@
   let error = $state<string | null>(null);
   let checking = $state(false);
   let checkResult = $state<RemoteSetupCheck | null>(null);
+  /** Whether the host has an owner passkey yet; `null` while unknown. */
+  let paired = $state<boolean | null>(null);
+
+  onMount(() => {
+    void checkRemoteSetup(url, window.location.origin).then((result) => {
+      paired = result.paired ?? null;
+    });
+  });
 
   async function checkConnection() {
     const checkedUrl = url;
@@ -29,22 +44,25 @@
   }
 
   async function signIn() {
-    await runConnection(() => signInRemoteConnection(url));
+    await runConnection(() => signInRemoteConnection(url), "sign-in");
   }
 
   async function pair(event: SubmitEvent) {
     event.preventDefault();
-    await runConnection(() => pairRemoteConnection(url, pairingCode));
+    await runConnection(() => pairRemoteConnection(url, pairingCode), "pair");
   }
 
-  async function runConnection(connect: () => Promise<void>) {
+  async function runConnection(connect: () => Promise<void>, action: "sign-in" | "pair") {
     connecting = true;
     error = null;
     try {
       await connect();
       onConnected();
     } catch (failure) {
-      error = connectionErrorMessage(failure);
+      error = connectionErrorMessage(failure, action);
+      if (/origin not allowed/i.test(error)) {
+        error = (await checkRemoteSetup(url, window.location.origin)).message;
+      }
     } finally {
       connecting = false;
     }
@@ -53,13 +71,69 @@
   // A failed `fetch` to an unreachable host carries a bare browser message such
   // as "Failed to fetch", which tells the user nothing actionable. Validation and
   // auth failures already carry human-readable messages, so pass those through.
-  function connectionErrorMessage(failure: unknown): string {
+  function connectionErrorMessage(failure: unknown, action: "sign-in" | "pair"): string {
+    if (failure instanceof DOMException) return passkeyErrorMessage(failure.name, action);
     if (hasErrorCode(failure, "host_unreachable")) {
       return `Could not connect to the Kestral backend at ${url}. Check the Host URL, backend, and tunnel. If the origins differ, verify HOST_REMOTE_ORIGIN matches this page.`;
     }
-    return failure instanceof Error ? failure.message : String(failure);
+    const message = failure instanceof Error ? failure.message : String(failure);
+    if (/pairing code is invalid or expired/i.test(message)) {
+      return "That pairing code is wrong, expired or already used. Run host-server owner pair for a new one.";
+    }
+    return message;
+  }
+
+  // The host gives a pairing code away when pairing starts, so a passkey that
+  // then does not happen leaves it used up.
+  function passkeyErrorMessage(name: string, action: "sign-in" | "pair"): string {
+    const usedCode = "The pairing code is now used up. Run host-server owner pair for a new one.";
+    if (name === "NotAllowedError" || name === "AbortError") {
+      return action === "pair"
+        ? `No passkey was created. ${usedCode}`
+        : "No passkey was used. If this browser is new, pair it below.";
+    }
+    if (name === "InvalidStateError" && action === "pair") {
+      return `This device already has a passkey for Kestral, so sign in with it. ${usedCode}`;
+    }
+    const reason = name === "SecurityError"
+      ? "This address cannot use passkeys for this host. Open Kestral at the address it was set up for."
+      : "The passkey could not be used. Try again.";
+    return action === "pair" ? `${reason} ${usedCode}` : reason;
   }
 </script>
+
+{#snippet signInStep(primary: boolean)}
+  <button
+    type="button"
+    class:secondary={!primary}
+    onclick={signIn}
+    disabled={connecting || !passkeysAvailable()}
+  >
+    {connecting ? "Waiting for passkey..." : "Sign in with passkey"}
+  </button>
+{/snippet}
+
+{#snippet pairingStep(primary: boolean)}
+  <form class="pairing" onsubmit={pair}>
+    <p class="pairing-help">Run <code>host-server owner pair</code> through SSH, then enter the one-time code shown there.</p>
+    <label>
+      Pairing code
+      <input
+        class="code"
+        bind:value={pairingCode}
+        type="text"
+        autocomplete="one-time-code"
+        autocapitalize="off"
+        autocorrect="off"
+        spellcheck="false"
+        required
+      />
+    </label>
+    <button type="submit" class:secondary={!primary} disabled={connecting || !passkeysAvailable()}>
+      {connecting ? "Waiting for passkey..." : "Pair this browser"}
+    </button>
+  </form>
+{/snippet}
 
 <main class="connection-page">
   <section class="connection-card">
@@ -68,14 +142,20 @@
     <p class="description">
       Sign in with a passkey to use this browser as your trusted owner console. Kestral files, configuration, and provider secrets stay on the host.
     </p>
+    {#if $remoteSessionEnded}
+      <p class="session-ended" role="status">
+        Your session ended. This happens when the host restarts or after a long pause.
+        {hasUnsentText() ? "Sign in again; your unsent text is still here." : "Sign in again to continue."}
+      </p>
+    {/if}
     <label>
       Host URL
       <input bind:value={url} oninput={() => { checkResult = null; }} type="url" autocomplete="url" aria-describedby="host-url-help" required />
     </label>
     <p id="host-url-help" class="url-help">
-      The page address works only if it proxies <code>/api/</code> to Kestral.
-      If you serve the browser client separately, enter the backend address
-      (e.g. <code>http://localhost:4310</code> for the documented two-port SSH tunnel).
+      Usually this is the address of this page, which forwards <code>/api/</code> to Kestral.
+      A separate backend address (such as <code>http://localhost:4310</code> in a two-port SSH tunnel)
+      works only if the page's security policy and the host's allowed origin permit it.
     </p>
     <p class="connection-help">
       On your LAN, use a stable HTTPS hostname with a trusted certificate.
@@ -93,20 +173,19 @@
     {#if error}
       <p class="error" role="alert">{error}</p>
     {/if}
-    <button type="button" onclick={signIn} disabled={connecting || !passkeysAvailable()}>
-      {connecting ? "Waiting for passkey..." : "Sign in with passkey"}
-    </button>
-    <div class="divider" aria-hidden="true"><span>Pair a new browser</span></div>
-    <form class="pairing" onsubmit={pair}>
-      <p class="pairing-help">Run <code>host-server owner pair</code> through SSH, then enter the one-time code shown there.</p>
-      <label>
-        Pairing code
-        <input bind:value={pairingCode} type="password" autocomplete="one-time-code" required />
-      </label>
-      <button type="submit" disabled={connecting || !passkeysAvailable()}>
-        {connecting ? "Waiting for passkey..." : "Pair this browser"}
-      </button>
-    </form>
+    <!-- The likely step comes first and is the only prominent one. -->
+    {#if paired === false}
+      {@render pairingStep(true)}
+      <div class="divider" aria-hidden="true"><span>Already paired</span></div>
+      {@render signInStep(false)}
+    {:else}
+      {@render signInStep(true)}
+      <div class="divider" aria-hidden="true"><span>New browser</span></div>
+      {@render pairingStep(false)}
+    {/if}
+    {#if connecting}
+      <button type="button" class="secondary" onclick={cancelPasskey}>Cancel</button>
+    {/if}
   </section>
 </main>
 
@@ -152,6 +231,14 @@
   .description {
     margin: 0 0 0.5rem;
     color: var(--color-text-muted);
+    line-height: 1.5;
+  }
+  .session-ended {
+    margin: 0;
+    padding: 0.75rem;
+    border: 1px solid var(--color-border);
+    border-radius: 0.5rem;
+    background: var(--color-surface-raised);
     line-height: 1.5;
   }
   .url-help {
@@ -215,6 +302,10 @@
     color: var(--color-text);
     background: var(--color-surface-raised);
     font: inherit;
+  }
+  input.code {
+    font-family: "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+    font-size: 0.875rem;
   }
   input:focus-visible {
     outline: 2px solid var(--color-accent);

@@ -3,7 +3,7 @@
 
 import type { JsonObject, JsonValue } from "./api";
 
-export type HostStateScope = "apps" | "artifacts" | "chat" | "config" | "grants" | "mcp-export" | "profiles" | "publisher-trust" | "records";
+export type HostStateScope = "apps" | "artifacts" | "chat" | "config" | "grants" | "mcp-export" | "profiles" | "publisher-trust" | "records" | "system-reset";
 
 export interface HostCommands {
   app_surface_events: {
@@ -31,7 +31,7 @@ export interface HostCommands {
   bind_thread_identity: {
     args: { threadId: string; identityId: string };
     result: void;
-    refreshes: ["chat", "config", "grants", "records"];
+    refreshes: ["apps", "chat", "config", "grants", "records"];
   };
   bootstrap_startup_apps: {
     args: {};
@@ -52,10 +52,23 @@ export interface HostCommands {
     args: { sessionId: string };
     result: void;
   };
+  cancel_mcp_connect: {
+    args: { serverId: string };
+    result: void;
+  };
   cancel_surface_action: {
     args: { binding: SurfaceBinding; runId: string };
     result: void;
     refreshes: ["artifacts", "records"];
+  };
+  cancel_system_reset: {
+    args: {};
+    result: void;
+    refreshes: ["system-reset"];
+  };
+  check_credential_store: {
+    args: {};
+    result: string | null;
   };
   clear_mcp_http_auth_secret: {
     args: { serverId: string };
@@ -82,14 +95,14 @@ export interface HostCommands {
     refreshes: ["apps", "artifacts", "chat", "config", "grants", "records"];
   };
   create_chat_thread: {
-    args: {};
+    args: { agentEngine?: string | null };
     result: ChatThread;
     refreshes: ["chat"];
   };
   create_identity: {
     args: { request: IdentitySpec };
     result: void;
-    refreshes: ["chat", "config", "grants", "records"];
+    refreshes: ["apps", "chat", "config", "grants", "records"];
   };
   create_kestral_profile: {
     args: { request: CreateKestralProfileRequest };
@@ -114,7 +127,7 @@ export interface HostCommands {
   delete_identity: {
     args: { id: string };
     result: void;
-    refreshes: ["chat", "config", "grants", "records"];
+    refreshes: ["apps", "chat", "config", "grants", "records"];
   };
   delete_kestral_profile: {
     args: { profileId: string };
@@ -131,6 +144,11 @@ export interface HostCommands {
     result: void;
     refreshes: ["config"];
   };
+  delete_routine: {
+    args: { id: string };
+    result: void;
+    refreshes: ["records"];
+  };
   disconnect_mcp_server: {
     args: { serverId: string };
     result: void;
@@ -139,6 +157,15 @@ export interface HostCommands {
   discover_connector_models_draft: {
     args: { kind: ConnectorKind; baseUrl: string; defaultModel?: string | null; apiKeySecretName?: string | null };
     result: ModelListResult;
+  };
+  dismiss_system_reset_notice: {
+    args: {};
+    result: void;
+    refreshes: ["system-reset"];
+  };
+  dismiss_timed_out_request: {
+    args: { requestId: number };
+    result: void;
   };
   drain_event_inbox: {
     args: { binding: SurfaceBinding };
@@ -149,7 +176,7 @@ export interface HostCommands {
     result: EventInboxStatus;
   };
   export_portable_profile: {
-    args: { destination: string };
+    args: { destination: string; replaceExisting?: boolean | null };
     result: PortableExportResult;
   };
   get_active_kestral_profile: {
@@ -163,6 +190,10 @@ export interface HostCommands {
   get_chat_prompt_preview: {
     args: { candidateConfig?: JsonObject | null; threadId?: string | null };
     result: ChatPromptPreview;
+  };
+  get_chat_request_status: {
+    args: { threadId: string; requestId: string };
+    result: ChatRequestStatus;
   };
   get_chat_thread: {
     args: { threadId: string };
@@ -187,6 +218,14 @@ export interface HostCommands {
   get_surface_ui: {
     args: { appId: string; surface: string; remote: boolean };
     result: SurfaceUiView | null;
+  };
+  get_system_reset_status: {
+    args: {};
+    result: SystemResetStatus;
+  };
+  get_thread_identity: {
+    args: { threadId: string };
+    result: ThreadIdentityView;
   };
   grant_artifact_access: {
     args: { holder: string; target: ArtifactAccessTarget };
@@ -279,7 +318,7 @@ export interface HostCommands {
   };
   list_identities: {
     args: {};
-    result: Identity[];
+    result: IdentityView[];
   };
   list_installed_apps: {
     args: {};
@@ -301,6 +340,14 @@ export interface HostCommands {
     args: {};
     result: McpServerStatusView[];
   };
+  list_mcp_shareable_capabilities: {
+    args: {};
+    result: McpExportedCapability[];
+  };
+  list_package_permission_requests: {
+    args: {};
+    result: PackagePermissionRequest[];
+  };
   list_publisher_trust: {
     args: {};
     result: TrustRecord[];
@@ -312,6 +359,10 @@ export interface HostCommands {
   list_routines: {
     args: {};
     result: Routine[];
+  };
+  list_timed_out_requests: {
+    args: {};
+    result: ChromeRequest[];
   };
   list_trusted_file_resources: {
     args: {};
@@ -340,6 +391,10 @@ export interface HostCommands {
   plan_managed_app_transition: {
     args: { request: ManagedAppTransitionRequest };
     result: ManagedAppTransitionPlan;
+  };
+  preview_routine: {
+    args: { request: RoutineSpec };
+    result: Preview;
   };
   purge_artifact: {
     args: { artifactId: string };
@@ -395,17 +450,23 @@ export interface HostCommands {
     result: void;
     refreshes: ["grants", "records"];
   };
+  request_package_permission: {
+    args: { appId: string; holder: string; request: GrantRequest };
+    result: void;
+    refreshes: ["grants", "records"];
+  };
   request_system_reset: {
     args: { confirmation: string };
     result: SystemResetRequestResult;
+    refreshes: ["system-reset"];
   };
   resolve_approval: {
     args: { requestId: number; approved: boolean };
-    result: void;
+    result: Resolution;
   };
   resolve_install_approval: {
     args: { requestId: number; eventApproved?: boolean | null; grantApprovals: boolean[] };
-    result: void;
+    result: Resolution;
   };
   resolve_llm_oauth_prompt: {
     args: { sessionId: string; promptId: string; value?: string | null; cancelled: boolean };
@@ -440,7 +501,7 @@ export interface HostCommands {
     args: { threadId: string; message: string; requestId: string };
     result: SendChatMessageResult;
     progress: ChatStreamEvent;
-    refreshes: ["artifacts", "chat", "records"];
+    refreshes: ["artifacts", "chat", "grants", "records"];
   };
   set_app_enabled: {
     args: { appId: string; enabled: boolean };
@@ -545,6 +606,16 @@ export interface HostCommands {
     result: HostConfig;
     refreshes: ["config"];
   };
+  update_identity: {
+    args: { id: string; request: IdentitySpec };
+    result: void;
+    refreshes: ["apps", "chat", "config", "grants", "records"];
+  };
+  update_routine: {
+    args: { id: string; request: RoutineSpec };
+    result: void;
+    refreshes: ["apps", "grants", "records"];
+  };
   upsert_connector_config: {
     args: { connector: ConnectorConfigView; acknowledgeDataEgress: boolean };
     result: ConnectorConfigView;
@@ -573,6 +644,7 @@ export interface HostEvents {
   "trusted-chrome:oauth": OAuthPublicEvent;
   "trusted-chrome:request": ChromeRequest;
   "trusted-chrome:request-expired": number;
+  "trusted-chrome:request-resolved": ResolvedRequest;
 }
 
 export interface ActionIntent {
@@ -685,8 +757,7 @@ export interface AppRevision {
 export type AppStatus =
   | "active"
   | "disabled"
-  | "failed"
-  | "needs-permissions";
+  | "failed";
 
 export interface AppStatusView {
   id: string;
@@ -696,6 +767,7 @@ export interface AppStatusView {
   bundled: boolean;
   enabled: boolean;
   status: AppStatus;
+  unsandboxed: boolean;
   status_detail: string | null;
   backend_kind: string;
   signature: string;
@@ -705,6 +777,7 @@ export interface AppStatusView {
   min_host_version: string | null;
   installed_at: string | null;
   revisions: AppRevision[];
+  active_revision_id: string | null;
   extension_contributions: AppExtensionContributionView[];
   removable: boolean;
 }
@@ -722,6 +795,12 @@ export interface AppThemeColor {
   description: string;
   light: string;
   dark: string;
+}
+
+export interface ApprovalFacts {
+  file_write?: FileWriteFacts;
+  binary?: BinaryFacts[];
+  model_request?: ModelRequestFacts;
 }
 
 export interface Artifact {
@@ -776,6 +855,12 @@ export interface AutomationDeclaration {
 export type BackendAuthorityMode =
   | "sandboxed"
   | "unsandboxed";
+
+export interface BinaryFacts {
+  field: string;
+  media_type: string | null;
+  bytes: number;
+}
 
 export interface Budget {
   max_runs: number;
@@ -1117,6 +1202,12 @@ export interface ChatPromptSkillView {
   status_reason: string | null;
 }
 
+export type ChatRequestStatus =
+  | { state: "running"; text: string; reasoning: string }
+  | { state: "completed" }
+  | { state: "interrupted" }
+  | { state: "unknown" };
+
 export interface ChatStreamEvent {
   kind: ChatStreamEventKind;
   content: string;
@@ -1155,6 +1246,7 @@ export interface ChatThreadSummary {
   created_at: string;
   updated_at: string;
   message_count: number;
+  identity_id: string | null;
 }
 
 export type ChromeNotice =
@@ -1163,10 +1255,10 @@ export type ChromeNotice =
   | { kind: "lease-conflict"; resource: string; holding_run: string; requesting_run: string };
 
 export type ChromeRequest =
-  | { kind: "grant-issuance"; request_id: number; prompt: GrantIssuancePrompt }
-  | { kind: "capability-approval"; request_id: number; prompt: CapabilityApprovalPrompt }
-  | { kind: "event-subscription"; request_id: number; prompt: EventSubscriptionPrompt }
-  | { kind: "install-approval"; request_id: number; prompt: InstallApprovalPrompt };
+  | { kind: "grant-issuance"; request_id: number; expires_at: string; prompt: GrantIssuancePrompt }
+  | { kind: "capability-approval"; request_id: number; expires_at: string; prompt: CapabilityApprovalPrompt; facts: ApprovalFacts }
+  | { kind: "event-subscription"; request_id: number; expires_at: string; prompt: EventSubscriptionPrompt }
+  | { kind: "install-approval"; request_id: number; expires_at: string; prompt: InstallApprovalPrompt };
 
 export interface CommandError {
   code: CommandErrorCode;
@@ -1178,6 +1270,7 @@ export type CommandErrorCode =
   | "command_failed"
   | "kernel_busy"
   | "mcp_authentication_failed"
+  | "mcp_isolated_start_failed"
   | "mcp_sandbox_unavailable";
 
 export type CompareAppConfigResult =
@@ -1308,7 +1401,8 @@ export type FileResourceGrantOperation =
   | "list"
   | "read"
   | "create-or-replace"
-  | "delete";
+  | "delete"
+  | "read-range";
 
 export type FileResourceKind =
   | "file"
@@ -1316,7 +1410,8 @@ export type FileResourceKind =
 
 export type FileResourceStatus =
   | "active"
-  | "removing";
+  | "removing"
+  | "missing";
 
 export interface FileResourceView {
   resource_id: string;
@@ -1325,6 +1420,15 @@ export interface FileResourceView {
   created_at: string;
   status: FileResourceStatus;
   watch_enabled: boolean;
+}
+
+export interface FileWriteFacts {
+  resource_name: string;
+  relative_path: string;
+  replaces_existing: boolean | null;
+  bytes: number;
+  text: string | null;
+  text_truncated: boolean;
 }
 
 export type GrantCondition =
@@ -1372,6 +1476,7 @@ export interface GrantRequest {
 }
 
 export interface GrantRequestSummary {
+  holder?: string;
   scope_label: string;
   data_scope_label: string;
   condition: string;
@@ -1428,7 +1533,15 @@ export interface HostStateChanged {
   scopes: string[];
 }
 
-export interface Identity {
+export interface IdentitySpec {
+  display_name: string;
+  agent_app_id: string;
+  profile_id: string;
+  instructions: string;
+  skills: string[];
+}
+
+export interface IdentityView {
   id: string;
   display_name: string;
   agent_app_id: string;
@@ -1436,14 +1549,7 @@ export interface Identity {
   instructions: string;
   skills: string[];
   zone: string;
-}
-
-export interface IdentitySpec {
-  display_name: string;
-  agent_app_id: string;
-  profile_id: string;
-  instructions: string;
-  skills: string[];
+  model_access: ModelAccess;
 }
 
 export type Initiator =
@@ -1492,6 +1598,7 @@ export type LedgerEvent =
   | { kind: "approval-requested"; run_id: string; capability: CapabilityRef; grant_id: string; data_scope: DataScope }
   | { kind: "approval-granted"; run_id: string; capability: CapabilityRef; grant_id: string; data_scope: DataScope }
   | { kind: "approval-denied"; run_id: string; capability: CapabilityRef; grant_id: string; data_scope: DataScope }
+  | { kind: "approval-expired"; run_id: string; capability: CapabilityRef; grant_id: string; data_scope: DataScope }
   | { kind: "artifact-produced"; run_id: string; artifact_id: string; artifact_type: string }
   | { kind: "run-ended"; run_id: string; terminal_state: RunTerminalState };
 
@@ -1759,11 +1866,22 @@ export interface McpServerStatusView {
   display_name: string;
   transport: McpTransportConfig;
   connected: boolean;
+  access: McpToolAccess | null;
+}
+
+export interface McpToolAccess {
+  tools: number;
+  allowed: number;
 }
 
 export type McpTransportConfig =
   | { kind: "stdio"; command: string; args: string[] }
   | { kind: "streamable-http"; url: string; authentication: McpHttpAuthentication };
+
+export type ModelAccess =
+  | "local-only"
+  | "cloud-enabled"
+  | "none";
 
 export interface ModelInfo {
   id: string;
@@ -1775,6 +1893,13 @@ export interface ModelInfo {
 export interface ModelListResult {
   models: ModelInfo[];
   message: string;
+}
+
+export interface ModelRequestFacts {
+  message: string | null;
+  message_truncated: boolean;
+  earlier_messages: number;
+  instruction_chars: number;
 }
 
 export type ModelVariant =
@@ -1803,7 +1928,13 @@ export type OAuthPublicEvent =
   | { kind: "progress"; session_id: string; message: string }
   | { kind: "prompt"; session_id: string; prompt_id: string; prompt: OAuthPrompt }
   | { kind: "completed"; session_id: string }
-  | { kind: "failed"; session_id: string; message: string };
+  | { kind: "failed"; session_id: string; message: string }
+  | { kind: "cancelled"; session_id: string };
+
+export type Origin =
+  | "routine"
+  | "step"
+  | "interrupted-step";
 
 export interface PackageInspection {
   staged_id: string;
@@ -1836,6 +1967,15 @@ export interface PackageInspection {
   warnings: string[];
   installable: boolean;
   blocking_error: string | null;
+  already_installed: boolean;
+  installed_version?: string;
+  retained_data: boolean;
+}
+
+export interface PackagePermissionRequest {
+  app_id: string;
+  holder: string;
+  request: GrantRequest;
 }
 
 export interface Pending {
@@ -1848,6 +1988,7 @@ export interface Pending {
   input: JsonObject;
   data_scope: DataScope;
   expires_at: string;
+  origin: Origin;
 }
 
 export type PermissionProposalSubmission =
@@ -1894,6 +2035,11 @@ export type PortableImportTarget =
 export interface PortableSecret {
   owner: string;
   name: string;
+}
+
+export interface Preview {
+  data_scope: DataScope | null;
+  next_at: string | null;
 }
 
 export type ProfileSource =
@@ -1946,8 +2092,20 @@ export type RefusalReason =
   | "grant-expired"
   | "grant-revoked"
   | "approval-denied"
+  | "approval-expired"
   | "cancelled"
   | "data-egress-blocked";
+
+export type Resolution =
+  | "recorded"
+  | "already-allowed"
+  | "already-refused"
+  | "expired";
+
+export interface ResolvedRequest {
+  request_id: number;
+  approved: boolean;
+}
 
 export interface RevokeKeyRequest {
   key_id: string;
@@ -1981,6 +2139,7 @@ export type RunTerminalState =
   | "completed"
   | "failed"
   | "cancelled"
+  | "refused"
   | "interrupted";
 
 export interface SecretSummary {
@@ -2004,6 +2163,11 @@ export interface SkillDeclaration {
   name: string;
   description: string;
   instructions: string;
+}
+
+export interface StreamedReply {
+  text: string;
+  reasoning: string;
 }
 
 export interface SurfaceActionOutcome {
@@ -2053,10 +2217,21 @@ export interface SystemResetRequestResult {
   restart_required: boolean;
 }
 
+export interface SystemResetStatus {
+  pending_since: string | null;
+  completed_at: string | null;
+}
+
 export type TextVerbosity =
   | "low"
   | "medium"
   | "high";
+
+export interface ThreadIdentityView {
+  identity_id: string | null;
+  display_name: string | null;
+  model_access: ModelAccess;
+}
 
 export type Trigger =
   | { kind: "interval"; seconds: number }

@@ -1,80 +1,32 @@
 use super::*;
 
 #[test]
-fn support_probe_reports_platform_isolation_availability() {
+fn support_probe_never_claims_one_dimension_alone() {
     let support = native_backend_sandbox_support();
 
-    #[cfg(windows)]
-    {
-        assert!(!support.supports_sandboxed_execution());
-        assert!(matches!(
-            support.filesystem,
-            SandboxFeatureSupport::Unsupported { reason } if reason.contains("not yet proven")
-        ));
-        assert!(matches!(
-            support.network,
-            SandboxFeatureSupport::Unsupported { reason } if reason.contains("not yet proven")
-        ));
-        assert!(matches!(
-            support.process_cleanup,
-            ProcessTreeCleanupSupport::WindowsJobObjectKillOnClose
-        ));
-    }
-
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
-    {
-        assert_eq!(support.filesystem, support.network);
-        if let Some(reason) = support.filesystem.reason() {
-            assert!(reason.contains("Bubblewrap"));
-        }
-        assert_eq!(
-            support.process_cleanup,
-            ProcessTreeCleanupSupport::UnixProcessGroupKill
-        );
-    }
-
-    #[cfg(all(
-        unix,
-        not(all(
+    assert_eq!(support.filesystem, support.network);
+    assert_eq!(
+        support.supports_sandboxed_execution(),
+        support.filesystem.is_supported()
+    );
+    if let Some(reason) = support.filesystem.reason() {
+        assert!(!reason.is_empty());
+        #[cfg(all(
             target_os = "linux",
             any(target_arch = "x86_64", target_arch = "aarch64")
-        ))
-    ))]
-    {
-        assert!(!support.supports_sandboxed_execution());
-        assert!(matches!(
-            support.filesystem,
-            SandboxFeatureSupport::Unsupported { reason } if reason.contains("read-only payload")
-        ));
-        assert!(matches!(
-            support.network,
-            SandboxFeatureSupport::Unsupported { reason } if reason.contains("deny-by-default network")
-        ));
-        assert!(matches!(
-            support.process_cleanup,
-            ProcessTreeCleanupSupport::UnixProcessGroupKill
-        ));
+        ))]
+        assert!(reason.contains("Bubblewrap"));
     }
-
-    #[cfg(not(any(unix, windows)))]
-    {
-        assert!(!support.supports_sandboxed_execution());
-        assert!(matches!(
-            support.filesystem,
-            SandboxFeatureSupport::Unsupported { reason } if reason.contains("read-only payload")
-        ));
-        assert!(matches!(
-            support.network,
-            SandboxFeatureSupport::Unsupported { reason } if reason.contains("deny-by-default network")
-        ));
-        assert!(matches!(
-            support.process_cleanup,
-            ProcessTreeCleanupSupport::Unsupported
-        ));
-    }
+    #[cfg(windows)]
+    assert_eq!(
+        support.process_cleanup,
+        ProcessTreeCleanupSupport::WindowsJobObjectKillOnClose
+    );
+    #[cfg(unix)]
+    assert_eq!(
+        support.process_cleanup,
+        ProcessTreeCleanupSupport::UnixProcessGroupKill
+    );
 }
 
 #[test]
@@ -104,15 +56,15 @@ fn sandboxed_policy_fails_closed_before_spawn() {
     ));
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
 #[test]
 fn configured_sandbox_rejects_relative_script_paths() {
-    let data_dir = std::env::temp_dir();
-    let error = linux_sandbox::prepare_stdio("node", &["server.mjs"], &data_dir)
-        .expect_err("relative scripts must not silently escape the sandbox");
+    let error = StdioTransport::spawn_sandboxed_stdio(
+        std::env::current_exe().unwrap().to_str().unwrap(),
+        &["server.mjs"],
+        &std::env::temp_dir(),
+    )
+    .err()
+    .expect("relative scripts must not silently escape the sandbox");
     assert!(error
         .to_string()
         .contains("requires absolute script and asset paths"));

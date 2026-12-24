@@ -1,19 +1,21 @@
-import { isKernelBusy } from "$lib/commandError";
+import { HostUnreachableError, isKernelBusy } from "$lib/commandError";
 import type { HostStateChanged } from "$lib/hostContract";
 import { get, writable } from "svelte/store";
 import { bootstrapStartupApps, getActiveKestralProfile, ledgerRecords, type LedgerRecord } from "$lib/api";
-import { isRemoteTransport, listenHostEvent, remoteUrlDefault } from "$lib/hostTransport";
-import { ensureChatThread, refreshChatThreads, resetChatThreads } from "$lib/stores/chatThreads";
+import { isRemoteTransport, listenHostEvent, reconnectRemoteEvents, remoteUrlDefault } from "$lib/hostTransport";
+import { chatDrafts, ensureChatThread, reconcileSends, refreshChatThreads, resetChatThreads } from "$lib/stores/chatThreads";
+import { holdDrafts } from "$lib/stores/tabDrafts";
 import { refreshApps, resetApps } from "$lib/stores/apps";
 import { refreshArtifacts, resetArtifacts } from "$lib/stores/artifacts";
 import { refreshConfig, resetConfig } from "$lib/stores/config";
 import { refreshGrants, resetGrants } from "$lib/stores/grants";
 import { resetIdentities } from "$lib/stores/identities";
-import { bindWorkspaceStorage, endWorkspaceSession, workspaceSession } from "./workspace";
+import { refreshSystemReset, resetSystemResetStatus } from "./systemReset";
+import { bindWorkspaceStorage, endWorkspaceSession, workspaceSession, isWorkspaceBound } from "./workspace";
 import { fileResources, fileResourcesLoaded } from "./fileResources";
 import { trustedNotices } from "./trustedNotices";
 import { pendingChromeRequests, startedOAuthSessions, oauthSessionResults } from "./chromeState";
-import { activityTarget, appSettingsTarget, artifactTarget, permissionTarget } from "./navigation";
+import { activityTarget, appSettingsTarget, artifactTarget, permissionTarget, settingsSection } from "./navigation";
 
 export type Tab = "chat" | "apps" | "stuff" | "settings" | "system";
 
@@ -62,6 +64,12 @@ export function refreshRecords(): Promise<void> {
   return refresh;
 }
 
+function reportRefreshError(error: unknown): void {
+  // A busy or unreachable host is shown by the connection status, if at all.
+  if (isKernelBusy(error) || error instanceof HostUnreachableError) return;
+  shellError.set(String(error));
+}
+
 async function refreshHostOnce(includeRecords: boolean) {
   const session = workspaceSession();
   try {
@@ -76,10 +84,7 @@ async function refreshHostOnce(includeRecords: boolean) {
     shellError.set(bootstrapError);
   } catch (error) {
     if (session !== workspaceSession()) return;
-    const message = String(error);
-    if (!isKernelBusy(error)) {
-      shellError.set(message);
-    }
+    reportRefreshError(error);
   }
 }
 
@@ -117,8 +122,7 @@ async function refreshChangedState(scopes: ReadonlySet<StateScope>): Promise<voi
     shellError.set(bootstrapError);
   } catch (error) {
     if (session !== workspaceSession()) return;
-    const message = String(error);
-    if (!isKernelBusy(error)) shellError.set(message);
+    reportRefreshError(error);
   }
 }
 
@@ -155,6 +159,17 @@ function refreshVisibleHost(): void {
   void refreshHost({ includeRecords: get(currentTab) === "system" });
 }
 
+/// The page may have been suspended or moved to another network. Nothing
+/// reports work or events lost in between, so read them again.
+function resumeHost(): void {
+  if (document.visibilityState !== "visible") return;
+  if (isRemoteTransport()) {
+    reconnectRemoteEvents();
+    reconcileSends();
+  }
+  refreshVisibleHost();
+}
+
 export async function initializeHost() {
   if (initialized) return;
   const session = workspaceSession();
@@ -168,6 +183,9 @@ export async function initializeHost() {
     const profile = await getActiveKestralProfile();
     if (session !== workspaceSession()) return;
     bindWorkspaceStorage(host, profile.profile_id);
+    // Before any stored chat state is read, and without holding back startup.
+    await refreshSystemReset().catch((error) => console.error("Read reset status failed", error));
+    if (session !== workspaceSession()) return;
     await refreshConfig();
     if (session !== workspaceSession()) return;
     await bootstrapStartupApps();
@@ -200,24 +218,26 @@ export function startPolling() {
       if (session === workspaceSession()) stateChanged(payload);
     }),
     listenHostEvent("host-remote:event-gap", () => {
-      if (session === workspaceSession()) queueStateRefresh(STATE_SCOPES);
+      if (session !== workspaceSession()) return;
+      reconcileSends();
+      queueStateRefresh(STATE_SCOPES);
     }),
   ]).then(([unlistenState, unlistenGap]) => () => {
     unlistenState();
     unlistenGap();
   });
   poller = setInterval(refreshVisibleHost, SAFETY_REFRESH_MS);
-  document.addEventListener("visibilitychange", refreshVisibleHost);
-  window.addEventListener("online", refreshVisibleHost);
-  window.addEventListener("pageshow", refreshVisibleHost);
+  document.addEventListener("visibilitychange", resumeHost);
+  window.addEventListener("online", resumeHost);
+  window.addEventListener("pageshow", resumeHost);
 }
 
 export function stopPolling() {
   if (poller) clearInterval(poller);
   poller = null;
-  document.removeEventListener("visibilitychange", refreshVisibleHost);
-  window.removeEventListener("online", refreshVisibleHost);
-  window.removeEventListener("pageshow", refreshVisibleHost);
+  document.removeEventListener("visibilitychange", resumeHost);
+  window.removeEventListener("online", resumeHost);
+  window.removeEventListener("pageshow", resumeHost);
   const unlisten = stateUnlisten;
   stateUnlisten = null;
   void unlisten?.then((stop) => stop());
@@ -225,6 +245,7 @@ export function stopPolling() {
 }
 
 export function disconnectWorkspace() {
+  if (isWorkspaceBound()) holdDrafts(get(chatDrafts));
   endWorkspaceSession();
   stopPolling();
   initialized = false;
@@ -234,6 +255,7 @@ export function disconnectWorkspace() {
   hostInitialized.set(false);
   bootstrapFailed.set(false);
   currentTab.set("chat");
+  settingsSection.set("general");
   activeAppId.set(null);
   shellError.set(null);
   records.set([]);
@@ -244,6 +266,7 @@ export function disconnectWorkspace() {
   resetGrants();
   resetConfig();
   resetIdentities();
+  resetSystemResetStatus();
   fileResources.set([]);
   fileResourcesLoaded.set(false);
   trustedNotices.set([]);

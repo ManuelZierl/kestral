@@ -25,6 +25,7 @@ use app_host_kernel::JsonObject;
 
 use host_lib::app_manager::{AppManager, AppStatus};
 use host_lib::config::HostConfigService;
+use host_lib::package::BackendAuthorityMode;
 use host_lib::publisher_trust::SignatureState;
 use host_lib::surface_ui::SurfaceUiRegistry;
 
@@ -114,9 +115,10 @@ fn submit(
 
 // -- tests --------------------------------------------------------------------
 
-#[cfg(target_os = "linux")]
+/// On Windows and macOS the whole backend, parser included, runs in Kestral's
+/// sandbox here; on Linux the package starts Bubblewrap for each parse.
 #[test]
-#[ignore = "requires examples/documents/build.py, Bubblewrap and the local parser environment"]
+#[ignore = "requires apps/documents/build.py and fixtures.py"]
 fn documents_preview_and_index_through_packaged_surface() {
     let scratch = Scratch::new();
     let mut kernel = Kernel::new(Arc::new(ApproveAll));
@@ -129,9 +131,15 @@ fn documents_preview_and_index_through_packaged_surface() {
         true,
     )
     .unwrap();
-    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/documents/dist");
+    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/documents/dist");
     let inspection = manager.inspect(&package).unwrap();
     assert!(inspection.installable, "{:?}", inspection.blocking_error);
+    let expected = if cfg!(target_os = "linux") {
+        BackendAuthorityMode::Unsandboxed
+    } else {
+        BackendAuthorityMode::Sandboxed
+    };
+    assert_eq!(inspection.backend_authority_mode, Some(expected));
     manager
         .install(
             &mut kernel,
@@ -149,37 +157,93 @@ fn documents_preview_and_index_through_packaged_surface() {
         }
         other => panic!("{other:?}"),
     };
-    let staged = call(
-        "stage",
-        json!({
-            "resource_id":"fixture", "path":"notes.txt", "upload":"u", "total_bytes":11, "offset":0,
-            "content_base64":"aGVsbG8g"
-        }),
-    );
-    assert_eq!(staged["received"], 6);
-    let preview = call(
-        "preview",
-        json!({
-            "resource_id":"fixture", "path":"notes.txt", "upload":"u", "total_bytes":11, "offset":6,
-            "content_base64":"d29ybGQ=", "format":"txt", "pages":1, "chunk_chars":1200
-        }),
-    );
+    assert_eq!(call("list", json!({}))["documents"], json!([]));
+    use base64::Engine as _;
+    let encode = |data: &[u8]| base64::engine::general_purpose::STANDARD.encode(data);
+
+    let mut segment = json!({
+        "resource_id": "fixture", "path": "notes.txt", "upload": "u", "total_bytes": 11,
+        "offset": 0, "content_base64": encode(b"hello "),
+    });
+    assert_eq!(call("stage", segment.clone())["received"], 6);
+    segment["offset"] = json!(6);
+    segment["content_base64"] = json!(encode(b"world"));
+    segment["format"] = json!("txt");
+    segment["pages"] = json!(1);
+    segment["chunk_chars"] = json!(1200);
+    let preview = call("preview", segment.clone());
     assert_eq!(preview["preview"][0][3], "hello world");
     assert_eq!(
         preview["sha256"],
         "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"
     );
     assert_eq!(
-        call("index", json!({"token":preview["token"], "excerpts":6}))["indexed"],
+        call("index", json!({"token": preview["token"], "excerpts": 6}))["indexed"],
         1
     );
-    assert_eq!(
-        call(
-            "remove",
-            json!({"resource_id":"fixture","path":"notes.txt"})
-        )["removed"],
-        1
-    );
+
+    let fixtures = std::env::var("KESTRAL_DOCUMENTS_FIXTURES")
+        .expect("KESTRAL_DOCUMENTS_FIXTURES names the folder fixtures.py wrote");
+    let ocr_only = "OCR text only: figures, charts, photos and handwriting are not interpreted";
+    let skipped = "1 image region(s) not read: the page has a text layer, so OCR was skipped";
+    for (name, chunks, location, excerpt, gaps) in [
+        (
+            "annual-report.pdf",
+            3,
+            "page 2",
+            "North quay 641 702",
+            json!([["page 3", skipped]]),
+        ),
+        (
+            "invoice-scan.pdf",
+            1,
+            "page 1",
+            "1318.50 EUR",
+            json!([["page 1", ocr_only]]),
+        ),
+        (
+            "pump-room-sign.png",
+            1,
+            "image 1",
+            "16 bar",
+            json!([["image 1", ocr_only]]),
+        ),
+        (
+            "support-handbook.docx",
+            7,
+            "paragraph 2",
+            "08:00 to 17:00",
+            json!([]),
+        ),
+        (
+            "operations.xlsx",
+            8,
+            "Staff · row 2",
+            "Overtime hours=35",
+            json!([]),
+        ),
+    ] {
+        let data = std::fs::read(Path::new(&fixtures).join(name)).unwrap();
+        segment["path"] = json!(name);
+        segment["total_bytes"] = json!(data.len());
+        segment["offset"] = json!(0);
+        segment["content_base64"] = json!(encode(&data));
+        segment["format"] = json!(name.rsplit('.').next().unwrap());
+        segment["pages"] = json!(5);
+        let preview = call("preview", segment.clone());
+        assert_eq!(preview["count"], chunks, "{name}: {preview}");
+        assert_eq!(preview["gaps"], gaps, "{name}");
+        assert!(
+            preview["preview"].as_array().unwrap().iter().any(|chunk| {
+                chunk[0] == location && chunk[3].as_str().unwrap().contains(excerpt)
+            }),
+            "{name}: {preview}"
+        );
+        let indexed = call("index", json!({"token": preview["token"], "excerpts": 6}));
+        assert_eq!(indexed["indexed"], chunks, "{name}");
+        let reference = json!({"resource_id": "fixture", "path": name});
+        assert_eq!(call("remove", reference)["removed"], chunks, "{name}");
+    }
 }
 
 #[test]
@@ -393,7 +457,7 @@ fn scoped_memory_rejects_cross_identity_reads_and_spoofed_scopes() {
     .unwrap();
     let fixture = scratch.root.join("fixture");
     write_mcp_lifecycle_package(&fixture, None);
-    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/scoped-memory/dist");
+    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/scoped-memory/dist");
     for path in [fixture, package] {
         let inspection = manager.inspect(&path).unwrap();
         assert!(inspection.installable, "{:?}", inspection.blocking_error);
@@ -605,8 +669,7 @@ fn hindsight_memory_denies_cross_identity_recall() {
             .collect();
         kernel.install(seal(manifest), handlers).unwrap();
     }
-    let package =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/hindsight-memory/dist");
+    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/hindsight-memory/dist");
     let inspection = manager.inspect(&package).unwrap();
     assert!(inspection.installable, "{:?}", inspection.blocking_error);
     manager

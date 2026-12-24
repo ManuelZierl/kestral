@@ -19,6 +19,8 @@ mod agent_worker;
 mod agent_worker_protocol;
 mod app_data;
 pub mod app_manager;
+mod approval_facts;
+mod approval_inbox;
 mod artifacts_app;
 mod atomic_json;
 pub mod chat_app;
@@ -59,6 +61,7 @@ pub mod publisher_trust;
 pub mod remote_api;
 mod remote_auth;
 mod routines;
+mod startup_grants;
 mod surface_state;
 pub mod surface_ui;
 mod system_reset;
@@ -155,6 +158,9 @@ pub(crate) struct Host {
     notices: Arc<Mutex<TrustedNoticeStore>>,
     profiles: Arc<Mutex<ProfileRegistryService>>,
     startup: Startup,
+    declined_permissions: Mutex<startup_grants::DeclinedPermissions>,
+    /// Questions about restored apps, asked once startup no longer waits.
+    deferred_grants: Mutex<Vec<(AppId, GrantRequest)>>,
     routines: Mutex<routines::Store>,
     routine_chrome: Arc<dyn app_host_kernel::services::chrome::TrustedChrome>,
     mcp_export_transition: tauri::async_runtime::Mutex<()>,
@@ -182,6 +188,7 @@ pub(crate) struct Host {
     /// apps are not managed here.
     app_manager: Arc<Mutex<AppManager>>,
     managed_app_transition: tauri::async_runtime::Mutex<()>,
+    completed_reset: system_reset::CompletedReset,
     paths: HostPaths,
 }
 
@@ -221,7 +228,7 @@ struct AttachChatArtifactResult {
     contribution: crate::chat_store::ChatContribution,
 }
 
-#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum ChatStreamEventKind {
     LlmStreamStart,
@@ -396,6 +403,7 @@ async fn install_kernel_app_phased(
     handlers: std::collections::BTreeMap<app_host_kernel::ids::CapabilityName, CapabilityHandler>,
     origin: GrantOrigin,
 ) -> Result<(), String> {
+    let prepare_host = host.clone();
     let prepared = with_kernel_blocking(host.clone(), move |kernel| {
         let expected_manifest = manifest.clone();
         // Only a live app is upgraded directly. A dormant registration restored
@@ -418,7 +426,10 @@ async fn install_kernel_app_phased(
             }
         }
         match kernel.prepare_install_with_grant_origin(manifest, handlers, origin) {
-            Ok(prepared) => Ok(Some(prepared)),
+            Ok(mut prepared) => {
+                defer_restored_prompts(&prepare_host, kernel, &mut prepared)?;
+                Ok(Some(prepared))
+            }
             Err(app_host_kernel::KernelError::AppAlreadyInstalled(app_id)) => {
                 let installed = kernel
                     .installed_app(&app_id)
@@ -448,6 +459,94 @@ async fn install_kernel_app_phased(
             .commit_install(approval)
             .map(|_| ())
             .map_err(|error| error.to_string())
+    })
+    .await
+}
+
+/// Restoring a registered app never waits for an answer: its open questions
+/// are kept for after startup. Model requests that name no model are dropped.
+fn defer_restored_prompts(
+    host: &Host,
+    kernel: &Kernel,
+    prepared: &mut PreparedInstall,
+) -> Result<(), String> {
+    let restoring = prepared.restores_registered_app();
+    let withheld = prepared.withhold_grant_prompts(|prompt| {
+        restoring || startup_grants::names_no_model(&prompt.scope, &prompt.data_scope)
+    });
+    if !restoring {
+        return Ok(());
+    }
+    let requests = withheld.into_iter().map(|prompt| {
+        let request = GrantRequest {
+            scope: prompt.scope,
+            data_scope: prompt.data_scope,
+            condition: prompt.condition,
+            duration: prompt.duration,
+            reason: prompt.reason,
+        };
+        (prompt.app_id, request)
+    });
+    defer_grant_requests(host, kernel, requests)
+}
+
+fn defer_grant_requests(
+    host: &Host,
+    kernel: &Kernel,
+    requests: impl IntoIterator<Item = (AppId, GrantRequest)>,
+) -> Result<(), String> {
+    let declined = host
+        .declined_permissions
+        .lock()
+        .map_err(|_| "declined permission lock poisoned".to_string())?;
+    let mut deferred = host
+        .deferred_grants
+        .lock()
+        .map_err(|_| "deferred permission lock poisoned".to_string())?;
+    deferred.extend(requests.into_iter().filter(|(holder, request)| {
+        startup_grants::still_wanted(kernel, &declined, holder, request)
+    }));
+    Ok(())
+}
+
+/// Ask for several of one holder's permissions in a single checklist.
+pub(crate) async fn issue_grant_group(
+    host: Arc<Host>,
+    holder: AppId,
+    requests: Vec<GrantRequest>,
+) -> Result<(), String> {
+    let prepared = with_kernel_blocking(host.clone(), move |kernel| {
+        requests
+            .into_iter()
+            .map(|request| {
+                kernel
+                    .prepare_grant(&holder, request)
+                    .map_err(|error| error.to_string())
+            })
+            .collect::<Result<Vec<_>, _>>()
+    })
+    .await?;
+    approve_grant_group(host, prepared).await
+}
+
+/// Ask for prepared permissions of one holder in a single checklist and issue
+/// the ones the owner allowed.
+pub(crate) async fn approve_grant_group(
+    host: Arc<Host>,
+    prepared: Vec<PreparedGrant>,
+) -> Result<(), String> {
+    let approvals = tauri::async_runtime::spawn_blocking(move || {
+        PreparedGrant::await_grouped_approvals(prepared).map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| format!("grant approval task failed: {error}"))??;
+    with_kernel_blocking(host, move |kernel| {
+        for approval in approvals {
+            kernel
+                .commit_grant(approval)
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(())
     })
     .await
 }
@@ -521,8 +620,10 @@ async fn activate_managed_app(
     host: Arc<Host>,
     app_id: String,
     prepared: app_manager::PreparedActivation,
+    at_startup: bool,
 ) -> Result<(), String> {
-    let result = activate_managed_app_checked(host.clone(), app_id.clone(), prepared).await;
+    let result =
+        activate_managed_app_checked(host.clone(), app_id.clone(), prepared, at_startup).await;
     if let Err(reason) = result {
         host.app_manager
             .lock()
@@ -536,17 +637,31 @@ async fn activate_managed_app_checked(
     host: Arc<Host>,
     app_id: String,
     prepared: app_manager::PreparedActivation,
+    at_startup: bool,
 ) -> Result<(), String> {
     let prepared_client = prepared.client();
     let manager = host.app_manager.clone();
     let prepare_app_id = app_id.clone();
+    let prepare_host = host.clone();
     let activation = with_kernel_blocking(host.clone(), move |kernel| {
         let manager = manager
             .lock()
             .map_err(|_| "app manager lock poisoned".to_string())?;
-        manager
+        let mut activation = manager
             .prepare_kernel_activation(kernel, &prepare_app_id, prepared)
-            .map_err(|error| error.reason)
+            .map_err(|error| error.reason)?;
+        if at_startup {
+            defer_restored_prompts(&prepare_host, kernel, &mut activation.install)?;
+            let requests = std::mem::take(&mut activation.continuation.consumer_grant_requests);
+            defer_grant_requests(
+                &prepare_host,
+                kernel,
+                requests
+                    .into_iter()
+                    .map(|consumer| (consumer.holder, consumer.request)),
+            )?;
+        }
+        Ok(activation)
     })
     .await;
     let activation = match activation {
@@ -590,12 +705,22 @@ async fn activate_managed_app_checked(
     let activation_client = continuation.client.clone();
     let prepared_grants = {
         let manager = host.app_manager.clone();
-        let requests = continuation.consumer_grant_requests.clone();
+        // One checklist per app that would be allowed to use this one.
+        let mut by_holder = BTreeMap::<AppId, Vec<_>>::new();
+        for consumer in continuation.consumer_grant_requests.clone() {
+            by_holder
+                .entry(consumer.holder.clone())
+                .or_default()
+                .push(consumer);
+        }
         with_kernel_blocking(host.clone(), move |kernel| {
-            manager
+            let manager = manager
                 .lock()
-                .map_err(|_| "app manager lock poisoned".to_string())?
-                .prepare_consumer_grants(kernel, requests)
+                .map_err(|_| "app manager lock poisoned".to_string())?;
+            by_holder
+                .into_values()
+                .map(|requests| manager.prepare_consumer_grants(kernel, requests))
+                .collect::<Result<Vec<_>, _>>()
         })
         .await
     };
@@ -625,13 +750,16 @@ async fn activate_managed_app_checked(
         }
     };
     let grant_approvals = tauri::async_runtime::spawn_blocking(move || {
-        grant_plans
-            .into_iter()
-            .map(|grant| grant.await_approval())
-            .collect::<Vec<_>>()
+        let mut approvals = Vec::new();
+        for group in grant_plans {
+            approvals.extend(
+                PreparedGrant::await_grouped_approvals(group).map_err(|error| error.to_string())?,
+            );
+        }
+        Ok::<_, String>(approvals)
     })
     .await
-    .map_err(|error| format!("consumer grant approval task failed: {error}"))?;
+    .map_err(|error| format!("consumer grant approval task failed: {error}"))??;
 
     let surface_ui = host.surface_ui.clone();
     let manager = host.app_manager.clone();
@@ -706,7 +834,8 @@ async fn rollback_journaled_transition(
     let rollback_result =
         match prepare_journaled_activation(host, journal, &previous_revision_id).await {
             Ok(prepared) => {
-                activate_managed_app_checked(host.clone(), journal.app_id.clone(), prepared).await
+                activate_managed_app_checked(host.clone(), journal.app_id.clone(), prepared, false)
+                    .await
             }
             Err(error) => Err(error),
         };
@@ -797,7 +926,8 @@ async fn continue_journaled_transition(
     let target_result =
         match prepare_journaled_activation(host, &journal, &target_revision_id).await {
             Ok(prepared) => {
-                activate_managed_app_checked(host.clone(), journal.app_id.clone(), prepared).await
+                activate_managed_app_checked(host.clone(), journal.app_id.clone(), prepared, false)
+                    .await
             }
             Err(error) => Err(error),
         };
@@ -870,27 +1000,7 @@ async fn issue_grant_phased_result(
     holder: AppId,
     request: GrantRequest,
 ) -> Result<IssueResult, String> {
-    if identities::valid_id(holder.as_str())
-        && request.scope.provider() == &llm_provider::llm_provider_app_id()
-    {
-        let identity = identities::get(&host, holder.as_str())?;
-        let pinned = DataScope::Resources {
-            resource_ids: vec![llm_provider::llm_profile_resource_id(
-                &identity.spec.profile_id,
-            )],
-        };
-        if request.data_scope != pinned {
-            return Err("Named identities can only use their pinned model profile".into());
-        }
-    }
-    if identities::valid_id(request.scope.provider().as_str())
-        && (!matches!(request.scope, GrantScope::ExactCapability { .. })
-            || request.condition != GrantCondition::RequiresApproval)
-    {
-        return Err(
-            "Identity handoffs require an exact capability and approval on each use".into(),
-        );
-    }
+    identities::validate_grant(&host, &holder, &request)?;
     let prepared = with_kernel_blocking(host.clone(), move |kernel| {
         kernel
             .prepare_grant(&holder, request)
@@ -1062,7 +1172,8 @@ async fn initialize_startup_apps(host: HostState<'_>) -> Result<(), String> {
         for (id, prepared) in prepared_activations {
             match prepared {
                 Ok(prepared) => {
-                    activate_managed_app(bootstrap_host.clone(), id.clone(), prepared).await?;
+                    activate_managed_app(bootstrap_host.clone(), id.clone(), prepared, true)
+                        .await?;
                 }
                 Err(reason) => {
                     manager_state
@@ -1090,6 +1201,13 @@ async fn initialize_startup_apps(host: HostState<'_>) -> Result<(), String> {
         identities::rebind(host_state.clone()).await?;
         start_file_resource_watcher(HostState::direct(&host_state))?;
         routines::start(&host_state)?;
+        let wanted = std::mem::take(
+            &mut *host_state
+                .deferred_grants
+                .lock()
+                .map_err(|_| "deferred permission lock poisoned".to_string())?,
+        );
+        startup_grants::ask_later(host_state.clone(), wanted);
     }
     result
 }
@@ -1106,6 +1224,29 @@ async fn create_routine(host: HostState<'_>, request: routines::RoutineSpec) -> 
 }
 
 #[tauri::command]
+async fn update_routine(
+    host: HostState<'_>,
+    id: String,
+    request: routines::RoutineSpec,
+) -> Result<(), String> {
+    routines::update(host.inner().clone(), id, request).await
+}
+
+#[tauri::command]
+async fn delete_routine(host: HostState<'_>, id: String) -> Result<(), String> {
+    let host = host.inner().clone();
+    routines::blocking(move || routines::delete(&host, &id)).await
+}
+
+#[tauri::command]
+async fn preview_routine(
+    host: HostState<'_>,
+    request: routines::RoutineSpec,
+) -> Result<routines::Preview, String> {
+    routines::preview(host.inner().clone(), request).await
+}
+
+#[tauri::command]
 async fn set_routine_paused(host: HostState<'_>, id: String, paused: bool) -> Result<(), String> {
     let host = host.inner().clone();
     routines::blocking(move || routines::pause(&host, &id, paused)).await
@@ -1114,7 +1255,7 @@ async fn set_routine_paused(host: HostState<'_>, id: String, paused: bool) -> Re
 #[tauri::command]
 async fn test_routine(host: HostState<'_>, id: String) -> Result<(), String> {
     let host = host.inner().clone();
-    routines::blocking(move || routines::fire(&host, &id, true)).await
+    routines::blocking(move || routines::test(&host, &id)).await
 }
 
 #[tauri::command]
@@ -1267,18 +1408,42 @@ async fn upsert_mcp_export_profile(
     // let the pending install commit the stale snapshot, leaving the installed
     // principal's grants permanently disagreeing with the saved profile.
     let _transition_guard = host.mcp_export_transition.lock().await;
+    let saved = host
+        .config
+        .lock()
+        .map_err(|_| "config lock poisoned".to_string())?
+        .mcp_export_profile(&profile.id);
+    // Saving what is already saved changes nothing, whether or not it is live.
+    if saved.as_ref() == Some(&profile.profile) {
+        return Ok(profile);
+    }
     let profile_id = profile.id.clone();
+    let next = profile.profile.clone();
     let installed = with_kernel_blocking(host.inner().clone(), move |kernel| {
-        Ok(mcp_export::is_principal_installed(kernel, &profile_id))
+        let installed = mcp_export::is_principal_installed(kernel, &profile_id);
+        if !installed {
+            mcp_export::check_profile_change(kernel, saved.as_ref(), &next)?;
+        }
+        Ok(installed)
     })
     .await?;
     if installed {
-        return Err("disable an MCP export profile before editing it".into());
+        return Err("Disable this sharing profile before changing it.".into());
     }
     host.config
         .lock()
         .map_err(|_| "config lock poisoned".to_string())?
         .upsert_mcp_export_profile(profile)
+}
+
+#[tauri::command]
+async fn list_mcp_shareable_capabilities(
+    host: HostState<'_>,
+) -> Result<Vec<config::McpExportedCapability>, String> {
+    with_kernel_blocking(host.inner().clone(), |kernel| {
+        Ok(mcp_export::shareable_capabilities(kernel))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1463,14 +1628,33 @@ fn request_system_reset<R: Runtime>(
 }
 
 #[tauri::command]
+fn get_system_reset_status(host: HostState<'_>) -> Result<system_reset::SystemResetStatus, String> {
+    system_reset::status(&host.paths, &host.completed_reset)
+}
+
+#[tauri::command]
+fn cancel_system_reset(host: HostState<'_>) -> Result<(), String> {
+    system_reset::cancel(&host.paths)
+}
+
+#[tauri::command]
+fn dismiss_system_reset_notice(host: HostState<'_>) {
+    host.completed_reset.dismiss();
+}
+
+#[tauri::command]
 async fn export_portable_profile(
     host: HostState<'_>,
     destination: String,
+    replace_existing: Option<bool>,
 ) -> Result<portable::PortableExportResult, String> {
     let paths = host.paths.clone();
-    tauri::async_runtime::spawn_blocking(move || portable::export(&paths, Path::new(&destination)))
-        .await
-        .map_err(|error| format!("portable export task failed: {error}"))?
+    let replace = replace_existing.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        portable::export(&paths, Path::new(&destination), replace)
+    })
+    .await
+    .map_err(|error| format!("portable export task failed: {error}"))?
 }
 
 #[tauri::command]
@@ -1661,26 +1845,21 @@ async fn require_secret_owner(host: &Arc<Host>, owner: &AppId) -> Result<(), Str
     }
 }
 
-#[tauri::command]
-async fn get_chat_prompt_preview(
-    host: HostState<'_>,
-    candidate_config: Option<app_host_kernel::JsonObject>,
-    thread_id: Option<String>,
-) -> Result<ChatPromptPreview, String> {
-    let model_profile_receipt = thread_id
-        .as_deref()
-        .map(|thread_id| {
-            host.chat_store
-                .lock()
-                .map_err(|_| "chat store lock poisoned".to_string())?
-                .get_thread(thread_id)
-                .map(|thread| thread.model_profile_receipt)
-        })
-        .transpose()?
-        .flatten();
+type ThreadModelSelection = (
+    Option<config::LlmProfileRuntime>,
+    String,
+    Option<chat_model_profiles::ChatModelProfilePrompt>,
+);
+
+/// The model an unbound thread uses next: its model profile while that is
+/// still current, otherwise the default provider.
+pub(crate) async fn thread_model_selection(
+    host: &Arc<Host>,
+    model_profile_receipt: Option<chat_model_profiles::ChatModelProfileReceipt>,
+) -> Result<ThreadModelSelection, String> {
     let source_app_version = if let Some(receipt) = &model_profile_receipt {
         let source_app_id = receipt.source_app_id.clone();
-        with_kernel_blocking(host.inner().clone(), move |kernel| {
+        with_kernel_blocking(host.clone(), move |kernel| {
             Ok(
                 crate::chat_model_profiles::model_profile_source(kernel, &source_app_id)
                     .ok()
@@ -1691,37 +1870,68 @@ async fn get_chat_prompt_preview(
     } else {
         None
     };
-    let (llm_profile, model_id, selected_prompt) = {
-        let config = host
+    let config = host
+        .config
+        .lock()
+        .map_err(|_| "config lock poisoned".to_string())?;
+    let selected = match (&model_profile_receipt, source_app_version.as_deref()) {
+        (Some(receipt), Some(version))
+            if crate::chat_model_profiles::profile_is_current(
+                &config.get_app_config(&receipt.source_app_id),
+                &receipt.source_app_id,
+                version,
+                receipt,
+            )? =>
+        {
+            config
+                .selectable_chat_llm_profile(&receipt.connector_id)
+                .ok()
+                .map(|profile| (Some(profile), receipt.model.clone(), receipt.prompt.clone()))
+        }
+        _ => None,
+    };
+    if let Some(selected) = selected {
+        return Ok(selected);
+    }
+    let profile = config.current_llm_profile()?;
+    let model = profile
+        .as_ref()
+        .map(|profile| profile.default_model.clone())
+        .unwrap_or_default();
+    Ok((profile, model, None))
+}
+
+#[tauri::command]
+async fn get_chat_prompt_preview(
+    host: HostState<'_>,
+    candidate_config: Option<app_host_kernel::JsonObject>,
+    thread_id: Option<String>,
+) -> Result<ChatPromptPreview, String> {
+    let (model_profile_receipt, identity_id) = match thread_id {
+        Some(thread_id) => {
+            let thread = host
+                .chat_store
+                .lock()
+                .map_err(|_| "chat store lock poisoned".to_string())?
+                .get_thread(&thread_id)?;
+            (thread.model_profile_receipt, thread.identity_id)
+        }
+        None => (None, None),
+    };
+    // A bound thread sends its identity's pinned model and instructions.
+    let identity = identity_id
+        .map(|id| identities::get(host.inner(), &id))
+        .transpose()?;
+    let (llm_profile, model_id, selected_prompt) = if let Some(identity) = &identity {
+        let profile = host
             .config
             .lock()
-            .map_err(|_| "config lock poisoned".to_string())?;
-        let selected = match (&model_profile_receipt, source_app_version.as_deref()) {
-            (Some(receipt), Some(version))
-                if crate::chat_model_profiles::profile_is_current(
-                    &config.get_app_config(&receipt.source_app_id),
-                    &receipt.source_app_id,
-                    version,
-                    receipt,
-                )? =>
-            {
-                config
-                    .selectable_chat_llm_profile(&receipt.connector_id)
-                    .ok()
-                    .map(|profile| (Some(profile), receipt.model.clone(), receipt.prompt.clone()))
-            }
-            _ => None,
-        };
-        if let Some(selected) = selected {
-            selected
-        } else {
-            let profile = config.current_llm_profile()?;
-            let model = profile
-                .as_ref()
-                .map(|profile| profile.default_model.clone())
-                .unwrap_or_default();
-            (profile, model, None)
-        }
+            .map_err(|_| "config lock poisoned".to_string())?
+            .llm_profile(&identity.spec.profile_id)?;
+        let model = profile.default_model.clone();
+        (Some(profile), model, None)
+    } else {
+        thread_model_selection(host.inner(), model_profile_receipt).await?
     };
     let config = if let Some(candidate_config) = candidate_config {
         let manifest = with_kernel_blocking(host.inner().clone(), |kernel| {
@@ -1776,11 +1986,12 @@ async fn get_chat_prompt_preview(
             .unwrap_or_default(),
     };
     with_kernel_blocking(host.inner().clone(), move |kernel| {
-        chat_app::current_prompt_preview_with_model_profile(
+        chat_app::current_prompt_preview_for(
             kernel,
             &config,
             &runtime,
             selected_prompt.as_ref(),
+            identity.as_ref(),
         )
     })
     .await
@@ -2190,6 +2401,23 @@ async fn put_secret(
         },
     )
     .await
+}
+
+/// A plain explanation when keys cannot be stored here, so it can be shown
+/// before anyone types one. The platform error goes to the log only.
+#[tauri::command]
+fn check_credential_store(host: HostState<'_>) -> Result<Option<String>, String> {
+    let config = host
+        .config
+        .lock()
+        .map_err(|_| "config lock poisoned".to_string())?;
+    Ok(config.probe_secret_storage().err().map(|error| {
+        eprintln!("credential store unavailable: {error}");
+        "This computer has no usable credential store, so Kestral cannot keep a key. On Linux, \
+         install and unlock a Secret Service provider such as GNOME Keyring or KWallet, then \
+         restart Kestral."
+            .to_string()
+    }))
 }
 
 #[tauri::command]
@@ -2749,22 +2977,79 @@ fn get_surface_ui(
     Ok(Some(surface_ui::surface_ui_view(route, document_url)))
 }
 
+/// Ask once, in one checklist, for the permissions an app's manifest requests
+/// and no active grant covers yet.
 #[tauri::command]
 async fn request_app_grants(host: HostState<'_>, app_id: AppId) -> Result<(), String> {
-    let lookup_app_id = app_id.clone();
+    let holder = app_id.clone();
     let requests = with_kernel_blocking(host.inner().clone(), move |kernel| {
-        let manifest = kernel
-            .installed_app(&lookup_app_id)
+        let manifest = &kernel
+            .installed_app(&holder)
             .map_err(|error| error.to_string())?
-            .manifest
-            .clone();
-        Ok(manifest.grant_requests)
+            .manifest;
+        Ok(uncovered_grant_requests(
+            &holder,
+            &manifest.grant_requests,
+            &kernel.grant_statuses_for(&holder),
+        ))
     })
     .await?;
-    for request in requests {
-        issue_grant_phased(host.inner().clone(), app_id.clone(), request).await?;
+    for request in &requests {
+        identities::validate_grant(host.inner(), &app_id, request)?;
     }
-    Ok(())
+    // One request that cannot be asked for (its provider is gone) must not
+    // hide the others.
+    let (prepared, failed) = with_kernel_blocking(host.inner().clone(), move |kernel| {
+        let mut prepared = Vec::new();
+        let mut failed = None;
+        for request in requests {
+            match kernel.prepare_grant(&app_id, request) {
+                Ok(grant) => prepared.push(grant),
+                Err(error) => failed = Some(error.to_string()),
+            }
+        }
+        Ok((prepared, failed))
+    })
+    .await?;
+    if !prepared.is_empty() {
+        approve_grant_group(host.inner().clone(), prepared).await?;
+    }
+    failed.map_or(Ok(()), Err)
+}
+
+/// The manifest requests worth asking `holder` for. A named identity's
+/// permission to release its own summaries is not one: it runs without it.
+fn uncovered_grant_requests(
+    holder: &AppId,
+    requests: &[GrantRequest],
+    grants: &[GrantStatusView],
+) -> Vec<GrantRequest> {
+    requests
+        .iter()
+        .filter(|request| {
+            !startup_grants::names_no_model(&request.scope, &request.data_scope)
+                && !(identities::valid_id(holder.as_str()) && request.scope.provider() == holder)
+                && !grants.iter().any(|view| {
+                    view.status == GrantStatus::Active
+                        && grant_scope_covers(&view.grant.scope, &request.scope)
+                        && view.grant.data_scope.covers(&request.data_scope)
+                })
+        })
+        .cloned()
+        .collect()
+}
+
+fn grant_scope_covers(granted: &GrantScope, requested: &GrantScope) -> bool {
+    match requested {
+        GrantScope::ExactCapability {
+            provider,
+            capability,
+        } => granted.covers(&app_host_kernel::primitives::capability::CapabilityRef {
+            provider: provider.clone(),
+            capability: capability.clone(),
+        }),
+        GrantScope::AllProviderCapabilities { .. } => granted == requested,
+    }
 }
 
 #[tauri::command]
@@ -2787,6 +3072,38 @@ async fn request_manifest_grant(
     })
     .await?;
     issue_grant_phased(host.inner().clone(), app_id, request).await
+}
+
+#[tauri::command]
+fn list_package_permission_requests(
+    host: HostState<'_>,
+) -> Result<Vec<app_manager::PackagePermissionRequest>, CommandError> {
+    Ok(host
+        .app_manager
+        .lock()
+        .map_err(|_| "app manager lock poisoned".to_string())?
+        .package_permission_requests())
+}
+
+#[tauri::command]
+async fn request_package_permission(
+    host: HostState<'_>,
+    app_id: AppId,
+    holder: AppId,
+    request: GrantRequest,
+) -> Result<(), String> {
+    // Only what an installed package itself declares can be asked for here.
+    let declared = host
+        .app_manager
+        .lock()
+        .map_err(|_| "app manager lock poisoned".to_string())?
+        .package_permission_requests()
+        .into_iter()
+        .any(|entry| entry.app_id == app_id && entry.holder == holder && entry.request == request);
+    if !declared {
+        return Err("permission is not declared by this app's package".into());
+    }
+    issue_grant_phased(host.inner().clone(), holder, request).await
 }
 
 #[tauri::command]
@@ -2835,8 +3152,11 @@ async fn replace_grant(
         .map_err(|_| "file resource registry lock poisoned".to_string())?
         .validate_grant_data_scope(&request.scope, &request.data_scope)?;
     let grant_request = request.grant_request()?;
+    // A request that can never be granted must not cost the existing grant.
+    identities::validate_grant(host.inner(), &request.holder, &grant_request)?;
     let validated_request = grant_request.clone();
     let holder = request.holder.clone();
+    let remember = host.inner().clone();
     with_kernel_blocking(host.inner().clone(), move |kernel| {
         artifacts_app::validate_grant_data_scope(
             kernel,
@@ -2851,10 +3171,7 @@ async fn replace_grant(
             return Err("grant does not belong to the selected holder".into());
         }
         // Keep both immutable facts: a denied replacement leaves the revocation visible.
-        kernel
-            .revoke_grant(&grant_id)
-            .map_err(|error| error.to_string())?;
-        Ok(())
+        revoke_and_remember(&remember, kernel, &grant_id)
     })
     .await?;
     issue_grant_phased(host.inner().clone(), request.holder, grant_request).await
@@ -2969,6 +3286,11 @@ fn list_mcp_servers(host: HostState<'_>) -> Result<Vec<McpServerStatusView>, Str
         .map(|server| {
             Ok(McpServerStatusView {
                 connected: host.mcp_connections.is_active(&server.id)?,
+                access: host
+                    .kernel
+                    .try_lock()
+                    .ok()
+                    .and_then(|kernel| mcp::tool_access(&kernel, &server.id)),
                 id: server.id,
                 display_name: server.display_name,
                 transport: server.transport,
@@ -2983,10 +3305,18 @@ fn upsert_mcp_server(
     server: McpServerConfigView,
 ) -> Result<McpServerConfigView, String> {
     let _reservation = host.mcp_connections.reserve(&server.id)?;
-    host.config
+    let mut config = host
+        .config
         .lock()
-        .map_err(|_| "config lock poisoned".to_string())?
-        .upsert_mcp_server(server)
+        .map_err(|_| "config lock poisoned".to_string())?;
+    let previous = config.mcp_server(&server.id);
+    let saved = config.upsert_mcp_server(server)?;
+    // A different command or address is a different server: whatever another
+    // app could do with the old one is not offered for it.
+    if previous.is_some_and(|previous| previous.transport != saved.transport) {
+        mcp::remembered_access::forget(host.paths.root(), &saved.id)?;
+    }
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -2995,7 +3325,8 @@ fn delete_mcp_server(host: HostState<'_>, server_id: String) -> Result<(), Strin
     host.config
         .lock()
         .map_err(|_| "config lock poisoned".to_string())?
-        .delete_mcp_server(&server_id)
+        .delete_mcp_server(&server_id)?;
+    mcp::remembered_access::forget(host.paths.root(), &server_id)
 }
 
 #[tauri::command]
@@ -3060,12 +3391,14 @@ async fn connect_mcp_server_for_host(
     let (client, tools) = {
         let server_config = server_config.clone();
         let stdio_data_dir = mcp::stdio_data_dir(host.paths.root(), &server_id);
+        let cancel = reservation.cancel_probe();
         tauri::async_runtime::spawn_blocking(move || {
             mcp::dial_server(
                 &stdio_data_dir,
                 &server_config,
                 http_auth_header,
                 allow_unsafe_stdio,
+                cancel,
             )
         })
         .await
@@ -3087,11 +3420,26 @@ async fn connect_mcp_server_for_host(
         .map_err(|error| format!("MCP approval task failed: {error}"))?;
     // Once dispatched the blocking job owns both the install and publication;
     // dropping the caller can no longer strand a handler without its client.
-    with_kernel_blocking(host, move |kernel| {
-        reservation.install(kernel, approval, client)
+    let unisolated = allow_unsafe_stdio
+        && matches!(
+            server_config.transport,
+            config::McpTransportConfig::Stdio { .. }
+        );
+    with_kernel_blocking(host.clone(), move |kernel| {
+        reservation.install(kernel, approval, client, unisolated)
     })
-    .await
-    .map_err(CommandError::from)
+    .await?;
+    // The server is connected either way; a failed offer is not a failed
+    // connection.
+    if let Err(error) = mcp::remembered_access::offer(host, server_id).await {
+        eprintln!("could not offer earlier tool server access again: {error}");
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn cancel_mcp_connect(host: HostState<'_>, server_id: String) -> Result<(), String> {
+    host.mcp_connections.cancel_connect(&server_id)
 }
 
 #[tauri::command]
@@ -3100,12 +3448,20 @@ async fn disconnect_mcp_server(host: HostState<'_>, server_id: String) -> Result
     let surface_ui = host.surface_ui.clone();
     let removed_app = mcp::app_id_for_server(&server_id);
     let kernel = host.kernel.clone();
+    let profile_root = host.paths.root().to_path_buf();
     tauri::async_runtime::spawn_blocking(move || {
         let transition = mcp::begin_server_disconnect(&connections, &server_id)?;
         let result = kernel
             .lock()
             .map_err(|_| "kernel lock poisoned".to_string())
-            .and_then(|mut kernel| mcp::uninstall_server(&mut kernel, &server_id));
+            .and_then(|mut kernel| {
+                if let Err(error) =
+                    mcp::remembered_access::remember(&profile_root, &kernel, &server_id)
+                {
+                    eprintln!("could not remember tool server access: {error}");
+                }
+                mcp::uninstall_server(&mut kernel, &server_id)
+            });
         // Uninstalling an app drops any custom surface UI it registered, so a
         // removed app leaves no bundle behind for a later app to inherit.
         if let Err(error) = result {
@@ -3169,7 +3525,14 @@ fn app_status_views_now(host: &Arc<Host>) -> Result<Vec<AppStatusView>, CommandE
         .surface_ui
         .lock()
         .map_err(|_| "surface UI registry lock poisoned".to_string())?;
-    with_kernel_now(host, |kernel| Ok(manager.status_views(kernel, &surface_ui)))
+    let unisolated = host.mcp_connections.unisolated_app_ids()?;
+    with_kernel_now(host, |kernel| {
+        let mut views = manager.status_views(kernel, &surface_ui);
+        for view in &mut views {
+            view.unsandboxed |= unisolated.iter().any(|app| app.as_str() == view.id);
+        }
+        Ok(views)
+    })
 }
 
 /// The full manager list: bundled apps (read-only) plus every managed app.
@@ -3255,7 +3618,7 @@ async fn install_app(
     };
 
     let record_id = record.id.clone();
-    activate_managed_app(host.inner().clone(), record_id, prepared).await?;
+    activate_managed_app(host.inner().clone(), record_id, prepared, false).await?;
     app_status_views_now(host.inner()).map_err(|error| error.message)
 }
 
@@ -3275,8 +3638,10 @@ async fn set_app_enabled(
             .map_err(|_| "app manager lock poisoned".to_string())?
             .set_enabled_state(&app_id, true)?;
         let installed_app_id = AppId::new(&app_id);
+        // A registered app whose backend did not start is not live; enabling
+        // it again is the retry, and keeps the permissions already granted.
         if with_kernel_blocking(host.inner().clone(), move |kernel| {
-            Ok(kernel.installed_app(&installed_app_id).is_ok())
+            Ok(kernel.is_app_live(&installed_app_id))
         })
         .await?
         {
@@ -3297,7 +3662,8 @@ async fn set_app_enabled(
                     .record_failure(&app_id, reason);
             }
             Ok(prepared) => {
-                activate_managed_app(host.inner().clone(), app_id.clone(), prepared).await?;
+                activate_managed_app(host.inner().clone(), app_id.clone(), prepared, false).await?;
+                identities::restore_for_engine(host.inner(), &app_id).await?;
             }
         }
     } else {
@@ -3443,23 +3809,17 @@ fn list_chat_threads(host: HostState<'_>) -> Result<Vec<ChatThreadSummary>, Stri
 
 #[tauri::command]
 fn get_chat_thread(host: HostState<'_>, thread_id: String) -> Result<ChatThread, String> {
-    host.chat_store
-        .lock()
-        .map_err(|_| "chat store lock poisoned".to_string())?
-        .get_thread(&thread_id)
+    host.chat_operations
+        .read_thread(&host.chat_store, &thread_id)
 }
 
 #[tauri::command]
-async fn create_chat_thread(host: HostState<'_>) -> Result<ChatThread, String> {
-    let selected_engine = with_kernel_blocking(host.inner().clone(), |kernel| {
-        let engines = chat_app::list_chat_agent_engines(kernel)?;
-        if engines.len() == 1 && engines[0].available {
-            let engine_ref = engines[0].app_id.clone();
-            let receipt = chat_app::resolve_chat_agent_engine_selection(kernel, &engine_ref)?;
-            Ok(Some((engine_ref, receipt)))
-        } else {
-            Ok(None)
-        }
+async fn create_chat_thread(
+    host: HostState<'_>,
+    agent_engine: Option<String>,
+) -> Result<ChatThread, String> {
+    let selected_engine = with_kernel_blocking(host.inner().clone(), move |kernel| {
+        Ok(chat_app::new_chat_engine(kernel, agent_engine.as_deref()))
     })
     .await?;
     let thread = {
@@ -3485,8 +3845,16 @@ async fn create_chat_thread(host: HostState<'_>) -> Result<ChatThread, String> {
 }
 
 #[tauri::command]
-fn list_identities(host: HostState<'_>) -> Result<Vec<identities::Identity>, String> {
-    identities::list(host.inner())
+async fn list_identities(host: HostState<'_>) -> Result<Vec<identities::IdentityView>, String> {
+    identities::list_views(host.inner()).await
+}
+
+#[tauri::command]
+async fn get_thread_identity(
+    host: HostState<'_>,
+    thread_id: String,
+) -> Result<identities::ThreadIdentityView, String> {
+    identities::thread_view(host.inner(), &thread_id).await
 }
 
 #[tauri::command]
@@ -3495,6 +3863,17 @@ async fn create_identity(
     request: identities::IdentitySpec,
 ) -> Result<(), String> {
     identities::create(host.inner().clone(), request)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+async fn update_identity(
+    host: HostState<'_>,
+    id: String,
+    request: identities::IdentitySpec,
+) -> Result<(), String> {
+    identities::update(host.inner().clone(), id, request)
         .await
         .map(|_| ())
 }
@@ -3515,11 +3894,15 @@ fn bind_thread_identity(
     } else {
         Some(identities::get(host.inner(), &identity_id)?.id)
     };
-    host.chat_store
-        .lock()
-        .map_err(|_| "chat store lock poisoned".to_string())?
-        .bind_identity(&thread_id, identity)
-        .map(|_| ())
+    // A running send already chose its principal, but may still wait for an
+    // approval with no message stored.
+    host.chat_operations.without_send(&thread_id, || {
+        host.chat_store
+            .lock()
+            .map_err(|_| "chat store lock poisoned".to_string())?
+            .bind_identity(&thread_id, identity)
+            .map(|_| ())
+    })
 }
 
 #[tauri::command]
@@ -3603,6 +3986,18 @@ async fn cancel_chat_message(host: HostState<'_>, thread_id: String) -> Result<(
         Ok(())
     })
     .await
+}
+
+/// Lets a client that lost the response to a send follow it by request id.
+/// Read-only: it never starts or repeats a send.
+#[tauri::command]
+fn get_chat_request_status(
+    host: HostState<'_>,
+    thread_id: String,
+    request_id: String,
+) -> Result<chat_operations::ChatRequestStatus, String> {
+    host.chat_operations
+        .request_status(&host.chat_store, &thread_id, &request_id)
 }
 
 #[tauri::command]
@@ -3885,18 +4280,73 @@ async fn managed_data_request(
 
 #[tauri::command]
 async fn revoke_grant(host: HostState<'_>, grant_id: GrantId) -> Result<(), String> {
+    let remember = host.inner().clone();
     with_kernel_blocking(host.inner().clone(), move |kernel| {
-        kernel
-            .revoke_grant(&grant_id)
-            .map_err(|error| error.to_string())
+        revoke_and_remember(&remember, kernel, &grant_id)
     })
     .await
 }
 
+/// The owner's own revocation: a restart must not ask for it again.
+fn revoke_and_remember(host: &Host, kernel: &mut Kernel, grant_id: &GrantId) -> Result<(), String> {
+    let grant = kernel
+        .installed_apps()
+        .flat_map(|app| kernel.grants_for(&app.manifest.app_id))
+        .find(|grant| &grant.grant_id == grant_id)
+        .cloned();
+    kernel
+        .revoke_grant(grant_id)
+        .map_err(|error| error.to_string())?;
+    if let Some(grant) = grant {
+        host.declined_permissions
+            .lock()
+            .map_err(|_| "declined permission lock poisoned".to_string())?
+            .revoked(&grant)?;
+    }
+    Ok(())
+}
+
 /// The user's answer to a trusted-chrome prompt.
 #[tauri::command]
-fn resolve_approval(host: HostState<'_>, request_id: u64, approved: bool) -> Result<(), String> {
-    host.pending.resolve(request_id, approved)
+fn resolve_approval(
+    host: HostState<'_>,
+    request_id: u64,
+    approved: bool,
+) -> Result<chrome::Resolution, String> {
+    let asked = host.pending.request(request_id);
+    let resolution = host.pending.resolve(request_id, approved)?;
+    if let Some(chrome::ChromeRequest::GrantIssuance { prompt, .. }) = asked {
+        if resolution == chrome::Resolution::Recorded {
+            remember_answers(&host, [(prompt, approved)]);
+        }
+    }
+    Ok(resolution)
+}
+
+/// Permission requests that were denied because nobody answered in time.
+#[tauri::command]
+fn list_timed_out_requests(host: HostState<'_>) -> Vec<chrome::ChromeRequest> {
+    host.pending.timed_out()
+}
+
+#[tauri::command]
+fn dismiss_timed_out_request(host: HostState<'_>, request_id: u64) {
+    host.pending.dismiss_timed_out(request_id);
+}
+
+/// Only an answer counts. A request that timed out is not remembered.
+fn remember_answers(
+    host: &Host,
+    answers: impl IntoIterator<Item = (app_host_kernel::services::chrome::GrantIssuancePrompt, bool)>,
+) {
+    let Ok(mut declined) = host.declined_permissions.lock() else {
+        return;
+    };
+    for (prompt, approved) in answers {
+        if let Err(error) = declined.answered(&prompt, approved) {
+            eprintln!("remembering a permission answer failed: {error}");
+        }
+    }
 }
 
 /// The user's answer to a batched install checklist: one decision per grant
@@ -3907,9 +4357,17 @@ fn resolve_install_approval(
     request_id: u64,
     event_approved: Option<bool>,
     grant_approvals: Vec<bool>,
-) -> Result<(), String> {
-    host.pending
-        .resolve_install(request_id, event_approved, grant_approvals)
+) -> Result<chrome::Resolution, String> {
+    let asked = host.pending.request(request_id);
+    let resolution =
+        host.pending
+            .resolve_install(request_id, event_approved, grant_approvals.clone())?;
+    if let Some(chrome::ChromeRequest::InstallApproval { prompt, .. }) = asked {
+        if resolution == chrome::Resolution::Recorded {
+            remember_answers(&host, prompt.grants.into_iter().zip(grant_approvals));
+        }
+    }
+    Ok(resolution)
 }
 
 #[tauri::command]
@@ -3992,10 +4450,18 @@ async fn start_llm_oauth(host: HostState<'_>, connector_id: String) -> Result<St
                 }
             }
             Err(error) => {
-                let _ = host.oauth.publish(OAuthPublicEvent::Failed {
-                    session_id: task_session_id.clone(),
-                    message: bounded_public_error(error.to_string()),
-                });
+                let _ = host
+                    .oauth
+                    .publish(if host.oauth.was_cancelled(&task_session_id) {
+                        OAuthPublicEvent::Cancelled {
+                            session_id: task_session_id.clone(),
+                        }
+                    } else {
+                        OAuthPublicEvent::Failed {
+                            session_id: task_session_id.clone(),
+                            message: bounded_public_error(error.to_string()),
+                        }
+                    });
             }
         }
         host.oauth.finish(&task_session_id);
@@ -4157,6 +4623,11 @@ fn build_host_with_lock(
         })
         .collect();
     for app_id in stale_mcp_apps {
+        if let Some(server_id) = app_id.as_str().strip_prefix("mcp-") {
+            if let Err(error) = mcp::remembered_access::remember(paths.root(), &kernel, server_id) {
+                eprintln!("could not remember tool server access: {error}");
+            }
+        }
         kernel
             .uninstall(&app_id)
             .map_err(|error| format!("remove stale MCP app '{}': {error}", app_id))?;
@@ -4166,6 +4637,7 @@ fn build_host_with_lock(
     app_manager.set_app_config_source(&config);
     let kernel_invoker =
         agent_worker::KernelInvokerClient::spawn(kernel.clone(), Some(config.clone()));
+    kernel_invoker.use_file_resources(file_resources.clone());
     let surface_ui = Arc::new(Mutex::new(SurfaceUiRegistry::new()));
     {
         let mut kernel_guard = kernel
@@ -4177,6 +4649,10 @@ fn build_host_with_lock(
             .reconcile_with_kernel(&mut kernel_guard)?;
     }
     Ok(Arc::new(Host {
+        declined_permissions: Mutex::new(startup_grants::DeclinedPermissions::open(
+            paths.root().join("declined-permissions.json"),
+        )?),
+        deferred_grants: Mutex::new(Vec::new()),
         routines: Mutex::new(routines::Store::open(paths.root())?),
         routine_chrome: chrome,
         kernel,
@@ -4207,6 +4683,7 @@ fn build_host_with_lock(
         ))),
         app_manager: Arc::new(Mutex::new(app_manager)),
         managed_app_transition: tauri::async_runtime::Mutex::new(()),
+        completed_reset: Default::default(),
         paths,
         file_resource_transition: tauri::async_runtime::Mutex::new(()),
     }))
@@ -4231,12 +4708,18 @@ fn setup_host(app: &tauri::App) -> Result<(), String> {
     )?;
     portable::apply_pending(&host_paths)?;
     profile_migration::run(&host_paths)?;
-    system_reset::apply_pending(&host_paths)?;
+    let reset_applied = system_reset::apply_pending(&host_paths)?;
     let notices = Arc::new(Mutex::new(
         TrustedNoticeStore::new(host_paths.notices_path().to_path_buf())
             .map_err(|error| error.to_string())?,
     ));
-    let shell_chrome = ShellChrome::new(app.handle().clone(), pending.clone(), notices.clone());
+    let sources = Arc::new(approval_facts::ApprovalSources::default());
+    let shell_chrome = ShellChrome::new(
+        app.handle().clone(),
+        pending.clone(),
+        notices.clone(),
+        sources.clone(),
+    );
     let host = build_host_with_lock(
         host_paths,
         profile_lock,
@@ -4244,6 +4727,8 @@ fn setup_host(app: &tauri::App) -> Result<(), String> {
         pending,
         notices,
     )?;
+    host.completed_reset.record(reset_applied);
+    sources.attach(host.file_resources.clone());
     let surface_server = surface_ui::RunningSurfaceServer::start(host.surface_ui.clone())?;
     *host
         .surface_server
@@ -4513,14 +4998,20 @@ pub fn run() {
             set_routine_paused,
             test_routine,
             list_routine_approvals,
+            update_routine,
+            delete_routine,
+            preview_routine,
             resolve_routine_approval,
             attach_chat_artifact,
             clear_secret,
             connect_mcp_server,
+            cancel_mcp_connect,
             create_chat_thread,
             list_identities,
+            get_thread_identity,
             create_identity,
             delete_identity,
+            update_identity,
             bind_thread_identity,
             create_kestral_profile,
             cancel_chat_message,
@@ -4537,6 +5028,7 @@ pub fn run() {
             disconnect_mcp_server,
             export_portable_profile,
             discover_connector_models_draft,
+            get_chat_request_status,
             get_chat_thread,
             get_chat_prompt_preview,
             list_chat_profiles,
@@ -4548,10 +5040,14 @@ pub fn run() {
             remove_chat_contribution,
             get_config_storage_info,
             get_active_kestral_profile,
+            get_system_reset_status,
+            cancel_system_reset,
+            dismiss_system_reset_notice,
             get_app_config,
             get_host_config,
             get_portable_recovery_status,
             has_secret,
+            check_credential_store,
             has_mcp_http_auth_secret,
             grant_artifact_access,
             grant_file_resource_access,
@@ -4597,6 +5093,8 @@ pub fn run() {
             put_surface_state,
             request_app_grants,
             request_manifest_grant,
+            list_package_permission_requests,
+            request_package_permission,
             submit_permission_proposal,
             request_system_reset,
             rename_chat_thread,
@@ -4607,6 +5105,8 @@ pub fn run() {
             issue_editor_grant,
             replace_grant,
             resolve_approval,
+            list_timed_out_requests,
+            dismiss_timed_out_request,
             resolve_install_approval,
             resolve_llm_oauth_prompt,
             register_file_resource,
@@ -4623,6 +5123,7 @@ pub fn run() {
             upsert_connector_config,
             upsert_mcp_server,
             upsert_mcp_export_profile,
+            list_mcp_shareable_capabilities,
             set_mcp_export_enabled,
             delete_mcp_export_profile,
             rotate_mcp_export_token,

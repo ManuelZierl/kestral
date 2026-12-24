@@ -14,6 +14,7 @@ use thiserror::Error;
 use crate::ids::{AppId, EventTopic, GrantId, RunId};
 use crate::primitives::capability::{CapabilityEffect, CapabilityRef};
 use crate::primitives::grant::{DataScope, GrantCondition, GrantDuration, GrantScope};
+use crate::JsonObject;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -62,6 +63,11 @@ pub struct CapabilityApprovalPrompt {
     pub grant_id: GrantId,
     pub run_id: RunId,
     pub goal: String,
+    /// The complete validated input, for a shell that states facts about it
+    /// (a target file, the size of binary data). Never serialized: the shell
+    /// takes it before the prompt is queued or sent anywhere.
+    #[serde(skip)]
+    pub input: JsonObject,
 }
 
 // Invocation inputs must reach trusted chrome to support informed consent, but

@@ -8,6 +8,9 @@ pub enum CommandErrorCode {
     CommandFailed,
     KernelBusy,
     McpAuthenticationFailed,
+    /// The command could not start, or stopped, inside OS isolation.
+    McpIsolatedStartFailed,
+    /// This computer offers no OS isolation.
     McpSandboxUnavailable,
 }
 

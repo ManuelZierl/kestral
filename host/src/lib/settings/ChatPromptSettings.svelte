@@ -1,5 +1,12 @@
+<script module lang="ts">
+  import { workspaceSession } from "$lib/stores/workspace";
+
+  // Edits left unsaved when the section was closed, with what they started from.
+  let parked: { session: object; saved: string; draft: unknown } | null = null;
+</script>
+
 <script lang="ts">
-  import { onDestroy } from "svelte";
+  import { onDestroy, onMount } from "svelte";
   import type { ChatPromptPreview, ChatPromptSkillView, JsonObject } from "$lib/api";
   import { getChatPromptPreview } from "$lib/api";
   import { appConfigEntry, hostConfig, saveAppConfig } from "$lib/stores/config";
@@ -38,6 +45,21 @@
   // elsewhere. Reload the draft only when the saved *content* actually
   // changed, otherwise a poll tick would discard whatever is being typed.
   let loadedSettings: string | null = null;
+  onMount(() => {
+    if (parked?.session === workspaceSession() && parked.saved === JSON.stringify(entry.settings ?? {})) {
+      loadedSettings = parked.saved;
+      draft = parked.draft as ReturnType<typeof readDraft>;
+    }
+    parked = null;
+  });
+
+  const dirty = $derived(JSON.stringify(draft) !== JSON.stringify(readDraft()));
+  const emptyCustom = $derived(!draft.use_default_instructions && draft.custom_instructions.trim() === "");
+
+  function discard() {
+    draft = readDraft();
+    saveStatus = "idle";
+  }
 
   $effect(() => {
     const nextSettings = JSON.stringify(entry.settings ?? {});
@@ -90,6 +112,7 @@
   }
 
   async function save() {
+    if (emptyCustom) return;
     saveStatus = "saving";
     saveError = null;
     try {
@@ -136,6 +159,13 @@
   }
 
   onDestroy(() => {
+    if (dirty) {
+      parked = {
+        session: workspaceSession(),
+        saved: JSON.stringify(entry.settings ?? {}),
+        draft: $state.snapshot(draft),
+      };
+    }
     if (refreshTimer) clearTimeout(refreshTimer);
   });
 </script>
@@ -204,7 +234,7 @@
     </article>
 
     <details class="card disclosure">
-      <summary>
+      <summary class="chevron">
         <span class="summary-title">Conversation details</span>
         <span class="summary-description">Activity, thinking, and agent-loop limits</span>
       </summary>
@@ -220,7 +250,7 @@
     </details>
 
     <details class="card disclosure">
-      <summary>
+      <summary class="chevron">
         <span class="summary-title">Context shared with the model</span>
         <span class="summary-description">{draft.show_runtime_identity ? "Runtime identity is included" : "Runtime identity is not included"}</span>
       </summary>
@@ -235,7 +265,7 @@
     </details>
 
     <details class="card disclosure skills">
-      <summary>
+      <summary class="chevron">
         <span class="summary-title">App guidance</span>
         <span class="summary-description">Optional instructions from installed apps</span>
       </summary>
@@ -272,7 +302,7 @@
     </details>
 
     <details class="card disclosure preview">
-      <summary>
+      <summary class="chevron">
         <span class="summary-title">Prompt preview</span>
         <span class="summary-description">Inspect the exact candidate system prompt before saving</span>
       </summary>
@@ -301,9 +331,16 @@
       </div>
     </details>
 
-    <footer class="form-actions">
-      <button type="submit" class="primary" disabled={saveStatus === "saving" || characterCount(draft.custom_instructions) > MAX_CUSTOM_INSTRUCTIONS}>{saveStatus === "saving" ? "Saving…" : "Save Chat settings"}</button>
-      {#if saveStatus === "saved"}<p class="success" role="status">Chat settings saved.</p>{/if}
+    <footer class="form-actions" class:dirty>
+      {#if dirty}
+        <p class="unsaved">Unsaved changes</p>
+        <button type="button" class="secondary" onclick={discard}>Discard</button>
+      {/if}
+      {#if emptyCustom}
+        <p class="error" role="alert">Write your custom instructions, or choose the Kestral default.</p>
+      {/if}
+      <button type="submit" class="primary" disabled={emptyCustom || saveStatus === "saving" || characterCount(draft.custom_instructions) > MAX_CUSTOM_INSTRUCTIONS}>{saveStatus === "saving" ? "Saving…" : "Save Chat settings"}</button>
+      {#if saveStatus === "saved" && !dirty}<p class="success" role="status">Chat settings saved.</p>{/if}
       {#if saveStatus === "error"}<p class="error" role="alert">{saveError}</p>{/if}
     </footer>
 </form>
@@ -338,7 +375,8 @@
   button.secondary { background: transparent; }
   button.danger { background: var(--color-danger-soft); color: var(--color-danger-text); }
   button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
-  .disclosure > summary { min-height: 2.75rem; cursor: pointer; display: grid; align-content: center; gap: 0.15rem; }
+  .disclosure > summary { min-height: 2.75rem; cursor: pointer; display: grid; grid-template-columns: auto minmax(0, 1fr); align-content: center; row-gap: 0.15rem; }
+  .summary-description { grid-column: 2; }
   .summary-title { font-weight: 650; }
   .summary-description { color: var(--color-text-muted); font-size: 0.9rem; }
   .disclosure-body { margin-top: 1rem; }
@@ -369,5 +407,18 @@
     .form-actions button { width: 100%; }
     .dependent-options { margin-inline-start: 0.75rem; }
     .number-setting input { width: 100%; }
+  }
+  .form-actions.dirty {
+    position: sticky;
+    bottom: 0;
+    z-index: 1;
+    padding: 0.6rem 0.75rem;
+    border: 1px solid var(--color-warning-border);
+    border-radius: 0.75rem;
+    background: var(--color-surface-raised);
+  }
+  .unsaved {
+    margin: 0;
+    font-weight: 600;
   }
 </style>

@@ -1,0 +1,497 @@
+{
+  "format_version": 1,
+  "id": "com.ma-zierl.hindsight-memory",
+  "version": "0.2.2",
+  "display_name": "Hindsight Memory",
+  "description": "Durable, provider-independent memory backed by your own Hindsight server. Import ChatGPT, Claude, and Gemini history, optionally capture Kestral chats, and recall relevant context in any conversation.",
+  "icon": {
+    "kind": "kestral",
+    "name": "book-open"
+  },
+  "license": "MIT",
+  "min_host_version": "0.1.0-alpha.1",
+  "manifest": {
+    "surfaces": [
+      {
+        "name": "dashboard",
+        "kind": "dashboard",
+        "title": "Hindsight Memory",
+        "description": "Set up the Hindsight server, manage namespaces, import exports, and inspect, correct, or forget memories.",
+        "intents": [
+          {
+            "provider": "com.ma-zierl.hindsight-memory",
+            "capability": "status"
+          },
+          {
+            "provider": "com.ma-zierl.hindsight-memory",
+            "capability": "probe_llm"
+          },
+          {
+            "provider": "com.ma-zierl.hindsight-memory",
+            "capability": "configure"
+          },
+          {
+            "provider": "com.ma-zierl.hindsight-memory",
+            "capability": "configure_namespace"
+          },
+          {
+            "provider": "com.ma-zierl.hindsight-memory",
+            "capability": "delete_namespace"
+          },
+          {
+            "provider": "com.ma-zierl.hindsight-memory",
+            "capability": "search"
+          },
+          {
+            "provider": "com.ma-zierl.hindsight-memory",
+            "capability": "list_memories"
+          },
+          {
+            "provider": "com.ma-zierl.hindsight-memory",
+            "capability": "list_sources"
+          },
+          {
+            "provider": "com.ma-zierl.hindsight-memory",
+            "capability": "correct_memory"
+          },
+          {
+            "provider": "com.ma-zierl.hindsight-memory",
+            "capability": "forget_memory"
+          },
+          {
+            "provider": "com.ma-zierl.hindsight-memory",
+            "capability": "forget_source"
+          },
+          {
+            "provider": "com.ma-zierl.hindsight-memory",
+            "capability": "reindex_source"
+          },
+          {
+            "provider": "com.ma-zierl.hindsight-memory",
+            "capability": "apply_retention"
+          },
+          {
+            "provider": "com.ma-zierl.hindsight-memory",
+            "capability": "import_items"
+          }
+        ],
+        "ui": {
+          "entry": "ui/dashboard.html",
+          "connect_src": []
+        }
+      },
+      {
+        "name": "conversation-memory",
+        "kind": "card",
+        "title": "Memory",
+        "description": "Automatic capture and recall for the conversation you are viewing, with a per-conversation off switch.",
+        "intents": [
+          {
+            "provider": "com.ma-zierl.hindsight-memory",
+            "capability": "sync_thread"
+          },
+          {
+            "provider": "com.ma-zierl.hindsight-memory",
+            "capability": "set_thread_policy"
+          },
+          {
+            "provider": "com.ma-zierl.hindsight-memory",
+            "capability": "status"
+          },
+          {
+            "provider": "chat",
+            "capability": "chat.read_thread"
+          },
+          {
+            "provider": "chat",
+            "capability": "chat.inject_user_context"
+          }
+        ],
+        "ui": {
+          "entry": "ui/conversation.html",
+          "connect_src": []
+        }
+      }
+    ],
+    "config_declarations": [
+      {
+        "name": "automation",
+        "title": "Automatic memory",
+        "description": "Both switches are off until you turn them on. Conversations you turn memory off for in Chat are never captured or given recalled context.",
+        "json_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "auto_capture",
+            "auto_recall"
+          ],
+          "properties": {
+            "auto_capture": {
+              "type": "boolean",
+              "title": "Capture Chat conversations",
+              "description": "Send the conversation you are viewing to your Hindsight server after each update."
+            },
+            "auto_recall": {
+              "type": "boolean",
+              "title": "Add recalled memories to Chat",
+              "description": "Recall related memories after each update and add them as context for your next message."
+            }
+          }
+        },
+        "default": {
+          "auto_capture": false,
+          "auto_recall": false
+        }
+      }
+    ],
+    "extension_contributions": [
+      {
+        "target_app": "chat",
+        "extension_point": "thread-actions",
+        "contract_version": 1,
+        "surface": "conversation-memory"
+      }
+    ],
+    "grant_requests": [
+      {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.hindsight-memory",
+          "capability": "status"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "silent",
+        "reason": "Show settings, namespaces, stored sources, and whether your Hindsight server is reachable in the Hindsight Memory dashboard.",
+        "duration": {
+          "kind": "non-expiring"
+        }
+      },
+      {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.hindsight-memory",
+          "capability": "probe_llm"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "silent",
+        "reason": "Check from the dashboard that your Hindsight server can reach its configured model.",
+        "duration": {
+          "kind": "non-expiring"
+        }
+      },
+      {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.hindsight-memory",
+          "capability": "configure"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "silent",
+        "reason": "Save Hindsight Memory settings you edit in its dashboard.",
+        "duration": {
+          "kind": "non-expiring"
+        }
+      },
+      {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.hindsight-memory",
+          "capability": "search"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "silent",
+        "reason": "Search your memories from the dashboard. The query is sent to your Hindsight server.",
+        "duration": {
+          "kind": "non-expiring"
+        }
+      },
+      {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.hindsight-memory",
+          "capability": "list_memories"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "silent",
+        "reason": "List stored memories and their sources in the dashboard.",
+        "duration": {
+          "kind": "non-expiring"
+        }
+      },
+      {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.hindsight-memory",
+          "capability": "list_sources"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "silent",
+        "reason": "List imported and captured sources in the dashboard.",
+        "duration": {
+          "kind": "non-expiring"
+        }
+      },
+      {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.hindsight-memory",
+          "capability": "set_thread_policy"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "silent",
+        "reason": "Turn memory off or on for one conversation when you choose it in Chat.",
+        "duration": {
+          "kind": "non-expiring"
+        }
+      },
+      {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.hindsight-memory",
+          "capability": "import_items"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "silent",
+        "reason": "Send the export items you preview and confirm in the dashboard to your Hindsight server, batch by batch, without a prompt for every batch.",
+        "duration": {
+          "kind": "non-expiring"
+        }
+      },
+      {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.hindsight-memory",
+          "capability": "sync_thread"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "silent",
+        "reason": "When automatic capture or recall is on, send the visible conversation to your Hindsight server after each update and fetch related memories. Conversations you turn memory off for are never sent.",
+        "duration": {
+          "kind": "non-expiring"
+        }
+      },
+      {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.hindsight-memory",
+          "capability": "configure_namespace"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "requires-approval",
+        "reason": "Create or change a memory namespace and its Hindsight bank settings.",
+        "duration": {
+          "kind": "non-expiring"
+        }
+      },
+      {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.hindsight-memory",
+          "capability": "correct_memory"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "requires-approval",
+        "reason": "Replace a stored memory's text with your correction.",
+        "duration": {
+          "kind": "non-expiring"
+        }
+      },
+      {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.hindsight-memory",
+          "capability": "reindex_source"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "requires-approval",
+        "reason": "Ask your Hindsight server to re-extract memories from one stored source.",
+        "duration": {
+          "kind": "non-expiring"
+        }
+      },
+      {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.hindsight-memory",
+          "capability": "forget_memory"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "requires-approval",
+        "reason": "Retire one memory so it is no longer recalled.",
+        "duration": {
+          "kind": "non-expiring"
+        }
+      },
+      {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.hindsight-memory",
+          "capability": "forget_source"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "requires-approval",
+        "reason": "Delete one stored source and every memory extracted from it.",
+        "duration": {
+          "kind": "non-expiring"
+        }
+      },
+      {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.hindsight-memory",
+          "capability": "apply_retention"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "requires-approval",
+        "reason": "Delete sources older than a namespace's retention period.",
+        "duration": {
+          "kind": "non-expiring"
+        }
+      },
+      {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.hindsight-memory",
+          "capability": "delete_namespace"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "requires-approval",
+        "reason": "Delete a namespace and, if you choose, its whole Hindsight bank.",
+        "duration": {
+          "kind": "non-expiring"
+        }
+      },
+      {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "chat",
+          "capability": "chat.read_thread"
+        },
+        "data_scope": {
+          "kind": "all-resources"
+        },
+        "condition": "silent",
+        "reason": "Read the conversation you are viewing so automatic memory can store it. Covers every current and future conversation; nothing is read while automatic memory is off or for conversations you turn memory off for.",
+        "duration": {
+          "kind": "non-expiring"
+        }
+      },
+      {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "chat",
+          "capability": "chat.inject_user_context"
+        },
+        "data_scope": {
+          "kind": "all-resources"
+        },
+        "condition": "silent",
+        "reason": "Add recalled memories as context for the next message in the conversation you are viewing. This may influence Chat to use tools Chat already has. Covers every current and future conversation.",
+        "duration": {
+          "kind": "non-expiring"
+        }
+      }
+    ]
+  },
+  "consumer_grant_requests": [
+    {
+      "holder": "chat",
+      "request": {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.hindsight-memory",
+          "capability": "memory.query"
+        },
+        "data_scope": {
+          "kind": "resources",
+          "resource_ids": [
+            "memory-ns:personal"
+          ]
+        },
+        "condition": "notify",
+        "reason": "Let Chat recall memories from the Personal namespace. Recalled text is sent to Chat's model provider. Other namespaces and named identities need their own permission.",
+        "duration": {
+          "kind": "non-expiring"
+        }
+      }
+    },
+    {
+      "holder": "chat",
+      "request": {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.hindsight-memory",
+          "capability": "memory.summarize"
+        },
+        "data_scope": {
+          "kind": "resources",
+          "resource_ids": [
+            "memory-ns:personal"
+          ]
+        },
+        "condition": "notify",
+        "reason": "Let Chat ask your Hindsight server to reason over the Personal namespace. The answer is sent to Chat's model provider.",
+        "duration": {
+          "kind": "non-expiring"
+        }
+      }
+    }
+  ],
+  "backend": {
+    "kind": "mcp-stdio",
+    "authority_mode": "unsandboxed",
+    "command": "node",
+    "args": [
+      "backend/server.mjs"
+    ]
+  },
+  "data": {
+    "kind": "versioned",
+    "format_version": 1,
+    "migration": {
+      "protocol_version": 1,
+      "command": "node",
+      "entry": "backend/migrate.mjs",
+      "args": [
+        "backend/migrate.mjs"
+      ],
+      "transitions": []
+    }
+  },
+  "integrity": {
+    "algorithm": "sha256",
+    "assets": {}
+  }
+}
