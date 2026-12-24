@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Provisions both machines from one exact candidate and runs a scenario.
+# Provisions both machines from one exact candidate and runs both scenarios.
 #
 # Usage: qualify.sh <work directory> <candidate directory> <evidence directory>
 #
@@ -59,7 +59,9 @@ ssh -F "$ssh_config" -N -L 9333:127.0.0.1:9333 browser &
 forward=$!
 trap 'kill "$forward" 2>/dev/null || true' EXIT
 status=0
-timeout --kill-after=10 900 node "$here/split-deployment.mjs" "$work/config.json" "$evidence/split-deployment.json" || status=$?
+for scenario in split-deployment lan-access; do
+  timeout --kill-after=10 900 node "$here/$scenario.mjs" "$work/config.json" "$evidence/$scenario.json" || { status=$?; break; }
+done
 if [ "$status" -ne 0 ]; then
   ssh -F "$ssh_config" backend 'sudo journalctl --no-pager -u kestral -u caddy -u qualification-model' > "$evidence/backend.log" || true
   ssh -F "$ssh_config" browser 'sudo journalctl --no-pager -u qualification-browser' > "$evidence/browser.log" || true

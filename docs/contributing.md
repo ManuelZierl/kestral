@@ -256,6 +256,8 @@ network, configures the first from
 [Secure LAN access]({{ internal_link_prefix }}{% link lan-access.md %}) and
 drives the browser client in Chromium on the second. It runs once with the
 published release archives and once with archives built from the change.
+`split-deployment.mjs` covers the deployment itself, `lan-access.mjs` everyday
+use of the LAN setup, including firewall, restarts and recovery.
 
 The scripts are in `scripts/qualification/cross-machine/`. They read the
 Caddyfile and the service unit out of the guide, so changing either changes

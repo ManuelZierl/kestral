@@ -4,6 +4,7 @@
 // Usage: node configure.mjs <work directory> <candidate directory>
 import { readdir, readFile } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { sha256 } from "./evidence.mjs";
 
@@ -22,6 +23,7 @@ async function clientHashes(directory) {
 const candidate = JSON.parse(await readFile(join(candidateDirectory, "candidate.json"), "utf8"));
 const archives = (await readdir(candidateDirectory)).filter((name) => /\.(?:tar\.gz|zip)$/.test(name)).sort();
 const environment = process.env;
+const guide = await readFile(fileURLToPath(new URL("../../../docs/lan-access.md", import.meta.url)), "utf8");
 const ssh = (host) => ["ssh", "-F", join(work, "ssh_config"), host];
 
 const config = {
@@ -29,6 +31,14 @@ const config = {
   identity_facts: ["machine_id", "boot_id", "hostname", "mac", "ipv4"],
   // Port 22 is the owner's administrative SSH access; 443 is the HTTPS proxy.
   expected_open_ports: [22, 443],
+  // The one rule the guide gives, run exactly as written.
+  firewall_rule: guide.match(/^sudo ufw allow .+$/m)[0],
+  router: {
+    shell: ["bash", "-c"],
+    impostor_address: "192.168.1.66",
+    dns_file: join(work, "hosts", "kestral"),
+    dns_reload: `sudo kill -HUP "$(cat ${join(work, "dnsmasq.pid")})" && sleep 1`,
+  },
   backend: {
     shell: ssh("backend"),
     address: "192.168.1.20",
@@ -37,6 +47,7 @@ const config = {
     data_dir: "/home/kestral/.local/share/kestral-alpha",
     app_dir: "/srv/qualification-app",
     ca_root: "/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt",
+    reboot_command: "sudo systemctl reboot",
     host_server_sha256: await fileHash(work, "server", "host-server"),
   },
   browser: {

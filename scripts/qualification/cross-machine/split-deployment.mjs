@@ -182,13 +182,7 @@ await evidence.check("custom-app-action", "A custom app installed on machine A c
     await page.getByText("Install app review ready.").waitFor();
     await client.button("Install app").click();
     await client.answer(/Review requested permissions .*Daily Review/, "Grant selected");
-    // The optional Chat integrations are declined; the app must work without them.
-    if (isAlpha1) {
-      await client.answer(/Permission request Chat .*daily-review\/list_tasks/, "Don't allow");
-      await client.answer(/Permission request Chat .*daily-review\/propose_task_title/, "Don't allow");
-    } else {
-      await client.answer(/For Chat .*daily-review\/list_tasks .*daily-review\/propose_task_title/, "Don't allow");
-    }
+    await deployment.declineChatIntegrations();
     await (isAlpha1 ? client.button("Add app") : page.getByText(/^Daily Review \S+ is installed\.$/)).waitFor();
     await client.view("Daily Review");
     const app = page.frameLocator("iframe");

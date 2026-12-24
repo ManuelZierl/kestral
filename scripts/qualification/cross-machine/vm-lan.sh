@@ -4,6 +4,8 @@
 #   machine A "backend"  192.168.1.20   the Kestral host and its HTTPS proxy
 #   machine B "browser"  192.168.1.50   the owner's other device
 #   router (this runner) 192.168.1.1    DHCP reservations, local DNS, NAT
+#                        10.99.0.1      a guest device outside the owner's subnet
+#                        192.168.1.66   an impostor with its own certificate
 #
 # The machines share no filesystem, kernel, network namespace or machine
 # identity. The bridge has no physical port, so nothing is reachable from
@@ -28,6 +30,8 @@ ssh-keygen -q -t ed25519 -N "" -f id_ed25519
 
 sudo ip link add kestral-lan type bridge
 sudo ip address add 192.168.1.1/24 dev kestral-lan
+sudo ip address add 10.99.0.1/24 dev kestral-lan
+sudo ip address add 192.168.1.66/24 dev kestral-lan
 sudo ip link set kestral-lan up
 
 # Machines may reach the Internet for packages; nothing can reach them.
@@ -44,6 +48,12 @@ sudo dnsmasq --conf-file=/dev/null --pid-file="$work/dnsmasq.pid" --log-facility
   --dhcp-host=52:54:00:4b:53:20,192.168.1.20 --dhcp-host=52:54:00:4b:53:50,192.168.1.50 \
   --local=/home.arpa/ --hostsdir="$(mkdir -p "$work/hosts" && echo "$work/hosts")"
 echo "192.168.1.20 kestral.home.arpa" | sudo tee "$work/hosts/kestral" >/dev/null
+
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 \
+  -subj /CN=kestral.home.arpa -addext subjectAltName=DNS:kestral.home.arpa \
+  -keyout impostor.key -out impostor.crt 2>/dev/null
+sudo setsid openssl s_server -accept 192.168.1.66:443 -cert impostor.crt -key impostor.key -www \
+  >impostor.log 2>&1 </dev/null &
 
 boot() { # <name> <last address octet>
   local name="$1" octet="$2"

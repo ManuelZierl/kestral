@@ -1,0 +1,146 @@
+{
+  "format": "kestral-cross-machine-qualification",
+  "format_version": 1,
+  "outcome": "passed",
+  "started_at": "2026-12-22T17:48:37.563Z",
+  "finished_at": "2026-12-22T17:49:58.210Z",
+  "scenario": "lan-access",
+  "run": {
+    "url": "https://github.com/ManuelZierl/kestral/actions/runs/51120027507",
+    "attempt": 1,
+    "harness_commit": "83425483b13950b6d5af4352c772d4389429915c",
+    "runner_image": "ubuntu24 20261129.29.1"
+  },
+  "candidate": {
+    "label": "published v0.1.0-alpha.1",
+    "release": "v0.1.0-alpha.1",
+    "source_commit": "96d820d8dec186c850996e2027974af28caea486",
+    "artifacts": [
+      {
+        "name": "kestral-0.1.0-alpha.1-linux-x86_64-server.tar.gz",
+        "sha256": "58a1f530bfa81713d4bc51cb8388f5956b013ae6be177144549de722db8acf04"
+      },
+      {
+        "name": "kestral-browser-client-0.1.0-alpha.1.zip",
+        "sha256": "e94f407eb13cd53602489c9339f099f6b5b473850fb396e5a6d0529ae8f005d4"
+      }
+    ]
+  },
+  "topology": {
+    "kind": "two KVM virtual machines on one GitHub-hosted runner",
+    "machine_a": "backend: host-server on 127.0.0.1:4310 behind Caddy on 192.168.1.20:443",
+    "machine_b": "browser: Chromium with a virtual passkey authenticator on 192.168.1.50",
+    "network": "private bridge 192.168.1.0/24 without a physical port; the runner acts as the router with DHCP reservations and local DNS",
+    "image": "https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img",
+    "image_sha256": "8b30889c4dd7210ebb9a875fb57ea0a678064afcbeea2c73fc921352dacf8757"
+  },
+  "transport": "HTTPS with a certificate from Caddy's local CA (`tls internal`), trusted explicitly on machine B",
+  "not_covered": [
+    "a physical second device, a physical network or a consumer router",
+    "a hardware or platform passkey authenticator; Chromium's virtual one was used",
+    "browsers other than Chromium",
+    "a real language model; the scripted model only returns fixed replies"
+  ],
+  "checks": [
+    {
+      "id": "firewall",
+      "title": "The documented UFW rule admits the LAN and nobody else",
+      "status": "passed",
+      "duration_ms": 21960,
+      "observed": {
+        "rule": "sudo ufw allow from 192.168.1.0/24 to 192.168.1.20 port 443 proto tcp",
+        "browser_machine": "HTTPS works",
+        "device_outside_subnet": "times out",
+        "other_ports": {
+          "80": "unreachable",
+          "2019": "unreachable",
+          "4310": "unreachable"
+        }
+      }
+    },
+    {
+      "id": "impostor",
+      "title": "Machine B refuses another device that answers to the same name",
+      "status": "passed",
+      "duration_ms": 4934,
+      "observed": {
+        "impostor_certificate": "self-signed for kestral.home.arpa",
+        "chromium": "ERR_CERT_AUTHORITY_INVALID",
+        "curl_exit_code": 60
+      }
+    },
+    {
+      "id": "check-connection",
+      "title": "The sign-in page explains the connection before pairing",
+      "status": "passed",
+      "duration_ms": 196,
+      "observed": "This release has no Check connection button; Host URL defaulted to the page origin."
+    },
+    {
+      "id": "pair-second-browser",
+      "title": "A one-time code pairs one more browser and then expires",
+      "status": "passed",
+      "duration_ms": 1944,
+      "observed": {
+        "paired": true,
+        "used_code_again": "HTTP 401"
+      }
+    },
+    {
+      "id": "normal-use",
+      "title": "The paired browser uses Chat, the custom app and live updates",
+      "status": "passed",
+      "duration_ms": 587,
+      "observed": {
+        "custom_app": "Daily Review with its earlier tasks",
+        "chat": "scripted reply received"
+      }
+    },
+    {
+      "id": "backend-restart",
+      "title": "A backend restart ends sessions but keeps the passkey and the workspace",
+      "status": "passed",
+      "duration_ms": 29671,
+      "observed": {
+        "former_session": {
+          "list_apps": "401",
+          "events_stream": "401"
+        },
+        "browser": "returned to the sign-in page by itself",
+        "passkey": "still valid",
+        "after_sign_in": "stale \"owner session is missing or expired\" error shown; page reloaded",
+        "workspace": "kept"
+      }
+    },
+    {
+      "id": "server-reboot",
+      "title": "After a server reboot everything returns without an SSH session",
+      "status": "passed",
+      "duration_ms": 15950,
+      "observed": {
+        "backend_and_proxy": "started at boot",
+        "certificate": "still trusted",
+        "passkey": "still valid",
+        "workspace": "kept"
+      }
+    },
+    {
+      "id": "passkey-reset",
+      "title": "Owner reset revokes every passkey and session but keeps the workspace",
+      "status": "passed",
+      "duration_ms": 4987,
+      "observed": {
+        "reset_beside_live_backend": "refused",
+        "changed_origin_before_reset": "backend-only host failed: remote owner passkeys are bound to origin 'https://kestral.home.arpa' and RP ID 'kestral.home.arpa'; configured 'https://other.home.arpa' and 'other.home.arpa'",
+        "former_session": {
+          "list_apps": "401",
+          "events_stream": "401"
+        },
+        "former_passkey": "no owner passkey is registered; create a pairing code on the host",
+        "pair_again": "works",
+        "workspace": "kept"
+      }
+    }
+  ],
+  "commands_refused_for_load": 0
+}
