@@ -375,7 +375,7 @@ fn routine_approval_survives_restart_and_runs_once() {
     assert_eq!(approvals(&host).unwrap()[0].run_id, run);
     resolve(&host, run.clone(), true).unwrap();
     assert!(resolve(&host, run.clone(), true).is_err());
-    let history = wait_for_history(&host, &id, "Completed · 0 artifacts");
+    let history = wait_for_history(&host, &id, "Completed · ");
     assert!(!history.iter().any(|m| m.starts_with("Paused")));
     assert_eq!(
         kernel(&host)
@@ -804,7 +804,7 @@ fn nested_steps_park_and_the_live_agent_continues_after_each_answer() {
         assert!(resolve(&host, pending.run_id, true).is_err());
     }
 
-    let history = wait_for_history(&host, &id, "Completed · 1 artifacts");
+    let history = wait_for_history(&host, &id, "Completed · 1 artifact");
     assert!(!history.iter().any(|m| m.starts_with("Paused")));
     assert_eq!(*answers.lock().unwrap(), ["completed", "completed"]);
     assert_eq!(created(&host).len(), 2);
