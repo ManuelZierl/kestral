@@ -1631,8 +1631,8 @@ export const createKestralProfile = (request: CreateKestralProfileRequest) =>
   invoke<KestralProfileView>("create_kestral_profile", { request });
 export const deleteKestralProfile = (profileId: string) =>
   invoke<void>("delete_kestral_profile", { profileId });
-export const exportPortableProfile = (destination: string) =>
-  invoke<PortableExportResult>("export_portable_profile", { destination });
+export const exportPortableProfile = (destination: string, replaceExisting = false) =>
+  invoke<PortableExportResult>("export_portable_profile", { destination, replaceExisting });
 export const importPortableProfile = (archivePath: string, target: PortableImportTarget) =>
   invoke<PortableImportResult>("import_portable_profile", { archivePath, target });
 export const getPortableRecoveryStatus = () =>

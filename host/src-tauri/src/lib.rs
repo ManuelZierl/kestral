@@ -1623,11 +1623,15 @@ fn dismiss_system_reset_notice(host: HostState<'_>) {
 async fn export_portable_profile(
     host: HostState<'_>,
     destination: String,
+    replace_existing: Option<bool>,
 ) -> Result<portable::PortableExportResult, String> {
     let paths = host.paths.clone();
-    tauri::async_runtime::spawn_blocking(move || portable::export(&paths, Path::new(&destination)))
-        .await
-        .map_err(|error| format!("portable export task failed: {error}"))?
+    let replace = replace_existing.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        portable::export(&paths, Path::new(&destination), replace)
+    })
+    .await
+    .map_err(|error| format!("portable export task failed: {error}"))?
 }
 
 #[tauri::command]

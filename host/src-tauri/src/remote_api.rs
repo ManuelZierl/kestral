@@ -636,7 +636,8 @@ async fn dispatch(
         }
         "export_portable_profile" => done!(crate::portable::export(
             &host.paths,
-            std::path::Path::new(&argument::<String>(&arguments, "destination")?)
+            std::path::Path::new(&argument::<String>(&arguments, "destination")?),
+            optional_argument::<bool>(&arguments, "replaceExisting")?.unwrap_or(false)
         )),
         "import_portable_profile" => {
             let mut profiles = host
