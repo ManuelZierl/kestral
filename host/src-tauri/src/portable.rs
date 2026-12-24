@@ -173,7 +173,21 @@ pub(crate) struct PortableImportResult {
 pub(crate) fn export(
     paths: &HostPaths,
     destination: &Path,
+    replace_existing: bool,
 ) -> Result<PortableExportResult, String> {
+    // Everything that can be refused is refused before anything is written.
+    if !destination.is_absolute() {
+        return Err(
+            "enter the full path on the host, such as /home/you/workspace.zip; nothing was written"
+                .into(),
+        );
+    }
+    if !replace_existing && destination.symlink_metadata().is_ok() {
+        return Err(format!(
+            "a file already exists at {}; nothing was written",
+            destination.display()
+        ));
+    }
     if destination.extension().and_then(|value| value.to_str()) != Some("zip") {
         return Err("portable export destination must end in .zip".into());
     }

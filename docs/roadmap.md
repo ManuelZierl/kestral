@@ -146,11 +146,11 @@ attribution.
 
 ### Native backend isolation
 
-**Exploring:** replace the current host-wide unsafe-native opt-in with stronger
-per-package trust decisions and, where practical, enforceable filesystem,
-network, and process isolation. Until then, native backends remain fully trusted
-code for the backend operating-system account, outside Kestral's direct-action
-controls.
+**Exploring:** replace the host-wide unsafe-native opt-in with per-package trust
+decisions, let a sandboxed package request narrow network access, and add
+resource limits. Until then, a sandboxed backend has no network, and an
+unsandboxed one remains fully trusted code for the backend operating-system
+account, outside Kestral's direct-action controls.
 
 ## General-user direction
 

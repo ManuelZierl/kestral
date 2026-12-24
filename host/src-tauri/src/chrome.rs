@@ -8,7 +8,8 @@
 //! Approval is never assumed: if the frontend is gone or the user does not
 //! answer within the timeout, the decision is Denied.
 
-use std::collections::HashMap;
+use crate::approval_facts::{ApprovalFacts, ApprovalSources};
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
@@ -29,9 +30,12 @@ mod notices;
 pub(crate) use notices::TrustedNoticeStore;
 
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(300);
+const MAX_TIMED_OUT: usize = 20;
+const MAX_REMEMBERED_ANSWERS: usize = 100;
 
 pub const CHROME_REQUEST_EVENT: &str = "trusted-chrome:request";
 pub const CHROME_REQUEST_EXPIRED_EVENT: &str = "trusted-chrome:request-expired";
+pub const CHROME_REQUEST_RESOLVED_EVENT: &str = "trusted-chrome:request-resolved";
 pub const CHROME_NOTICE_EVENT: &str = "trusted-chrome:notice";
 pub const CHROME_OAUTH_EVENT: &str = "trusted-chrome:oauth";
 const MAX_TRUSTED_NOTICE_HISTORY: usize = 1000;
@@ -67,6 +71,22 @@ pub enum OAuthPublicEvent {
         session_id: String,
         message: String,
     },
+    /// The person stopped it; nothing went wrong.
+    Cancelled {
+        session_id: String,
+    },
+}
+
+impl OAuthPublicEvent {
+    /// The session an event ends, if it ends one.
+    pub(crate) fn ends(&self) -> Option<&str> {
+        match self {
+            Self::Completed { session_id }
+            | Self::Failed { session_id, .. }
+            | Self::Cancelled { session_id } => Some(session_id),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -82,6 +102,7 @@ pub enum OAuthControl {
 struct OAuthSession {
     sender: mpsc::Sender<OAuthControl>,
     prompt_id: Option<String>,
+    cancelled: bool,
 }
 
 type OAuthPublisher = dyn Fn(&OAuthPublicEvent) -> Result<(), String> + Send + Sync;
@@ -131,6 +152,7 @@ impl PendingOAuthSessions {
             OAuthSession {
                 sender,
                 prompt_id: None,
+                cancelled: false,
             },
         );
         Ok(())
@@ -184,6 +206,7 @@ impl PendingOAuthSessions {
             ));
         }
         session.prompt_id = None;
+        session.cancelled |= cancelled;
         session
             .sender
             .send(OAuthControl::PromptResponse {
@@ -195,17 +218,26 @@ impl PendingOAuthSessions {
     }
 
     pub fn cancel(&self, session_id: &str) -> Result<(), String> {
-        let entries = self
+        let mut entries = self
             .entries
             .lock()
             .map_err(|_| "OAuth sessions lock poisoned".to_string())?;
         let session = entries
-            .get(session_id)
+            .get_mut(session_id)
             .ok_or_else(|| format!("no active OAuth session '{session_id}'"))?;
+        session.cancelled = true;
         session
             .sender
             .send(OAuthControl::Cancel)
             .map_err(|_| "OAuth session has already ended".to_string())
+    }
+
+    pub(crate) fn was_cancelled(&self, session_id: &str) -> bool {
+        self.entries.lock().is_ok_and(|entries| {
+            entries
+                .get(session_id)
+                .is_some_and(|session| session.cancelled)
+        })
     }
 
     pub fn finish(&self, session_id: &str) {
@@ -233,16 +265,48 @@ where
     Option::<T>::deserialize(deserializer)
 }
 
+/// Why a request left the queue, so that every window can close it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Removal {
+    Expired,
+    Answered { approved: bool },
+}
+
+/// What became of an answer. Only `Recorded` decided anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Resolution {
+    Recorded,
+    AlreadyAllowed,
+    AlreadyRefused,
+    Expired,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub(crate) struct ResolvedRequest {
+    pub request_id: u64,
+    pub approved: bool,
+}
+
+/// When a request asked now will be denied if nobody answers it.
+pub(crate) fn expiry() -> DateTime<Utc> {
+    Utc::now() + APPROVAL_TIMEOUT
+}
+
 /// Decisions the frontend still owes us, keyed by request id.
 #[derive(Default)]
 pub struct PendingApprovals {
     entries: Mutex<HashMap<u64, PendingApproval>>,
+    /// Permission requests nobody answered, until the owner dismisses them.
+    timed_out: Mutex<Vec<ChromeRequest>>,
+    /// Recent answers, for a window that is still showing the request.
+    answered: Mutex<VecDeque<(u64, bool)>>,
 }
 
 struct PendingApproval {
     reply: PendingReply,
     request: ChromeRequest,
-    publish_removed: Option<Box<dyn FnOnce() + Send>>,
+    publish_removed: Option<Box<dyn FnOnce(Removal) + Send>>,
 }
 
 /// A pending chrome request answers on exactly one of these channels: a single
@@ -261,34 +325,14 @@ fn decision(approved: bool) -> ApprovalDecision {
 }
 
 impl PendingApprovals {
-    pub fn resolve(&self, request_id: u64, approved: bool) -> Result<(), String> {
-        let mut entries = self
-            .entries
-            .lock()
-            .expect("pending approvals lock poisoned");
-        // Verify the request is a single yes/no prompt *before* removing it: a
-        // mismatched call (e.g. an install checklist answered on this path) must
-        // be a harmless error, never a destructive drop of the pending sender.
-        match entries.get(&request_id) {
-            None => return Err(format!("no pending chrome request '{request_id}'")),
-            Some(entry) if matches!(entry.reply, PendingReply::Install(_)) => {
-                return Err(format!(
-                    "chrome request '{request_id}' is an install checklist"
-                ))
+    pub fn resolve(&self, request_id: u64, approved: bool) -> Result<Resolution, String> {
+        self.answer(request_id, approved, false, |reply| {
+            if let PendingReply::Single(sender) = reply {
+                // A dropped receiver means the kernel side already timed out
+                // (and denied); the late answer is irrelevant.
+                let _ = sender.send(approved);
             }
-            Some(_) => {}
-        }
-        let PendingReply::Single(sender) = entries
-            .remove(&request_id)
-            .expect("entry present under the same lock")
-            .reply
-        else {
-            unreachable!("variant confirmed Single above under the same lock");
-        };
-        // A dropped receiver means the kernel side already timed out (and
-        // denied); the late answer is irrelevant.
-        let _ = sender.send(approved);
-        Ok(())
+        })
     }
 
     /// Answer a batched install request. `grant_approvals` is positionally
@@ -299,35 +343,60 @@ impl PendingApprovals {
         request_id: u64,
         event_approved: Option<bool>,
         grant_approvals: Vec<bool>,
-    ) -> Result<(), String> {
+    ) -> Result<Resolution, String> {
+        let approved = event_approved == Some(true) || grant_approvals.contains(&true);
+        self.answer(request_id, approved, true, |reply| {
+            if let PendingReply::Install(sender) = reply {
+                let _ = sender.send(InstallApprovalDecision {
+                    event_decision: event_approved.map(decision),
+                    grant_decisions: grant_approvals.into_iter().map(decision).collect(),
+                });
+            }
+        })
+    }
+
+    fn answer(
+        &self,
+        request_id: u64,
+        approved: bool,
+        install: bool,
+        send: impl FnOnce(PendingReply),
+    ) -> Result<Resolution, String> {
         let mut entries = self
             .entries
             .lock()
             .expect("pending approvals lock poisoned");
-        // Same discipline as `resolve`: confirm the variant before removing so a
-        // wrong-channel answer cannot silently discard the pending request.
-        match entries.get(&request_id) {
-            None => return Err(format!("no pending chrome request '{request_id}'")),
-            Some(entry) if matches!(entry.reply, PendingReply::Single(_)) => {
-                return Err(format!(
-                    "chrome request '{request_id}' is not an install checklist"
-                ))
-            }
-            Some(_) => {}
+        let Some(mut pending) = entries.remove(&request_id) else {
+            let answered = self.answered.lock().expect("answered lock poisoned");
+            return Ok(match answered.iter().find(|(id, _)| *id == request_id) {
+                Some((_, true)) => Resolution::AlreadyAllowed,
+                Some((_, false)) => Resolution::AlreadyRefused,
+                None => Resolution::Expired,
+            });
+        };
+        // A wrong-channel answer must be a harmless error, never a destructive
+        // drop of the pending sender.
+        if matches!(pending.reply, PendingReply::Install(_)) != install {
+            entries.insert(request_id, pending);
+            return Err(if install {
+                format!("chrome request '{request_id}' is not an install checklist")
+            } else {
+                format!("chrome request '{request_id}' is an install checklist")
+            });
         }
-        let PendingReply::Install(sender) = entries
-            .remove(&request_id)
-            .expect("entry present under the same lock")
-            .reply
-        else {
-            unreachable!("variant confirmed Install above under the same lock");
-        };
-        let decision = InstallApprovalDecision {
-            event_decision: event_approved.map(decision),
-            grant_decisions: grant_approvals.into_iter().map(decision).collect(),
-        };
-        let _ = sender.send(decision);
-        Ok(())
+        let publish_removed = pending.publish_removed.take();
+        let mut answered = self.answered.lock().expect("answered lock poisoned");
+        answered.push_back((request_id, approved));
+        if answered.len() > MAX_REMEMBERED_ANSWERS {
+            answered.pop_front();
+        }
+        drop(answered);
+        drop(entries);
+        send(pending.reply);
+        if let Some(publish_removed) = publish_removed {
+            publish_removed(Removal::Answered { approved });
+        }
+        Ok(Resolution::Recorded)
     }
 
     pub(crate) fn wait_for_decision(
@@ -335,7 +404,7 @@ impl PendingApprovals {
         request_id: u64,
         request: ChromeRequest,
         publish: impl FnOnce() -> bool,
-        publish_expired: impl FnOnce() + Send + 'static,
+        publish_removed: impl FnOnce(Removal) + Send + 'static,
     ) -> ApprovalDecision {
         let (sender, receiver) = mpsc::channel();
         self.entries
@@ -346,7 +415,7 @@ impl PendingApprovals {
                 PendingApproval {
                     reply: PendingReply::Single(sender),
                     request,
-                    publish_removed: Some(Box::new(publish_expired)),
+                    publish_removed: Some(Box::new(publish_removed)),
                 },
             );
         if !publish() {
@@ -372,7 +441,7 @@ impl PendingApprovals {
         request: ChromeRequest,
         denied: InstallApprovalDecision,
         publish: impl FnOnce() -> bool,
-        publish_expired: impl FnOnce() + Send + 'static,
+        publish_removed: impl FnOnce(Removal) + Send + 'static,
     ) -> InstallApprovalDecision {
         let (sender, receiver) = mpsc::channel();
         self.entries
@@ -383,7 +452,7 @@ impl PendingApprovals {
                 PendingApproval {
                     reply: PendingReply::Install(sender),
                     request,
-                    publish_removed: Some(Box::new(publish_expired)),
+                    publish_removed: Some(Box::new(publish_removed)),
                 },
             );
         if !publish() {
@@ -417,8 +486,17 @@ impl PendingApprovals {
             .expect("pending approvals lock poisoned")
             .remove(&request_id);
         if let Some(mut pending) = pending {
+            if matches!(
+                pending.request,
+                ChromeRequest::GrantIssuance { .. } | ChromeRequest::InstallApproval { .. }
+            ) {
+                let mut timed_out = self.timed_out.lock().expect("timed out lock poisoned");
+                timed_out.push(pending.request.clone());
+                let excess = timed_out.len().saturating_sub(MAX_TIMED_OUT);
+                timed_out.drain(..excess);
+            }
             if let Some(publish_removed) = pending.publish_removed.take() {
-                publish_removed();
+                publish_removed(Removal::Expired);
             }
         }
     }
@@ -455,9 +533,31 @@ impl PendingApprovals {
                 }
             }
             if let Some(publish_removed) = pending.publish_removed.take() {
-                publish_removed();
+                publish_removed(Removal::Expired);
             }
         }
+    }
+
+    pub(crate) fn timed_out(&self) -> Vec<ChromeRequest> {
+        self.timed_out
+            .lock()
+            .expect("timed out lock poisoned")
+            .clone()
+    }
+
+    pub(crate) fn dismiss_timed_out(&self, request_id: u64) {
+        self.timed_out
+            .lock()
+            .expect("timed out lock poisoned")
+            .retain(|request| request.request_id() != request_id);
+    }
+
+    pub(crate) fn request(&self, request_id: u64) -> Option<ChromeRequest> {
+        self.entries
+            .lock()
+            .expect("pending approvals lock poisoned")
+            .get(&request_id)
+            .map(|entry| entry.request.clone())
     }
 
     pub(crate) fn pending_requests(&self) -> Vec<ChromeRequest> {
@@ -475,24 +575,39 @@ impl PendingApprovals {
 pub(crate) enum ChromeRequest {
     GrantIssuance {
         request_id: u64,
+        expires_at: DateTime<Utc>,
         prompt: GrantIssuancePrompt,
     },
     CapabilityApproval {
         request_id: u64,
+        expires_at: DateTime<Utc>,
         prompt: CapabilityApprovalPrompt,
+        /// What the host knows about the input, stated next to it.
+        facts: Box<ApprovalFacts>,
     },
     EventSubscription {
         request_id: u64,
+        expires_at: DateTime<Utc>,
         prompt: EventSubscriptionPrompt,
     },
     /// One app's full install request, answered as a single checklist.
     InstallApproval {
         request_id: u64,
+        expires_at: DateTime<Utc>,
         prompt: InstallApprovalPrompt,
     },
 }
 
 impl ChromeRequest {
+    fn request_id(&self) -> u64 {
+        match self {
+            Self::GrantIssuance { request_id, .. }
+            | Self::CapabilityApproval { request_id, .. }
+            | Self::EventSubscription { request_id, .. }
+            | Self::InstallApproval { request_id, .. } => *request_id,
+        }
+    }
+
     fn app_id(&self) -> &AppId {
         match self {
             Self::GrantIssuance { prompt, .. } => &prompt.app_id,
@@ -554,6 +669,7 @@ pub struct ShellChrome {
     notices: Arc<Mutex<TrustedNoticeStore>>,
     next_request_id: AtomicU64,
     approval_slots: ApprovalSlots,
+    sources: Arc<ApprovalSources>,
 }
 
 impl ShellChrome {
@@ -561,8 +677,10 @@ impl ShellChrome {
         app: AppHandle,
         pending: Arc<PendingApprovals>,
         notices: Arc<Mutex<TrustedNoticeStore>>,
+        sources: Arc<ApprovalSources>,
     ) -> Self {
         Self {
+            sources,
             app,
             pending,
             notices,
@@ -577,8 +695,17 @@ impl ShellChrome {
             request_id,
             request.clone(),
             || self.app.emit(CHROME_REQUEST_EVENT, &request).is_ok(),
-            move || {
-                let _ = app.emit(CHROME_REQUEST_EXPIRED_EVENT, request_id);
+            move |removal| {
+                let _ = match removal {
+                    Removal::Expired => app.emit(CHROME_REQUEST_EXPIRED_EVENT, request_id),
+                    Removal::Answered { approved } => app.emit(
+                        CHROME_REQUEST_RESOLVED_EVENT,
+                        ResolvedRequest {
+                            request_id,
+                            approved,
+                        },
+                    ),
+                };
             },
         )
     }
@@ -588,12 +715,18 @@ impl TrustedChrome for ShellChrome {
     fn confirm_grant(&self, prompt: GrantIssuancePrompt) -> ApprovalDecision {
         let request_id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
         self.ask(
-            ChromeRequest::GrantIssuance { request_id, prompt },
+            ChromeRequest::GrantIssuance {
+                request_id,
+                expires_at: expiry(),
+                prompt,
+            },
             request_id,
         )
     }
 
-    fn approve_capability(&self, prompt: CapabilityApprovalPrompt) -> ApprovalDecision {
+    fn approve_capability(&self, mut prompt: CapabilityApprovalPrompt) -> ApprovalDecision {
+        let input = std::mem::take(&mut prompt.input);
+        let facts = self.sources.describe(&prompt.capability, &input);
         let app_id = prompt.app_id.clone();
         if !self.approval_slots.claim(&app_id) {
             // Denying is the safe direction and matches the port's contract
@@ -604,7 +737,12 @@ impl TrustedChrome for ShellChrome {
         }
         let request_id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
         let decision = self.ask(
-            ChromeRequest::CapabilityApproval { request_id, prompt },
+            ChromeRequest::CapabilityApproval {
+                request_id,
+                expires_at: expiry(),
+                prompt,
+                facts: Box::new(facts),
+            },
             request_id,
         );
         self.approval_slots.release(&app_id);
@@ -633,7 +771,11 @@ impl TrustedChrome for ShellChrome {
     fn confirm_event_subscriptions(&self, prompt: EventSubscriptionPrompt) -> ApprovalDecision {
         let request_id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
         self.ask(
-            ChromeRequest::EventSubscription { request_id, prompt },
+            ChromeRequest::EventSubscription {
+                request_id,
+                expires_at: expiry(),
+                prompt,
+            },
             request_id,
         )
     }
@@ -651,15 +793,28 @@ impl TrustedChrome for ShellChrome {
             event_decision: prompt.event.as_ref().map(|_| ApprovalDecision::Denied),
             grant_decisions: vec![ApprovalDecision::Denied; prompt.grants.len()],
         };
-        let request = ChromeRequest::InstallApproval { request_id, prompt };
+        let request = ChromeRequest::InstallApproval {
+            request_id,
+            expires_at: expiry(),
+            prompt,
+        };
         let app = self.app.clone();
         self.pending.wait_for_install_decision(
             request_id,
             request.clone(),
             denied,
             || self.app.emit(CHROME_REQUEST_EVENT, &request).is_ok(),
-            move || {
-                let _ = app.emit(CHROME_REQUEST_EXPIRED_EVENT, request_id);
+            move |removal| {
+                let _ = match removal {
+                    Removal::Expired => app.emit(CHROME_REQUEST_EXPIRED_EVENT, request_id),
+                    Removal::Answered { approved } => app.emit(
+                        CHROME_REQUEST_RESOLVED_EVENT,
+                        ResolvedRequest {
+                            request_id,
+                            approved,
+                        },
+                    ),
+                };
             },
         )
     }

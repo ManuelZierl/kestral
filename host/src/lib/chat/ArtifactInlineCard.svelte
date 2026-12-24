@@ -14,7 +14,14 @@
     <strong>{artifact.title}</strong>
     <span>{artifact.type}</span>
   </div>
-  <p>{artifact.preview}</p>
+  {#if /^\s*[[{]/.test(artifact.preview)}
+    <details>
+      <summary>Show data</summary>
+      <p>{artifact.preview}</p>
+    </details>
+  {:else}
+    <p>{artifact.preview}</p>
+  {/if}
   {#if artifact.available}
     <button type="button" class="artifact-link" onclick={openArtifacts}>Open in Artifacts</button>
   {:else}
@@ -48,8 +55,15 @@
     color: var(--color-text-faint);
     font-size: 0.75rem;
   }
+  summary {
+    cursor: pointer;
+    min-height: 1.5rem;
+    color: var(--color-text-soft);
+    font-size: 0.82rem;
+  }
   p {
     margin: 0;
+    overflow-wrap: anywhere;
     color: var(--color-text-soft);
     font-size: 0.86rem;
     line-height: 1.45;

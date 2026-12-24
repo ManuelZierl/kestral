@@ -680,7 +680,7 @@
     },
 
     "BackendAuthorityMode": {
-      "description": "Authority mode for native backends. Sandboxed is a future product target, not a Kestral 0.1 alpha guarantee; a package must not claim it unless the target host reports support. Unsandboxed requires an explicit host/debug opt-in and retains the backend OS account's direct authority.",
+      "description": "Authority mode for native backends. Sandboxed runs in the operating system's sandbox with a read-only payload, writable app data (scratch space only for agent-worker), and no network; the host refuses to run it when that isolation is unavailable. Unsandboxed requires an explicit host/debug opt-in and retains the backend OS account's direct authority.",
       "type": "string",
       "enum": ["sandboxed", "unsandboxed"]
     },

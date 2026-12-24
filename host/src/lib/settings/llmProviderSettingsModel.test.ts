@@ -18,6 +18,7 @@ import {
   saveSuccessKeepBusy,
   syncConnectorCards,
 } from "$lib/settings/llmProviderSettingsModel";
+import { validateConnectorConfig } from "$lib/settings/configValidation";
 
 function connector(overrides: Partial<ConnectorConfigView> = {}): ConnectorConfigView {
   return {
@@ -119,7 +120,7 @@ describe("llmProviderSettingsModel", () => {
 
   it("save success exits edit mode and keeps the persisted connector visible", () => {
     const current = changeField(
-      createDraftConnectorCard(blankLlmProviderProfile(1), "draft:1"),
+      createDraftConnectorCard(blankLlmProviderProfile(), "draft:1"),
       connector({ id: "llm-provider/work-openai", kind: "open-ai-compatible" }),
     );
 
@@ -157,7 +158,7 @@ describe("llmProviderSettingsModel", () => {
   it("discovery failure keeps the current draft intact", () => {
     const current = {
       ...changeField(
-        createDraftConnectorCard(blankLlmProviderProfile(1), "draft:1"),
+        createDraftConnectorCard(blankLlmProviderProfile(), "draft:1"),
         connector({
           id: "llm-provider/work-openai",
           kind: "open-ai-compatible",
@@ -227,13 +228,20 @@ describe("llmProviderSettingsModel", () => {
     ).toBe(false);
   });
 
-  it("mints unique profile ids for rapid consecutive adds", () => {
-    expect(blankLlmProviderProfile().id).not.toBe(blankLlmProviderProfile().id);
+  it("leaves a new profile unnamed, so the owner names it rather than a timestamp", () => {
+    expect(blankLlmProviderProfile().id).toBe("llm-provider/");
+    expect(() => validateConnectorConfig(blankLlmProviderProfile())).toThrow("Enter a name");
+  });
+
+  it("refuses an address no request could use", () => {
+    for (const base_url of ["not a url", "localhost:11434", "ftp://example.test"]) {
+      expect(() => validateConnectorConfig(connector({ base_url }))).toThrow("full web address");
+    }
   });
 
   it("beginSave adopts the normalized draft so a store refresh matches by trimmed id", () => {
     const untrimmed = changeField(
-      createDraftConnectorCard(blankLlmProviderProfile(1), "draft:1"),
+      createDraftConnectorCard(blankLlmProviderProfile(), "draft:1"),
       connector({ id: " llm-provider/work-openai ", kind: "open-ai-compatible" }),
     );
     const normalized = normalizeConnectorDraft(untrimmed.draft);

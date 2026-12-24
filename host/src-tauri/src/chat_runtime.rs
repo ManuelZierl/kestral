@@ -1,28 +1,46 @@
+mod planning;
+
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use app_host_kernel::ids::{AppId, CapabilityName, ResourceId, RunId};
 use app_host_kernel::invocation::RefusalReason;
+use app_host_kernel::kernel::Kernel;
 use app_host_kernel::primitives::capability::CapabilityRef;
 use app_host_kernel::primitives::grant::{DataScope, DenialReason, GrantStatus};
 use app_host_kernel::primitives::run::{InvocationRecord, RunTerminalState};
 use app_host_kernel::services::ledger::{LedgerEvent, LedgerRecord};
+use app_host_kernel::services::router::AppDataChangeKind;
 use sha2::Digest;
 
+use crate::agent_worker::KernelInvokerClient;
 use crate::chat_app;
+use crate::chat_operations::{Admission, ChatOperations};
 use crate::chat_store::{
-    AuthorizedChatInjectedContext, ChatAgentEngineState, ChatCompositionReceipt, ChatContribution,
-    ChatInjectedContext, ChatMessage, ChatMessageRole, ChatMessageStatus, ChatPromptReceiptLayer,
+    AuthorizedChatInjectedContext, ChatCompositionReceipt, ChatContribution, ChatInjectedContext,
+    ChatMessage, ChatMessageRole, ChatMessageStatus, ChatPromptReceiptLayer, ChatStore,
     ContributionIdentity,
 };
-use crate::{
-    chat_operations::Admission, with_kernel_blocking, ChatStreamEvent, Host, SendChatMessageResult,
-};
+use crate::config::HostConfigService;
+use crate::file_resources::SharedFileResources;
+use crate::kernel_access::with_kernel_blocking;
+use crate::{identities, ChatStreamEvent, ChatStreamEventKind, SendChatMessageResult};
+use planning::{plan_send, SendPlan};
+
+/// What Chat may touch: sending, its threads and the settings a send reads.
+pub(crate) struct ChatHost {
+    pub(crate) kernel: Arc<Mutex<Kernel>>,
+    pub(crate) kernel_invoker: KernelInvokerClient,
+    pub(crate) config: Arc<Mutex<HostConfigService>>,
+    pub(crate) chat_store: Arc<Mutex<ChatStore>>,
+    pub(crate) chat_operations: Arc<ChatOperations>,
+    pub(crate) file_resources: SharedFileResources,
+    pub(crate) identities: Arc<Mutex<identities::Store>>,
+}
 
 pub(crate) async fn send_chat_message_with_progress(
-    host: Arc<Host>,
+    host: Arc<ChatHost>,
     thread_id: String,
     message: String,
     request_id: String,
@@ -51,392 +69,44 @@ pub(crate) async fn send_chat_message_with_progress(
         Admission::Completed(thread) => return Ok(SendChatMessageResult { thread: *thread }),
     };
 
-    let (pinned_model_profile, selected_agent_engine_receipt, identity_id) = {
-        let store = host
-            .chat_store
-            .lock()
-            .map_err(|_| "chat store lock poisoned".to_string())?;
-        let thread = store.get_thread(&thread_id)?;
-        (
-            thread.model_profile_receipt,
-            thread.chat_agent_engine_receipt,
-            thread.identity_id,
-        )
-    };
-    let identity = identity_id
-        .as_deref()
-        .map(|id| crate::identities::get(&host, id))
-        .transpose()?;
-    let consumer_app_id = match identity_id {
-        Some(id) => crate::identities::identity_app_id(&id),
-        None => chat_app::chat_app_id(),
-    };
-    let model_profile_source_version = if let Some(receipt) = &pinned_model_profile {
-        let source_app_id = receipt.source_app_id.clone();
-        with_kernel_blocking(host.clone(), move |kernel| {
-            Ok(
-                crate::chat_model_profiles::model_profile_source(kernel, &source_app_id)
-                    .ok()
-                    .map(|app| app.manifest.version.clone()),
-            )
+    let on_event: Arc<dyn Fn(ChatStreamEvent) + Send + Sync> = {
+        let operations = host.chat_operations.clone();
+        let thread_id = thread_id.clone();
+        Arc::new(move |event| {
+            operations.record_stream(&thread_id, &event);
+            on_event(event);
         })
-        .await?
-    } else {
-        None
     };
-    let selected_agent_engine_receipt = if let Some(identity) = &identity {
-        let app_id = identity.spec.agent_app_id.clone();
-        let holder = consumer_app_id.clone();
-        with_kernel_blocking(host.clone(), move |kernel| {
-            chat_app::resolve_engine_for(kernel, &app_id, &holder)
-        })
-        .await?
-        .into()
-    } else {
-        selected_agent_engine_receipt
-    };
-    let (
-        max_iterations,
-        agent_timeout_secs,
-        model_settings,
-        prompt_config,
-        runtime_input,
-        selected_prompt,
-        model_profile_stale,
-        chat_llm_profile,
-    ) = {
-        let config = host
-            .config
-            .lock()
-            .map_err(|_| "config lock poisoned".to_string())?;
-        let max_iterations = config
-            .get_app_config("chat")
-            .get("max_iterations")
-            .and_then(|value| value.as_u64())
-            .and_then(|value| usize::try_from(value).ok())
-            .unwrap_or(chat_app::DEFAULT_MAX_LLM_ITERATIONS);
-        let configured_agent_timeout_secs = selected_agent_engine_receipt
-            .as_ref()
-            .and_then(|receipt| {
-                config
-                    .get_app_config(&receipt.app_id)
-                    .get("max_duration_secs")
-                    .and_then(|value| value.as_u64())
-            })
-            .unwrap_or(crate::agent_worker::DEFAULT_MAX_DURATION_SECS);
-        if !(crate::agent_worker::MIN_AGENT_DURATION_SECS
-            ..=crate::agent_worker::MAX_AGENT_DURATION_SECS)
-            .contains(&configured_agent_timeout_secs)
-        {
-            return Err(format!(
-                "agent max_duration_secs must be between {} and {}",
-                crate::agent_worker::MIN_AGENT_DURATION_SECS,
-                crate::agent_worker::MAX_AGENT_DURATION_SECS
-            ));
-        }
-        let agent_timeout_secs = configured_agent_timeout_secs;
-        let model_profile_source = pinned_model_profile
-            .as_ref()
-            .map(|receipt| receipt.source_app_id.as_str());
-        let app_config = model_profile_source
-            .map(|app_id| config.get_app_config(app_id))
-            .unwrap_or_default();
-        let selected_is_current = match (&pinned_model_profile, &model_profile_source_version) {
-            (Some(receipt), Some(version)) => crate::chat_model_profiles::profile_is_current(
-                &app_config,
-                &receipt.source_app_id,
-                version,
-                receipt,
-            )?,
-            (None, _) => false,
-            (Some(_), None) => false,
-        };
-        let identity_profile = identity
-            .as_ref()
-            .map(|identity| config.selectable_chat_llm_profile(&identity.spec.profile_id))
-            .transpose()?;
-        let selected = pinned_model_profile
-            .clone()
-            .filter(|_| selected_is_current)
-            .filter(|receipt| {
-                config
-                    .selectable_chat_llm_profile(&receipt.connector_id)
-                    .is_ok()
-            });
-        let selected_is_usable = selected.is_some();
-        let (llm_profile, model_settings) = if let Some(llm_profile) = identity_profile {
-            let egress_zone = llm_profile.egress_zone;
-            if identity
-                .as_ref()
-                .is_some_and(|id| id.zone != egress_zone.as_str())
-            {
-                return Err(
-                    "The identity's pinned model zone changed. Choose a new identity.".into(),
-                );
+
+    let SendPlan {
+        contributions,
+        contribution_receipt,
+        session,
+    } = plan_send(&host, &thread_id).await?;
+    host.chat_store
+        .lock()
+        .map_err(|_| "chat store lock poisoned".to_string())?
+        .append_user_message(&thread_id, trimmed.clone(), request_id.clone())?;
+    let prepared_chat = session.start(&host, &thread_id, &trimmed).await;
+
+    // Kept here so a cancelled or failed reply does not lose what was shown.
+    let partial = Arc::new(Mutex::new(PartialReply::default()));
+    let on_event: Arc<dyn Fn(ChatStreamEvent) + Send + Sync> = {
+        let partial = partial.clone();
+        Arc::new(move |event| {
+            if let Ok(mut partial) = partial.lock() {
+                partial.record(&event);
             }
-            (
-                Some(llm_profile.clone()),
-                chat_app::ChatModelSettings {
-                    provider_profile_ref: Some(llm_profile.connector_id.clone()),
-                    provider_egress_zone: Some(egress_zone),
-                    model: Some(llm_profile.default_model.clone()),
-                    ..chat_app::ChatModelSettings::default()
-                },
-            )
-        } else if let Some(receipt) = selected {
-            let llm_profile = config.selectable_chat_llm_profile(&receipt.connector_id)?;
-            let egress_zone = llm_profile.egress_zone;
-            let allowed_tool_refs = receipt.tool_refs.iter().cloned().collect();
-            (
-                Some(llm_profile),
-                chat_app::ChatModelSettings {
-                    provider_profile_ref: Some(receipt.connector_id.clone()),
-                    provider_egress_zone: Some(egress_zone),
-                    model: Some(receipt.model.clone()),
-                    reasoning: receipt.reasoning.clone(),
-                    temperature: receipt.temperature,
-                    max_output_tokens: receipt.max_output_tokens,
-                    allowed_tool_refs: Some(allowed_tool_refs),
-                    receipt: Some(receipt),
-                },
-            )
-        } else {
-            let llm_profile = config.current_llm_profile()?;
-            (
-                llm_profile.clone(),
-                llm_profile
-                    .map(|profile| chat_app::ChatModelSettings {
-                        provider_profile_ref: Some(profile.connector_id),
-                        provider_egress_zone: Some(profile.egress_zone),
-                        ..chat_app::ChatModelSettings::default()
-                    })
-                    .unwrap_or_default(),
-            )
-        };
-        let prompt_config = chat_app::ChatPromptConfig::parse(&config.get_app_config("chat"))?;
-        let prompt_config = identity
-            .as_ref()
-            .map(|identity| {
-                prompt_config
-                    .clone()
-                    .with_identity_context(&identity.spec.instructions, &identity.spec.skills)
-            })
-            .transpose()?
-            .unwrap_or(prompt_config);
-        let selected_prompt = model_settings
-            .receipt
-            .as_ref()
-            .and_then(|receipt| receipt.prompt.as_ref())
-            .cloned();
-        let runtime_input = chat_app::ChatPromptRuntimeInput {
-            host_version: crate::package::HOST_VERSION.into(),
-            mode: String::new(),
-            model_id: model_settings
-                .model
-                .clone()
-                .or_else(|| {
-                    llm_profile
-                        .as_ref()
-                        .map(|profile| profile.default_model.clone())
-                })
-                .unwrap_or_default(),
-            connector_kind: llm_profile
-                .as_ref()
-                .map(|profile| profile.kind.as_str().to_string())
-                .unwrap_or_default(),
-            connector_id: llm_profile
-                .as_ref()
-                .map(|profile| profile.connector_id.clone())
-                .unwrap_or_default(),
-            profile_id: llm_profile
-                .as_ref()
-                .map(|profile| {
-                    profile
-                        .connector_id
-                        .split_once('/')
-                        .map(|(_, profile)| profile)
-                        .unwrap_or(&profile.connector_id)
-                        .to_string()
-                })
-                .unwrap_or_default(),
-        };
-        (
-            max_iterations,
-            agent_timeout_secs,
-            model_settings,
-            prompt_config,
-            runtime_input,
-            selected_prompt,
-            pinned_model_profile.is_some() && !selected_is_usable,
-            llm_profile,
-        )
-    };
-    crate::egress::check_thread(
-        &host,
-        &thread_id,
-        model_settings.provider_egress_zone == Some(crate::config::LlmEgressZone::Cloud),
-    )
-    .await?;
-    if let (None, Some(profile)) = (&identity, &chat_llm_profile) {
-        crate::egress::request_chat_profile(&host, &thread_id, profile).await?;
-    }
-
-    if model_profile_stale {
-        host.chat_store
-            .lock()
-            .map_err(|_| "chat store lock poisoned".to_string())?
-            .set_model_profile(&thread_id, None, None)?;
-    }
-
-    let (transcript, contributions, injected_contexts, thread_resource_id) = {
-        let store = host
-            .chat_store
-            .lock()
-            .map_err(|_| "chat store lock poisoned".to_string())?;
-        let thread = store.get_thread(&thread_id)?;
-        (
-            thread.messages(),
-            thread.contributions.clone(),
-            thread.injected_contexts.clone(),
-            thread.resource_id.clone(),
-        )
-    };
-    let (profile_ref, pinned_profile_receipt) = {
-        let store = host
-            .chat_store
-            .lock()
-            .map_err(|_| "chat store lock poisoned".to_string())?;
-        let thread = store.get_thread(&thread_id)?;
-        (
-            thread
-                .assistant_profile_ref
-                .clone()
-                .unwrap_or_else(|| "chat/standard".into()),
-            thread.assistant_profile_receipt.clone(),
-        )
-    };
-    let profile_ref_for_resolution = profile_ref.clone();
-    let resolved_profile = with_kernel_blocking(host.clone(), move |kernel| {
-        chat_app::resolve_profile_selection(kernel, &profile_ref_for_resolution)
-    })
-    .await;
-    let selected_is_current = matches!(
-        (&resolved_profile, &pinned_profile_receipt),
-        (Ok((live, _)), Some(pinned)) if live.digest == pinned.digest
-    ) || (profile_ref == "chat/standard" && resolved_profile.is_ok());
-    let (assistant_profile_ref, profile_receipt, assistant_profile_skills) = if selected_is_current
-    {
-        let (receipt, skills) = resolved_profile?;
-        (profile_ref, receipt, skills)
-    } else {
-        let (receipt, skills) = with_kernel_blocking(host.clone(), move |kernel| {
-            chat_app::resolve_profile_selection(kernel, "chat/standard")
+            on_event(event);
         })
-        .await?;
-        let mut store = host
-            .chat_store
-            .lock()
-            .map_err(|_| "chat store lock poisoned".to_string())?;
-        store.set_assistant_profile(
-            &thread_id,
-            Some("chat/standard".into()),
-            Some(receipt.clone()),
-        )?;
-        ("chat/standard".into(), receipt, skills)
-    };
-    let assistant_profile_digest = profile_receipt.digest.clone();
-    let assistant_capability_refs = profile_receipt.capability_refs.clone();
-    let (execution_engine, engine_state) = if let Some(receipt) = selected_agent_engine_receipt {
-        let app_id = receipt.app_id;
-        let holder = consumer_app_id.clone();
-        let resolution = with_kernel_blocking(host.clone(), move |kernel| {
-            chat_app::resolve_engine_for(kernel, &app_id, &holder).map(|_| {
-                app_host_kernel::primitives::capability::CapabilityRef {
-                    provider: app_host_kernel::ids::AppId::new(app_id),
-                    capability: app_host_kernel::ids::CapabilityName::new(
-                        crate::chat_app::CHAT_AGENT_ENGINE_CONTRACT,
-                    ),
-                }
-            })
-        })
-        .await;
-        match resolution {
-            Ok(capability) => (chat_app::ChatExecutionEngine::Selected(capability), None),
-            Err(error) if identity.is_some() => return Err(error),
-            Err(_) => (
-                chat_app::ChatExecutionEngine::PlainLlm,
-                Some(ChatAgentEngineState {
-                    status: "fallback".into(),
-                    fallback_reason: Some(
-                        "The selected engine is unavailable, incompatible, or no longer granted."
-                            .into(),
-                    ),
-                }),
-            ),
-        }
-    } else {
-        (chat_app::ChatExecutionEngine::PlainLlm, None)
-    };
-    {
-        let mut store = host
-            .chat_store
-            .lock()
-            .map_err(|_| "chat store lock poisoned".to_string())?;
-        store.set_chat_agent_engine_state(&thread_id, engine_state)?;
-    }
-    let contribution_receipt = receipt_for_contributions(&contributions)?;
-    let authorized_injected_contexts = with_kernel_blocking(host.clone(), move |kernel| {
-        authorize_injected_contexts(kernel, &thread_resource_id, injected_contexts)
-    })
-    .await?;
-    let injected_context = chat_app::prepare_injected_context(
-        &authorized_injected_contexts,
-        prompt_config.records_injected_context(),
-    )?;
-    let history = {
-        let mut store = host
-            .chat_store
-            .lock()
-            .map_err(|_| "chat store lock poisoned".to_string())?;
-        let history = chat_app::conversation_history(&transcript);
-        store.append_user_message(&thread_id, trimmed.clone(), request_id.clone())?;
-        history
     };
 
-    let prepared_chat = with_kernel_blocking(host.clone(), {
-        let history = history.clone();
-        let trimmed = trimmed.clone();
-        let current_thread_id = thread_id.clone();
-        let model_contributions = contribution_receipt.clone();
-        move |kernel| {
-            chat_app::prepare_chat_message_with_prompt_for_consumer(
-                kernel,
-                &history,
-                &trimmed,
-                &current_thread_id,
-                assistant_profile_ref.clone(),
-                assistant_profile_digest.clone(),
-                assistant_capability_refs.clone(),
-                assistant_profile_skills.clone(),
-                model_contributions,
-                injected_context,
-                &prompt_config,
-                &runtime_input,
-                selected_prompt.as_ref(),
-                max_iterations,
-                Duration::from_secs(agent_timeout_secs),
-                model_settings,
-                execution_engine.clone(),
-                consumer_app_id,
-            )
-        }
-    })
-    .await;
-
+    // The parent run of a send that failed, so the message can link to it.
+    let mut failed_run = None;
     let run_outcome = match prepared_chat {
         Err(error) => Err(error),
         Ok(chat_app::ChatStart::Immediate(reply)) => {
-            with_kernel_blocking(host.clone(), move |kernel| {
+            with_kernel_blocking(host.kernel.clone(), move |kernel| {
                 Ok((
                     build_assistant_messages(kernel.records(), reply, None),
                     None,
@@ -451,13 +121,17 @@ pub(crate) async fn send_chat_message_with_progress(
                 cancelled,
                 thread_id.clone(),
                 *session,
+                &mut failed_run,
             )
             .await
         }
     };
 
     match run_outcome {
-        Ok((messages, prompt_receipt)) => {
+        Ok((mut messages, prompt_receipt)) => {
+            if let Ok(partial) = partial.lock() {
+                keep_partial_reply(&mut messages, &partial);
+            }
             let identities: Vec<ContributionIdentity> = contributions
                 .iter()
                 .map(ContributionIdentity::from)
@@ -485,11 +159,11 @@ pub(crate) async fn send_chat_message_with_progress(
                     &identities,
                 )?
             };
-            crate::publish_chat_thread_change(
+            crate::chat_threads::publish_chat_thread_change(
                 &host,
                 thread.resource_id.clone(),
                 thread.revision,
-                crate::AppDataChangeKind::Completed,
+                AppDataChangeKind::Completed,
             )
             .await;
             Ok(SendChatMessageResult { thread })
@@ -500,38 +174,92 @@ pub(crate) async fn send_chat_message_with_progress(
             } else {
                 ChatMessageStatus::Failed
             };
+            let tools_ran = match failed_run.clone() {
+                Some(run_id) => with_kernel_blocking(host.kernel.clone(), move |kernel| {
+                    Ok(tool_feedback(kernel.records(), run_id.as_str())
+                        .iter()
+                        .any(|message| message.status == Some(ChatMessageStatus::Completed)))
+                })
+                .await
+                .unwrap_or(false),
+                None => false,
+            };
+            let mut responses = vec![ChatMessage {
+                message_id: String::new(),
+                role: ChatMessageRole::Assistant,
+                status: Some(status),
+                text: user_facing_chat_error(&error, tools_ran),
+                reasoning: None,
+                run_id: failed_run.map(|run_id| run_id.as_str().to_string()),
+                artifact_ids: vec![],
+                client_request_id: None,
+                created_at: chrono::Utc::now().to_rfc3339(),
+                completed_at: None,
+            }];
+            if let Ok(partial) = partial.lock() {
+                keep_partial_reply(&mut responses, &partial);
+            }
             let thread = {
                 let mut store = host
                     .chat_store
                     .lock()
                     .map_err(|_| "chat store lock poisoned".to_string())?;
-                store.complete_request(
-                    &thread_id,
-                    &request_id,
-                    vec![ChatMessage {
-                        message_id: String::new(),
-                        role: ChatMessageRole::Assistant,
-                        status: Some(status),
-                        text: user_facing_chat_error(&error),
-                        reasoning: None,
-                        run_id: None,
-                        artifact_ids: vec![],
-                        client_request_id: None,
-                        created_at: chrono::Utc::now().to_rfc3339(),
-                        completed_at: None,
-                    }],
-                )?
+                store.complete_request(&thread_id, &request_id, responses)?
             };
-            crate::publish_chat_thread_change(
+            crate::chat_threads::publish_chat_thread_change(
                 &host,
                 thread.resource_id.clone(),
                 thread.revision,
-                crate::AppDataChangeKind::Completed,
+                AppDataChangeKind::Completed,
             )
             .await;
             Ok(SendChatMessageResult { thread })
         }
     }
+}
+
+#[derive(Default)]
+struct PartialReply {
+    text: String,
+    reasoning: String,
+}
+
+impl PartialReply {
+    fn record(&mut self, event: &ChatStreamEvent) {
+        if event.kind == ChatStreamEventKind::LlmStreamStart {
+            *self = Self::default();
+        }
+        self.text.push_str(&event.content);
+        self.reasoning.push_str(&event.reasoning);
+    }
+}
+
+/// A cancelled or failed turn keeps the text that had already arrived: it is
+/// stored ahead of the explanation, with the same status.
+fn keep_partial_reply(messages: &mut Vec<ChatMessage>, partial: &PartialReply) {
+    if partial.text.trim().is_empty() {
+        return;
+    }
+    let Some(index) = messages.iter().rposition(|message| {
+        message.role == ChatMessageRole::Assistant
+            && matches!(
+                message.status,
+                Some(ChatMessageStatus::Cancelled | ChatMessageStatus::Failed)
+            )
+            && message.text != partial.text
+    }) else {
+        return;
+    };
+    let mut shown = messages[index].clone();
+    shown.text = partial.text.clone();
+    shown.reasoning = Some(partial.reasoning.clone()).filter(|text| !text.is_empty());
+    shown.artifact_ids = vec![];
+    messages[index].text = format!(
+        "{} {}",
+        chat_app::INCOMPLETE_REPLY_PREFIX,
+        messages[index].text
+    );
+    messages.insert(index, shown);
 }
 
 pub(crate) fn authorize_injected_contexts(
@@ -610,11 +338,12 @@ pub(crate) fn authorize_injected_contexts(
 }
 
 async fn execute_chat_session(
-    host: Arc<Host>,
+    host: Arc<ChatHost>,
     on_event: Arc<dyn Fn(ChatStreamEvent) + Send + Sync>,
     cancelled: Arc<AtomicBool>,
     thread_id: String,
     session: chat_app::ChatSession,
+    failed_run: &mut Option<app_host_kernel::ids::RunId>,
 ) -> Result<(Vec<ChatMessage>, Option<ChatCompositionReceipt>), String> {
     let prompt_receipt = prompt_receipt(&session);
     let mut prompt_was_sent = false;
@@ -624,6 +353,7 @@ async fn execute_chat_session(
         .map_err(|_| "chat session lock poisoned".to_string())?
         .parent_run_id()
         .clone();
+    *failed_run = Some(parent_run_id.clone());
     let status_message = session
         .lock()
         .map_err(|_| "chat session lock poisoned".to_string())?
@@ -639,7 +369,7 @@ async fn execute_chat_session(
             failure = Some("chat request cancelled".into());
             break;
         }
-        let step = with_kernel_blocking(host.clone(), {
+        let step = with_kernel_blocking(host.kernel.clone(), {
             let session = session.clone();
             move |kernel| {
                 session
@@ -670,7 +400,7 @@ async fn execute_chat_session(
                 host.chat_operations.track(&thread_id, child_run_id.clone());
 
                 if cancelled.load(Ordering::Acquire) {
-                    let cleanup = with_kernel_blocking(host.clone(), move |kernel| {
+                    let cleanup = with_kernel_blocking(host.kernel.clone(), move |kernel| {
                         if let Some(token) = invocation.prepared.take() {
                             kernel
                                 .abort_prepared_invocation(token)
@@ -702,7 +432,7 @@ async fn execute_chat_session(
                             // here would leak the kernel-side reservation for
                             // a run we are about to fail, so release it the
                             // same way the cancellation branch above does.
-                            let abort = with_kernel_blocking(host.clone(), move |kernel| {
+                            let abort = with_kernel_blocking(host.kernel.clone(), move |kernel| {
                                 let mut invocation = invocation;
                                 if let Some(token) = invocation.prepared.take() {
                                     kernel
@@ -735,15 +465,14 @@ async fn execute_chat_session(
                     .expect("chat invocation token is present");
                 let on_event = Arc::clone(&on_event);
                 let progress = app_host_kernel::ProgressReporter::new(move |value| {
-                    let kind = value
+                    let Some(Ok(kind)) = value
                         .get("kind")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or("");
-                    if !kind.starts_with("llm-stream-") {
+                        .map(<ChatStreamEventKind as serde::Deserialize>::deserialize)
+                    else {
                         return;
-                    }
+                    };
                     on_event(ChatStreamEvent {
-                        kind: kind.to_string(),
+                        kind,
                         content: value
                             .get("content")
                             .and_then(serde_json::Value::as_str)
@@ -804,7 +533,11 @@ async fn execute_chat_session(
         .lock()
         .map(|session| session.failed())
         .unwrap_or(true);
-    let messages = finish_chat_session(
+    let rejected = session
+        .lock()
+        .map(|mut session| session.take_rejected_tool_calls())
+        .unwrap_or_default();
+    let mut messages = finish_chat_session(
         host,
         parent_run_id,
         cancelled,
@@ -814,6 +547,9 @@ async fn execute_chat_session(
         status_message,
     )
     .await?;
+    // Ahead of the reply, with the other tool notes.
+    let reply_at = messages.len().saturating_sub(1);
+    messages.splice(reply_at..reply_at, rejected);
     Ok((messages, prompt_was_sent.then_some(prompt_receipt)))
 }
 
@@ -892,7 +628,7 @@ fn receipt_for_contributions(
 // can end Failed while still returning a reply (e.g. an internal build error
 // that produced an apology). `failure: Some(_)` means no reply is returned.
 async fn finish_chat_session(
-    host: Arc<Host>,
+    host: Arc<ChatHost>,
     parent_run_id: app_host_kernel::ids::RunId,
     cancelled: Arc<AtomicBool>,
     failed: bool,
@@ -900,7 +636,7 @@ async fn finish_chat_session(
     reply: Option<chat_app::ChatReply>,
     status_message: Option<ChatMessage>,
 ) -> Result<Vec<ChatMessage>, String> {
-    let end_result = with_kernel_blocking(host.clone(), {
+    let end_result = with_kernel_blocking(host.kernel.clone(), {
         let parent_run_id = parent_run_id.clone();
         move |kernel| {
             let terminal_state = if cancelled.load(Ordering::Acquire) {
@@ -928,11 +664,11 @@ async fn finish_chat_session(
 }
 
 async fn fail_child_run(
-    host: Arc<Host>,
+    host: Arc<ChatHost>,
     run_id: app_host_kernel::ids::RunId,
     error: String,
 ) -> String {
-    match with_kernel_blocking(host, move |kernel| {
+    match with_kernel_blocking(host.kernel.clone(), move |kernel| {
         kernel
             .end_run(
                 &run_id,
@@ -1037,7 +773,9 @@ fn derive_run_status(records: &[LedgerRecord], run_id: Option<&str>) -> ChatMess
             continue;
         }
         match &record.event {
-            LedgerEvent::InvocationRefused { .. } | LedgerEvent::ApprovalDenied { .. } => {
+            LedgerEvent::InvocationRefused { .. }
+            | LedgerEvent::ApprovalDenied { .. }
+            | LedgerEvent::ApprovalExpired { .. } => {
                 return ChatMessageStatus::Failed;
             }
             LedgerEvent::CapabilityFailed { .. }
@@ -1057,6 +795,15 @@ fn derive_run_status(records: &[LedgerRecord], run_id: Option<&str>) -> ChatMess
 
 pub(crate) fn tool_feedback(records: &[LedgerRecord], root_run_id: &str) -> Vec<ChatMessage> {
     let run_ids = descendant_run_ids(records, root_run_id);
+    let holder = records
+        .iter()
+        .find_map(|record| match &record.event {
+            LedgerEvent::RunStarted {
+                run_id, initiator, ..
+            } if run_id.as_str() == root_run_id => Some(initiator.app_id().clone()),
+            _ => None,
+        })
+        .unwrap_or_else(chat_app::chat_app_id);
     let mut artifact_counts = std::collections::BTreeMap::<String, usize>::new();
     for record in records {
         if !run_ids.contains(record.event.run_id().as_str()) {
@@ -1107,6 +854,7 @@ pub(crate) fn tool_feedback(records: &[LedgerRecord], root_run_id: &str) -> Vec<
                 reasoning: None,
                 status: Some(ChatMessageStatus::Failed),
                 text: tool_refusal_message(
+                    &holder,
                     capability,
                     match reason {
                         DenialReason::NoGrant => RefusalReason::NoGrant,
@@ -1131,7 +879,12 @@ pub(crate) fn tool_feedback(records: &[LedgerRecord], root_run_id: &str) -> Vec<
                 role: ChatMessageRole::ToolStatus,
                 reasoning: None,
                 status: Some(ChatMessageStatus::Failed),
-                text: tool_refusal_message(capability, RefusalReason::ApprovalDenied, data_scope),
+                text: tool_refusal_message(
+                    &holder,
+                    capability,
+                    RefusalReason::ApprovalDenied,
+                    data_scope,
+                ),
                 run_id: Some(record.event.run_id().as_str().to_string()),
                 artifact_ids: vec![],
                 client_request_id: None,
@@ -1168,6 +921,7 @@ fn is_model_visible_tool(
 }
 
 pub(crate) fn tool_refusal_message(
+    holder: &AppId,
     capability: &app_host_kernel::primitives::capability::CapabilityRef,
     reason: RefusalReason,
     data_scope: &DataScope,
@@ -1177,31 +931,46 @@ pub(crate) fn tool_refusal_message(
         capability.provider.as_str(),
         capability.capability.as_str()
     );
+    // Name the principal that lacks the grant: granting it to Chat instead
+    // would not help a named identity and would widen Chat's authority.
+    let (subject, object) = if holder == &chat_app::chat_app_id() {
+        ("Chat", "Chat")
+    } else {
+        ("This identity", "this identity")
+    };
     match (reason, data_scope) {
         (RefusalReason::DataEgressBlocked, _) => format!("Local-only data cannot be shared through {capability_name}."),
         (
             RefusalReason::NoGrant | RefusalReason::GrantRevoked,
             DataScope::Resources { .. },
         ) if capability.provider == crate::file_resources::file_broker_app_id() => format!(
-            "Chat cannot access the requested file resource with {capability_name}. Add or review the resource in Settings -> File resources, then grant Chat this operation."
+            "{subject} cannot access the requested file resource with {capability_name}. Add or review the resource in Settings -> File resources, then grant {object} this operation."
         ),
         (
             RefusalReason::NoGrant | RefusalReason::GrantRevoked,
             DataScope::Resources { .. },
         ) => format!(
-            "No active Chat permission covers {capability_name} for the requested resource. Review Chat's resource access in Settings -> Permissions."
+            "{subject} has no active permission that covers {capability_name} for the requested resource. Review its resource access in Settings -> Permissions."
         ),
+        (RefusalReason::NoGrant, DataScope::None)
+            if capability.provider == crate::llm_provider::llm_provider_app_id() =>
+        {
+            "No model is set up for Chat. Add a provider and choose it under Settings -> Model providers.".into()
+        }
         (RefusalReason::NoGrant, _) => format!(
-            "Chat has no active permission for {capability_name}. Open Settings -> Permissions to review grants."
+            "{subject} has no active permission for {capability_name}. Open Settings -> Permissions to review grants."
         ),
         (RefusalReason::GrantRevoked, _) => format!(
-            "Chat's permission for {capability_name} was revoked. Open Settings -> Permissions to grant it again."
+            "{subject}'s permission for {capability_name} was revoked. Open Settings -> Permissions to grant it again."
         ),
         (RefusalReason::GrantExpired, _) => format!(
             "{capability_name} is no longer permitted because its grant expired. Open Settings -> Permissions to review grants."
         ),
         (RefusalReason::ApprovalDenied, _) => format!(
             "You declined approval for {capability_name}. No action was performed."
+        ),
+        (RefusalReason::ApprovalExpired, _) => format!(
+            "The approval request for {capability_name} expired. No action was performed."
         ),
         (RefusalReason::Cancelled, _) => "Request cancelled.".into(),
     }
@@ -1231,7 +1000,33 @@ fn descendant_run_ids(records: &[LedgerRecord], root_run_id: &str) -> BTreeSet<S
     run_ids
 }
 
-fn user_facing_chat_error(error: &str) -> String {
+/// One sentence per cause the provider worker can name. The code is the
+/// worker's own, never read from the provider's wording.
+fn provider_failure_sentence(error: &str) -> &'static str {
+    let code = error
+        .split_once("LLM call failed: ")
+        .and_then(|(_, failure)| failure.split_once(": "))
+        .map_or("", |(code, _)| code);
+    match code {
+        "provider_auth" => "The model provider refused the API key or sign-in. Check it in Settings -> Model providers.",
+        "provider_rate_limit" => "The model provider is limiting requests (rate limit or quota). Wait before sending again, or check your plan with the provider.",
+        "provider_server" => "The model provider had an internal error. Try again later.",
+        "provider_rejected" => "The model provider rejected the request. Check the model and address in Settings -> Model providers.",
+        "provider_redirect" => "The provider address redirects elsewhere, which Kestral does not follow. Enter the final address in Settings -> Model providers.",
+        "provider_unreachable" => "Kestral could not reach the model provider. Check the address in Settings -> Model providers and that the server is running.",
+        "provider_disconnected" => "The connection to the model provider dropped before the reply was complete. Send the message again.",
+        "provider_not_api" => "The provider address answered, but not like a model API. Check the address in Settings -> Model providers.",
+        "provider_invalid_response" => "The model provider sent data Kestral could not read. Check that the provider type matches the server.",
+        _ => "The selected model provider could not complete the request. Check its settings in Settings -> Model providers.",
+    }
+}
+
+fn user_facing_chat_error(error: &str, tools_ran: bool) -> String {
+    let history = if tools_ran {
+        " Completed tool calls remain in the run history."
+    } else {
+        ""
+    };
     // The executor's post-dispatch recording failure outranks every other
     // cause: the call may have had effects that no Run records.
     if error.contains("may have executed, but recording failed") {
@@ -1248,12 +1043,12 @@ fn user_facing_chat_error(error: &str) -> String {
     }
     if error.contains("pi-ai worker response timed out") {
         return format!(
-            "The model provider did not respond within {} seconds. Completed tool calls remain in the run history.",
+            "The model provider did not respond within {} seconds.{history}",
             crate::llm_client::RESPONSE_TIMEOUT.as_secs()
         );
     }
     if error.contains("deadline") || error.contains("timed out") {
-        return "The request timed out before Chat could finish. Completed tool calls remain in the run history.".into();
+        return format!("The request timed out before Chat could finish.{history}");
     }
     if error.contains("kernel busy") {
         return "The host is waiting on another trusted decision. Finish that prompt and try again.".into();
@@ -1262,13 +1057,7 @@ fn user_facing_chat_error(error: &str) -> String {
         return "Chat's model permission is no longer available. Open Settings -> Permissions to review it, then try again.".into();
     }
     if error.contains("LLM call failed:") {
-        return "The selected model provider could not complete the request. Check its connection and credentials in Settings -> Model providers. Completed tool calls remain in the run history.".into();
-    }
-    if error.contains("Agent Engine was denied.") {
-        return "Chat's Agent Engine permission is no longer available. Open Settings -> Permissions to review it, then try again.".into();
-    }
-    if error.contains("Agent Engine could not complete this message.") {
-        return "Agent Engine could not complete this request. Retry once. If it keeps failing, open System for the run details.".into();
+        return format!("{}{history}", provider_failure_sentence(error));
     }
     "The request failed before Chat could finish. Open System for run and grant details.".into()
 }

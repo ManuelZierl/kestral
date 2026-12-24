@@ -1,15 +1,21 @@
 //! Credential-free bridge to an invocation-scoped agent worker.
 
+use std::collections::BTreeMap;
 use std::env;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use app_host_kernel::ids::{AppId, CapabilityName};
 use app_host_kernel::invocation::ProgressReporter;
+use app_host_kernel::primitives::capability::CapabilityEffect;
+use app_host_kernel::primitives::grant::GrantCondition;
 use app_host_kernel::JsonObject;
+use mcp_adapter::stdio::SandboxedProcess;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 use uuid::Uuid;
 
+use crate::agent_worker::WorkerIsolation;
 use crate::llm_client::{ChatMessage, LlmResponse, ToolDefinition};
 use crate::node_worker::{NodeWorkerProcess, WorkerPaths};
 
@@ -26,10 +32,26 @@ pub(crate) struct AgentJob {
     pub(crate) system_prompt: Option<String>,
     pub(crate) messages: Vec<ChatMessage>,
     pub(crate) tools: Vec<ToolDefinition>,
+    /// Contract of each tool, by tool name. Sent only to a worker that asks.
+    pub(crate) tool_contracts: BTreeMap<String, ToolContract>,
     pub(crate) model: Option<String>,
     pub(crate) reasoning: Option<String>,
     pub(crate) max_turns: u8,
     pub(crate) max_duration: Duration,
+}
+
+/// What the initiating app may do with one tool, as facts from the kernel. The
+/// worker can plan with them; they grant nothing and are checked again on use.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ToolContract {
+    pub(crate) provider: AppId,
+    pub(crate) capability: CapabilityName,
+    pub(crate) effect: CapabilityEffect,
+    /// The least interactive condition among the live grants for this tool.
+    pub(crate) condition: GrantCondition,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) output_schema: Option<JsonObject>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -70,6 +92,15 @@ pub(crate) enum ActionDecision {
     Rejected(String),
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ToolInvocation {
+    pub(crate) outcome: ToolInvocationOutcome,
+    /// The complete result, unless it is too large to pass on.
+    pub(crate) value: Option<Value>,
+    /// Whether provider code may have been entered. `false` is a guarantee.
+    pub(crate) dispatched: bool,
+}
+
 pub(crate) trait AgentHostBridge: Send + Sync {
     fn generate(
         &self,
@@ -84,7 +115,7 @@ pub(crate) trait AgentHostBridge: Send + Sync {
         arguments: JsonObject,
         timeout: Duration,
         is_cancelled: &dyn Fn() -> bool,
-    ) -> Result<ToolInvocationOutcome, String>;
+    ) -> Result<ToolInvocation, String>;
 
     /// Decide one native action of the engine before it runs. Rejected unless
     /// the bridge can route it through grants and trusted chrome.
@@ -96,6 +127,12 @@ pub(crate) trait AgentHostBridge: Send + Sync {
         Ok(ActionDecision::Rejected(
             "native actions are not supported here".into(),
         ))
+    }
+
+    /// Total time callbacks spent waiting in the routine approval inbox. The
+    /// routine's own deadline bounds it, so it does not use up the agent's.
+    fn approval_wait(&self) -> Duration {
+        Duration::ZERO
     }
 }
 
@@ -109,6 +146,8 @@ enum AgentWorkerCommand {
         messages: Vec<ChatMessage>,
         tools: Vec<ToolDefinition>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        tool_contracts: Option<BTreeMap<String, ToolContract>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         model: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         reasoning: Option<String>,
@@ -120,6 +159,10 @@ enum AgentWorkerCommand {
         tool_call_id: String,
         outcome: ToolOutcomeKind,
         content: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        value: Option<Value>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        dispatched: Option<bool>,
     },
     LlmCompleted {
         request_id: String,
@@ -184,6 +227,8 @@ impl From<LlmResponse> for AgentWorkerLlmResponse {
 enum AgentWorkerEvent {
     Ready {
         protocol_version: u32,
+        #[serde(default)]
+        tool_contracts: bool,
     },
     LlmRequest {
         request_id: String,
@@ -250,16 +295,24 @@ enum AcknowledgedCommand {
     Shutdown,
 }
 
-pub(crate) fn run_agent_job_with_paths(
-    paths: WorkerPaths,
-    protocol_version: u32,
+/// One packaged worker: its files, the protocol its package declares, and how
+/// it is confined.
+pub(crate) struct PackageWorker {
+    pub(crate) paths: WorkerPaths,
+    pub(crate) protocol_version: u32,
+    pub(crate) isolation: WorkerIsolation,
+}
+
+pub(crate) fn run_agent_job(
+    package: &PackageWorker,
     job: AgentJob,
     bridge: &dyn AgentHostBridge,
     progress: &ProgressReporter,
     is_cancelled: &dyn Fn() -> bool,
 ) -> Result<AgentResult, String> {
-    let total_deadline = Instant::now() + job.max_duration;
-    let mut worker = spawn_ready_worker(&paths, protocol_version)?;
+    let started = Instant::now();
+    let deadline = || started + job.max_duration + bridge.approval_wait();
+    let (mut worker, wants_contracts) = spawn_ready_worker(package)?;
     let request_id = Uuid::new_v4().to_string();
     send_until(
         &mut worker,
@@ -268,11 +321,12 @@ pub(crate) fn run_agent_job_with_paths(
             system_prompt: job.system_prompt,
             messages: job.messages,
             tools: job.tools,
+            tool_contracts: wants_contracts.then_some(job.tool_contracts),
             model: job.model,
             reasoning: job.reasoning,
             max_turns: job.max_turns,
         },
-        total_deadline,
+        deadline(),
         is_cancelled,
     )?;
     let mut idle_deadline = Instant::now() + IDLE_TIMEOUT;
@@ -291,6 +345,7 @@ pub(crate) fn run_agent_job_with_paths(
             idle_deadline = Instant::now() + CANCEL_GRACE;
         }
         let now = Instant::now();
+        let total_deadline = deadline();
         let total_remaining = total_deadline.saturating_duration_since(now);
         if total_remaining.is_zero() {
             return Err("agent request duration limit exceeded".into());
@@ -344,7 +399,8 @@ pub(crate) fn run_agent_job_with_paths(
                         message,
                     },
                 };
-                send_until(&mut worker, &command, total_deadline, is_cancelled)?;
+                send_until(&mut worker, &command, deadline(), is_cancelled)?;
+                idle_deadline = Instant::now() + IDLE_TIMEOUT;
             }
             AgentWorkerEvent::ToolRequest {
                 request_id: event_request_id,
@@ -352,13 +408,13 @@ pub(crate) fn run_agent_job_with_paths(
                 tool_name,
                 arguments,
             } if event_request_id == request_id => {
-                let outcome = bridge.invoke_tool(
+                let invocation = bridge.invoke_tool(
                     &tool_name,
                     arguments,
                     IDLE_TIMEOUT.min(total_deadline.saturating_duration_since(Instant::now())),
                     is_cancelled,
                 )?;
-                let (outcome, content) = match outcome {
+                let (outcome, content) = match invocation.outcome {
                     ToolInvocationOutcome::Completed(content) => {
                         (ToolOutcomeKind::Completed, content)
                     }
@@ -373,10 +429,13 @@ pub(crate) fn run_agent_job_with_paths(
                         tool_call_id,
                         outcome,
                         content,
+                        value: invocation.value.filter(|_| wants_contracts),
+                        dispatched: wants_contracts.then_some(invocation.dispatched),
                     },
-                    total_deadline,
+                    deadline(),
                     is_cancelled,
                 )?;
+                idle_deadline = Instant::now() + IDLE_TIMEOUT;
             }
             AgentWorkerEvent::AgentEvent {
                 request_id: event_request_id,
@@ -394,7 +453,7 @@ pub(crate) fn run_agent_job_with_paths(
             AgentWorkerEvent::TextDelta {
                 request_id: event_request_id,
                 text,
-            } if event_request_id == request_id && protocol_version >= 2 => {
+            } if event_request_id == request_id && package.protocol_version >= 2 => {
                 if !streaming {
                     progress.report(json!({"kind": "llm-stream-start"}));
                     streaming = true;
@@ -409,7 +468,7 @@ pub(crate) fn run_agent_job_with_paths(
                 request_id: event_request_id,
                 approval_id,
                 action,
-            } if event_request_id == request_id && protocol_version >= 2 => {
+            } if event_request_id == request_id && package.protocol_version >= 2 => {
                 let decision = bridge.approve_action(
                     action,
                     APPROVAL_TIMEOUT.min(total_deadline.saturating_duration_since(Instant::now())),
@@ -432,7 +491,7 @@ pub(crate) fn run_agent_job_with_paths(
                         approved,
                         message,
                     },
-                    total_deadline,
+                    deadline(),
                     is_cancelled,
                 )?;
                 // The owner's thinking time is not worker idleness.
@@ -474,20 +533,22 @@ pub(crate) fn run_agent_job_with_paths(
     }
 }
 
-/// Start a worker and require the exact protocol its package declared.
+/// Start a worker and require the exact protocol its package declared. Also
+/// returns whether the worker asked for tool contracts.
 fn spawn_ready_worker(
-    paths: &WorkerPaths,
-    protocol_version: u32,
-) -> Result<NodeWorkerProcess<AgentWorkerEvent>, String> {
-    let worker = NodeWorkerProcess::<AgentWorkerEvent>::spawn(paths, "agent worker")?;
+    package: &PackageWorker,
+) -> Result<(NodeWorkerProcess<AgentWorkerEvent>, bool), String> {
+    let declared = package.protocol_version;
+    let worker = spawn_worker(&package.paths, &package.isolation)?;
     match worker.recv(READY_TIMEOUT)? {
         AgentWorkerEvent::Ready {
-            protocol_version: ready,
-        } if ready == protocol_version => Ok(worker),
+            protocol_version,
+            tool_contracts,
+        } if protocol_version == declared => Ok((worker, tool_contracts)),
         AgentWorkerEvent::Ready {
-            protocol_version: ready,
+            protocol_version, ..
         } => Err(format!(
-            "agent worker speaks protocol version {ready}, but its package declares {protocol_version}"
+            "agent worker speaks protocol version {protocol_version}, but its package declares {declared}"
         )),
         _ => Err("agent worker did not emit ready first".into()),
     }
@@ -495,14 +556,13 @@ fn spawn_ready_worker(
 
 /// Run one reserved capability in its own worker process.
 pub(crate) fn invoke_worker_capability(
-    paths: WorkerPaths,
-    protocol_version: u32,
+    package: &PackageWorker,
     capability: &str,
     timeout: Duration,
     is_cancelled: &dyn Fn() -> bool,
 ) -> Result<JsonObject, String> {
     let deadline = Instant::now() + timeout;
-    let mut worker = spawn_ready_worker(&paths, protocol_version)?;
+    let (mut worker, _) = spawn_ready_worker(package)?;
     let request_id = Uuid::new_v4().to_string();
     send_until(
         &mut worker,
@@ -536,6 +596,29 @@ pub(crate) fn invoke_worker_capability(
                 ..
             }) if event_request_id == request_id => return Err(message),
             Some(_) => return Err("agent worker emitted an unexpected event".into()),
+        }
+    }
+}
+
+fn spawn_worker(
+    paths: &WorkerPaths,
+    isolation: &WorkerIsolation,
+) -> Result<NodeWorkerProcess<AgentWorkerEvent>, String> {
+    const DISPLAY_NAME: &str = "agent worker";
+    match isolation {
+        WorkerIsolation::Unsandboxed => NodeWorkerProcess::spawn(paths, DISPLAY_NAME),
+        WorkerIsolation::Sandboxed {
+            app_id,
+            payload_dir,
+        } => {
+            let process = SandboxedProcess::spawn_worker(
+                app_id.as_str(),
+                &paths.node,
+                &paths.worker,
+                payload_dir,
+            )
+            .map_err(|error| format!("failed to start sandboxed {DISPLAY_NAME}: {error}"))?;
+            NodeWorkerProcess::from_sandboxed(process, DISPLAY_NAME)
         }
     }
 }
