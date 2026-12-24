@@ -296,6 +296,9 @@ choice is kept in this browser or desktop window for the current profile, and
 clearing the box returns new chats to Plain LLM. Replies from an engine carry
 its name.
 
+In a small window, the model profile, agent engine, dictation and app controls
+above the message box are behind **Options**.
+
 If the optional Agent Engine is absent or the `agent.run` grant is missing,
 Chat uses the plain grant-aware model/tool loop instead. It excludes the engine
 itself and the LLM Provider from model-visible tools. The UI shows a missing
