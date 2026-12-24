@@ -3377,6 +3377,7 @@ async fn set_app_enabled(
             }
             Ok(prepared) => {
                 activate_managed_app(host.inner().clone(), app_id.clone(), prepared).await?;
+                identities::restore_for_engine(host.inner(), &app_id).await?;
             }
         }
     } else {
@@ -3570,6 +3571,17 @@ async fn create_identity(
     request: identities::IdentitySpec,
 ) -> Result<(), String> {
     identities::create(host.inner().clone(), request)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+async fn update_identity(
+    host: HostState<'_>,
+    id: String,
+    request: identities::IdentitySpec,
+) -> Result<(), String> {
+    identities::update(host.inner().clone(), id, request)
         .await
         .map(|_| ())
 }
@@ -4602,6 +4614,7 @@ pub fn run() {
             list_identities,
             create_identity,
             delete_identity,
+            update_identity,
             bind_thread_identity,
             create_kestral_profile,
             cancel_chat_message,

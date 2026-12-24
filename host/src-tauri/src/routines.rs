@@ -174,11 +174,38 @@ fn notify(host: &Host, name: String, run_id: Option<RunId>, message: String) -> 
 }
 
 pub fn pause(host: &Host, id: &str, paused: bool) -> Result<(), String> {
+    if !paused {
+        let spec = store(host)?.get(id)?.spec.clone();
+        validate_identity(host, &spec)?;
+    }
+    set_paused(host, id, paused, "Paused by owner")
+}
+
+/// Stop the routines that act as an identity which no longer exists.
+pub(crate) fn pause_for_identity(host: &Host, identity: &str, reason: &str) -> Result<(), String> {
+    let affected = store(host)?
+        .all()
+        .iter()
+        .filter(|r| {
+            r.spec
+                .identity_id
+                .as_ref()
+                .is_some_and(|id| id.as_str() == identity)
+        })
+        .map(|r| r.id.clone())
+        .collect::<Vec<_>>();
+    for id in affected {
+        set_paused(host, &id, true, reason)?;
+    }
+    Ok(())
+}
+
+fn set_paused(host: &Host, id: &str, paused: bool, reason: &str) -> Result<(), String> {
     let active = {
         let mut state = store(host)?;
         state.update(id, |r| {
             if paused {
-                r.pause("Paused by owner");
+                r.pause(reason);
                 Ok(())
             } else {
                 r.resume()

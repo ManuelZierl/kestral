@@ -20,6 +20,7 @@ vi.mock("$lib/api", async (importOriginal) => {
     planManagedAppTransition: vi.fn(),
     applyManagedAppTransition: vi.fn(),
     setAppEnabled: vi.fn(),
+    listIdentities: vi.fn(async () => []),
     uninstallApp: vi.fn(),
   };
 });
@@ -482,6 +483,24 @@ describe("Apps manager", () => {
     await screen.findByTestId("package-inspection");
 
     expect(screen.queryByRole("button", { name: "Install app" })).toBeNull();
+  });
+
+  it("names the identities that stop running before turning their engine off", async () => {
+    listInstalledApps.mockResolvedValue([status()]);
+    vi.mocked(api.listIdentities).mockResolvedValueOnce([
+      { display_name: "Researcher", agent_app_id: "com.example.thing" } as never,
+    ]);
+    const confirmed = vi.fn((_message: string) => false);
+    vi.stubGlobal("confirm", confirmed);
+    const user = userEvent.setup();
+    render(AppsPage);
+
+    await screen.findByText("Thing");
+    await user.click(screen.getByRole("button", { name: "Disable" }));
+    await waitFor(() => expect(confirmed).toHaveBeenCalled());
+    expect(confirmed.mock.calls[0][0]).toContain("Researcher");
+    expect(setAppEnabled).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
   });
 
   it("disables a managed app", async () => {

@@ -39,7 +39,7 @@ use crate::invocation::{
     CancellationHandle, CapabilityHandler, CapabilityOutcome, HandlerFailure, InvocationContext,
     InvocationRequest, InvocationResult, ProgressReporter, RefusalReason,
 };
-use crate::manifest::{GrantRequest, SealedManifest};
+use crate::manifest::{seal, GrantRequest, SealedManifest};
 use crate::primitives::artifact::{Artifact, ArtifactDataClass, ArtifactDraft, Provenance};
 use crate::primitives::capability::{CapabilityDeclaration, CapabilityRef};
 use crate::primitives::grant::{
@@ -2628,6 +2628,19 @@ impl Kernel {
     /// state; late handler output cannot commit after this flag is set.
     pub fn cancel_pending_invocations_for_run(&mut self, run_id: &RunId) {
         self.cancel_pending_for_run(run_id);
+    }
+
+    /// Change the name trusted chrome and records show for an installed app.
+    /// Nothing else in its declaration moves, so grants and handlers stay.
+    pub fn rename_app(&mut self, app_id: &AppId, display_name: &str) -> KernelResult<()> {
+        let mut manifest = self.registry.app(app_id)?.manifest.clone();
+        manifest.display_name = display_name.into();
+        manifest.require_consistent()?;
+        let mut registry = self.registry.clone();
+        registry.upgrade(seal(manifest))?;
+        self.commit_parts(&registry, &self.ledger, &self.broker, &self.artifacts)?;
+        self.registry = registry;
+        Ok(())
     }
 
     // -- read views ------------------------------------------------------------

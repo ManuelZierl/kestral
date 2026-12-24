@@ -8,6 +8,7 @@
     type InstalledApp,
   } from "$lib/api";
   import { apps as installedApps, refreshApps } from "$lib/stores/apps";
+  import { isInternalPrincipal } from "$lib/identities/principals";
   import { refreshGrants } from "$lib/stores/grants";
   import { refreshHost } from "$lib/stores/hostState";
   import AppManagerCard from "$lib/apps/AppManagerCard.svelte";
@@ -59,7 +60,7 @@
     try {
       const statuses = await listInstalledApps();
       await refreshApps();
-      managedApps = statuses;
+      managedApps = statuses.filter((app) => !isInternalPrincipal(app.id));
       loaded = true;
     } catch (failure) {
       const message = String(failure);
@@ -91,7 +92,7 @@
   }
 
   async function onChanged(next: AppStatusView[]) {
-    managedApps = next;
+    managedApps = next.filter((app) => !isInternalPrincipal(app.id));
     busy = true;
     waitingForKernel = false;
     busyMessage = "Updating apps…";

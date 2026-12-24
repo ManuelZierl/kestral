@@ -1587,6 +1587,7 @@ export interface ChatThreadSummary {
   created_at: string;
   updated_at: string;
   message_count: number;
+  identity_id?: string | null;
 }
 
 // What the chat app answers for one message (chat_app.rs::ChatReply).
@@ -1617,6 +1618,8 @@ export const listChatThreads = () => invoke<ChatThreadSummary[]>("list_chat_thre
 export const listIdentities = () => invoke<Identity[]>("list_identities");
 export const createIdentity = (request: IdentitySpec) =>
   invoke<void>("create_identity", { request });
+export const updateIdentity = (id: string, request: IdentitySpec) =>
+  invoke<void>("update_identity", { id, request });
 export const deleteIdentity = (id: string) => invoke<void>("delete_identity", { id });
 export const bindThreadIdentity = (threadId: string, identityId: string) =>
   invoke<void>("bind_thread_identity", { threadId, identityId });

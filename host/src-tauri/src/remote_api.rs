@@ -452,6 +452,16 @@ async fn dispatch(
             )
         }
         "list_identities" => done!(crate::list_identities(state!())),
+        "update_identity" => {
+            done!(
+                crate::update_identity(
+                    state!(),
+                    argument(&arguments, "id")?,
+                    argument(&arguments, "request")?
+                )
+                .await
+            )
+        }
         "create_identity" => {
             done!(crate::create_identity(state!(), argument(&arguments, "request")?).await)
         }
@@ -993,7 +1003,7 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "set_chat_thread_profile"
         | "set_chat_agent_engine"
         | "remove_chat_contribution" => Some(&["chat"]),
-        "create_identity" | "delete_identity" | "bind_thread_identity" => {
+        "create_identity" | "update_identity" | "delete_identity" | "bind_thread_identity" => {
             Some(&["chat", "config", "grants", "records"])
         }
         "send_chat_message" | "cancel_chat_message" => Some(&["artifacts", "chat", "records"]),

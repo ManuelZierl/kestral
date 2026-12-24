@@ -36,6 +36,31 @@ struct Document {
     identities: Vec<Identity>,
 }
 
+/// Names are what people pick identities by, in lists and trusted dialogs.
+const MAX_NAME_CHARS: usize = 40;
+
+/// Check a new or changed name against the other identities. Stored names that
+/// predate these limits stay as they are until they are edited.
+pub(crate) fn validate_name(name: &str, others: &[Identity]) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Enter a name for the identity".into());
+    }
+    if name.chars().count() > MAX_NAME_CHARS {
+        return Err(format!(
+            "An identity name can have at most {MAX_NAME_CHARS} characters"
+        ));
+    }
+    let folded = name.to_lowercase();
+    if others
+        .iter()
+        .any(|other| other.spec.display_name.trim().to_lowercase() == folded)
+    {
+        return Err(format!("Another identity is already called {name}"));
+    }
+    Ok(name.into())
+}
+
 pub(crate) struct Store {
     path: PathBuf,
     document: Document,
@@ -103,6 +128,19 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn replace(&mut self, identity: Identity) -> Result<(), String> {
+        let mut next = self.document.clone();
+        let stored = next
+            .identities
+            .iter_mut()
+            .find(|stored| stored.id == identity.id)
+            .ok_or_else(|| format!("unknown identity: {}", identity.id))?;
+        *stored = identity;
+        self.persist(&next)?;
+        self.document = next;
+        Ok(())
+    }
+
     pub(crate) fn remove(&mut self, id: &str) -> Result<Identity, String> {
         let mut next = self.document.clone();
         let index = next
@@ -126,34 +164,18 @@ pub(crate) fn identity_app_id(id: &str) -> AppId {
     crate::identity::identity_app_id(id.strip_prefix("identity.").unwrap_or(id))
 }
 
-pub(crate) async fn create(host: Arc<Host>, spec: IdentitySpec) -> Result<Identity, String> {
-    let _guard = host.managed_app_transition.lock().await;
-    let display_name = spec.display_name.trim();
-    if display_name.is_empty()
-        || spec.agent_app_id.trim().is_empty()
-        || spec.profile_id.trim().is_empty()
-    {
-        return Err("identity display name, agent app id, and profile id are required".into());
-    }
-    let zone = {
-        let config = host
-            .config
-            .lock()
-            .map_err(|_| "config lock poisoned".to_string())?;
-        config
-            .selectable_chat_llm_profile(&spec.profile_id)
-            .map(|profile| profile.egress_zone.as_str().to_string())
-            .map_err(|error| format!("identity model profile is unavailable: {error}"))?
-    };
-    let identity = Identity {
-        id: format!("identity.{}", Uuid::new_v4()),
-        spec: IdentitySpec {
-            display_name: display_name.into(),
-            ..spec
-        },
-        zone,
-    };
-    let agent_app_id = AppId::new(identity.spec.agent_app_id.clone());
+/// The zone of a selectable model profile.
+fn profile_zone(host: &Host, profile_id: &str) -> Result<String, String> {
+    host.config
+        .lock()
+        .map_err(|_| "config lock poisoned".to_string())?
+        .selectable_chat_llm_profile(profile_id)
+        .map(|profile| profile.egress_zone.as_str().to_string())
+        .map_err(|error| format!("identity model profile is unavailable: {error}"))
+}
+
+async fn require_engine(host: &Arc<Host>, agent_app_id: &str) -> Result<(), String> {
+    let agent_app_id = AppId::new(agent_app_id);
     with_kernel_blocking(host.clone(), move |kernel| {
         kernel
             .installed_app(&agent_app_id)
@@ -167,15 +189,37 @@ pub(crate) async fn create(host: Arc<Host>, spec: IdentitySpec) -> Result<Identi
             .then_some(())
             .ok_or_else(|| "identity requires a compatible agent.run engine".to_string())
     })
-    .await?;
-    let (manifest, handlers) = crate::identity::install_parts(&host, &identity);
+    .await
+}
+
+/// Install the identity's principal. Every grant goes through trusted chrome.
+async fn install(host: &Arc<Host>, identity: &Identity) -> Result<(), String> {
+    let (manifest, handlers) = crate::identity::install_parts(host, identity);
     install_kernel_app_phased(
         host.clone(),
         manifest,
         handlers,
         app_host_kernel::primitives::grant::GrantOrigin::UserAdded,
     )
-    .await?;
+    .await
+}
+
+pub(crate) async fn create(host: Arc<Host>, spec: IdentitySpec) -> Result<Identity, String> {
+    let _guard = host.managed_app_transition.lock().await;
+    let display_name = validate_name(&spec.display_name, &list(&host)?)?;
+    if spec.agent_app_id.trim().is_empty() || spec.profile_id.trim().is_empty() {
+        return Err("identity display name, agent app id, and profile id are required".into());
+    }
+    let identity = Identity {
+        id: format!("identity.{}", Uuid::new_v4()),
+        zone: profile_zone(&host, &spec.profile_id)?,
+        spec: IdentitySpec {
+            display_name,
+            ..spec
+        },
+    };
+    require_engine(&host, &identity.spec.agent_app_id).await?;
+    install(&host, &identity).await?;
     let persisted = host
         .identities
         .lock()
@@ -191,6 +235,125 @@ pub(crate) async fn create(host: Arc<Host>, spec: IdentitySpec) -> Result<Identi
         return Err(error);
     }
     Ok(identity)
+}
+
+/// Change an identity. Name, instructions and skills keep its permissions. A
+/// different engine or model is a different authority: every permission of the
+/// identity is revoked and the new ones are asked for again.
+pub(crate) async fn update(
+    host: Arc<Host>,
+    id: String,
+    spec: IdentitySpec,
+) -> Result<Identity, String> {
+    let _guard = host.managed_app_transition.lock().await;
+    let current = get(&host, &id)?;
+    let others = list(&host)?
+        .into_iter()
+        .filter(|other| other.id != id)
+        .collect::<Vec<_>>();
+    // An unchanged name stays valid, also one saved before the limits.
+    let display_name = if spec.display_name.trim() == current.spec.display_name {
+        current.spec.display_name.clone()
+    } else {
+        validate_name(&spec.display_name, &others)?
+    };
+    let spec = IdentitySpec {
+        display_name,
+        ..spec
+    };
+    let new_authority = spec.agent_app_id != current.spec.agent_app_id
+        || spec.profile_id != current.spec.profile_id;
+    let zone = if new_authority {
+        require_engine(&host, &spec.agent_app_id).await?;
+        let zone = profile_zone(&host, &spec.profile_id)?;
+        // Its earlier chats were written for a local model.
+        if current.zone == "local" && zone != "local" {
+            return Err(
+                "A local identity cannot move to a cloud model, because its chats would be sent \
+                 there. Create a new identity instead."
+                    .into(),
+            );
+        }
+        zone
+    } else {
+        current.zone.clone()
+    };
+    let next = Identity {
+        id: id.clone(),
+        spec,
+        zone,
+    };
+    host.identities
+        .lock()
+        .map_err(|_| "identity store lock poisoned".to_string())?
+        .replace(next.clone())?;
+    let principal = identity_app_id(&id);
+    if new_authority {
+        with_kernel_blocking(host.clone(), move |kernel| {
+            match kernel.installed_app(&principal) {
+                Ok(_) => kernel.uninstall(&principal).map_err(|e| e.to_string()),
+                Err(_) => Ok(()),
+            }
+        })
+        .await?;
+        install(&host, &next).await?;
+    } else if next.spec.display_name != current.spec.display_name {
+        let name = next.spec.display_name.clone();
+        with_kernel_blocking(host.clone(), move |kernel| {
+            kernel
+                .rename_app(&principal, &name)
+                .map_err(|e| e.to_string())
+        })
+        .await?;
+    }
+    Ok(next)
+}
+
+/// An engine that was turned off lost the permissions its identities held to
+/// use it. Ask for the missing ones again; refusing one leaves it missing.
+pub(crate) async fn restore_for_engine(host: &Arc<Host>, engine: &str) -> Result<(), String> {
+    for identity in list(host)? {
+        if identity.spec.agent_app_id != engine {
+            continue;
+        }
+        let principal = identity_app_id(&identity.id);
+        let lookup = principal.clone();
+        let (installed, live, missing) = with_kernel_blocking(host.clone(), move |kernel| {
+            let Ok(app) = kernel.installed_app(&lookup) else {
+                return Ok((false, false, Vec::new()));
+            };
+            let held = kernel.grants_for(&lookup);
+            let missing = app
+                .manifest
+                .grant_requests
+                .iter()
+                .filter(|request| {
+                    !held.iter().any(|grant| {
+                        grant.scope == request.scope && grant.data_scope == request.data_scope
+                    })
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            Ok((true, kernel.is_app_live(&lookup), missing))
+        })
+        .await?;
+        if !installed {
+            continue;
+        }
+        if !live {
+            install(host, &identity).await?;
+            continue;
+        }
+        for request in missing {
+            // A denial is the owner's answer, not a failure to enable.
+            if let Err(error) =
+                crate::issue_grant_phased(host.clone(), principal.clone(), request).await
+            {
+                eprintln!("identity permission was not restored: {error}");
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Reinstall persisted identities after the kernel has been opened. Installation
@@ -245,7 +408,9 @@ pub(crate) async fn delete(host: Arc<Host>, id: String) -> Result<(), String> {
             .map_err(|restore| format!("{error}; failed to restore identity record: {restore}"))?;
         return Err(error);
     }
-    Ok(())
+    let reason = format!("The identity {} was deleted", identity.spec.display_name);
+    crate::routines::blocking(move || crate::routines::pause_for_identity(&host, &id, &reason))
+        .await
 }
 
 pub(crate) fn list(host: &Arc<Host>) -> Result<Vec<Identity>, String> {

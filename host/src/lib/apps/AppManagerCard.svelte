@@ -5,6 +5,7 @@
     listInstalledApps,
     listManagedAppRevisions,
     planManagedAppTransition,
+    listIdentities,
     setAppEnabled,
     uninstallApp,
     type AppStatusView,
@@ -162,10 +163,22 @@
     }
   }
 
+  // Turning an engine off revokes what its identities need to run.
+  async function confirmEngineOff(): Promise<boolean> {
+    const using = (await listIdentities()).filter((identity) => identity.agent_app_id === app.id);
+    if (using.length === 0) return true;
+    return confirm(
+      `Turn off ${app.display_name}? These identities cannot run while it is off: `
+      + `${using.map((identity) => identity.display_name).join(", ")}. `
+      + "Kestral asks for their permissions again when you turn it on.",
+    );
+  }
+
   async function toggleEnabled() {
     busy = true;
     error = null;
     try {
+      if (app.enabled && !(await confirmEngineOff())) return;
       await onChanged(await setAppEnabled(app.id, !app.enabled));
     } catch (failure) {
       error = String(failure);

@@ -4,6 +4,7 @@
   import { chatThreads } from "$lib/stores/chatThreads";
   import { isRemoteTransport, signOutRemoteConnection } from "$lib/hostTransport";
   import { shellError } from "$lib/stores/hostState";
+  import { isInternalPrincipal } from "$lib/identities/principals";
 
   interface Props {
     compact?: boolean;
@@ -25,7 +26,7 @@
 <footer class="status" class:compact aria-label="Host status">
   <div class="counts">
     <span>{ $chatThreads.length } chats</span>
-    <span>{ $apps.length } apps</span>
+    <span>{ $apps.filter((app) => !isInternalPrincipal(app.manifest.app_id)).length } apps</span>
     <span>{ $artifacts.length } artifacts</span>
   </div>
   <div

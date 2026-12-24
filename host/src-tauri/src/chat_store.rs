@@ -224,6 +224,7 @@ pub struct ChatThreadSummary {
     pub created_at: String,
     pub updated_at: String,
     pub message_count: usize,
+    pub identity_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -565,8 +566,8 @@ impl ChatStore {
         self.list_thread_refs()
             .into_iter()
             .map(|thread| {
-                let message_count = self
-                    .find_thread_by_resource_id(&thread.resource_id)
+                let stored = self.find_thread_by_resource_id(&thread.resource_id);
+                let message_count = stored
                     .map(|stored| stored.messages.len())
                     .unwrap_or_default();
                 ChatThreadSummary {
@@ -575,6 +576,7 @@ impl ChatStore {
                     created_at: thread.created_at,
                     updated_at: thread.updated_at,
                     message_count,
+                    identity_id: stored.and_then(|stored| stored.identity_id.clone()),
                 }
             })
             .collect()

@@ -20,6 +20,17 @@ to change identities after sending messages. Unbound threads use Chat's own
 permissions. The zone identifies the pinned model endpoint; it does not
 isolate a native worker's operating-system access.
 
+Names are unique and have at most 40 characters. **Edit** changes the name,
+instructions and skills without touching permissions. Changing the agent app or
+model removes every permission of the identity after you confirm, then asks for
+the two it needs to run; grant files and tools again. A local identity cannot
+move to a cloud model, because its chats would be sent there.
+
+An identity whose permission or agent app is missing says **Cannot run**.
+Turning an agent app off lists the identities that use it, and turning it on
+again asks for their permissions. **Delete identity** lists its chats, which
+stay readable but cannot send, and its routines, which are paused.
+
 Use **Settings → Permissions** to grant files, artifacts and tools to each
 identity separately. For example, give Finance Local access to a statement
 artifact and a local model. To ask from another identity, grant the caller

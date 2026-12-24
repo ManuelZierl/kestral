@@ -142,11 +142,14 @@ pub(crate) fn install_parts(
             "Review every summary before sharing it",
         ));
         let weak = Arc::downgrade(host);
-        let target = identity.clone();
+        let installed = identity.clone();
         handlers.insert(
             CapabilityName::new(IDENTITY_ASK),
             Box::new(move |input, ctx| {
                 let host = weak.upgrade().ok_or_else(unavailable)?;
+                // Read at call time, so edited instructions apply at once.
+                let target = crate::identities::get(&host, &installed.id)
+                    .unwrap_or_else(|_| installed.clone());
                 ask_local(&host, &target, input, ctx)
             }),
         );
