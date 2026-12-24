@@ -406,6 +406,33 @@ fn cancellation_after_authorization_skips_handler_dispatch_and_finalizes_once() 
 }
 
 #[test]
+fn a_surface_action_expires_at_its_own_deadline() {
+    let (mut kernel, _chrome, _clock) = test_kernel();
+    install_notes(&mut kernel, GrantCondition::Silent);
+    let binding = kernel
+        .open_surface(&notes_app(), &composer_surface())
+        .unwrap();
+    let (_run, prepared) = kernel
+        .prepare_surface_action_with_timeout(
+            &binding,
+            create_note_intent("late"),
+            std::time::Duration::ZERO,
+        )
+        .unwrap();
+    let app_host_kernel::PrepareInvocation::Prepared(prepared) = prepared else {
+        panic!("live grant")
+    };
+    assert!(matches!(
+        kernel
+            .authorize_invocation(prepared.await_approval())
+            .unwrap(),
+        app_host_kernel::AuthorizeInvocation::Refused(InvocationResult::Refused {
+            reason: RefusalReason::Cancelled
+        })
+    ));
+}
+
+#[test]
 fn surface_approval_cannot_follow_a_reopened_binding_or_changed_input() {
     let (mut kernel, chrome, clock) = test_kernel();
     install_notes(&mut kernel, GrantCondition::RequiresApproval);

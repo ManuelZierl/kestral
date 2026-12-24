@@ -1096,17 +1096,16 @@ pub(crate) fn structural_error(document: &PackageDocument) -> Option<String> {
             }
         }
     }
-    if matches!(document.backend, Backend::AgentWorker { .. }) {
-        let capabilities: Vec<&str> = document
-            .manifest
-            .capabilities
-            .iter()
-            .map(|capability| capability.name.as_str())
-            .collect();
-        if capabilities != ["agent.run"] {
-            return Some(
-                "an 'agent-worker' backend must declare exactly the 'agent.run' capability".into(),
-            );
+    if let Backend::AgentWorker {
+        protocol_version, ..
+    } = &document.backend
+    {
+        if let Some(error) = crate::agent_account::manifest_error(
+            &document.id,
+            &document.manifest,
+            *protocol_version,
+        ) {
+            return Some(error);
         }
         if !document
             .manifest
@@ -1119,6 +1118,16 @@ pub(crate) fn structural_error(document: &PackageDocument) -> Option<String> {
                     .into(),
             );
         }
+    } else if let Some(reserved) = document
+        .manifest
+        .capabilities
+        .iter()
+        .find(|capability| crate::agent_account::is_reserved(capability.name.as_str()))
+    {
+        return Some(format!(
+            "capability name '{}' is reserved for 'agent-worker' backends",
+            reserved.name
+        ));
     }
     for consumer in &document.consumer_grant_requests {
         if consumer.holder.as_str() == document.id {

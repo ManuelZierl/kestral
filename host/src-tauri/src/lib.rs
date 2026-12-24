@@ -15,6 +15,7 @@
 #[cfg(all(feature = "dev-mcp", not(debug_assertions)))]
 compile_error!("the dev-mcp feature must not be enabled in production builds");
 
+mod agent_account;
 mod agent_worker;
 mod agent_worker_protocol;
 mod app_data;

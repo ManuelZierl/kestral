@@ -257,6 +257,35 @@ fn install_agent_provider(kernel: &mut Kernel, app_id: AppId) {
     kernel.commit_install(prepared.await_approval()).unwrap();
 }
 
+fn install_reserved_agent_capability_granted_to_chat(kernel: &mut Kernel) {
+    let mut manifest = crate::agent_worker::test_agent_manifest();
+    let name = CapabilityName::new(crate::agent_account::APPROVE_ACTION);
+    manifest.app_id = AppId::new("com.example.native-agent");
+    manifest.capabilities[0].name = name.clone();
+    let provider = manifest.app_id.clone();
+    let handlers = BTreeMap::from([(
+        name.clone(),
+        Box::new(noop_agent_handler) as app_host_kernel::invocation::CapabilityHandler,
+    )]);
+    let prepared = kernel.prepare_install(seal(manifest), handlers).unwrap();
+    kernel.commit_install(prepared.await_approval()).unwrap();
+    kernel
+        .issue_grant(
+            &chat_app_id(),
+            &GrantRequest {
+                scope: GrantScope::ExactCapability {
+                    provider,
+                    capability: name,
+                },
+                data_scope: DataScope::None,
+                condition: GrantCondition::Silent,
+                reason: "fixture".into(),
+                duration: GrantDuration::NonExpiring,
+            },
+        )
+        .unwrap();
+}
+
 enum ToolOutcomeExpectation {
     Completed,
     Refused,
@@ -1055,6 +1084,7 @@ fn plain_llm_chat_uses_tools_without_an_agent_engine() {
     install_test_app(&mut kernel, Arc::new(Mutex::new(TestAppStore::default()))).unwrap();
     install_chat_app(&mut kernel).unwrap();
     issue_test_provider_grants_to_chat(&mut kernel);
+    install_reserved_agent_capability_granted_to_chat(&mut kernel);
 
     let reply = handle_message(&mut kernel, "list my notes").unwrap();
     assert_eq!(reply.text, "Listed notes.");
@@ -1072,6 +1102,7 @@ fn plain_llm_chat_uses_tools_without_an_agent_engine() {
     assert!(tool_names.iter().any(|name| *name == tool_name));
     assert!(!tool_names.contains(&"llm_provider__llm_generate"));
     assert!(!tool_names.contains(&"com_example_agent_engine__agent_run"));
+    assert!(!tool_names.iter().any(|name| name.contains("approve")));
 
     let second_messages = inputs[1]
         .get("messages")

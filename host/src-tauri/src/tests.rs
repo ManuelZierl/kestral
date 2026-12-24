@@ -1125,6 +1125,19 @@ fn tool_feedback_excludes_agent_runtime_but_keeps_descendants() {
         record(
             LedgerEvent::CapabilityCompleted {
                 run_id: note_run.clone(),
+                capability: CapabilityRef {
+                    provider: AppId::new("com.example.agent-worker"),
+                    capability: CapabilityName::new("agent.approve-action"),
+                },
+                grant_id: GrantId::new("grant-approve"),
+                result_sha256: "digest".into(),
+                data_scope: DataScope::None,
+            },
+            3,
+        ),
+        record(
+            LedgerEvent::CapabilityCompleted {
+                run_id: note_run.clone(),
                 capability: tool_capability(),
                 grant_id: GrantId::new("grant-note"),
                 result_sha256: "digest".into(),

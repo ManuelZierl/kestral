@@ -21,12 +21,11 @@ use app_host_kernel::{AuthorizedInvocation, ExecutedInvocation, JsonObject};
 use serde_json::Value;
 
 use crate::agent_worker_protocol::{
-    self, AgentHostBridge, AgentJob, AgentLlmRequest, AgentResult, ToolContract, ToolInvocation,
-    ToolInvocationOutcome,
+    self, ActionDecision, AgentHostBridge, AgentJob, AgentLlmRequest, AgentResult, PackageWorker,
+    ToolContract, ToolInvocation, ToolInvocationOutcome,
 };
 use crate::approval_inbox::{Approval, ApprovalInbox, ParkedStep};
 use crate::llm_client::{ChatMessage, LlmResponse};
-use crate::node_worker::WorkerPaths;
 use crate::tool_mapping;
 
 const AGENT_RUN: &str = "agent.run";
@@ -125,7 +124,7 @@ pub(crate) fn test_agent_app_id() -> AppId {
 }
 
 #[cfg(test)]
-fn test_agent_manifest() -> app_host_kernel::manifest::AppManifest {
+pub(crate) fn test_agent_manifest() -> app_host_kernel::manifest::AppManifest {
     use app_host_kernel::manifest::{AppManifest, ArtifactTypeDeclaration};
     use app_host_kernel::primitives::capability::{CapabilityDeclaration, CapabilityEffect};
 
@@ -181,6 +180,16 @@ pub(crate) trait AgentEngine: Send + Sync {
         progress: &ProgressReporter,
         cancellation: &CancellationHandle,
     ) -> Result<AgentResult, String>;
+
+    /// Run one reserved account capability (see [`crate::agent_account`]).
+    fn invoke_account(
+        &self,
+        capability: &str,
+        _timeout: Duration,
+        _cancellation: &CancellationHandle,
+    ) -> Result<JsonObject, String> {
+        Err(format!("this agent engine does not support {capability}"))
+    }
 }
 
 /// The OS boundary the package declared and the host's backend policy allowed.
@@ -196,18 +205,21 @@ pub(crate) enum WorkerIsolation {
 }
 
 pub(crate) struct PackageWorkerAgentEngine {
-    paths: WorkerPaths,
-    isolation: WorkerIsolation,
+    worker: PackageWorker,
 }
 
 impl PackageWorkerAgentEngine {
     pub(crate) fn new(
         worker: std::path::PathBuf,
+        protocol_version: u32,
         isolation: WorkerIsolation,
     ) -> Result<Self, String> {
         Ok(Self {
-            paths: agent_worker_protocol::resolve_package_agent_worker_paths(worker)?,
-            isolation,
+            worker: PackageWorker {
+                paths: agent_worker_protocol::resolve_package_agent_worker_paths(worker)?,
+                protocol_version,
+                isolation,
+            },
         })
     }
 }
@@ -220,14 +232,20 @@ impl AgentEngine for PackageWorkerAgentEngine {
         progress: &ProgressReporter,
         cancellation: &CancellationHandle,
     ) -> Result<AgentResult, String> {
-        agent_worker_protocol::run_agent_job_with_paths(
-            &self.paths,
-            &self.isolation,
-            job,
-            bridge,
-            progress,
-            &|| cancellation.is_cancelled(),
-        )
+        agent_worker_protocol::run_agent_job(&self.worker, job, bridge, progress, &|| {
+            cancellation.is_cancelled()
+        })
+    }
+
+    fn invoke_account(
+        &self,
+        capability: &str,
+        timeout: Duration,
+        cancellation: &CancellationHandle,
+    ) -> Result<JsonObject, String> {
+        agent_worker_protocol::invoke_worker_capability(&self.worker, capability, timeout, &|| {
+            cancellation.is_cancelled()
+        })
     }
 }
 
@@ -649,11 +667,12 @@ fn handle_request(
                     .available_capabilities_for(&app_id)
                     .map_err(|error| error.to_string())?;
                 available.retain(|view| {
-                    reject_composer_only(&CapabilityRef {
-                        provider: view.provider_app_id.clone(),
-                        capability: view.capability.clone(),
-                    })
-                    .is_ok()
+                    !crate::agent_account::is_reserved(view.capability.as_str())
+                        && reject_composer_only(&CapabilityRef {
+                            provider: view.provider_app_id.clone(),
+                            capability: view.capability.clone(),
+                        })
+                        .is_ok()
                 });
                 crate::permissions_app::contextualize_tools(&guard, &app_id, &mut available)?;
                 crate::artifacts_app::contextualize_tools(&guard, &mut available);
@@ -892,6 +911,7 @@ fn execute_child(
 
 struct JobBridge {
     invoker: KernelInvokerClient,
+    engine_app_id: AppId,
     app_id: AppId,
     parent_run_id: RunId,
     profile: Option<String>,
@@ -1011,6 +1031,43 @@ impl AgentHostBridge for JobBridge {
             dispatched: gate.is_dispatched(),
         })
     }
+
+    fn approve_action(
+        &self,
+        action: JsonObject,
+        timeout: Duration,
+    ) -> Result<ActionDecision, String> {
+        if !crate::agent_account::action_fits_prompt(&action) {
+            return Ok(ActionDecision::Rejected(
+                "the action is too large to show in full in trusted chrome".into(),
+            ));
+        }
+        let result = self.invoker.invoke(
+            ChildInvocation {
+                app_id: self.app_id.clone(),
+                parent_run_id: self.parent_run_id.clone(),
+                capability: CapabilityRef {
+                    provider: self.engine_app_id.clone(),
+                    capability: CapabilityName::new(crate::agent_account::APPROVE_ACTION),
+                },
+                input: action,
+                control: ChildControl {
+                    timeout,
+                    progress: ProgressReporter::default(),
+                    cancellation: self.cancellation.clone(),
+                    gate: DispatchGate::default(),
+                },
+            },
+            &self.approval_wait_ms,
+        )?;
+        Ok(match result {
+            InvocationResult::Completed { .. } => ActionDecision::Approved,
+            InvocationResult::Refused { reason } => {
+                ActionDecision::Rejected(format!("Kestral refused the action: {reason:?}"))
+            }
+            InvocationResult::Failed { error } => ActionDecision::Rejected(error),
+        })
+    }
 }
 
 pub(crate) fn agent_worker_handlers(
@@ -1096,6 +1153,7 @@ pub(crate) fn agent_worker_handlers(
         }
         let bridge = JobBridge {
             invoker: invoker.clone(),
+            engine_app_id: engine_app_id.clone(),
             app_id: context.invoked_by.clone(),
             parent_run_id: context.run_id.clone(),
             profile: input

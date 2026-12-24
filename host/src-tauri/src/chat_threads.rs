@@ -279,6 +279,7 @@ pub(crate) async fn list_model_profiles(
             .filter(|view| {
                 view.capability.as_str() != "llm.generate"
                     && view.capability.as_str() != chat_app::CHAT_AGENT_ENGINE_CONTRACT
+                    && !crate::agent_account::is_reserved(view.capability.as_str())
             })
             .map(|view| format!("{}/{}", view.provider_app_id, view.capability))
             .collect::<std::collections::BTreeSet<_>>();

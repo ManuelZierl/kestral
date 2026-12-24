@@ -141,10 +141,13 @@ fn antigravity_app_matches_the_native_agent_contract() {
     assert!(chat_agent_engine_contract_matches(
         &document.manifest.capabilities[0]
     ));
-    assert_eq!(
-        document.consumer_grant_requests[0].request.condition,
-        app_host_kernel::primitives::grant::GrantCondition::RequiresApproval
-    );
+    // Chat needs one permission to start a task and one for native actions.
+    assert_eq!(document.consumer_grant_requests.len(), 2);
+    assert!(document
+        .consumer_grant_requests
+        .iter()
+        .all(|consumer| consumer.request.condition == GrantCondition::RequiresApproval));
+    assert_eq!(document.manifest.capabilities.len(), 5);
 }
 
 #[test]

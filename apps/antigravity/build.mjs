@@ -31,10 +31,32 @@ const output = {
     turns: { type: "integer", minimum: 0 }, failure_reason: { type: ["string", "null"] },
   },
 };
-const files = {
-  "backend/worker.mjs": await readFile(new URL("worker.mjs", import.meta.url)),
-  "backend/cli.mjs": `export const executable = ${JSON.stringify(executable)};\n`,
+// These contracts are defined by the host and checked at install.
+const nothing = { type: "object", properties: {}, additionalProperties: false };
+const status = {
+  type: "object", additionalProperties: false, required: ["state", "billing_source"],
+  properties: {
+    state: { enum: ["signed-in", "signed-out", "unknown"] },
+    billing_source: { enum: ["subscription-quota", "paid-usage", "unknown"] },
+    billing_detail: { ...string, maxLength: 500 }, model: { ...string, maxLength: 200 },
+    quota: { ...string, maxLength: 2000 },
+    notes: { type: "array", maxItems: 8, items: { ...string, maxLength: 500 } },
+  },
 };
+const action = {
+  type: "object", additionalProperties: false, required: ["title", "kind"],
+  properties: {
+    title: { ...string, minLength: 1, maxLength: 300 }, kind: { ...string, minLength: 1, maxLength: 40 },
+    command: string, paths: { type: "array", items: string }, details: { type: "object" },
+  },
+};
+const decision = {
+  type: "object", additionalProperties: false, required: ["approved"], properties: { approved: { const: true } },
+};
+const files = Object.fromEntries(await Promise.all(
+  ["account.mjs", "acp.mjs", "environment.mjs", "sessions.mjs", "task.mjs", "worker.mjs"]
+    .map(async name => [`backend/${name}`, await readFile(new URL(name, import.meta.url))])));
+files["backend/cli.mjs"] = `export const executable = ${JSON.stringify(executable)};\n`;
 const assets = {};
 await mkdir(join(dest, "backend"), { recursive: true });
 for (const [file, bytes] of Object.entries(files)) {
@@ -42,20 +64,41 @@ for (const [file, bytes] of Object.entries(files)) {
   assets[file] = `sha256-${createHash("sha256").update(bytes).digest("hex")}`;
 }
 const id = "com.ma-zierl.antigravity";
+const capability = name => ({ provider: id, capability: name });
+const grant = (name, condition, reason) => ({
+  scope: { kind: "exact-capability", ...capability(name) },
+  condition, duration: { kind: "non-expiring" }, data_scope: { kind: "none" }, reason,
+});
+const approveReason = "Let one native Antigravity action run after you approve it. Without this permission every native action is refused.";
 const description = "Send thread context to the external Google Antigravity CLI. CLI account, model, quota, native tools and hooks apply.";
 await writeFile(join(dest, "app.json"), JSON.stringify({
-  format_version: 1, id, version: "0.1.0", display_name: "Antigravity (external CLI)",
+  format_version: 1, id, version: "0.2.0", display_name: "Antigravity (external CLI)",
   description, license: "MIT", min_host_version: "0.1.0-alpha.1",
   manifest: {
-    capabilities: [{ name: "agent.run", description, effect: "external-write", input_schema: input, output_schema: output }],
+    capabilities: [
+      { name: "agent.run", description, effect: "external-write", input_schema: input, output_schema: output },
+      { name: "agent.approve-action", description: "Approve one native action of the external Antigravity CLI.",
+        effect: "destructive", input_schema: action, output_schema: decision },
+      { name: "agent.account-status", description: "Ask the CLI for its login, model and quota.",
+        effect: "read-only", input_schema: nothing, output_schema: status },
+      { name: "agent.connect", description: "Sign the CLI in with your Google account in the browser.",
+        effect: "external-write", input_schema: nothing, output_schema: status },
+      { name: "agent.disconnect", description: "Sign the CLI out for every program on this computer account.",
+        effect: "external-write", input_schema: nothing, output_schema: status },
+    ],
     artifact_types: [{ name: "agent-transcript", description: "External agent reply", json_schema: { type: "array", items: { type: "object" } } }],
-    grant_requests: [], surfaces: [],
+    grant_requests: [
+      grant("agent.account-status", "silent", "Show the CLI's login, model and quota in Settings."),
+      grant("agent.connect", "requires-approval", "Start the CLI's Google sign-in from Settings."),
+      grant("agent.disconnect", "requires-approval", "Sign the CLI out from Settings."),
+    ],
+    surfaces: [{ name: "account", kind: "panel", title: "Account", description: "Login, model and quota of the CLI.",
+      intents: ["agent.account-status", "agent.connect", "agent.disconnect"].map(capability) }],
   },
-  consumer_grant_requests: [{ holder: "chat", request: {
-    scope: { kind: "exact-capability", provider: id, capability: "agent.run" },
-    condition: "requires-approval", duration: { kind: "non-expiring" }, data_scope: { kind: "none" },
-    reason: description,
-  } }],
-  backend: { kind: "agent-worker", authority_mode: "unsandboxed", protocol_version: 1, entry: "backend/worker.mjs" },
+  consumer_grant_requests: [
+    { holder: "chat", request: grant("agent.run", "requires-approval", description) },
+    { holder: "chat", request: grant("agent.approve-action", "requires-approval", approveReason) },
+  ],
+  backend: { kind: "agent-worker", authority_mode: "unsandboxed", protocol_version: 2, entry: "backend/worker.mjs" },
   data: { kind: "none" }, integrity: { algorithm: "sha256", assets },
 }, null, 2) + "\n");

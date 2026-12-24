@@ -8,7 +8,7 @@ use app_host_kernel::primitives::surface::ActionIntent;
 use app_host_kernel::services::surfaces::SurfaceBinding;
 
 use crate::config::HostConfigService;
-use crate::{invocation_executor, llm_provider};
+use crate::{agent_account, invocation_executor, llm_provider};
 
 /// Model providers no longer accept unscoped authority. A surface that asks
 /// for `llm-provider` work without naming a resource is resolved here to the
@@ -55,8 +55,9 @@ pub(crate) async fn submit(
                 .lock()
                 .map_err(|_| "kernel lock poisoned".to_string())?;
             let intent = surface_intent_with_llm_scope(&kernel, &config, &binding.app_id, intent)?;
+            let timeout = agent_account::surface_action_timeout(&intent.capability.capability);
             kernel
-                .prepare_surface_action(&binding, intent)
+                .prepare_surface_action_with_timeout(&binding, intent, timeout)
                 .map_err(|error| error.to_string())?
         };
         progress.report(serde_json::json!({

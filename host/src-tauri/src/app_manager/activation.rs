@@ -4,7 +4,7 @@ use super::{
     CapabilityHandler, CapabilityName, HostConfigService, McpClient, Mutex, Path, PathBuf,
     PreparedActivation, Weak,
 };
-use crate::agent_worker::{self, PackageWorkerAgentEngine, WorkerIsolation};
+use crate::agent_worker::{self, AgentEngine, PackageWorkerAgentEngine, WorkerIsolation};
 use app_host_kernel::ids::ArtifactTypeName;
 use app_host_kernel::invocation::{CapabilityOutcome, HandlerFailure};
 use app_host_kernel::primitives::artifact::ArtifactDraft;
@@ -48,8 +48,9 @@ impl ActivationPreparation {
                 (handlers, None)
             }
             Backend::AgentWorker {
-                authority_mode,
                 entry,
+                protocol_version,
+                authority_mode,
                 ..
             } => {
                 let kernel_invoker = self.kernel_invoker.ok_or_else(|| {
@@ -62,18 +63,22 @@ impl ActivationPreparation {
                     },
                     package::BackendAuthorityMode::Unsandboxed => WorkerIsolation::Unsandboxed,
                 };
-                let engine = Arc::new(PackageWorkerAgentEngine::new(
+                let engine: Arc<dyn AgentEngine> = Arc::new(PackageWorkerAgentEngine::new(
                     payload_dir.join(entry),
+                    *protocol_version,
                     isolation,
                 )?);
-                (
-                    agent_worker::agent_worker_handlers(
-                        translated.app_id.clone(),
-                        kernel_invoker,
-                        engine,
-                    ),
-                    None,
-                )
+                let capabilities = &document.manifest.capabilities;
+                let mut handlers = crate::agent_account::handlers(
+                    capabilities.iter().map(|capability| &capability.name),
+                    &engine,
+                );
+                handlers.extend(agent_worker::agent_worker_handlers(
+                    translated.app_id.clone(),
+                    kernel_invoker,
+                    engine,
+                ));
+                (handlers, None)
             }
             backend => {
                 let data_dir = match self.data_dir_override {

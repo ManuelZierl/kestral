@@ -1312,10 +1312,10 @@ See [using memory]({{ internal_link_prefix }}{% link user-guide.md %}#scoped-mem
 | `mcp-stdio` | Starts a command already available on the host and speaks MCP over stdio. |
 | `mcp-streamable-http` | Connects to an MCP Streamable HTTP endpoint. |
 | `executable` | Selects a checksummed packaged executable for the host platform; it speaks MCP over stdio. Supported keys are `windows-x86_64`, `windows-aarch64`, `macos-x86_64`, `macos-aarch64`, `linux-x86_64`, and `linux-aarch64`. |
-| `agent-worker` | Runs the version 1 callback protocol used by a headless agent engine. It must declare exactly `agent.run` and an `agent-transcript` artifact type. |
+| `agent-worker` | Runs the callback protocol used by a headless agent engine. It must declare `agent.run` and an `agent-transcript` artifact type. `protocol_version` 2 may add the reserved agent capabilities. |
 
-See [Agent workers]({{ internal_link_prefix }}{% link agent-workers.md %}) for the complete version 1
-message contract, limits, callback mediation, progress, and cancellation rules.
+See [Agent workers]({{ internal_link_prefix }}{% link agent-workers.md %}) for the complete
+message contract, reserved capabilities, limits, callback mediation, progress, and cancellation rules.
 
 Native backend kinds declare `authority_mode`. `"sandboxed"` is available for
 `mcp-stdio`, `executable`, and `agent-worker` backends and for app-data migration
