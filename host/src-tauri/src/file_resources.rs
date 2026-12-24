@@ -987,7 +987,9 @@ pub fn constrain_tool_schema_to_grants(
     input_schema: &JsonObject,
     data_scopes: &[DataScope],
 ) -> JsonObject {
-    if capability.provider != file_broker_app_id() {
+    // A grant on all resources names none, so there is nothing to narrow to.
+    if capability.provider != file_broker_app_id() || data_scopes.contains(&DataScope::AllResources)
+    {
         return input_schema.clone();
     }
     let mut resource_ids = data_scopes
@@ -1270,6 +1272,9 @@ pub(crate) fn refuse_accepted_call(
     Ok(PrepareInvocation::Prepared(token))
 }
 
+/// Keeps a tool description bounded however many resources are registered.
+const MAX_NAMED_RESOURCES: usize = 50;
+
 /// Tells the model which file or folder each authorized id stands for, so it
 /// does not have to guess. Host paths are never included.
 pub(crate) fn name_tool_resources(
@@ -1283,7 +1288,7 @@ pub(crate) fn name_tool_resources(
         if view.provider_app_id != file_broker_app_id() {
             continue;
         }
-        let ids = view
+        let mut ids = view
             .authorizations
             .iter()
             .filter_map(|authorization| match &authorization.data_scope {
@@ -1291,9 +1296,27 @@ pub(crate) fn name_tool_resources(
                 DataScope::None | DataScope::AllResources => None,
             })
             .flatten()
+            .cloned()
             .collect::<std::collections::BTreeSet<_>>();
-        let names = ids
-            .into_iter()
+        // A grant on all resources covers whatever is registered now.
+        if view
+            .authorizations
+            .iter()
+            .any(|authorization| authorization.data_scope == DataScope::AllResources)
+        {
+            ids.extend(
+                registry
+                    .document
+                    .resources
+                    .iter()
+                    .map(|resource| resource.resource_id.clone())
+                    .filter(|id| registry.active_resource(id).is_ok()),
+            );
+        }
+        let unlisted = ids.len().saturating_sub(MAX_NAMED_RESOURCES);
+        let mut names = ids
+            .iter()
+            .take(MAX_NAMED_RESOURCES)
             .filter_map(|id| {
                 let resource = registry.view_for(registry.resource(id)?);
                 let kind = match resource.kind {
@@ -1310,6 +1333,9 @@ pub(crate) fn name_tool_resources(
                 ))
             })
             .collect::<Vec<_>>();
+        if unlisted > 0 {
+            names.push(format!("{unlisted} more are not listed"));
+        }
         if !names.is_empty() {
             view.description = format!(
                 "{}. Registered resources: {}.",

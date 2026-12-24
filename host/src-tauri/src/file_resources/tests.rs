@@ -24,9 +24,10 @@ use uuid::Uuid;
 use crate::atomic_json::{AtomicFileWriter, FailingAtomicFileWriter, FailingFileOperation};
 
 use super::{
-    file_broker_app_id, file_broker_handlers, file_broker_manifest, file_resource_grant_request,
-    file_resource_registry_path, name_tool_resources, refuse_accepted_call,
-    FileResourceGrantOperation, FileResourceRegistryService, FileResourceStatus,
+    constrain_tool_schema_to_grants, file_broker_app_id, file_broker_handlers,
+    file_broker_manifest, file_resource_grant_request, file_resource_registry_path,
+    name_tool_resources, refuse_accepted_call, FileResourceGrantOperation,
+    FileResourceRegistryService, FileResourceStatus,
 };
 
 #[test]
@@ -1035,4 +1036,45 @@ fn a_missing_file_is_shown_refused_before_approval_and_named_to_the_model() {
         .err()
         .unwrap();
     assert!(refusal.contains("'notes.txt' is missing"), "{refusal}");
+}
+
+#[test]
+fn a_grant_on_all_resources_still_names_what_is_registered() {
+    let temp = temp_dir("all-resources");
+    let file = temp.path().join("notes.txt");
+    write_file(&file, "hello");
+    let mut service = registry_service(temp.path());
+    let resource_id = service
+        .register_resource(&file)
+        .unwrap()
+        .resource
+        .resource_id;
+    let registry = Arc::new(Mutex::new(service));
+    let mut kernel = new_kernel();
+    install_file_broker(&mut kernel, registry.clone());
+    install_app(&mut kernel, "reader");
+    let reader = AppId::new("reader");
+    let mut request = file_resource_grant_request(
+        reader.clone(),
+        resource_id.clone(),
+        FileResourceGrantOperation::Read,
+    );
+    request.data_scope = DataScope::AllResources;
+    kernel.issue_grant(&reader, &request).unwrap();
+
+    let mut available = kernel.available_capabilities_for(&reader).unwrap();
+    name_tool_resources(Some(&registry), &mut available);
+
+    assert!(available[0]
+        .description
+        .contains(&format!("{resource_id} is the file \"notes.txt\"")));
+    let schema = constrain_tool_schema_to_grants(
+        &app_host_kernel::primitives::capability::CapabilityRef {
+            provider: file_broker_app_id(),
+            capability: CapabilityName::new("file.read"),
+        },
+        &available[0].input_schema,
+        &[DataScope::AllResources],
+    );
+    assert_eq!(schema, available[0].input_schema);
 }
