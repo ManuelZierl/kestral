@@ -203,16 +203,50 @@ of the release evidence Markdown. Its contents are a JSON object with
   Record at least ten launches each with a fresh profile (`freshMs`) and
   with a previously opened profile (`retainedMs`), as numeric arrays in
   milliseconds. Record OS cache conditions separately in `method`.
+- `firstLaunchMs`: the single first launch after installation on a machine
+  that never ran Kestral, timed the same way. One launch cannot be a
+  percentile, so it stays out of `freshMs` and has its own ceiling.
 - `settleSeconds` of at least 30 after readiness with no active work. Then
   sample the full desktop process tree once per second for at least ten
-  seconds. Record numeric arrays `idleCpuPercent` (100 is one logical core)
-  and `idleRssMiB` (summed resident memory or Windows working sets).
+  seconds, preferably over several of Kestral's 30-second refresh cycles.
+  Record numeric arrays `idleCpuPercent` (100 is one logical core) and
+  `idleRssMiB` (summed resident memory or Windows working sets).
 
-The complete checker prints nearest-rank p50 and p95. Initial p95 ceilings
-are 10,000 ms fresh, 5,000 ms retained, 5% idle CPU and 768 MiB resident
-memory. These are release limits, not observed results. Review the sample
-provenance and hashes manually: the checker validates the supplied records
-and limits but cannot attest how a desktop was measured.
+The complete checker prints nearest-rank p50 and p95 and refuses a release
+above these ceilings. The observed ranges cover the four published
+`v0.1.0-alpha.1` desktop artifacts in one workflow run:
+
+| Value | Ceiling | Windows | Linux |
+|---|---|---|---|
+| First launch | 20,000 ms | 8,253–11,874 ms | 2,418–3,297 ms |
+| Fresh profile, p95 | 10,000 ms | 4,212–7,132 ms | 1,861–2,642 ms |
+| Retained profile, p95 | 5,000 ms | 1,012–1,045 ms | 1,108–1,434 ms |
+| Idle CPU, p95 | 10% of one core | 4.5–7.5% | 1.0–2.0% |
+| Idle resident memory, p95 | 768 MiB | 512–523 MiB | 739–746 MiB |
+
+Hosted virtual machines without a GPU produced these numbers, so they detect
+regressions but do not describe a representative desktop. The samples are in
+`release/qualification/v0.1.0-alpha.1/`. Two ceilings follow from measuring:
+
+- The first launch on Windows took between 7.8 and 14.8 seconds in the runs made
+  while choosing these limits, against 4 to 7 seconds for later launches with a
+  new profile. Its separate ceiling lets the fresh-profile ceiling stay at
+  10,000 ms.
+- Idle CPU was provisionally limited to 5%. The process tree is idle in most
+  samples, with short bursts about every 30 seconds, which matches the interval
+  at which Kestral refreshes its views. The cause was not profiled. On Windows
+  the p95 of the same build moved between 3.0% and 7.5% from run to run while
+  the average stayed below 1.3%, so a 5% limit passed or failed by chance.
+
+The memory ceiling is unchanged and leaves little headroom on Linux.
+
+The **Qualify desktop performance** workflow measures the NSIS installer,
+portable archive, `.deb` and AppImage with this method, applies the ceilings and
+prints the finished block. Start it with `tag` for a published release, or with
+`run_id` for the assembled candidate of a manual **Release** run, and copy the
+block into the release evidence. Review the sample provenance and hashes
+manually: the checker validates the supplied records and limits but cannot
+attest how a desktop was measured.
 
 ### Promoted app lifecycle evidence
 

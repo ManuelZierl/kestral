@@ -43,8 +43,8 @@ hidden fallback behavior.
   archive, and NSIS installer. Complete release validation after
   `0.1.0-alpha.1` also enforces p95 ceilings for fresh and retained desktop
   startup to Chat input and for settled idle CPU and memory on Windows and
-  Linux, but no release has yet published those measured desktop baselines, so
-  the provisional ceilings are unchecked against real observations. Per-worker
+  Linux. The published baselines for `0.1.0-alpha.1` come from hosted virtual
+  machines without a GPU, not from representative desktops. Per-worker
   resources, app startup, and time to first useful result still lack published
   baselines and regression ceilings. "Lean" is therefore partly release-gated,
   not yet a complete runtime performance contract.

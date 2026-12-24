@@ -65,9 +65,12 @@ This alpha makes no claim of:
 
 Custom app UI does run in constrained opaque-origin frames. That browser boundary
 does not sandbox a native backend, which runs with the backend operating-system
-account's authority after explicit unsafe-backend opt-in. Resource, startup, and
-time-to-first-result baselines remain release evidence to collect, not results
-that follow from the architecture.
+account's authority after explicit unsafe-backend opt-in. Desktop startup and
+idle resource baselines were measured after publication on hosted virtual
+machines; see
+[desktop performance]({{ internal_link_prefix }}{% link contributing.md %}#desktop-performance-qualification).
+App startup and time-to-first-result baselines remain release evidence to
+collect, not results that follow from the architecture.
 
 ## Unsigned artifacts
 
