@@ -70,12 +70,14 @@
   </div>
 {:else if surface.kind === "form"}
   {#if formCapability}
-    <div class="surface" class:fill>
+    <div class="surface form" class:fill>
       <h3>{surface.title}</h3>
+      {#if formCapability.description}<p class="description">{formCapability.description}</p>{/if}
       <GenericFormSurface
         appId={app.manifest.app_id}
         surface={surface.name}
         capability={formCapability}
+        actionLabel={surface.title}
         onOutcome={() => onOutcome()}
       />
     </div>
@@ -85,10 +87,10 @@
       <p>This form cannot run because it does not declare exactly one local capability intent.</p>
     </div>
   {/if}
-{:else}
+{:else if surface.kind !== "card"}
   <div class="surface degraded" class:fill>
     <h3>{surface.title}</h3>
-    <p>{surface.kind} surfaces are reserved here; richer renderers can slot in later.</p>
+    <p>This app has no screen to show here.</p>
   </div>
 {/if}
 
@@ -109,6 +111,20 @@
   }
   h3 {
     margin: 0 0 0.5rem;
+  }
+  /* Generated forms take their natural height, so several of them stack. */
+  .surface.form.fill {
+    flex: none;
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 44rem;
+    padding: 1rem;
+  }
+  .description {
+    margin: 0 0 0.75rem;
+    color: var(--color-text-muted);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
   .pending {
     min-height: 1rem;

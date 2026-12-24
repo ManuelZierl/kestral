@@ -374,7 +374,7 @@ pub fn dialed_server_install_parts(
         &config.display_name,
         "0.1.0",
         &format!(
-            "MCP server '{}' bridged in degraded mode: auto-generated forms, result cards, approval-gated tools",
+            "Tools from the server '{}'. Each tool asks for your approval by default.",
             config.display_name
         ),
         tools,

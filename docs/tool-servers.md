@@ -57,8 +57,11 @@ server first. If a connection request is interrupted, refresh its status
 before retrying: installation may already have completed.
 
 After connection, the server appears as an app. Its tools receive generic form
-surfaces and result artifacts derived from their JSON Schemas. Simple scalar
-properties receive individual controls. Arrays, nested objects, unions, and
+surfaces and result artifacts derived from their JSON Schemas. Each form is
+headed by the tool's title, or its name written as words, and field labels and
+help come from the schema. Results that list titles with web addresses are
+shown as links, text results as text, and the full result stays under
+**Returned result**. Simple scalar properties receive individual controls. Arrays, nested objects, unions, and
 other structured inputs use an explicitly labelled JSON-object editor with the
 advertised schema available alongside it; Kestral never flattens those values
 into misleading text fields. Calls require approval by default. Because bare

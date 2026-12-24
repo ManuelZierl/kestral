@@ -265,7 +265,7 @@
   .error { margin: 0; color: var(--color-danger-text); }
   .status { margin: 0; }
   .load-error { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; margin: 0; color: var(--color-danger-text); }
-  .app-screen { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .app-screen { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
   .permissions-warning { margin: 0.75rem 1rem; padding: 0.5rem 0.65rem; border: 1px solid var(--color-warning-border); border-radius: 10px; background: var(--color-warning-soft); color: var(--color-warning-text); font-size: 0.85rem; }
 
   @media (max-width: 40em) {

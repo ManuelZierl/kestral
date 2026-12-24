@@ -304,7 +304,7 @@ describe("Apps manager", () => {
     render(AppsPage);
 
     // The surface renders directly…
-    expect(await screen.findByText(/surfaces are reserved here/)).toBeTruthy();
+    expect(await screen.findByText(/no screen to show here/)).toBeTruthy();
     // …without the host repeating the app's identity around it: the top bar
     // already names the app, and the sidebar's Apps tab leads to management.
     expect(screen.queryByText("Thing manifest")).toBeNull();
@@ -331,8 +331,8 @@ describe("Apps manager", () => {
 
     render(AppsPage);
 
-    expect(await screen.findByText("dashboard surfaces are reserved here; richer renderers can slot in later.")).toBeTruthy();
-    expect(screen.queryByText("panel surfaces are reserved here; richer renderers can slot in later.")).toBeNull();
+    expect(await screen.findByRole("heading", { name: "Dashboard" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Inline action" })).toBeNull();
   });
 
   it("keeps a selected app open while its management refresh waits for the kernel", async () => {
@@ -350,7 +350,7 @@ describe("Apps manager", () => {
 
     render(AppsPage);
 
-    expect(await screen.findByText(/surfaces are reserved here/)).toBeTruthy();
+    expect(await screen.findByText(/no screen to show here/)).toBeTruthy();
     await vi.waitFor(() => {
       expect(screen.getByRole("status").textContent).toContain("Waiting for the host");
     });
@@ -358,7 +358,7 @@ describe("Apps manager", () => {
 
     await vi.advanceTimersByTimeAsync(1000);
     await vi.waitFor(() => expect(listInstalledApps).toHaveBeenCalledTimes(2));
-    expect(screen.getByText(/surfaces are reserved here/)).toBeTruthy();
+    expect(screen.getByText(/no screen to show here/)).toBeTruthy();
   });
 
   it("shows load failures without rendering stale manifests and retries explicitly", async () => {

@@ -159,7 +159,7 @@ describe("SurfaceRenderer routing", () => {
     }]);
     render(SurfaceRenderer, { app: app(form), surface: form, onOutcome: () => {} });
     // The generic form renders a submit button labelled with the capability.
-    await waitFor(() => expect(screen.getByRole("button", { name: /get_forecast/ })).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Forecast" })).toBeTruthy());
     expect(screen.queryByTitle("Weather: Forecast")).toBeNull();
   });
 
@@ -174,7 +174,7 @@ describe("SurfaceRenderer routing", () => {
     }]);
     render(SurfaceRenderer, { app: app(form), surface: form, onOutcome: () => {} });
 
-    (await screen.findByRole("button", { name: /get_forecast/ })).click();
+    (await screen.findByRole("button", { name: "Forecast" })).click();
 
     await waitFor(() => expect(submitAction).toHaveBeenCalledOnce());
     await waitFor(() => expect(closeSurface).toHaveBeenCalledWith({
@@ -204,7 +204,7 @@ describe("SurfaceRenderer routing", () => {
     }]);
     render(SurfaceRenderer, { app: app(form, inputSchema), surface: form, onOutcome: () => {} });
 
-    const submit = await screen.findByRole("button", { name: /get_forecast/ });
+    const submit = await screen.findByRole("button", { name: "Forecast" });
     await waitFor(() => expect((submit as HTMLButtonElement).disabled).toBe(false));
     await fireEvent.click(submit);
 
@@ -236,7 +236,7 @@ describe("SurfaceRenderer routing", () => {
     }]);
     render(SurfaceRenderer, { app: app(form, inputSchema), surface: form, onOutcome: () => {} });
 
-    const submit = await screen.findByRole("button", { name: /get_forecast/ });
+    const submit = await screen.findByRole("button", { name: "Forecast" });
     await waitFor(() => expect((submit as HTMLButtonElement).disabled).toBe(true));
     await fireEvent.click(submit);
 
@@ -273,9 +273,9 @@ describe("SurfaceRenderer routing", () => {
       onOutcome: firstOutcome,
     });
 
-    const firstInput = await screen.findByLabelText("query") as HTMLInputElement;
+    const firstInput = await screen.findByLabelText("Query") as HTMLInputElement;
     await fireEvent.input(firstInput, { target: { value: "first value" } });
-    const firstSubmit = screen.getByRole("button", { name: "first" });
+    const firstSubmit = screen.getByRole("button", { name: "Run" });
     await waitFor(() => expect((firstSubmit as HTMLButtonElement).disabled).toBe(false));
     await fireEvent.click(firstSubmit);
     await waitFor(() => expect(openSurface).toHaveBeenCalledWith("weather", "first-form"));
@@ -286,8 +286,8 @@ describe("SurfaceRenderer routing", () => {
       capability: capabilities[1],
       onOutcome: secondOutcome,
     });
-    const secondInput = await screen.findByLabelText("query") as HTMLInputElement;
-    await waitFor(() => expect((screen.getByRole("button", { name: "second" }) as HTMLButtonElement).disabled).toBe(false));
+    const secondInput = await screen.findByLabelText("Query") as HTMLInputElement;
+    await waitFor(() => expect((screen.getByRole("button", { name: "Run" }) as HTMLButtonElement).disabled).toBe(false));
     await fireEvent.input(secondInput, { target: { value: "second draft" } });
 
     pendingOpen.resolve({ app_id: "weather", surface: "first-form", instance_id: "stale-binding" });
@@ -333,9 +333,9 @@ describe("SurfaceRenderer routing", () => {
       onOutcome: firstOutcome,
     });
 
-    const firstInput = await screen.findByLabelText("query") as HTMLInputElement;
+    const firstInput = await screen.findByLabelText("Query") as HTMLInputElement;
     await fireEvent.input(firstInput, { target: { value: "first value" } });
-    const firstSubmit = screen.getByRole("button", { name: "first" });
+    const firstSubmit = screen.getByRole("button", { name: "Run" });
     await waitFor(() => expect((firstSubmit as HTMLButtonElement).disabled).toBe(false));
     await fireEvent.click(firstSubmit);
     await waitFor(() => expect(submitAction).toHaveBeenCalledWith(
@@ -352,8 +352,8 @@ describe("SurfaceRenderer routing", () => {
       capability: capabilities[1],
       onOutcome: secondOutcome,
     });
-    const secondInput = await screen.findByLabelText("query") as HTMLInputElement;
-    await waitFor(() => expect((screen.getByRole("button", { name: "second" }) as HTMLButtonElement).disabled).toBe(false));
+    const secondInput = await screen.findByLabelText("Query") as HTMLInputElement;
+    await waitFor(() => expect((screen.getByRole("button", { name: "Run" }) as HTMLButtonElement).disabled).toBe(false));
     await fireEvent.input(secondInput, { target: { value: "second draft" } });
 
     pendingAction.resolve({
@@ -436,7 +436,7 @@ describe("SurfaceRenderer routing", () => {
       "options": { "retries": 2 }
     }`;
     await fireEvent.input(editor, { target: { value: source } });
-    const submit = screen.getByRole("button", { name: /get_forecast/ });
+    const submit = screen.getByRole("button", { name: "Forecast" });
     await waitFor(() => expect((submit as HTMLButtonElement).disabled).toBe(false));
     await fireEvent.click(submit);
 
@@ -482,7 +482,7 @@ describe("SurfaceRenderer routing", () => {
     const editor = await screen.findByRole("textbox", { name: "Structured JSON input" }) as HTMLTextAreaElement;
     const source = `{ "profiles": ["local"] }`;
     await fireEvent.input(editor, { target: { value: source } });
-    const submit = screen.getByRole("button", { name: /get_forecast/ });
+    const submit = screen.getByRole("button", { name: "Forecast" });
     await waitFor(() => expect((submit as HTMLButtonElement).disabled).toBe(false));
     await fireEvent.click(submit);
 
@@ -511,7 +511,7 @@ describe("SurfaceRenderer routing", () => {
     const editor = await screen.findByRole("textbox", { name: "Structured JSON input" }) as HTMLTextAreaElement;
     const source = `{ "profiles": ["local" }`;
     await fireEvent.input(editor, { target: { value: source } });
-    const submit = screen.getByRole("button", { name: /get_forecast/ });
+    const submit = screen.getByRole("button", { name: "Forecast" });
     await waitFor(() => expect((submit as HTMLButtonElement).disabled).toBe(false));
     await fireEvent.click(submit);
 
@@ -522,6 +522,6 @@ describe("SurfaceRenderer routing", () => {
 
   it("falls back to the degraded placeholder for a non-form surface with no bundle", async () => {
     render(SurfaceRenderer, { app: app(panel), surface: panel, onOutcome: () => {} });
-    await waitFor(() => expect(screen.getByText(/reserved here/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/no screen to show here/)).toBeTruthy());
   });
 });
