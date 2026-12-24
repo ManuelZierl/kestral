@@ -466,7 +466,7 @@ describe("ChatMessage", () => {
     expect(screen.getByText("run-42")).toBeTruthy();
   });
 
-  it("explains unavailable runs instead of rendering a dead inspect action", () => {
+  it("renders no dead inspect action for a run that is no longer recorded", () => {
     records.set([]);
     recordsLoaded.set(true);
     render(ChatMessage, {
@@ -474,8 +474,21 @@ describe("ChatMessage", () => {
       showMetadata: true,
     });
 
-    expect(screen.getByText("Activity details are unavailable for this message.")).toBeTruthy();
+    expect(screen.queryByText(/Activity details/)).toBeNull();
     expect(screen.queryByText("Details")).toBeNull();
+  });
+
+  it("copies a message and a code block", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const { container } = render(ChatMessage, {
+      message: message({ text: "Run:\n```\nnpm test\n```" }),
+    });
+
+    await fireEvent.click(screen.getByRole("button", { name: "Copy message" }));
+    await fireEvent.click(container.querySelector(".copy-code")!);
+
+    expect(writeText.mock.calls).toEqual([["Run:\n```\nnpm test\n```"], ["npm test"]]);
   });
 
   it("hides reasoning and run metadata by default", () => {

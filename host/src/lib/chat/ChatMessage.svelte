@@ -64,6 +64,10 @@
     onSendAgain?: (text: string) => void;
     /// Offered on the latest reply an agent engine failed to produce.
     onRetryPlain?: () => void;
+    /// Each offered only where it applies to the latest turn.
+    onRetry?: () => void;
+    onEdit?: () => void;
+    onContinue?: () => void;
     /// Chat's single observation controller. A message registers its rendered
     /// body and forwards the aggregates it receives to the asking extension;
     /// it never observes anything itself.
@@ -92,6 +96,9 @@
     showThinking = false,
     onSendAgain,
     onRetryPlain,
+    onRetry,
+    onEdit,
+    onContinue,
     incompleteNote = null,
     readingObservation,
   }: Props = $props();
@@ -104,6 +111,36 @@
   const permissionProposals = $derived(
     chatPermissionProposals(message, $artifactsLoaded, $artifacts),
   );
+  const copyable = $derived(
+    (message.role === "user" || message.role === "assistant")
+      && message.status !== "pending"
+      && message.text.trim() !== "",
+  );
+  let copyState = $state<"idle" | "copied" | "failed">("idle");
+
+  async function copyText(text: string): Promise<boolean> {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function copyMessage() {
+    copyState = (await copyText(message.text)) ? "copied" : "failed";
+    setTimeout(() => (copyState = "idle"), 2000);
+  }
+
+  /** The renderer puts a copy button in every code block. */
+  async function copyCode(event: MouseEvent) {
+    const button = event.target instanceof Element ? event.target.closest<HTMLElement>(".copy-code") : null;
+    const code = button?.nextElementSibling?.textContent;
+    if (!button || code === null || code === undefined) return;
+    button.dataset.state = (await copyText(code)) ? "copied" : "failed";
+    setTimeout(() => delete button.dataset.state, 2000);
+  }
+
   const runAvailable = $derived(isRunAvailable($recordsLoaded, $records, message.run_id));
 
   const parts = $derived(message.role === "assistant" ? splitMessageParts(message.text) : []);
@@ -475,7 +512,8 @@
       <span class="author">{roleLabel}</span>
     {/if}
 
-    <div class="bubble">
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+    <div class="bubble" onclick={(event) => void copyCode(event)}>
       {#if message.status === "pending" && message.role !== "user" && !message.text && !message.reasoning}
         <div class="status status-pending" role="status" aria-live="polite">Thinking</div>
       {:else if message.status === "failed" || message.status === "interrupted" || message.status === "cancelled"}
@@ -734,6 +772,25 @@
         <button type="button" class="artifact-link" onclick={() => openActivity(runId)}>View activity in System</button>
       {/if}
 
+      {#if copyable || onRetry || onEdit || onContinue}
+        <div class="message-actions">
+          {#if onRetry}
+            <button type="button" title="Sends your message again. Actions the earlier attempt already ran are not undone." onclick={onRetry}>Retry</button>
+          {/if}
+          {#if onEdit}
+            <button type="button" title="Puts your message back in the message box" onclick={onEdit}>Edit</button>
+          {/if}
+          {#if onContinue}
+            <button type="button" onclick={onContinue}>Continue</button>
+          {/if}
+          {#if copyable}
+            <button type="button" aria-label="Copy message" onclick={() => void copyMessage()}>
+              {copyState === "copied" ? "Copied" : copyState === "failed" ? "Copy failed" : "Copy"}
+            </button>
+          {/if}
+        </div>
+      {/if}
+
       {#if showMetadata && message.run_id}
         {#if runAvailable === true}
           <details class="run-details">
@@ -743,8 +800,6 @@
               <button type="button" class="artifact-link" onclick={openRun}>View activity in System</button>
             </div>
           </details>
-        {:else if runAvailable === false}
-          <p class="metadata-unavailable">Activity details are unavailable for this message.</p>
         {/if}
       {/if}
     </div>
@@ -805,6 +860,7 @@
   }
   .bubble {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 0.7rem;
     word-break: break-word;
   }
@@ -1176,11 +1232,6 @@
     font-size: 0.85rem;
     line-height: 1.45;
   }
-  .metadata-unavailable {
-    margin: 0;
-    color: var(--color-text-faint);
-    font-size: 0.8rem;
-  }
   .run-details {
     font-size: 0.82rem;
     color: var(--color-text-faint);
@@ -1240,5 +1291,44 @@
   .source-toggle:focus-visible {
     outline: 2px solid var(--color-focus-ring);
     outline-offset: 3px;
+  }
+  .message-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    margin-top: 0.35rem;
+  }
+  .message-actions button {
+    min-height: 1.5rem;
+    border: 1px solid var(--color-border-subtle);
+    border-radius: 6px;
+    padding: 0.15rem 0.55rem;
+    background: transparent;
+    color: var(--color-text-muted);
+    font-size: 0.75rem;
+  }
+  .markdown :global(pre) {
+    position: relative;
+  }
+  .markdown :global(.copy-code) {
+    position: absolute;
+    top: 0.3rem;
+    right: 0.3rem;
+    min-height: 1.5rem;
+    border: 1px solid var(--color-border-strong);
+    border-radius: 6px;
+    padding: 0.1rem 0.5rem;
+    background: var(--color-surface-raised);
+    color: var(--color-text);
+    font-size: 0.75rem;
+  }
+  .markdown :global(.copy-code::after) {
+    content: "Copy";
+  }
+  .markdown :global(.copy-code[data-state="copied"]::after) {
+    content: "Copied";
+  }
+  .markdown :global(.copy-code[data-state="failed"]::after) {
+    content: "Copy failed";
   }
 </style>

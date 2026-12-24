@@ -29,7 +29,7 @@
     getChatContentVersion,
     isNearBottomPosition,
   } from "$lib/chat/chatScroll";
-  import { incompleteReplyNote, isIncompleteReplyNote } from "$lib/chat/partialReply";
+  import { incompleteReplyNote, isCutOffNote, isIncompleteReplyNote } from "$lib/chat/partialReply";
   import { currentTab, records } from "$lib/stores/hostState";
   import { describeChatActionError } from "$lib/chat/chatThreadsModel";
   import ChatExtensionSlot from "$lib/chat/ChatExtensionSlot.svelte";
@@ -293,11 +293,22 @@
           ? "Thinking"
           : "Waiting for the reply",
   );
+  // Text typed before there is a chat to hold it, for example while the
+  // startup permission question is still open.
+  let unboundText = $state("");
   const activeDraft = $derived(
     $activeChatThread
       ? ($chatDrafts.get($activeChatThread.id) ?? { text: "", contributions: [] })
-      : { text: "", contributions: [] },
+      : { text: unboundText, contributions: [] },
   );
+  $effect(() => {
+    const threadId = $activeChatThread?.id;
+    if (!threadId) return;
+    const typed = untrack(() => unboundText);
+    if (typed === "") return;
+    unboundText = "";
+    untrack(() => setChatDraftText(threadId, typed));
+  });
 
   // Chat is only mounted while it is the active destination, so the component's
   // own lifetime is the "is the user in Chat" gate. Leaving the tab tears this
@@ -635,6 +646,29 @@
     }
   }
 
+  function editLastMessage() {
+    const thread = $activeChatThread;
+    const message = thread?.messages[lastUserMessageIndex];
+    if (!thread || !message) return;
+    // What is already typed stays, after the message being edited.
+    updateDraftText([message.text, activeDraft.text].filter((text) => text !== "").join("\n\n"));
+    composer?.focus();
+  }
+
+  function retryLastMessage() {
+    const message = $activeChatThread?.messages[lastUserMessageIndex];
+    if (message) void sendAgain(message.text);
+  }
+
+  /** Whether the reply at `index` ends the conversation by failing or being cancelled. */
+  function isUnfinishedReply(messages: ChatMessageView[], index: number, hasNote: boolean): boolean {
+    const message = messages[index];
+    return message.role === "assistant"
+      && (message.status === "failed" || message.status === "cancelled")
+      && index + (hasNote ? 1 : 0) === messages.length - 1
+      && lastUserMessageIndex >= 0;
+  }
+
   async function retryWithPlainLlm() {
     const thread = $activeChatThread;
     const message = thread?.messages[lastUserMessageIndex];
@@ -713,6 +747,14 @@
   function updateDraftText(text: string) {
     const threadId = $activeChatThread?.id;
     if (threadId) setChatDraftText(threadId, text);
+    else unboundText = text;
+  }
+
+  /** A starter idea fills an empty box and never replaces what was typed. */
+  function useStarter(text: string) {
+    if (activeDraft.text.trim() === "") updateDraftText(text);
+    composer?.focus();
+    void tick().then(resizeComposer);
   }
 
   async function removeContribution(contribution: import("$lib/api").ChatContribution) {
@@ -824,10 +866,7 @@
 
   async function commitRename(threadId: string) {
     const title = renameDraft.trim();
-    if (title === "") {
-      renamingThreadId = null;
-      return;
-    }
+    if (title === "") return;
     try {
       await renameExistingChatThread(threadId, title);
       // Success closes the editor; failure keeps it open so the typed
@@ -840,7 +879,22 @@
   }
 
   function cancelRename() {
+    const threadId = renamingThreadId;
     renamingThreadId = null;
+    void restoreFocus(threadId, ".thread-button");
+  }
+
+  /** Returns the keyboard to where a small editor or question was opened. */
+  async function restoreFocus(threadId: string | null, control: string) {
+    await tick();
+    [...document.querySelectorAll<HTMLElement>("[data-thread]")]
+      .find((row) => row.dataset.thread === threadId)
+      ?.querySelector<HTMLElement>(control)
+      ?.focus();
+  }
+
+  function focusOnMount(node: HTMLElement) {
+    node.focus();
   }
 
   function handleRenameKeydown(event: KeyboardEvent, threadId: string) {
@@ -861,7 +915,9 @@
   }
 
   function cancelDelete() {
+    const threadId = deleteConfirmThreadId;
     deleteConfirmThreadId = null;
+    void restoreFocus(threadId, ".delete-chat");
   }
 
   let deletingThreadId = $state<string | null>(null);
@@ -883,6 +939,8 @@
     if (!$activeChatThread) {
       await handleNewChat();
     }
+    await tick();
+    document.querySelector<HTMLElement>(".new-chat")?.focus();
   }
 
   async function cancelActiveMessage() {
@@ -892,6 +950,23 @@
     } catch (error) {
       sendError = describeChatActionError("cancel", error);
     }
+  }
+
+  let threadQuery = $state("");
+  const listedThreads = $derived(
+    $chatThreads
+      .filter((thread) => thread.title.toLocaleLowerCase().includes(threadQuery.trim().toLocaleLowerCase()))
+      .toSorted((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at)),
+  );
+
+  function dateGroup(iso: string): string {
+    const today = new Date();
+    const startOfDay = (daysAgo: number) =>
+      new Date(today.getFullYear(), today.getMonth(), today.getDate() - daysAgo).getTime();
+    const time = Date.parse(iso);
+    if (time >= startOfDay(0)) return "Today";
+    if (time >= startOfDay(1)) return "Yesterday";
+    return time >= startOfDay(7) ? "Previous 7 days" : "Older";
   }
 
   function threadMeta(thread: ChatThreadSummary): string {
@@ -974,8 +1049,16 @@
       </div>
     {/if}
     <div id="chat-thread-list" class="thread-list" class:mobile-open={threadListOpen}>
-      {#each $chatThreads as thread (thread.id)}
-        <div class="thread-item" class:active={$activeChatThread?.id === thread.id}>
+      {#if $chatThreads.length > 5 || threadQuery !== ""}
+        <input class="thread-search" type="search" bind:value={threadQuery} placeholder="Search chats" aria-label="Search chats" />
+        {#if listedThreads.length === 0}<p class="no-match">No chat title matches.</p>{/if}
+      {/if}
+      {#each listedThreads as thread, threadIndex (thread.id)}
+        {@const group = dateGroup(thread.updated_at)}
+        {#if threadIndex === 0 || dateGroup(listedThreads[threadIndex - 1].updated_at) !== group}
+          <h3 class="thread-group">{group}</h3>
+        {/if}
+        <div class="thread-item" data-thread={thread.id} class:active={$activeChatThread?.id === thread.id}>
           {#if renamingThreadId === thread.id}
             <div class="thread-rename">
               <input
@@ -984,8 +1067,9 @@
                 onkeydown={(event) => handleRenameKeydown(event, thread.id)}
                 aria-label="rename chat"
               />
+              {#if renameDraft.trim() === ""}<span class="rename-hint">A chat needs a name.</span>{/if}
               <div class="thread-rename-actions">
-                <button type="button" class="mini-btn" onclick={() => void commitRename(thread.id)}>Save</button>
+                <button type="button" class="mini-btn" disabled={renameDraft.trim() === ""} onclick={() => void commitRename(thread.id)}>Save</button>
                 <button type="button" class="mini-btn ghost" onclick={cancelRename}>Cancel</button>
               </div>
             </div>
@@ -1001,11 +1085,16 @@
               <span class="thread-time">{threadMeta(thread)}</span>
             </button>
             {#if deleteConfirmThreadId === thread.id}
-              <div class="thread-confirm-delete">
+              <!-- svelte-ignore a11y_no_static_element_interactions -->
+              <div class="thread-confirm-delete" onkeydown={(event) => {
+                if (event.key !== "Escape") return;
+                event.preventDefault();
+                cancelDelete();
+              }}>
                 {#if $sendingChatThreadIds.has(thread.id)}
                   <span>This chat is still replying. Deleting it stops the reply first.</span>
                 {:else}
-                  <span>Delete this chat?</span>
+                  <span>Delete this chat permanently? This cannot be undone.</span>
                 {/if}
                 <div class="thread-confirm-actions">
                   <button
@@ -1016,7 +1105,7 @@
                   >
                     {$sendingChatThreadIds.has(thread.id) ? "Cancel and delete" : "Delete"}
                   </button>
-                  <button type="button" class="mini-btn ghost" onclick={cancelDelete}>Cancel</button>
+                  <button type="button" class="mini-btn ghost" use:focusOnMount onclick={cancelDelete}>Cancel</button>
                 </div>
               </div>
             {:else}
@@ -1039,7 +1128,7 @@
                 </button>
                 <button
                   type="button"
-                  class="icon-btn danger"
+                  class="icon-btn danger delete-chat"
                   aria-label="delete chat"
                   onclick={() => requestDelete(thread.id)}
                 >
@@ -1066,13 +1155,15 @@
     <header class="conversation-header">
       <div class="conversation-title">
         <h2>{$activeChatThread?.title ?? "New chat"}</h2>
-        <span class="identity-zone" title="Host-owned active thread identity">
-          {#if activeIdentity}
-            {activeIdentity.display_name} · {activeIdentity.zone}
-          {:else}
-            No identity
-          {/if}
-        </span>
+        {#if activeIdentity || $identities.length > 0}
+          <span class="identity-zone" title="Host-owned active thread identity">
+            {#if activeIdentity}
+              {activeIdentity.display_name} · {activeIdentity.zone}
+            {:else}
+              No identity
+            {/if}
+          </span>
+        {/if}
       </div>
       <div class="header-right">
         <button
@@ -1102,7 +1193,7 @@
       </div>
     </header>
 
-    {#if $activeChatThread && $activeChatThread.messages.length === 0}
+    {#if $activeChatThread && $activeChatThread.messages.length === 0 && ($identities.length > 0 || $activeChatThread.identity_id)}
       <div class="identity-binding" aria-label="Bind an identity to this empty thread">
         <label for="active-identity">Identity</label>
         <select
@@ -1255,15 +1346,15 @@
               <p>…or start with one of these ideas.</p>
             </div>
             <div class="suggestions">
-              <button type="button" class="suggestion" onclick={() => updateDraftText("Draft a friendly message to reschedule lunch.")}>
+              <button type="button" class="suggestion" onclick={() => useStarter("Draft a friendly message to reschedule lunch.")}>
                 <span class="suggestion-title">Draft a message</span>
                 <span class="suggestion-sub">Find the right words</span>
               </button>
-              <button type="button" class="suggestion" onclick={() => updateDraftText("Explain why the sky changes color at sunset.")}>
+              <button type="button" class="suggestion" onclick={() => useStarter("Explain why the sky changes color at sunset.")}>
                 <span class="suggestion-title">Explain a topic</span>
                 <span class="suggestion-sub">Make something clearer</span>
               </button>
-              <button type="button" class="suggestion" onclick={() => updateDraftText("Brainstorm five simple weekend project ideas.")}>
+              <button type="button" class="suggestion" onclick={() => useStarter("Brainstorm five simple weekend project ideas.")}>
                 <span class="suggestion-title">Brainstorm ideas</span>
                 <span class="suggestion-sub">Explore a few directions</span>
               </button>
@@ -1275,6 +1366,8 @@
             {#each ($activeChatThread?.messages ?? []) as message, messageIndex (message.id)}
               {#if (showMetadata || message.role !== "tool-status") && !isIncompleteReplyNote($activeChatThread?.messages ?? [], messageIndex)}
                 {@const note = incompleteReplyNote($activeChatThread?.messages ?? [], messageIndex)}
+                {@const unfinished = !activeThreadWorking && chatInstalled
+                  && isUnfinishedReply($activeChatThread?.messages ?? [], messageIndex, note !== null)}
                 <div class="message-stack">
                   <ChatMessage
                     message={message}
@@ -1294,6 +1387,15 @@
                       && messageIndex + (note === null ? 0 : 1) === ($activeChatThread?.messages.length ?? 0) - 1
                       && lastUserMessageIndex >= 0
                       ? retryWithPlainLlm
+                      : undefined}
+                    onRetry={unfinished ? retryLastMessage : undefined}
+                    onEdit={unfinished
+                      || (!activeThreadWorking && message.status === "interrupted" && messageIndex === lastUserMessageIndex)
+                      ? editLastMessage
+                      : undefined}
+                    onContinue={!activeThreadWorking && chatInstalled && isCutOffNote(message)
+                      && messageIndex === ($activeChatThread?.messages.length ?? 0) - 1
+                      ? () => void sendAgain("Continue from where you stopped.")
                       : undefined}
                   />
                   {#if message.role === "user"}
@@ -1722,6 +1824,34 @@
   }
   .thread-item.active .thread-time {
     color: var(--color-text-muted);
+  }
+  .thread-search {
+    width: 100%;
+    min-height: 2rem;
+    border: 1px solid var(--color-border-strong);
+    border-radius: 8px;
+    padding: 0.3rem 0.6rem;
+    background: var(--color-surface-raised);
+    color: var(--color-text);
+  }
+  .thread-group {
+    margin: 0.5rem 0.6rem 0.15rem;
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: var(--color-text-muted);
+  }
+  .no-match,
+  .rename-hint {
+    margin: 0.25rem 0.6rem;
+    font-size: 0.78rem;
+    color: var(--color-text-muted);
+  }
+  .conversation-title {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .header-right {
+    flex-shrink: 0;
   }
   .thread-time {
     color: var(--color-text-faint);

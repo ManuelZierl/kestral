@@ -161,8 +161,10 @@ discovery cannot present a model from the previous provider as current.
 
 ## Chat
 
-Create, rename, and delete threads from the thread list. An untouched new chat
-remains a draft and is not saved; choosing **New chat** again reuses that draft.
+Create, rename, and delete threads from the thread list, which is grouped by
+date. With more than five chats, **Search chats** filters it by title. Deleting
+a chat is permanent. An untouched new chat is kept in the list; choosing **New
+chat** again while it is still empty reuses it.
 Enter sends a message; use Shift+Enter for a line break. A running send can be cancelled, although
 blocking network work may finish before cancellation takes effect. Late results
 from a cancelled Run are not committed.
@@ -178,6 +180,11 @@ stays in the chat marked **Interrupted** and the chat remains usable. It is
 never replayed automatically, because what it already did is unknown; ambiguous
 work is never reported as completed. **Send again** on the latest interrupted
 message is your explicit choice to send it as a new request.
+**Copy** is available on messages and code blocks. A failed or cancelled reply
+at the end of a chat offers **Retry**, which sends your message again as a new
+request, and **Edit**, which puts it back in the message box. Neither removes
+the earlier turn, undoes actions it already ran, or reattaches context that was
+attached to it. A reply cut off at a length limit offers **Continue**.
 A cancelled or failed reply keeps the text that had already arrived, followed by
 a note that it is incomplete.
 A failed reply says what went wrong: a refused key, a rate limit, a provider

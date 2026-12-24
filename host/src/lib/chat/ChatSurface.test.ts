@@ -1042,12 +1042,12 @@ describe("ChatSurface thread management", () => {
     render(ChatSurface);
 
     await fireEvent.click(screen.getByLabelText("delete chat"));
-    expect(screen.getByText("Delete this chat?")).toBeTruthy();
+    expect(screen.getByText("Delete this chat permanently? This cannot be undone.")).toBeTruthy();
     expect(deleteExistingChatThread).not.toHaveBeenCalled();
 
     await fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     expect(await screen.findByText(/Couldn't delete the chat/)).toBeTruthy();
-    expect(screen.getByText("Delete this chat?")).toBeTruthy();
+    expect(screen.getByText("Delete this chat permanently? This cannot be undone.")).toBeTruthy();
 
     await fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     await vi.waitFor(() => {
@@ -1125,6 +1125,54 @@ describe("ChatSurface empty state", () => {
     expect(container.querySelector('.greeting-avatar svg[aria-label="Kestral"]')).toBeTruthy();
     expect(screen.getByText("Draft a message")).toBeTruthy();
     expect(screen.queryByText("Create a note")).toBeNull();
+  });
+
+  it("never replaces typed text with a starter idea", async () => {
+    seedActiveThread();
+    render(ChatSurface);
+    const composer = screen.getByLabelText("chat message") as HTMLTextAreaElement;
+    await fireEvent.input(composer, { target: { value: "my own words" } });
+    await fireEvent.click(screen.getByText("Draft a message"));
+
+    expect(composer.value).toBe("my own words");
+    expect(document.activeElement).toBe(composer);
+  });
+
+  it("enables Send for text typed before the first chat existed", async () => {
+    render(ChatSurface);
+    await fireEvent.input(screen.getByLabelText("chat message"), { target: { value: "early" } });
+    seedActiveThread();
+
+    await vi.waitFor(() =>
+      expect((screen.getByLabelText("send message") as HTMLButtonElement).disabled).toBe(false));
+    expect((screen.getByLabelText("chat message") as HTMLTextAreaElement).value).toBe("early");
+  });
+
+  it("offers Retry and Edit after a failed reply", async () => {
+    seedActiveThread(thread({
+      messages: [
+        chatMessage({ id: "m1", role: "user", text: "Plan the trip" }),
+        chatMessage({ id: "m2", role: "assistant", text: "No reply.", status: "failed" }),
+      ],
+    }));
+    render(ChatSurface);
+
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    expect((screen.getByLabelText("chat message") as HTMLTextAreaElement).value).toBe("Plan the trip");
+  });
+
+  it("offers Continue on a reply cut off at a length limit", () => {
+    seedActiveThread(thread({
+      messages: [
+        chatMessage({ id: "m1", role: "user", text: "Tell me everything" }),
+        chatMessage({ id: "m2", role: "assistant", text: "Part", status: "completed" }),
+        chatMessage({ id: "m3", role: "system", text: "This reply was cut off because the model reached its limit.", status: "completed" }),
+      ],
+    }));
+    render(ChatSurface);
+
+    expect(screen.getByRole("button", { name: "Continue" })).toBeTruthy();
   });
 
   it("renders conversation messages once they exist", () => {
