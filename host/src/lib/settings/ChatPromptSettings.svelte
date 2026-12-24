@@ -375,9 +375,8 @@
   button.secondary { background: transparent; }
   button.danger { background: var(--color-danger-soft); color: var(--color-danger-text); }
   button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
-  .disclosure > summary { min-height: 2.75rem; cursor: pointer; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; column-gap: 0.75rem; }
-  .summary-description { order: 3; flex-basis: 100%; }
-  .disclosure > summary::after { order: 2; }
+  .disclosure > summary { min-height: 2.75rem; cursor: pointer; display: grid; grid-template-columns: auto minmax(0, 1fr); align-content: center; row-gap: 0.15rem; }
+  .summary-description { grid-column: 2; }
   .summary-title { font-weight: 650; }
   .summary-description { color: var(--color-text-muted); font-size: 0.9rem; }
   .disclosure-body { margin-top: 1rem; }

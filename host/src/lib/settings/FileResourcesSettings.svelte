@@ -338,6 +338,7 @@
 <style>
   .file-resources {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 0.9rem;
   }
   .hint {
@@ -351,6 +352,7 @@
   }
   .host-path {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 0.4rem;
   }
   .host-path label {
@@ -358,7 +360,7 @@
   }
   .host-path input {
     flex: 1 1 18rem;
-    min-width: min(100%, 18rem);
+    min-width: 0;
     min-height: 2.5rem;
     padding: 0.55em 0.7em;
     border: 1px solid var(--color-border);

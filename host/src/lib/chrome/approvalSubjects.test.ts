@@ -20,6 +20,16 @@ const directory = {
 };
 
 describe("names in trusted chrome", () => {
+  it("names what an app keeps for itself, with the id still listed", () => {
+    const scope = scopeText(
+      { kind: "resources", resource_ids: ["app-data:com.example.review:tasks"] },
+      "com.example.review",
+      { apps: [{ id: "com.example.review", display_name: "Daily Review" } as AppStatusView], artifacts: [], resources: [], identities: [] },
+    );
+    expect(scope.summary).toBe("tasks saved by Daily Review");
+    expect(scope.ids).toEqual(["app-data:com.example.review:tasks"]);
+  });
+
   it("says what the host knows about an app and marks a self-chosen name", () => {
     expect(appSubject("chat", "x", directory)).toMatchObject({ provenance: "Part of Kestral", selfNamed: false });
     expect(appSubject("com.example.notes", "x", directory)).toMatchObject({

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { settingsSection, type SettingsSection } from "$lib/stores/navigation";
   import { onDestroy, tick } from "svelte";
   import { missingRequestedCapabilities } from "$lib/apps/appMetadata";
   import { apps } from "$lib/stores/apps";
@@ -21,24 +22,11 @@
   import { currentTab } from "$lib/stores/hostState";
   import { scrollTargetIntoView } from "$lib/a11y/scroll";
 
-  type SettingsSection =
-    | "general"
-    | "chat"
-    | "profiles"
-    | "identities"
-    | "providers"
-    | "servers"
-    | "files"
-    | "trust"
-    | "apps"
-    | "permissions"
-    | "advanced";
   const dedicatedAppSettings: Partial<Record<string, SettingsSection>> = {
     chat: "chat",
     "llm-provider": "providers",
     "com.ma-zierl.host.file-broker": "files",
   };
-  let activeSection = $state<SettingsSection>("general");
   let handledAppSettingsRequest = 0;
   let highlightedAppId = $state<string | null>(null);
   let unavailableAppSettings = $state<AppSettingsTarget | null>(null);
@@ -75,7 +63,7 @@
   }
 
   $effect(() => {
-    if ($permissionTarget) activeSection = "permissions";
+    if ($permissionTarget) $settingsSection = "permissions";
   });
 
   $effect(() => {
@@ -84,14 +72,14 @@
 
     handledAppSettingsRequest = target.request;
     if (!$apps.some((app) => app.manifest.app_id === target.appId)) {
-      activeSection = "apps";
+      $settingsSection = "apps";
       highlightedAppId = null;
       unavailableAppSettings = target;
       appSettingsTarget.update((current) => current?.request === target.request ? null : current);
       return;
     }
 
-    activeSection = dedicatedAppSettings[target.appId] ?? "apps";
+    $settingsSection = dedicatedAppSettings[target.appId] ?? "apps";
     unavailableAppSettings = null;
     highlightedAppId = target.appId;
     if (appSettingsHighlightTimer) clearTimeout(appSettingsHighlightTimer);
@@ -163,9 +151,9 @@
         {#each group.sections as section}
           <button
             type="button"
-            class:active={activeSection === section.id}
-            aria-current={activeSection === section.id ? "page" : undefined}
-            onclick={() => (activeSection = section.id)}
+            class:active={$settingsSection === section.id}
+            aria-current={$settingsSection === section.id ? "page" : undefined}
+            onclick={() => ($settingsSection = section.id)}
           >
             {section.label}
           </button>
@@ -175,7 +163,7 @@
   </nav>
 
   <div class="settings">
-  {#if activeSection === "general"}
+  {#if $settingsSection === "general"}
   <section class="group">
     <header class="group-header">
       <h2>Appearance</h2>
@@ -188,7 +176,7 @@
     </article>
 
   </section>
-  {:else if activeSection === "chat"}
+  {:else if $settingsSection === "chat"}
   <section class="group">
     <header class="group-header">
       <h2>Chat</h2>
@@ -203,7 +191,7 @@
       <ChatPromptSettings />
     </div>
   </section>
-  {:else if activeSection === "profiles"}
+  {:else if $settingsSection === "profiles"}
   <section class="group">
     <header class="group-header">
       <h2>Kestral profiles</h2>
@@ -219,7 +207,7 @@
       <AppDataBackupSettings />
     </article>
   </section>
-  {:else if activeSection === "identities"}
+  {:else if $settingsSection === "identities"}
   <section class="group">
     <header class="group-header">
       <h2>Identities</h2>
@@ -229,7 +217,7 @@
       <IdentitySettings />
     </article>
   </section>
-  {:else if activeSection === "providers"}
+  {:else if $settingsSection === "providers"}
   <section class="group">
     <header class="group-header">
       <h2>Model providers</h2>
@@ -244,7 +232,7 @@
       <LlmProviderSettings />
     </article>
   </section>
-  {:else if activeSection === "servers"}
+  {:else if $settingsSection === "servers"}
   <section class="group">
     <header class="group-header">
       <h2>Tool servers</h2>
@@ -254,7 +242,7 @@
       <McpServerSettings />
     </article>
   </section>
-  {:else if activeSection === "files"}
+  {:else if $settingsSection === "files"}
   <section class="group">
     <header class="group-header">
       <h2>File resources</h2>
@@ -269,7 +257,7 @@
       <FileResourcesSettings />
     </article>
   </section>
-  {:else if activeSection === "trust"}
+  {:else if $settingsSection === "trust"}
   <section class="group">
     <header class="group-header">
       <h2>Package trust</h2>
@@ -279,7 +267,7 @@
       <PackageTrustSettings />
     </article>
   </section>
-  {:else if activeSection === "apps"}
+  {:else if $settingsSection === "apps"}
   <section class="group">
     <header class="group-header">
       <h2>Apps</h2>
@@ -322,7 +310,7 @@
       </div>
     </article>
   </section>
-  {:else if activeSection === "permissions"}
+  {:else if $settingsSection === "permissions"}
   <section class="group">
     <header class="group-header">
       <h2>Permissions</h2>
@@ -451,11 +439,9 @@
   }
   .group-header h2 {
     margin: 0;
-    font-size: 0.8rem;
+    font-size: 1.3rem;
     font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    color: var(--color-text-muted);
+    color: var(--color-text);
   }
   .group-header p {
     margin: 0;
@@ -486,7 +472,11 @@
   details > summary {
     cursor: pointer;
     display: grid;
-    gap: 0.15rem;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 0.15rem 0;
+  }
+  .summary-sub {
+    grid-column: 2;
   }
   .summary-title {
     font-weight: 600;

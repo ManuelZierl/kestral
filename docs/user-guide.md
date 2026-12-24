@@ -44,6 +44,10 @@ settings shortcut plus a shield button that opens **Settings → Permissions**,
 then scrolls to and briefly highlights that app's permission group when it has
 permissions to show.
 
+The open page and Settings section are part of the address, so reloading, a
+bookmark, and the browser's Back button return to them. Pressing Tab on a
+freshly loaded page offers **Skip to content**.
+
 Use **Customize navigation** at the bottom of the sidebar to show or hide any
 host screen or installed-app destination and move it up or down. **Settings**
 cannot be hidden. The editor is always available, and **Reset to default**

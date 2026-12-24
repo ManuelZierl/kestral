@@ -7,6 +7,7 @@ import { apps } from "$lib/stores/apps";
 import { connectorConfigs, hostConfig } from "$lib/stores/config";
 import { activeAppId, currentTab } from "$lib/stores/hostState";
 import { appSettingsTarget, permissionTarget } from "$lib/stores/navigation";
+import { settingsSection } from "$lib/stores/navigation";
 import SettingsPage from "./SettingsPage.svelte";
 
 const { updateHostConfig } = vi.hoisted(() => ({ updateHostConfig: vi.fn() }));
@@ -113,6 +114,7 @@ function installedApp(appId: string, displayName: string): InstalledApp {
 }
 
 beforeEach(() => {
+    settingsSection.set("general");
   vi.clearAllMocks();
   const current = config();
   updateHostConfig.mockResolvedValue(current);

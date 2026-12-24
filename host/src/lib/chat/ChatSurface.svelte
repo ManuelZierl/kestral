@@ -247,6 +247,25 @@
   const activeThreadWorking = $derived(
     $activeChatThread !== null && $sendingChatThreadIds.has($activeChatThread.id),
   );
+  // Tell assistive technology when a reply has arrived; the conversation
+  // itself is not live, or every streamed word would be read out.
+  let replyAnnouncement = $state("");
+  let workingThreadId: string | null = null;
+  $effect(() => {
+    const thread = $activeChatThread;
+    const working = activeThreadWorking;
+    if (working) {
+      workingThreadId = thread?.id ?? null;
+      replyAnnouncement = "";
+    } else if (workingThreadId !== null) {
+      const last = thread?.id === workingThreadId ? thread.messages.at(-1) : undefined;
+      workingThreadId = null;
+      if (last?.role === "assistant" && (last.status ?? "completed") === "completed") {
+        replyAnnouncement = `Reply finished. ${last.text.slice(0, 300)}`;
+      }
+    }
+  });
+
   // One indicator for a running reply: what it is waiting for and how long.
   let now = $state(Date.now());
   $effect(() => {
@@ -1251,6 +1270,7 @@
             </div>
           </section>
         {:else}
+          <div class="sr-only" role="status">{replyAnnouncement}</div>
           <div class="messages">
             {#each ($activeChatThread?.messages ?? []) as message, messageIndex (message.id)}
               {#if (showMetadata || message.role !== "tool-status") && !isIncompleteReplyNote($activeChatThread?.messages ?? [], messageIndex)}
@@ -1700,6 +1720,9 @@
     clip-path: inset(50%);
     white-space: nowrap;
   }
+  .thread-item.active .thread-time {
+    color: var(--color-text-muted);
+  }
   .thread-time {
     color: var(--color-text-faint);
     font-size: 0.72rem;
@@ -1876,10 +1899,10 @@
     display: inline-flex;
     align-items: center;
     gap: 0.3rem;
-    border: 1px solid var(--color-border-subtle);
+    border: 1px solid var(--color-border-strong);
     border-radius: 999px;
     background: var(--color-surface-raised);
-    color: var(--color-text-soft);
+    color: var(--color-text);
     padding: 0.35rem 0.7rem;
     font-size: 0.8rem;
     cursor: pointer;

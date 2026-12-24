@@ -1,0 +1,56 @@
+// The page and Settings section are kept in the address, so reload, bookmarks
+// and the browser's Back button work.
+
+import { get } from "svelte/store";
+import { activeAppId, currentTab, hostInitialized, type Tab } from "$lib/stores/hostState";
+import { settingsSection, SETTINGS_SECTIONS, type SettingsSection } from "$lib/stores/navigation";
+
+const PAGES: Record<Tab, string> = {
+  chat: "chat",
+  apps: "apps",
+  stuff: "artifacts",
+  settings: "settings",
+  system: "system",
+};
+
+export function formatAddress(tab: Tab, appId: string | null, section: SettingsSection): string {
+  const detail = tab === "apps" ? appId : tab === "settings" ? section : null;
+  return `#/${PAGES[tab]}${detail ? `/${encodeURIComponent(detail)}` : ""}`;
+}
+
+export function applyAddress(hash: string): void {
+  const [page, detail] = hash.replace(/^#\/?/, "").split("/");
+  const tab = (Object.keys(PAGES) as Tab[]).find((candidate) => PAGES[candidate] === page) ?? "chat";
+  if (tab === "apps") activeAppId.set(detail ? decodeURIComponent(detail) : null);
+  if (tab === "settings") {
+    const section = SETTINGS_SECTIONS.find((candidate) => candidate === detail);
+    if (section) settingsSection.set(section);
+  }
+  currentTab.set(tab);
+}
+
+/** Follow the address while the workspace is open. Returns how to stop. */
+export function startAddressSync(): () => void {
+  if (location.hash.startsWith("#/")) applyAddress(location.hash);
+  let queued = false;
+  const write = () => {
+    if (queued) return;
+    queued = true;
+    // Opening a page can change several stores; they make one history entry.
+    queueMicrotask(() => {
+      queued = false;
+      // A closing workspace resets its stores; the address must survive that.
+      if (!get(hostInitialized)) return;
+      const next = formatAddress(get(currentTab), get(activeAppId), get(settingsSection));
+      if (location.hash === next || (!location.hash && next === "#/chat")) return;
+      location.hash = next;
+    });
+  };
+  const follow = () => applyAddress(location.hash);
+  const stops = [currentTab, activeAppId, settingsSection].map((store) => store.subscribe(write));
+  window.addEventListener("hashchange", follow);
+  return () => {
+    window.removeEventListener("hashchange", follow);
+    for (const stop of stops) stop();
+  };
+}

@@ -957,7 +957,7 @@
     flex-wrap: wrap;
     align-items: baseline;
     gap: 0.35rem 0.6rem;
-    justify-content: space-between;
+    justify-content: flex-start;
     min-height: 2.75rem;
     padding: 0.45rem 0;
   }
