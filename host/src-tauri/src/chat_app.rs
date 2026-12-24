@@ -2038,10 +2038,14 @@ pub(crate) fn prepare_chat_message_with_prompt_for_consumer(
         );
     }
     let agent_available = agent_capability.is_some();
-    let llm_available = available.iter().any(|view| {
-        view.provider_app_id == AppId::new(LLM_PROVIDER)
-            && view.capability == CapabilityName::new(LLM_GENERATE)
-    });
+    // Holding no model permission yet is not a missing path: the call is then
+    // refused with its reason by the kernel.
+    let llm_available = kernel
+        .capability_declaration(&CapabilityRef {
+            provider: AppId::new(LLM_PROVIDER),
+            capability: CapabilityName::new(LLM_GENERATE),
+        })
+        .is_ok();
     let has_installed_agent_engine = kernel.installed_apps().any(|app| {
         app.manifest
             .capabilities

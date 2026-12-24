@@ -584,8 +584,18 @@ Before approving, verify:
 - whether calls are silent, notified, or require approval;
 - the grant duration and stated reason.
 
-Closing or timing out a request denies it. Permissions can be changed later
-under **Settings → Permissions**.
+Closing or timing out a request denies it. A permission request that nobody
+answered in time leaves a notice with **Open Permissions** until you dismiss it
+or Kestral restarts. Permissions can be changed later under **Settings →
+Permissions**.
+
+Kestral remembers a permission you refused, revoked or changed and does not ask
+for it again when it restarts; grant it under **Settings → Permissions** when you
+want it. Restarting never waits for an answer: a question still open about an
+installed app appears after routines and apps have started.
+
+Model access is asked once, for the model you chose, when Chat first sends to
+it.
 
 Selecting a notified-action notice opens its matching Run under **System →
 Activity**. Its cog button opens **Settings → Permissions**, scrolls to the

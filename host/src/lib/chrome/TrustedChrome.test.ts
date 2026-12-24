@@ -19,6 +19,8 @@ const mocks = vi.hoisted(() => ({
   cancelOAuth: vi.fn(),
   resolveApproval: vi.fn(),
   resolveInstallApproval: vi.fn(),
+  listTimedOut: vi.fn(),
+  dismissTimedOut: vi.fn(),
 }));
 
 vi.mock("$lib/hostTransport", () => ({
@@ -34,6 +36,8 @@ vi.mock("$lib/api", async (importOriginal) => {
   return {
     ...actual,
     resolveApproval: mocks.resolveApproval,
+    listTimedOutRequests: mocks.listTimedOut,
+    dismissTimedOutRequest: mocks.dismissTimedOut,
     resolveInstallApproval: mocks.resolveInstallApproval,
     resolveLlmOAuthPrompt: mocks.resolvePrompt,
     cancelLlmOAuth: mocks.cancelOAuth,
@@ -52,6 +56,8 @@ beforeEach(() => {
   mocks.cancelOAuth.mockResolvedValue(undefined);
   mocks.resolveApproval.mockResolvedValue(undefined);
   mocks.resolveInstallApproval.mockResolvedValue(undefined);
+  mocks.listTimedOut.mockResolvedValue([]);
+  mocks.dismissTimedOut.mockResolvedValue(undefined);
   startedOAuthSessions.set([]);
   oauthSessionResults.set([]);
   currentTab.set("chat");
@@ -60,6 +66,24 @@ beforeEach(() => {
 });
 
 describe("TrustedChrome notices", () => {
+  it("keeps a timed-out request visible with a way to Permissions", async () => {
+    mocks.listTimedOut.mockResolvedValue([
+      {
+        kind: "install-approval",
+        request_id: 4,
+        prompt: { app_id: "chat", app_display_name: "Chat", event: null, grants: [] },
+      },
+    ]);
+    render(TrustedChrome, { onReady: vi.fn() });
+
+    expect(await screen.findByText(/Nobody answered the permission request/)).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "Open Permissions" }));
+
+    expect(get(permissionTarget)).toMatchObject({ kind: "app", appId: "chat" });
+    expect(mocks.dismissTimedOut).toHaveBeenCalledWith(4);
+    expect(screen.queryByText(/Nobody answered the permission request/)).toBeNull();
+  });
+
   it("opens the matching activity and exact permission from a grant-use notice", async () => {
     render(TrustedChrome, { onReady: vi.fn() });
     await waitFor(() => expect(mocks.handlers.has("trusted-chrome:notice")).toBe(true));

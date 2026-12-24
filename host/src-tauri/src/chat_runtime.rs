@@ -1244,6 +1244,11 @@ pub(crate) fn tool_refusal_message(
         ) => format!(
             "No active Chat permission covers {capability_name} for the requested resource. Review Chat's resource access in Settings -> Permissions."
         ),
+        (RefusalReason::NoGrant, DataScope::None)
+            if capability.provider == crate::llm_provider::llm_provider_app_id() =>
+        {
+            "No model is set up for Chat. Add a provider and choose it under Settings -> Model providers.".into()
+        }
         (RefusalReason::NoGrant, _) => format!(
             "Chat has no active permission for {capability_name}. Open Settings -> Permissions to review grants."
         ),

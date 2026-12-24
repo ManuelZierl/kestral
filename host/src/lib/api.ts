@@ -1881,6 +1881,11 @@ export const replaceGrant = (grantId: string, request: GrantEditorRequest) =>
 export const listTrustedNotices = () => invoke<TrustedNoticeRecord[]>("list_trusted_notices");
 export const resolveApproval = (requestId: number, approved: boolean) =>
   invoke<void>("resolve_approval", { requestId, approved });
+/** Permission requests denied because nobody answered in time. */
+export const listTimedOutRequests = () => invoke<ChromeRequest[]>("list_timed_out_requests");
+export const dismissTimedOutRequest = (requestId: number) =>
+  invoke<void>("dismiss_timed_out_request", { requestId });
+
 export const resolveInstallApproval = (
   requestId: number,
   eventApproved: boolean | null,

@@ -2,6 +2,8 @@
   import { onMount, tick } from "svelte";
   import { listenHostEvent, openExternalUrl } from "$lib/hostTransport";
   import {
+    dismissTimedOutRequest,
+    listTimedOutRequests,
     cancelLlmOAuth,
     type LlmOAuthEvent,
     type TrustedNoticeRecord,
@@ -27,7 +29,7 @@
     startedOAuthSessions,
   } from "$lib/stores/chromeState";
   import { appendTrustedNotice } from "$lib/stores/trustedNotices";
-  import { openActivity, openPermission } from "$lib/stores/navigation";
+  import { openAppPermissions, openActivity, openPermission } from "$lib/stores/navigation";
   import {
     applyOAuthEvent,
     registerOAuthSession,
@@ -61,6 +63,7 @@
 
   let queue = $state<ChromeRequest[]>([]);
   let notices = $state<TrustedNoticeRecord[]>([]);
+  let timedOut = $state<ChromeRequest[]>([]);
   let downloadNotices = $state<DownloadNotice[]>([]);
   let nextDownloadNoticeId = 0;
   let deciding = $state(false);
@@ -96,6 +99,31 @@
     current?.kind === "grant-issuance" ? dataScopeSummary(current.prompt.data_scope) : null,
   );
 
+  async function loadTimedOut() {
+    try {
+      timedOut = (await listTimedOutRequests()) ?? [];
+    } catch {
+      // The notice is a reminder; the request itself was already denied.
+    }
+  }
+
+  async function dismissTimedOut(requestId: number) {
+    timedOut = timedOut.filter((request) => request.request_id !== requestId);
+    await dismissTimedOutRequest(requestId).catch(() => {});
+  }
+
+  function reviewTimedOut(request: ChromeRequest) {
+    openAppPermissions(request.prompt.app_id);
+    void dismissTimedOut(request.request_id);
+  }
+
+  // Keep the safe choice focused without scrolling the question out of view.
+  async function focusSafeChoice() {
+    await tick();
+    denyButton?.focus({ preventScroll: true });
+    if (dialog) dialog.scrollTop = 0;
+  }
+
   onMount(() => {
     const unlistenRequest = listenHostEvent<ChromeRequest>("trusted-chrome:request", (request) => {
       queue = [...queue, request];
@@ -112,7 +140,9 @@
     const unlistenExpired = listenHostEvent<number>("trusted-chrome:request-expired", (requestId) => {
       queue = queue.filter((request) => request.request_id !== requestId);
       activeInteraction = queue.length > 0 ? "approval" : oauthQueue.length > 0 ? "oauth" : null;
+      void loadTimedOut();
     });
+    void loadTimedOut();
     const unlistenOAuth = listenHostEvent<LlmOAuthEvent>("trusted-chrome:oauth", (event) => {
       oauthQueue = applyOAuthEvent(oauthQueue, event);
       if (event.kind === "completed" || event.kind === "failed") {
@@ -293,13 +323,13 @@
         (grant) => !scopeSummary(grant.scope).wildcard && !dataScopeIsBroad(grant.data_scope),
       );
     }
-    void tick().then(() => denyButton?.focus());
+    void focusSafeChoice();
   });
 
   $effect(() => {
     if (!currentRoutineApproval) return;
     currentRoutineApproval.run_id;
-    void tick().then(() => denyButton?.focus());
+    void focusSafeChoice();
   });
 
   $effect(() => {
@@ -769,6 +799,20 @@
 <div class="notices" role="status" aria-live="polite">
   {#each downloadNotices as notice (notice.id)}
     <div class="download-notice {notice.status}">{notice.message}</div>
+  {/each}
+  {#each timedOut as request (request.request_id)}
+    <div class="notice">
+      <span>
+        Nobody answered the permission request from
+        <strong>{request.prompt.app_display_name}</strong> in time, so it was denied.
+      </span>
+      <button type="button" class="notice-link" onclick={() => reviewTimedOut(request)}>
+        Open Permissions
+      </button>
+      <button type="button" class="notice-link" onclick={() => void dismissTimedOut(request.request_id)}>
+        Dismiss
+      </button>
+    </div>
   {/each}
   {#each notices as notice (notice.sequence)}
     <div class="notice">

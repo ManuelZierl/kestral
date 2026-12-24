@@ -656,6 +656,11 @@ async fn dispatch(
             )
             .await
         ),
+        "list_timed_out_requests" => output(crate::list_timed_out_requests(state!())),
+        "dismiss_timed_out_request" => {
+            crate::dismiss_timed_out_request(state!(), argument(&arguments, "requestId")?);
+            output(())
+        }
         "check_credential_store" => done!(crate::check_credential_store(state!())),
         "has_secret" => done!(crate::has_secret(
             state!(),
@@ -1058,6 +1063,8 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "has_mcp_export_token"
         | "has_mcp_http_auth_secret"
         | "check_credential_store"
+        | "list_timed_out_requests"
+        | "dismiss_timed_out_request"
         | "has_secret"
         | "inspect_git_package"
         | "inspect_package"

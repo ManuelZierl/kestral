@@ -59,6 +59,7 @@ pub mod publisher_trust;
 pub mod remote_api;
 mod remote_auth;
 mod routines;
+mod startup_grants;
 mod surface_state;
 pub mod surface_ui;
 mod system_reset;
@@ -155,6 +156,9 @@ pub(crate) struct Host {
     notices: Arc<Mutex<TrustedNoticeStore>>,
     profiles: Arc<Mutex<ProfileRegistryService>>,
     startup: Startup,
+    declined_permissions: Mutex<startup_grants::DeclinedPermissions>,
+    /// Questions about restored apps, asked once startup no longer waits.
+    deferred_grants: Mutex<Vec<(AppId, GrantRequest)>>,
     routines: Mutex<routines::Store>,
     routine_chrome: Arc<dyn app_host_kernel::services::chrome::TrustedChrome>,
     mcp_export_transition: tauri::async_runtime::Mutex<()>,
@@ -391,6 +395,7 @@ async fn install_kernel_app_phased(
     handlers: std::collections::BTreeMap<app_host_kernel::ids::CapabilityName, CapabilityHandler>,
     origin: GrantOrigin,
 ) -> Result<(), String> {
+    let prepare_host = host.clone();
     let prepared = with_kernel_blocking(host.clone(), move |kernel| {
         let expected_manifest = manifest.clone();
         // Only a live app is upgraded directly. A dormant registration restored
@@ -413,7 +418,10 @@ async fn install_kernel_app_phased(
             }
         }
         match kernel.prepare_install_with_grant_origin(manifest, handlers, origin) {
-            Ok(prepared) => Ok(Some(prepared)),
+            Ok(mut prepared) => {
+                defer_restored_prompts(&prepare_host, kernel, &mut prepared)?;
+                Ok(Some(prepared))
+            }
             Err(app_host_kernel::KernelError::AppAlreadyInstalled(app_id)) => {
                 let installed = kernel
                     .installed_app(&app_id)
@@ -443,6 +451,85 @@ async fn install_kernel_app_phased(
             .commit_install(approval)
             .map(|_| ())
             .map_err(|error| error.to_string())
+    })
+    .await
+}
+
+/// Restoring a registered app never waits for an answer: its open questions
+/// are kept for after startup. Model requests that name no model are dropped.
+fn defer_restored_prompts(
+    host: &Host,
+    kernel: &Kernel,
+    prepared: &mut PreparedInstall,
+) -> Result<(), String> {
+    let restoring = prepared.restores_registered_app();
+    let withheld = prepared.withhold_grant_prompts(|prompt| {
+        restoring || startup_grants::names_no_model(&prompt.scope, &prompt.data_scope)
+    });
+    if !restoring {
+        return Ok(());
+    }
+    let requests = withheld.into_iter().map(|prompt| {
+        let request = GrantRequest {
+            scope: prompt.scope,
+            data_scope: prompt.data_scope,
+            condition: prompt.condition,
+            duration: prompt.duration,
+            reason: prompt.reason,
+        };
+        (prompt.app_id, request)
+    });
+    defer_grant_requests(host, kernel, requests)
+}
+
+fn defer_grant_requests(
+    host: &Host,
+    kernel: &Kernel,
+    requests: impl IntoIterator<Item = (AppId, GrantRequest)>,
+) -> Result<(), String> {
+    let declined = host
+        .declined_permissions
+        .lock()
+        .map_err(|_| "declined permission lock poisoned".to_string())?;
+    let mut deferred = host
+        .deferred_grants
+        .lock()
+        .map_err(|_| "deferred permission lock poisoned".to_string())?;
+    deferred.extend(requests.into_iter().filter(|(holder, request)| {
+        startup_grants::still_wanted(kernel, &declined, holder, request)
+    }));
+    Ok(())
+}
+
+/// Ask for several of one holder's permissions in a single checklist.
+pub(crate) async fn issue_grant_group(
+    host: Arc<Host>,
+    holder: AppId,
+    requests: Vec<GrantRequest>,
+) -> Result<(), String> {
+    let prepared = with_kernel_blocking(host.clone(), move |kernel| {
+        requests
+            .into_iter()
+            .map(|request| {
+                kernel
+                    .prepare_grant(&holder, request)
+                    .map_err(|error| error.to_string())
+            })
+            .collect::<Result<Vec<_>, _>>()
+    })
+    .await?;
+    let approvals = tauri::async_runtime::spawn_blocking(move || {
+        PreparedGrant::await_grouped_approvals(prepared).map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| format!("grant approval task failed: {error}"))??;
+    with_kernel_blocking(host, move |kernel| {
+        for approval in approvals {
+            kernel
+                .commit_grant(approval)
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(())
     })
     .await
 }
@@ -516,8 +603,10 @@ async fn activate_managed_app(
     host: Arc<Host>,
     app_id: String,
     prepared: app_manager::PreparedActivation,
+    at_startup: bool,
 ) -> Result<(), String> {
-    let result = activate_managed_app_checked(host.clone(), app_id.clone(), prepared).await;
+    let result =
+        activate_managed_app_checked(host.clone(), app_id.clone(), prepared, at_startup).await;
     if let Err(reason) = result {
         host.app_manager
             .lock()
@@ -531,17 +620,31 @@ async fn activate_managed_app_checked(
     host: Arc<Host>,
     app_id: String,
     prepared: app_manager::PreparedActivation,
+    at_startup: bool,
 ) -> Result<(), String> {
     let prepared_client = prepared.client();
     let manager = host.app_manager.clone();
     let prepare_app_id = app_id.clone();
+    let prepare_host = host.clone();
     let activation = with_kernel_blocking(host.clone(), move |kernel| {
         let manager = manager
             .lock()
             .map_err(|_| "app manager lock poisoned".to_string())?;
-        manager
+        let mut activation = manager
             .prepare_kernel_activation(kernel, &prepare_app_id, prepared)
-            .map_err(|error| error.reason)
+            .map_err(|error| error.reason)?;
+        if at_startup {
+            defer_restored_prompts(&prepare_host, kernel, &mut activation.install)?;
+            let requests = std::mem::take(&mut activation.continuation.consumer_grant_requests);
+            defer_grant_requests(
+                &prepare_host,
+                kernel,
+                requests
+                    .into_iter()
+                    .map(|consumer| (consumer.holder, consumer.request)),
+            )?;
+        }
+        Ok(activation)
     })
     .await;
     let activation = match activation {
@@ -701,7 +804,8 @@ async fn rollback_journaled_transition(
     let rollback_result =
         match prepare_journaled_activation(host, journal, &previous_revision_id).await {
             Ok(prepared) => {
-                activate_managed_app_checked(host.clone(), journal.app_id.clone(), prepared).await
+                activate_managed_app_checked(host.clone(), journal.app_id.clone(), prepared, false)
+                    .await
             }
             Err(error) => Err(error),
         };
@@ -792,7 +896,8 @@ async fn continue_journaled_transition(
     let target_result =
         match prepare_journaled_activation(host, &journal, &target_revision_id).await {
             Ok(prepared) => {
-                activate_managed_app_checked(host.clone(), journal.app_id.clone(), prepared).await
+                activate_managed_app_checked(host.clone(), journal.app_id.clone(), prepared, false)
+                    .await
             }
             Err(error) => Err(error),
         };
@@ -1057,7 +1162,8 @@ async fn initialize_startup_apps(host: HostState<'_>) -> Result<(), String> {
         for (id, prepared) in prepared_activations {
             match prepared {
                 Ok(prepared) => {
-                    activate_managed_app(bootstrap_host.clone(), id.clone(), prepared).await?;
+                    activate_managed_app(bootstrap_host.clone(), id.clone(), prepared, true)
+                        .await?;
                 }
                 Err(reason) => {
                     manager_state
@@ -1085,6 +1191,13 @@ async fn initialize_startup_apps(host: HostState<'_>) -> Result<(), String> {
         identities::rebind(host_state.clone()).await?;
         start_file_resource_watcher(HostState::direct(&host_state))?;
         routines::start(&host_state)?;
+        let wanted = std::mem::take(
+            &mut *host_state
+                .deferred_grants
+                .lock()
+                .map_err(|_| "deferred permission lock poisoned".to_string())?,
+        );
+        startup_grants::ask_later(host_state.clone(), wanted);
     }
     result
 }
@@ -2793,6 +2906,9 @@ async fn request_app_grants(host: HostState<'_>, app_id: AppId) -> Result<(), St
     })
     .await?;
     for request in requests {
+        if startup_grants::names_no_model(&request.scope, &request.data_scope) {
+            continue;
+        }
         issue_grant_phased(host.inner().clone(), app_id.clone(), request).await?;
     }
     Ok(())
@@ -2868,6 +2984,7 @@ async fn replace_grant(
     let grant_request = request.grant_request()?;
     let validated_request = grant_request.clone();
     let holder = request.holder.clone();
+    let remember = host.inner().clone();
     with_kernel_blocking(host.inner().clone(), move |kernel| {
         artifacts_app::validate_grant_data_scope(
             kernel,
@@ -2882,10 +2999,7 @@ async fn replace_grant(
             return Err("grant does not belong to the selected holder".into());
         }
         // Keep both immutable facts: a denied replacement leaves the revocation visible.
-        kernel
-            .revoke_grant(&grant_id)
-            .map_err(|error| error.to_string())?;
-        Ok(())
+        revoke_and_remember(&remember, kernel, &grant_id)
     })
     .await?;
     issue_grant_phased(host.inner().clone(), request.holder, grant_request).await
@@ -3296,7 +3410,7 @@ async fn install_app(
     };
 
     let record_id = record.id.clone();
-    activate_managed_app(host.inner().clone(), record_id, prepared).await?;
+    activate_managed_app(host.inner().clone(), record_id, prepared, false).await?;
     app_status_views_now(host.inner()).map_err(|error| error.message)
 }
 
@@ -3338,7 +3452,7 @@ async fn set_app_enabled(
                     .record_failure(&app_id, reason);
             }
             Ok(prepared) => {
-                activate_managed_app(host.inner().clone(), app_id.clone(), prepared).await?;
+                activate_managed_app(host.inner().clone(), app_id.clone(), prepared, false).await?;
             }
         }
     } else {
@@ -3926,18 +4040,67 @@ async fn managed_data_request(
 
 #[tauri::command]
 async fn revoke_grant(host: HostState<'_>, grant_id: GrantId) -> Result<(), String> {
+    let remember = host.inner().clone();
     with_kernel_blocking(host.inner().clone(), move |kernel| {
-        kernel
-            .revoke_grant(&grant_id)
-            .map_err(|error| error.to_string())
+        revoke_and_remember(&remember, kernel, &grant_id)
     })
     .await
+}
+
+/// The owner's own revocation: a restart must not ask for it again.
+fn revoke_and_remember(host: &Host, kernel: &mut Kernel, grant_id: &GrantId) -> Result<(), String> {
+    let grant = kernel
+        .installed_apps()
+        .flat_map(|app| kernel.grants_for(&app.manifest.app_id))
+        .find(|grant| &grant.grant_id == grant_id)
+        .cloned();
+    kernel
+        .revoke_grant(grant_id)
+        .map_err(|error| error.to_string())?;
+    if let Some(grant) = grant {
+        host.declined_permissions
+            .lock()
+            .map_err(|_| "declined permission lock poisoned".to_string())?
+            .revoked(&grant)?;
+    }
+    Ok(())
 }
 
 /// The user's answer to a trusted-chrome prompt.
 #[tauri::command]
 fn resolve_approval(host: HostState<'_>, request_id: u64, approved: bool) -> Result<(), String> {
-    host.pending.resolve(request_id, approved)
+    let asked = host.pending.request(request_id);
+    host.pending.resolve(request_id, approved)?;
+    if let Some(chrome::ChromeRequest::GrantIssuance { prompt, .. }) = asked {
+        remember_answers(&host, [(prompt, approved)]);
+    }
+    Ok(())
+}
+
+/// Permission requests that were denied because nobody answered in time.
+#[tauri::command]
+fn list_timed_out_requests(host: HostState<'_>) -> Vec<chrome::ChromeRequest> {
+    host.pending.timed_out()
+}
+
+#[tauri::command]
+fn dismiss_timed_out_request(host: HostState<'_>, request_id: u64) {
+    host.pending.dismiss_timed_out(request_id);
+}
+
+/// Only an answer counts. A request that timed out is not remembered.
+fn remember_answers(
+    host: &Host,
+    answers: impl IntoIterator<Item = (app_host_kernel::services::chrome::GrantIssuancePrompt, bool)>,
+) {
+    let Ok(mut declined) = host.declined_permissions.lock() else {
+        return;
+    };
+    for (prompt, approved) in answers {
+        if let Err(error) = declined.answered(&prompt, approved) {
+            eprintln!("remembering a permission answer failed: {error}");
+        }
+    }
 }
 
 /// The user's answer to a batched install checklist: one decision per grant
@@ -3949,8 +4112,13 @@ fn resolve_install_approval(
     event_approved: Option<bool>,
     grant_approvals: Vec<bool>,
 ) -> Result<(), String> {
+    let asked = host.pending.request(request_id);
     host.pending
-        .resolve_install(request_id, event_approved, grant_approvals)
+        .resolve_install(request_id, event_approved, grant_approvals.clone())?;
+    if let Some(chrome::ChromeRequest::InstallApproval { prompt, .. }) = asked {
+        remember_answers(&host, prompt.grants.into_iter().zip(grant_approvals));
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -4218,6 +4386,10 @@ fn build_host_with_lock(
             .reconcile_with_kernel(&mut kernel_guard)?;
     }
     Ok(Arc::new(Host {
+        declined_permissions: Mutex::new(startup_grants::DeclinedPermissions::open(
+            paths.root().join("declined-permissions.json"),
+        )?),
+        deferred_grants: Mutex::new(Vec::new()),
         routines: Mutex::new(routines::Store::open(paths.root())?),
         routine_chrome: chrome,
         kernel,
@@ -4654,6 +4826,8 @@ pub fn run() {
             issue_editor_grant,
             replace_grant,
             resolve_approval,
+            list_timed_out_requests,
+            dismiss_timed_out_request,
             resolve_install_approval,
             resolve_llm_oauth_prompt,
             register_file_resource,

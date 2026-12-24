@@ -29,6 +29,7 @@ mod notices;
 pub(crate) use notices::TrustedNoticeStore;
 
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(300);
+const MAX_TIMED_OUT: usize = 20;
 
 pub const CHROME_REQUEST_EVENT: &str = "trusted-chrome:request";
 pub const CHROME_REQUEST_EXPIRED_EVENT: &str = "trusted-chrome:request-expired";
@@ -237,6 +238,8 @@ where
 #[derive(Default)]
 pub struct PendingApprovals {
     entries: Mutex<HashMap<u64, PendingApproval>>,
+    /// Permission requests nobody answered, until the owner dismisses them.
+    timed_out: Mutex<Vec<ChromeRequest>>,
 }
 
 struct PendingApproval {
@@ -417,6 +420,15 @@ impl PendingApprovals {
             .expect("pending approvals lock poisoned")
             .remove(&request_id);
         if let Some(mut pending) = pending {
+            if matches!(
+                pending.request,
+                ChromeRequest::GrantIssuance { .. } | ChromeRequest::InstallApproval { .. }
+            ) {
+                let mut timed_out = self.timed_out.lock().expect("timed out lock poisoned");
+                timed_out.push(pending.request.clone());
+                let excess = timed_out.len().saturating_sub(MAX_TIMED_OUT);
+                timed_out.drain(..excess);
+            }
             if let Some(publish_removed) = pending.publish_removed.take() {
                 publish_removed();
             }
@@ -460,6 +472,28 @@ impl PendingApprovals {
         }
     }
 
+    pub(crate) fn timed_out(&self) -> Vec<ChromeRequest> {
+        self.timed_out
+            .lock()
+            .expect("timed out lock poisoned")
+            .clone()
+    }
+
+    pub(crate) fn dismiss_timed_out(&self, request_id: u64) {
+        self.timed_out
+            .lock()
+            .expect("timed out lock poisoned")
+            .retain(|request| request.request_id() != request_id);
+    }
+
+    pub(crate) fn request(&self, request_id: u64) -> Option<ChromeRequest> {
+        self.entries
+            .lock()
+            .expect("pending approvals lock poisoned")
+            .get(&request_id)
+            .map(|entry| entry.request.clone())
+    }
+
     pub(crate) fn pending_requests(&self) -> Vec<ChromeRequest> {
         self.entries
             .lock()
@@ -493,6 +527,15 @@ pub(crate) enum ChromeRequest {
 }
 
 impl ChromeRequest {
+    fn request_id(&self) -> u64 {
+        match self {
+            Self::GrantIssuance { request_id, .. }
+            | Self::CapabilityApproval { request_id, .. }
+            | Self::EventSubscription { request_id, .. }
+            | Self::InstallApproval { request_id, .. } => *request_id,
+        }
+    }
+
     fn app_id(&self) -> &AppId {
         match self {
             Self::GrantIssuance { prompt, .. } => &prompt.app_id,
