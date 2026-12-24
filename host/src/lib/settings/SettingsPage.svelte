@@ -110,6 +110,10 @@
     if (appSettingsHighlightTimer) clearTimeout(appSettingsHighlightTimer);
   });
 
+  const otherApps = $derived($apps.filter((app) => !dedicatedAppSettings[app.manifest.app_id]));
+  const appsWithSettings = $derived(otherApps.filter((app) => app.manifest.config_declarations.length > 0));
+  const appsWithoutSettings = $derived(otherApps.filter((app) => app.manifest.config_declarations.length === 0));
+
   const settingsGroups: {
     label: string;
     sections: { id: SettingsSection; label: string }[];
@@ -290,7 +294,7 @@
         </div>
       {/if}
       <div class="stack">
-        {#each $apps.filter((app) => !dedicatedAppSettings[app.manifest.app_id]) as app}
+        {#each appsWithSettings as app}
           <div
             use:registerAppSettingsPanel={app.manifest.app_id}
             class="app-settings-panel"
@@ -299,9 +303,22 @@
           >
             <AppSettingsPanel {app} />
           </div>
-        {:else}
-          <EmptyState title="No other app settings yet" message="Settings for other apps appear here after installation." />
         {/each}
+        {#if appsWithoutSettings.length > 0}
+          <p class="without-settings">
+            No settings:
+            {#each appsWithoutSettings as app, index (app.manifest.app_id)}
+              <span
+                use:registerAppSettingsPanel={app.manifest.app_id}
+                class="app-settings-panel"
+                class:highlighted={highlightedAppId === app.manifest.app_id}
+                tabindex="-1"
+              >{app.manifest.display_name}</span>{index < appsWithoutSettings.length - 1 ? ", " : ""}
+            {/each}
+          </p>
+        {:else if appsWithSettings.length === 0}
+          <EmptyState title="No other app settings yet" message="Settings for other apps appear here after installation." />
+        {/if}
       </div>
     </article>
   </section>
@@ -340,7 +357,7 @@
     </header>
     <article class="card">
       <details>
-        <summary>
+        <summary class="chevron">
           <span class="summary-title">Share actions over MCP</span>
           <span class="summary-sub">Let an authenticated remote client call local actions</span>
         </summary>
@@ -485,6 +502,11 @@
   .stack {
     display: grid;
     gap: 0.8rem;
+  }
+  .without-settings {
+    margin: 0;
+    color: var(--color-text-muted);
+    overflow-wrap: anywhere;
   }
   .app-settings-panel {
     min-width: 0;

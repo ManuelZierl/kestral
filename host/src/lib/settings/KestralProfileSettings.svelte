@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { reveal, revealForm } from "$lib/a11y/reveal";
   import { onMount } from "svelte";
   import { listenHostStateScope } from "$lib/hostTransport";
   import {
@@ -234,6 +235,7 @@
               <button type="button" class="danger" disabled={busy} onclick={() => void remove(profile)}>Delete profile</button>
               <button type="button" disabled={busy} onclick={() => (confirmDelete = null)}>Cancel</button>
             </div>
+            {#if error}<p class="error" role="alert" use:reveal>{error}</p>{/if}
           </div>
         {/if}
       </section>
@@ -241,7 +243,7 @@
   </div>
 
   {#if createOpen}
-    <form class="card create-form" onsubmit={(event) => { event.preventDefault(); void saveCreate(); }}>
+    <form class="card create-form" use:revealForm onsubmit={(event) => { event.preventDefault(); void saveCreate(); }}>
       <h3>Create profile</h3>
       <div class="form-grid">
         <label>
@@ -269,8 +271,8 @@
     </form>
   {/if}
 
-  {#if error}
-    <p class="error" role="alert">{error}</p>
+  {#if error && confirmDelete === null}
+    <p class="error" role="alert" use:reveal>{error}</p>
   {/if}
 </div>
 

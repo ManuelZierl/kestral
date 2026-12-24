@@ -541,7 +541,7 @@
       tabindex="-1"
       use:registerAppGroup={group.appId}
     >
-      <summary>
+      <summary class="chevron">
         <span class="summary-main">
           <span class="app-name">{group.displayName}</span>
           <span class="app-count">{activeCount} active{totalCount !== activeCount ? ` · ${totalCount - activeCount} inactive` : ""}</span>

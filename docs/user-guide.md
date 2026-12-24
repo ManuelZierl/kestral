@@ -45,8 +45,8 @@ then scrolls to and briefly highlights that app's permission group when it has
 permissions to show.
 
 Use **Customize navigation** at the bottom of the sidebar to show or hide any
-host screen or installed-app destination and move it up or down. The editor is
-always available even when every destination is hidden, and **Reset to default**
+host screen or installed-app destination and move it up or down. **Settings**
+cannot be hidden. The editor is always available, and **Reset to default**
 restores the standard order and visibility. Sidebar order, visibility, and
 collapsed state are stored only in the current browser or desktop webview; newly
 installed apps are appended automatically, except for the default-hidden Kestral
@@ -81,7 +81,9 @@ desktop webview and are removed by a current-profile system reset.
 
 Use a profile's **Export** icon to save a portable JSON copy, or the **Import**
 icon to validate, create, and select a profile from a file. An imported name
-must not duplicate an existing profile. Installed apps can contribute clearly
+must not duplicate an existing profile. A profile whose text could not be read
+against its background, including in approval dialogs, is not saved or
+imported. Installed apps can contribute clearly
 named app-specific colors; these appear as additional groups while editing a
 custom profile. Apps otherwise use Kestral's existing semantic colors, so one
 profile applies to both the shell and sandboxed app surfaces.

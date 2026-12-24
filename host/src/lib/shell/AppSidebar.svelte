@@ -98,7 +98,9 @@
   ]);
   const orderedDestinations = $derived(arrangeSidebarDestinations(destinations, $sidebarLayout));
   const visibleDestinations = $derived(
-    orderedDestinations.filter((destination) => !$sidebarLayout.hidden.includes(destination.id)),
+    // Settings is where a hidden entry is restored from, so it always shows.
+    orderedDestinations.filter((destination) =>
+      destination.id === "host:settings" || !$sidebarLayout.hidden.includes(destination.id)),
   );
 
   function selectHostTab(tab: Tab) {

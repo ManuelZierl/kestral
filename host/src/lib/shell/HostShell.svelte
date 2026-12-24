@@ -104,6 +104,34 @@
     display: flex;
     flex-direction: column;
   }
+  /* Summaries laid out as boxes lose the browser's triangle. */
+  :global(summary.chevron::after) {
+    content: "";
+    flex-shrink: 0;
+    width: 0.45rem;
+    height: 0.45rem;
+    margin: 0 0.35rem;
+    border: solid currentColor;
+    border-width: 0 2px 2px 0;
+    transform: rotate(-45deg);
+  }
+  :global(details[open] > summary.chevron::after) {
+    transform: rotate(45deg);
+  }
+  /* The 24px touch target floor, for controls that set no size of their own. */
+  :global(:where(button, summary, select, input:not([type="checkbox"], [type="radio"]))) {
+    min-block-size: 1.5rem;
+    align-content: center;
+  }
+  :global(:where(input[type="checkbox"], input[type="radio"])) {
+    width: 1.5rem;
+    height: 1.5rem;
+    flex-shrink: 0;
+  }
+  /* Controls use the interface font, not the browser's. */
+  :global(:where(button, input, select, textarea)) {
+    font-family: inherit;
+  }
   .shell {
     flex: 1;
     min-height: 0;
