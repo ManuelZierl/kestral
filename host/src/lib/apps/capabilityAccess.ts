@@ -1,5 +1,6 @@
 import type { CapabilityUseView, DataScope, GrantCondition } from "$lib/api";
 import { dataScopeCovers } from "$lib/apps/appMetadata";
+import { conditionLabel } from "$lib/settings/permissionsModel";
 
 export interface CapabilityAccessState {
   available: boolean;
@@ -36,9 +37,7 @@ export function mostInteractiveCondition(view: CapabilityUseView): GrantConditio
 
 export function capabilityAccessBadge(condition: GrantCondition | null): string | null {
   if (condition === null) return null;
-  if (condition === "requires-approval") return "Approval on delegated/high-impact use";
-  if (condition === "notify") return "Notifies on delegated use";
-  return "Allowed";
+  return conditionLabel(condition);
 }
 
 export function missingCapabilityWarning(provider: string, capability: string): string {

@@ -2,6 +2,18 @@ import { describe, expect, it } from "vitest";
 import { markdownPlainText, renderMarkdown } from "./markdown";
 
 describe("renderMarkdown formatting", () => {
+  it("nests indented list items", () => {
+    expect(renderMarkdown("1. one\n    - inner\n    - second\n2. two")).toBe(
+      "<ol><li>one<ul><li>inner</li><li>second</li></ul></li><li>two</li></ol>",
+    );
+  });
+
+  it("turns an image into a link without a stray exclamation mark", () => {
+    expect(renderMarkdown("![a cat](https://example.com/cat.png)")).toBe(
+      '<p><a href="https://example.com/cat.png" target="_blank" rel="noreferrer noopener">a cat</a></p>',
+    );
+  });
+
   it("renders bold and italic", () => {
     expect(renderMarkdown("**bold** and *italic*")).toBe(
       "<p><strong>bold</strong> and <em>italic</em></p>",
@@ -51,7 +63,7 @@ describe("renderMarkdown formatting", () => {
 
   it("renders fenced code blocks verbatim", () => {
     expect(renderMarkdown("```\nlet x = 1;\n```")).toBe(
-      "<pre><code>let x = 1;</code></pre>",
+      '<pre><button type="button" class="copy-code" aria-label="Copy code"></button><code>let x = 1;</code></pre>',
     );
   });
 

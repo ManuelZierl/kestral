@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dataScopeCovers } from "$lib/apps/appMetadata";
+import { dataScopeCovers, missingRequestedCapabilities } from "$lib/apps/appMetadata";
 import { conditionLabel, groupPermissions, scopeKey } from "$lib/settings/permissionsModel";
 import type { DataScope, GrantRequest, GrantView, InstalledApp } from "$lib/api";
 
@@ -97,8 +97,8 @@ describe("groupPermissions", () => {
     );
 
     expect(groups[0].entries.map((entry) => scopeKey(entry.scope, entry.dataScope))).toEqual([
-      "llm-provider/* :: Not tied to a registered resource",
-      "notes/create :: Not tied to a registered resource",
+      "llm-provider/* :: No specific files or items",
+      "notes/create :: No specific files or items",
     ]);
   });
 
@@ -220,10 +220,23 @@ describe("groupPermissions", () => {
 
 describe("conditionLabel", () => {
   it("humanizes every condition", () => {
-    expect(conditionLabel("silent")).toBe("Runs silently");
-    expect(conditionLabel("notify")).toBe("Notifies on delegated use");
+    expect(conditionLabel("silent")).toBe("Don’t ask");
+    expect(conditionLabel("notify")).toBe("Tell me");
     expect(conditionLabel("requires-approval")).toBe(
-      "Approval for delegated/high-impact use",
+      "Ask me every time",
     );
+  });
+});
+
+describe("a model request that names no profile", () => {
+  it("is never offered, because granting it would authorize nothing", () => {
+    const unscoped: GrantRequest = {
+      ...createRequest,
+      scope: { kind: "exact-capability", provider: "llm-provider", capability: "llm.generate" },
+    };
+    const chat = app("chat", "Chat", [unscoped]);
+
+    expect(groupPermissions([], [chat, app("llm-provider", "LLM Provider", [])])).toEqual([]);
+    expect(missingRequestedCapabilities(chat.manifest, [])).toEqual([]);
   });
 });

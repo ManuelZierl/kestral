@@ -1,0 +1,592 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hindsight Memory</title>
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; padding: 1rem; color: var(--color-text); background: var(--color-surface); font: 1rem/1.45 system-ui, sans-serif; }
+main { max-width: 68rem; margin: auto; display: grid; gap: 1rem; }
+section { border: 1px solid var(--color-border); border-radius: .75rem; background: var(--color-surface-raised); padding: 1rem; min-width: 0; }
+h1, h2, h3, p { margin-top: 0; }
+h2 { font-size: 1.15rem; }
+.muted { color: var(--color-text-muted); }
+.warn { color: var(--color-warning-text); }
+.error { color: var(--color-danger-text); }
+.ok { color: var(--color-success-text, var(--color-text)); }
+label { display: block; font-weight: 600; margin: .5rem 0 .2rem; }
+label.inline { display: flex; gap: .5rem; align-items: flex-start; font-weight: 400; }
+input[type=text], input[type=number], input[type=url], select, textarea { width: 100%; padding: .5rem; border: 1px solid var(--color-border); border-radius: .45rem; color: var(--color-text); background: var(--color-surface); font: inherit; }
+textarea { min-height: 4.5rem; resize: vertical; }
+input[type=checkbox], input[type=radio] { min-width: 1.25rem; min-height: 1.25rem; margin-top: .15rem; }
+button { font: inherit; padding: .45rem .7rem; border: 0; border-radius: .45rem; background: var(--color-accent); color: var(--color-accent-contrast); cursor: pointer; min-height: 2rem; }
+button.secondary { background: var(--color-surface-hover); color: var(--color-text); }
+button.danger { background: var(--color-danger-soft, var(--color-surface-hover)); color: var(--color-danger-text); }
+button:disabled { opacity: .55; cursor: not-allowed; }
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible { outline: .2rem solid var(--color-focus-ring); outline-offset: .1rem; }
+.actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; align-items: center; }
+.grid { display: grid; gap: .75rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); }
+.list { display: grid; gap: .5rem; margin-top: .75rem; }
+.item { border: 1px solid var(--color-border); border-radius: .5rem; padding: .6rem; background: var(--color-surface); overflow-wrap: anywhere; }
+.meta { font-size: .85rem; color: var(--color-text-muted); }
+.pill { display: inline-block; font-size: .78rem; padding: .05rem .45rem; border-radius: 1rem; border: 1px solid var(--color-border); margin-right: .3rem; }
+progress { width: 100%; height: 1rem; }
+#status-line { min-height: 1.5rem; }
+details > summary { cursor: pointer; font-weight: 600; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; }
+</style>
+</head>
+<body><main>
+<section>
+  <h1>Hindsight Memory</h1>
+  <p class="muted">Long-term memory kept on your own Hindsight server and shared across every model provider you use in Kestral. Nothing is sent to the server until you confirm where it processes data.</p>
+  <p id="status-line" role="status" aria-live="polite"></p>
+  <div class="actions"><button id="refresh" type="button">Load status</button></div>
+  <div id="server" class="meta"></div>
+</section>
+
+<section aria-labelledby="setup-title">
+  <h2 id="setup-title">1. Server and consent</h2>
+  <form id="setup">
+    <label for="server-url">Hindsight server address</label>
+    <input id="server-url" type="url" required maxlength="512" placeholder="http://127.0.0.1:8888">
+    <p class="muted">Hindsight extracts memories with the language and embedding models configured on that server. Check its configuration before you confirm.</p>
+    <fieldset>
+      <legend>Where does your Hindsight server send content for processing?</legend>
+      <label class="inline"><input type="radio" name="location" value="local"> Only to models on machines I control (for example Ollama or LM Studio)</label>
+      <label class="inline"><input type="radio" name="location" value="external"> To an external model provider (for example OpenAI, Anthropic, or Groq)</label>
+    </fieldset>
+    <label for="processing-description">Describe the server's model setup in your own words</label>
+    <textarea id="processing-description" maxlength="1000" placeholder="Self-hosted Hindsight on my desktop using Ollama for extraction and local embeddings."></textarea>
+    <label class="inline"><input id="acknowledged" type="checkbox"> I confirm that imported and captured content may be processed as described above.</label>
+    <div class="grid">
+      <div><label for="recall-max">Memories per recall</label><input id="recall-max" type="number" min="1" max="25" value="8"></div>
+      <div><label for="default-namespace">Default namespace</label><select id="default-namespace"></select></div>
+    </div>
+    <div class="actions"><button type="submit">Save server settings</button></div>
+    <p id="setup-status" role="status" aria-live="polite"></p>
+  </form>
+  <h3>Automatic memory in Chat</h3>
+  <p class="muted">Both switches start off. Turning memory off inside a Chat conversation always wins.</p>
+  <label class="inline"><input id="auto-capture" type="checkbox"> Capture the Chat conversation I am viewing after each update</label>
+  <label class="inline"><input id="auto-recall" type="checkbox"> Add related memories as context for my next Chat message</label>
+  <div class="actions"><button id="save-automation" type="button" class="secondary">Save automatic memory</button><button id="probe" type="button" class="secondary">Test the server's model</button></div>
+  <p id="automation-status" role="status" aria-live="polite"></p>
+</section>
+
+<section aria-labelledby="ns-title">
+  <h2 id="ns-title">2. Namespaces</h2>
+  <p class="muted">Each namespace is a separate Hindsight bank. Recall never crosses banks. Each namespace belongs to ordinary Chat or to one named identity, and Chat or that identity needs its own permission for the namespace's resource ID. Automatic memory uses the default namespace unless a conversation is bound to another Chat namespace, and only namespaces marked “available to Chat”.</p>
+  <div id="namespaces" class="list"></div>
+  <p id="namespace-status" role="status" aria-live="polite"></p>
+  <details id="ns-editor">
+    <summary>Create or edit a namespace</summary>
+    <form id="ns-form">
+      <div class="grid">
+        <div><label for="ns-id">Namespace ID</label><input id="ns-id" type="text" required pattern="[a-z0-9][a-z0-9-]{0,47}" placeholder="work"></div>
+        <div><label for="ns-title-input">Title</label><input id="ns-title-input" type="text" required maxlength="80" placeholder="Work"></div>
+        <div><label for="ns-bank">Hindsight bank ID</label><input id="ns-bank" type="text" required pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,127}" placeholder="kestral-work"></div>
+        <div><label for="ns-principal">Belongs to (<code>chat</code> or a named identity's <code>identity.…</code> ID)</label><input id="ns-principal" type="text" required pattern="chat|identity\.[0-9a-fA-F\-]{36}" value="chat"></div>
+        <div><label for="ns-retention">Keep sources for (days, empty = until deleted)</label><input id="ns-retention" type="number" min="1" max="36500"></div>
+      </div>
+      <label class="inline"><input id="ns-chat" type="checkbox" checked> Available to Chat</label>
+      <label for="ns-config">Hindsight bank processing overrides (JSON object of simple values)</label>
+      <textarea id="ns-config" spellcheck="false">{}</textarea>
+      <p class="muted">For example <code>{"retain_extraction_mode": "concise"}</code>. Server-wide model and embedding choices are set on the Hindsight server itself.</p>
+      <div class="actions"><button type="submit">Save namespace</button></div>
+    </form>
+  </details>
+</section>
+
+<section aria-labelledby="import-title">
+  <h2 id="import-title">3. Import history</h2>
+  <p class="muted">Choose <code>conversations.json</code> from a ChatGPT or Claude export, <code>projects.json</code> from Claude, Gemini Apps <code>MyActivity.json</code> from Google Takeout, or a text file of saved memories or custom instructions. The file is read in this panel; nothing is sent until you start the import.</p>
+  <div class="grid">
+    <div><label for="import-file">Export file</label><input id="import-file" type="file" accept=".json,.txt,application/json,text/plain"></div>
+    <div><label for="import-format">Format</label><select id="import-format">
+      <option value="auto">Detect from the file</option>
+      <option value="chatgpt-conversations">ChatGPT conversations.json</option>
+      <option value="claude-conversations">Claude conversations.json</option>
+      <option value="claude-projects">Claude projects.json</option>
+      <option value="gemini-activity">Gemini Apps activity (Takeout)</option>
+      <option value="memory-text">Saved memories (text, one per line)</option>
+      <option value="instructions-text">Custom instructions (text)</option>
+    </select></div>
+    <div><label for="import-source">Provider of a text file</label><select id="import-source">
+      <option value="chatgpt">ChatGPT</option><option value="claude">Claude</option><option value="gemini">Gemini</option><option value="manual">Other</option>
+    </select></div>
+    <div><label for="import-namespace">Import into namespace</label><select id="import-namespace"></select></div>
+  </div>
+  <div class="actions"><button id="preview" type="button" class="secondary">Preview</button></div>
+  <p id="preview-status" role="status" aria-live="polite"></p>
+  <div id="import-preview"></div>
+  <label class="inline"><input id="import-consent" type="checkbox"> Send these items to my Hindsight server for processing as described in step 1.</label>
+  <div class="actions"><button id="start-import" type="button" disabled>Start import</button><button id="stop-import" type="button" class="secondary" disabled>Stop after this batch</button></div>
+  <p id="import-status" role="status" aria-live="polite"></p>
+  <progress id="import-progress" max="1" value="0" hidden></progress>
+  <div id="import-report" role="status" aria-live="polite"></div>
+  <p class="muted">Imports are resumable and idempotent: choose the same file again and press Start import. Items already stored unchanged are skipped and failed items are retried.</p>
+</section>
+
+<section aria-labelledby="mem-title">
+  <h2 id="mem-title">4. Inspect, correct, and forget</h2>
+  <div class="grid">
+    <div><label for="mem-namespace">Namespace</label><select id="mem-namespace"></select></div>
+    <div><label for="mem-query">Search or filter</label><input id="mem-query" type="text" maxlength="200"></div>
+  </div>
+  <label class="inline"><input id="mem-forgotten" type="checkbox"> Include forgotten memories</label>
+  <div class="actions">
+    <button id="mem-list" type="button" class="secondary">List memories</button>
+    <button id="mem-search" type="button" class="secondary">Search</button>
+    <button id="src-list" type="button" class="secondary">List sources</button>
+    <button id="retention" type="button" class="danger">Apply retention now</button>
+  </div>
+  <p id="memory-status" role="status" aria-live="polite"></p>
+  <div id="memories" class="list"></div>
+</section>
+
+<section aria-labelledby="danger-title">
+  <h2 id="danger-title">Delete a namespace</h2>
+  <div class="grid">
+    <div><label for="delete-namespace">Namespace</label><select id="delete-namespace"></select></div>
+  </div>
+  <label class="inline"><input id="delete-bank" type="checkbox" checked> Also delete its whole Hindsight bank</label>
+  <div class="actions"><button id="delete-ns" type="button" class="danger">Delete namespace</button></div>
+  <p id="delete-status" role="status" aria-live="polite"></p>
+</section>
+</main>
+<script>
+// @inline backend/adapters.mjs
+
+const $ = (selector) => document.querySelector(selector);
+const statusLine = $("#status-line");
+const BATCH_ITEMS = 25;
+const BATCH_CHARS = 600000;
+let snapshot = null;
+let preview = null;
+let stopRequested = false;
+let busy = false;
+let selection = 0;
+// Messages appear in the section whose control started the work.
+let statusTarget = statusLine;
+
+function say(text, kind = "") {
+  statusTarget.textContent = text;
+  statusTarget.className = kind;
+}
+
+function element(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (key === "class") node.className = value;
+    else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else node[key] = value;
+  }
+  for (const child of children.flat()) if (child !== null && child !== undefined) node.append(child);
+  return node;
+}
+
+async function call(capability, input, goal) {
+  const response = await window.appHost.invoke({ provider: window.appHost.appId, capability }, input, goal);
+  const outcome = response?.result;
+  if (outcome?.kind === "completed") return outcome.result;
+  if (outcome?.kind === "refused") throw new Error(`Kestral did not allow this (${outcome.reason}).`);
+  throw new Error(outcome?.error?.replace(/^.*?MCP tool failed: /, "") || "The action did not complete.");
+}
+
+async function guarded(label, where, action) {
+  if (busy) return;
+  busy = true;
+  statusTarget = $(where);
+  say(`${label}…`);
+  try {
+    await action();
+  } catch (error) {
+    say(error?.message || String(error), "error");
+  } finally {
+    busy = false;
+  }
+}
+
+function fillNamespaceSelects() {
+  const names = snapshot ? snapshot.namespaces : [];
+  for (const id of ["#default-namespace", "#import-namespace", "#mem-namespace", "#delete-namespace"]) {
+    const select = $(id);
+    const previous = select.value;
+    select.replaceChildren(...names.map((ns) => element("option", { value: ns.namespace, textContent: `${ns.title} (${ns.namespace})` })));
+    if (names.some((ns) => ns.namespace === previous)) select.value = previous;
+    else if (snapshot) select.value = snapshot.settings.default_namespace;
+  }
+}
+
+function renderStatus() {
+  const { settings, namespaces, server, jobs } = snapshot;
+  $("#server-url").value = settings.server_url;
+  for (const radio of document.querySelectorAll("input[name=location]")) radio.checked = radio.value === settings.processing.location;
+  $("#processing-description").value = settings.processing.description;
+  $("#acknowledged").checked = settings.processing.acknowledged;
+  $("#recall-max").value = settings.recall_max_results;
+  fillNamespaceSelects();
+  const serverLine = server.reachable
+    ? element("span", { class: "ok", textContent: `Server reachable at ${server.server_url}${server.api_version ? ` (Hindsight API ${server.api_version})` : ""}.` })
+    : element("span", { class: "error", textContent: `Server not reachable at ${server.server_url}: ${server.error}` });
+  const consent = settings.processing.acknowledged
+    ? element("span", { textContent: ` Processing confirmed (${settings.processing.location}) on ${settings.processing.acknowledged_at.slice(0, 10)}.` })
+    : element("span", { class: "warn", textContent: " Processing not confirmed yet: nothing will be sent." });
+  $("#server").replaceChildren(serverLine, consent);
+  $("#namespaces").replaceChildren(...namespaces.map((ns) => element("div", { class: "item" },
+    element("strong", { textContent: ns.title }), " ",
+    element("span", { class: "pill", textContent: ns.namespace }),
+    ns.namespace === settings.default_namespace ? element("span", { class: "pill", textContent: "default" }) : null,
+    element("span", { class: "pill", textContent: ns.chat_access ? "available to Chat" : "not available to Chat" }),
+    element("span", { class: "pill", textContent: ns.principal === "chat" ? "belongs to Chat" : `belongs to ${ns.principal}` }),
+    element("div", { class: "meta", textContent: `Resource ${ns.resource_id} · Bank ${ns.bank_id} · ${ns.sources} sources${ns.failed_sources ? ` (${ns.failed_sources} failed)` : ""} · retention ${ns.retention_days === null ? "until deleted" : `${ns.retention_days} days`}${ns.retention_due ? ` · ${ns.retention_due} past retention` : ""}` }),
+    element("div", { class: "actions" }, element("button", { type: "button", class: "secondary", textContent: "Edit", onclick: () => editNamespace(ns) })),
+  )));
+  if (jobs.length > 0) {
+    const latest = jobs[0];
+    $("#import-report").replaceChildren(element("p", { class: "meta", textContent: `Last import ${latest.id}: ${latest.status}, ${latest.stored} stored, ${latest.unchanged} unchanged, ${latest.failed} failed of ${latest.total_items}.` }));
+  }
+}
+
+async function refresh() {
+  snapshot = await call("status", {}, "Show Hindsight Memory status");
+  renderStatus();
+  const config = await window.appHost.getConfig();
+  $("#auto-capture").checked = config?.auto_capture === true;
+  $("#auto-recall").checked = config?.auto_recall === true;
+  say("Status loaded.");
+}
+
+function editNamespace(ns) {
+  $("#ns-id").value = ns.namespace;
+  $("#ns-title-input").value = ns.title;
+  $("#ns-bank").value = ns.bank_id;
+  $("#ns-retention").value = ns.retention_days ?? "";
+  $("#ns-principal").value = ns.principal;
+  $("#ns-chat").checked = ns.chat_access;
+  $("#ns-config").value = JSON.stringify(ns.bank_config ?? {}, null, 2);
+  $("#ns-editor").open = true;
+  $("#ns-id").focus();
+}
+
+$("#refresh").addEventListener("click", () => guarded("Loading status", "#status-line", refresh));
+
+// Consent names one server. Editing the address clears the confirmation so a
+// save cannot silently carry the old decision over to a new server.
+$("#server-url").addEventListener("input", () => {
+  const saved = snapshot?.settings.server_url;
+  if (saved !== undefined && $("#server-url").value.trim().replace(/\/+$/, "") === saved) {
+    $("#acknowledged").checked = snapshot.settings.processing.acknowledged;
+    return;
+  }
+  if ($("#acknowledged").checked) {
+    $("#acknowledged").checked = false;
+    statusTarget = $("#setup-status");
+    say("The server address changed. Confirm where the new server processes data before saving.", "warn");
+  }
+});
+
+$("#setup").addEventListener("submit", (event) => {
+  event.preventDefault();
+  guarded("Saving server settings", "#setup-status", async () => {
+    const location = document.querySelector("input[name=location]:checked")?.value;
+    const acknowledged = $("#acknowledged").checked;
+    if (acknowledged && !location) throw new Error("Choose where your server processes data before confirming.");
+    const input = { server_url: $("#server-url").value.trim(), recall_max_results: Number($("#recall-max").value) };
+    if (location) input.processing = { acknowledged, location, description: $("#processing-description").value };
+    if ($("#default-namespace").value) input.default_namespace = $("#default-namespace").value;
+    await call("configure", input, "Save Hindsight Memory server settings");
+    await refresh();
+    say("Server settings saved.");
+  });
+});
+
+$("#save-automation").addEventListener("click", () => guarded("Saving automatic memory", "#automation-status", async () => {
+  await window.appHost.updateConfig({ auto_capture: $("#auto-capture").checked, auto_recall: $("#auto-recall").checked });
+  say("Automatic memory saved. It applies the next time a Chat conversation updates.");
+}));
+
+$("#probe").addEventListener("click", () => guarded("Testing the server's model", "#automation-status", async () => {
+  const result = await call("probe_llm", { namespace: $("#mem-namespace").value || snapshot?.settings.default_namespace || "personal" }, "Test the Hindsight server's model");
+  say(`Model check: ${JSON.stringify(result.result).slice(0, 300)}`);
+}));
+
+$("#ns-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  guarded("Saving namespace", "#namespace-status", async () => {
+    let bankConfig;
+    try {
+      bankConfig = JSON.parse($("#ns-config").value || "{}");
+    } catch {
+      throw new Error("Bank processing overrides must be a JSON object.");
+    }
+    if (bankConfig === null || typeof bankConfig !== "object" || Array.isArray(bankConfig)) throw new Error("Bank processing overrides must be a JSON object.");
+    const retention = $("#ns-retention").value;
+    await call("configure_namespace", {
+      namespace: $("#ns-id").value.trim(),
+      title: $("#ns-title-input").value.trim(),
+      bank_id: $("#ns-bank").value.trim(),
+      principal: $("#ns-principal").value.trim(),
+      chat_access: $("#ns-chat").checked,
+      retention_days: retention === "" ? null : Number(retention),
+      bank_config: bankConfig,
+    }, "Save a memory namespace");
+    await refresh();
+    say("Namespace saved.");
+  });
+});
+
+// --- Import ----------------------------------------------------------------
+
+async function readPreview() {
+  const file = $("#import-file").files?.[0];
+  if (!file) throw new Error("Choose an export file first.");
+  const text = await file.text();
+  let format = $("#import-format").value;
+  let parsed;
+  if (format in TEXT_FORMATS) {
+    parsed = readTextExport(text, format, $("#import-source").value);
+  } else {
+    let data;
+    try {
+      data = JSON.parse(text);
+    } catch (error) {
+      throw new Error(`The file is not valid JSON (${error.message}). Choose a text format for plain-text memories.`);
+    }
+    parsed = readJsonExport(data, format === "auto" ? detectFormat(data) : format);
+  }
+  const key = `${file.name}|${file.size}|${file.lastModified}|${parsed.format}`;
+  return { ...parsed, file: file.name, key, summary: summarize(parsed.items) };
+}
+
+function renderPreview() {
+  const target = $("#import-preview");
+  $("#start-import").disabled = !preview || preview.items.length === 0;
+  if (!preview) return target.replaceChildren();
+  const { summary, failures, items, format } = preview;
+  const label = format ? (FORMATS[format] ?? TEXT_FORMATS[format]).label : "unsupported file";
+  const range = summary.earliest ? `${summary.earliest.slice(0, 10)} to ${summary.latest.slice(0, 10)}` : "no dates";
+  target.replaceChildren(...[
+    element("p", { textContent: `${preview.file}: ${label}. ${summary.conversations} conversations (${summary.messages} messages, ${summary.attachments} attachment references), ${summary.memories} saved memories, ${summary.instructions} instruction sets; ${range}.` }),
+    element("p", { class: "muted", textContent: "Attachment files are not imported; their names are recorded with the conversation." }),
+    items.length ? element("details", {}, element("summary", { textContent: "First items" }), element("ul", {}, items.slice(0, 15).map((item) => element("li", { textContent: `${item.title} (${item.kind}${item.updated_at ? `, ${item.updated_at.slice(0, 10)}` : ""})` })))) : null,
+    failures.length ? element("details", { open: true }, element("summary", { class: "warn", textContent: `${failures.length} records cannot be read and will be skipped` }), element("ul", {}, failures.slice(0, 50).map((failure) => element("li", { textContent: `#${failure.index}${failure.source_id ? ` (${failure.source_id})` : ""}: ${failure.reason}` })))) : null,
+  ].filter(Boolean));
+}
+
+// A preview and the consent given for it belong to one choice of file and
+// format. Nothing from an earlier choice may stay ready to send.
+function clearPreview() {
+  selection += 1;
+  preview = null;
+  $("#import-consent").checked = false;
+  $("#preview-status").textContent = "";
+  $("#import-status").textContent = "";
+  renderPreview();
+}
+for (const id of ["#import-file", "#import-format", "#import-source"]) $(id).addEventListener("change", clearPreview);
+
+$("#preview").addEventListener("click", () => guarded("Reading the export", "#preview-status", async () => {
+  clearPreview();
+  const chosen = selection;
+  const read = await readPreview();
+  if (chosen !== selection) return say("The choice changed while the file was read. Preview it again.", "warn");
+  preview = read;
+  renderPreview();
+  say(preview.items.length ? "Review the preview, then confirm and start the import." : "Nothing importable was found.", preview.items.length ? "" : "warn");
+}));
+
+function batches(items) {
+  const result = [];
+  let current = [];
+  let size = 0;
+  for (const item of items) {
+    const itemSize = JSON.stringify(item).length;
+    if (current.length > 0 && (current.length >= BATCH_ITEMS || size + itemSize > BATCH_CHARS)) {
+      result.push(current);
+      current = [];
+      size = 0;
+    }
+    current.push(item);
+    size += itemSize;
+  }
+  if (current.length > 0) result.push(current);
+  return result;
+}
+
+async function importId(key) {
+  const stateKey = `import_${(fingerprint(key) + fingerprint(key.split("").reverse().join("")))}`;
+  const saved = await window.appHost.getState(stateKey);
+  if (saved?.value?.import_id) return saved.value.import_id;
+  const id = crypto.randomUUID();
+  await window.appHost.putState(stateKey, saved?.revision ?? 0, { import_id: id, key });
+  return id;
+}
+
+$("#start-import").addEventListener("click", () => guarded("Importing", "#import-status", async () => {
+  const current = preview;
+  if (!current || current.items.length === 0) throw new Error("Preview an export first.");
+  if (!$("#import-consent").checked) throw new Error("Confirm that these items may be sent to your Hindsight server.");
+  const namespace = $("#import-namespace").value;
+  if (!namespace) throw new Error("Load status and choose a namespace first.");
+  const id = await importId(`${current.key}|${namespace}`);
+  const progress = $("#import-progress");
+  const oversized = current.items.filter((item) => JSON.stringify(item).length > BATCH_CHARS);
+  const sendable = current.items.filter((item) => JSON.stringify(item).length <= BATCH_CHARS);
+  progress.hidden = false;
+  progress.max = current.items.length;
+  progress.value = 0;
+  stopRequested = false;
+  $("#stop-import").disabled = false;
+  const tally = { stored: 0, unchanged: 0, failed: 0 };
+  const failures = oversized.map((item) => ({ source_id: item.source_id, error: "too large to send in one batch" }));
+  tally.failed += oversized.length;
+  try {
+    for (const batch of batches(sendable)) {
+      if (stopRequested) break;
+      const response = await call("import_items", { import_id: id, namespace, format: current.format, total_items: sendable.length, items: batch }, `Import ${batch.length} items into ${namespace}`);
+      for (const result of response.results) {
+        if (result.status === "failed") {
+          tally.failed += 1;
+          failures.push(result);
+        } else if (result.status === "unchanged") tally.unchanged += 1;
+        else tally.stored += 1;
+      }
+      progress.value = Math.min(progress.max, Number(progress.value) + batch.length);
+      $("#import-report").replaceChildren(element("p", { textContent: `${progress.value} of ${progress.max} processed: ${tally.stored} stored, ${tally.unchanged} unchanged, ${tally.failed} failed.` }));
+      if (response.server_unavailable) throw new Error(`Import paused: ${response.server_unavailable} Start the import again once the server is back.`);
+    }
+  } finally {
+    $("#stop-import").disabled = true;
+    if (failures.length) {
+      $("#import-report").append(element("details", { open: true }, element("summary", { class: "warn", textContent: `${failures.length} items failed` }), element("ul", {}, failures.slice(0, 100).map((failure) => element("li", { textContent: `${failure.source_id ?? "unknown"}: ${failure.error}` })))));
+    }
+  }
+  say(stopRequested ? "Import stopped. Start it again to continue." : "Import finished. Hindsight extracts memories in the background; recall improves as it completes.");
+}));
+
+$("#stop-import").addEventListener("click", () => { stopRequested = true; $("#stop-import").disabled = true; });
+
+// --- Inspect -----------------------------------------------------------------
+
+function describeSource(provenance) {
+  const origin = {
+    "imported-conversation": "Imported conversation",
+    "imported-memory": "Imported saved memory",
+    "imported-instructions": "Imported instructions",
+    "chat-capture": "Kestral chat",
+    "explicit-note": "Asked to remember",
+  }[provenance.origin] ?? "Unknown source";
+  const parts = [origin];
+  if (provenance.source && provenance.source !== "kestral") parts.push(sourceLabel(provenance.source));
+  if (provenance.title) parts.push(`“${provenance.title}”`);
+  if (provenance.source_time) parts.push(String(provenance.source_time).slice(0, 10));
+  return parts.join(" · ");
+}
+
+function memoryRow(namespace, memory) {
+  const row = element("div", { class: "item" });
+  const editor = element("textarea", { value: memory.text, hidden: true, maxLength: 4000, ariaLabel: "Corrected memory text" });
+  const text = element("div", { textContent: memory.text });
+  const edit = (open) => {
+    editor.hidden = !open;
+    save.hidden = !open;
+    cancel.hidden = !open;
+    correct.hidden = open;
+    if (open) editor.focus();
+  };
+  const correct = element("button", { type: "button", class: "secondary", textContent: "Correct", onclick: () => edit(true) });
+  const save = element("button", { type: "button", textContent: "Save correction", hidden: true, onclick: () => guarded("Saving correction", "#memory-status", async () => {
+    const corrected = editor.value.trim();
+    await call("correct_memory", { namespace, memory_id: memory.id, text: corrected }, "Correct a memory");
+    text.textContent = corrected;
+    edit(false);
+    say("Correction saved.");
+  }) });
+  const cancel = element("button", { type: "button", class: "secondary", textContent: "Cancel", hidden: true, onclick: () => { editor.value = text.textContent || memory.text; edit(false); } });
+  row.append(
+    text,
+    element("div", { class: "meta" },
+      element("span", { class: "pill", textContent: memory.derivation === "consolidated-observation" ? "inferred across sources" : memory.provenance.basis === "stated-by-user" ? "stated by you" : "extracted from conversation" }),
+      memory.state !== "valid" ? element("span", { class: "pill", textContent: memory.state }) : null,
+      describeSource(memory.provenance)),
+    editor,
+    element("div", { class: "actions" },
+      correct, save, cancel,
+      element("button", { type: "button", class: "danger", textContent: "Forget", onclick: () => guarded("Forgetting", "#memory-status", async () => {
+        await call("forget_memory", { namespace, memory_id: memory.id }, "Forget a memory");
+        row.remove();
+        say("Memory forgotten. Forget its source to erase what it came from.");
+      }) }),
+      memory.document_id ? element("button", { type: "button", class: "danger", textContent: "Forget source", onclick: () => forgetSource(namespace, memory.document_id, row) }) : null,
+    ),
+  );
+  return row;
+}
+
+function forgetSource(namespace, documentId, row) {
+  return guarded("Deleting source", "#memory-status", async () => {
+    const result = await call("forget_source", { namespace, document_id: documentId }, "Delete a memory source");
+    row?.remove();
+    say(`Source deleted with ${result.memories_deleted} extracted memories.`);
+  });
+}
+
+function sourceRow(namespace, source) {
+  const row = element("div", { class: "item" });
+  row.append(
+    element("strong", { textContent: source.title || source.source_id }),
+    element("div", { class: "meta", textContent: `${describeSource({ origin: source.origin, source: source.source, title: null, source_time: source.source_updated_at })} · stored ${source.stored_at ? source.stored_at.slice(0, 10) : "never"} · ${source.status}${source.error ? `: ${source.error}` : ""}${source.message_count ? ` · ${source.message_count} messages` : ""}${source.attachment_count ? ` · ${source.attachment_count} attachment references` : ""}${source.retention_due ? " · past retention" : ""}` }),
+    element("div", { class: "meta", textContent: `Source ID ${source.source_id}${source.import_id ? ` · import ${source.import_id}` : ""}` }),
+    element("div", { class: "actions" },
+      element("button", { type: "button", class: "secondary", textContent: "Reindex", onclick: () => guarded("Reindexing", "#memory-status", async () => {
+        await call("reindex_source", { namespace, document_id: source.document_id }, "Reindex a memory source");
+        say("Reindex queued on the Hindsight server.");
+      }) }),
+      element("button", { type: "button", class: "danger", textContent: "Forget source", onclick: () => forgetSource(namespace, source.document_id, row) })),
+  );
+  return row;
+}
+
+$("#mem-list").addEventListener("click", () => guarded("Listing memories", "#memory-status", async () => {
+  const namespace = $("#mem-namespace").value;
+  const result = await call("list_memories", { namespace, filter: $("#mem-query").value, include_forgotten: $("#mem-forgotten").checked, limit: 50 }, "List memories");
+  $("#memories").replaceChildren(...result.memories.map((memory) => memoryRow(namespace, memory)));
+  say(`${result.memories.length} of ${result.total} memories shown.`);
+}));
+
+$("#mem-search").addEventListener("click", () => guarded("Searching", "#memory-status", async () => {
+  const namespace = $("#mem-namespace").value;
+  const query = $("#mem-query").value.trim();
+  if (!query) throw new Error("Enter something to search for.");
+  const result = await call("search", { namespace, query }, "Search memories");
+  $("#memories").replaceChildren(...result.memories.map((memory) => memoryRow(namespace, memory)));
+  say(`${result.memories.length} memories recalled.`);
+}));
+
+$("#src-list").addEventListener("click", () => guarded("Listing sources", "#memory-status", async () => {
+  const namespace = $("#mem-namespace").value;
+  const result = await call("list_sources", { namespace, limit: 100 }, "List memory sources");
+  $("#memories").replaceChildren(...result.sources.map((source) => sourceRow(namespace, source)));
+  say(`${result.sources.length} of ${result.total} sources shown.`);
+}));
+
+$("#retention").addEventListener("click", () => guarded("Applying retention", "#memory-status", async () => {
+  const result = await call("apply_retention", { namespace: $("#mem-namespace").value }, "Delete sources past retention");
+  say(result.cutoff === null ? "This namespace keeps sources until you delete them." : `${result.deleted.length} sources deleted${result.failed.length ? `, ${result.failed.length} failed` : ""}.`, result.failed.length ? "warn" : "");
+}));
+
+$("#delete-ns").addEventListener("click", () => guarded("Deleting namespace", "#delete-status", async () => {
+  const namespace = $("#delete-namespace").value;
+  await call("delete_namespace", { namespace, delete_bank: $("#delete-bank").checked }, `Delete namespace ${namespace}`);
+  await refresh();
+  say(`Namespace ${namespace} deleted.`);
+}));
+
+window.appHost.onInit(() => say("Choose Load status to connect. Kestral asks you to confirm most dashboard actions; imports run without a prompt for each batch."));
+window.appHost.ready();
+</script>
+</body>
+</html>

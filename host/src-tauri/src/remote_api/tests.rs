@@ -10,6 +10,9 @@ use app_host_kernel::primitives::grant::{
 use futures_util::StreamExt;
 use uuid::Uuid;
 
+mod action_script;
+mod contract;
+
 /// Command names registered with `tauri::generate_handler!` in `lib.rs`.
 fn tauri_command_handlers() -> Vec<String> {
     let source = include_str!("../lib.rs");
@@ -116,7 +119,8 @@ fn desktop_and_remote_argument_keys_match() {
         }
         fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
             if let Expr::Path(path) = call.func.as_ref() {
-                if path.path.is_ident("optional_argument")
+                let optional = path.path.is_ident("optional_argument");
+                if optional
                     || path
                         .path
                         .segments
@@ -129,7 +133,8 @@ fn desktop_and_remote_argument_keys_match() {
                     let Lit::Str(name) = &key.lit else {
                         panic!("non-string command argument")
                     };
-                    self.0.push(name.value());
+                    let optional = if optional { "?" } else { "" };
+                    self.0.push(name.value() + optional);
                 }
             }
             syn::visit::visit_expr_call(self, call);
@@ -179,7 +184,12 @@ fn desktop_and_remote_argument_keys_match() {
             let Pat::Ident(name) = arg.pat.as_ref() else {
                 panic!("unexpected argument")
             };
+            // Tauri reads a missing `Option` as `None`; HTTP must do the same.
+            let mut optional = "";
             if let syn::Type::Path(ty) = arg.ty.as_ref() {
+                if ty.path.segments.last().is_some_and(|s| s.ident == "Option") {
+                    optional = "?";
+                }
                 // Tauri injects state and handles; streams use SSE over HTTP.
                 if ty.path.segments.last().is_some_and(|s| {
                     matches!(
@@ -193,7 +203,7 @@ fn desktop_and_remote_argument_keys_match() {
             match name.ident.to_string().as_str() {
                 // HTTP always selects authenticated surface routes itself.
                 "remote" if command == "get_surface_ui" => (),
-                key => expected.push(key.to_lower_camel_case()),
+                key => expected.push(key.to_lower_camel_case() + optional),
             }
         }
         // HTTP correlates progress over the event stream instead of IPC Channels.
@@ -217,9 +227,8 @@ fn desktop_and_remote_argument_keys_match() {
     }
 }
 
-#[test]
-fn remote_create_chat_thread_does_not_nest_async_runtimes() {
-    let path = std::env::temp_dir().join(format!("remote-create-chat-{}", Uuid::new_v4()));
+fn chat_host() -> (PathBuf, Arc<Host>, Arc<RemoteEventHub>) {
+    let path = std::env::temp_dir().join(format!("remote-chat-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&path).unwrap();
     let events = Arc::new(RemoteEventHub::default());
     let pending = Arc::new(PendingApprovals::default());
@@ -227,6 +236,7 @@ fn remote_create_chat_thread_does_not_nest_async_runtimes() {
         TrustedNoticeStore::new(path.join("trusted-notices.json")).unwrap(),
     ));
     let chrome = Arc::new(RemoteChrome {
+        sources: Default::default(),
         pending: pending.clone(),
         notices: notices.clone(),
         events: events.clone(),
@@ -248,6 +258,12 @@ fn remote_create_chat_thread_does_not_nest_async_runtimes() {
             .unwrap();
         kernel.commit_install(prepared.await_approval()).unwrap();
     }
+    (path, host, events)
+}
+
+#[test]
+fn remote_create_chat_thread_does_not_nest_async_runtimes() {
+    let (path, host, events) = chat_host();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -275,6 +291,113 @@ fn remote_create_chat_thread_does_not_nest_async_runtimes() {
 }
 
 #[test]
+fn an_accepted_command_finishes_after_its_client_disconnects() {
+    let (path, host, events) = chat_host();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    runtime.block_on(async {
+        let mut request = Box::pin(run_command(
+            host.clone(),
+            events.clone(),
+            None,
+            "create_chat_thread".into(),
+            Map::new(),
+        ));
+        assert!(futures_util::poll!(request.as_mut()).is_pending());
+        // The HTTP server does exactly this when the connection closes.
+        drop(request);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while events.since(0).unwrap().events.is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the command reports its state change without a client");
+    });
+
+    assert_eq!(host.chat_store.lock().unwrap().list_threads().len(), 1);
+    drop(host);
+    let _ = std::fs::remove_dir_all(path);
+}
+
+#[test]
+fn a_response_that_leaves_the_request_body_unread_closes_the_connection_openly() {
+    use std::io::{Read, Write};
+
+    let path = std::env::temp_dir().join(format!("remote-unread-body-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&path).unwrap();
+    let events = Arc::new(RemoteEventHub::default());
+    let pending = Arc::new(PendingApprovals::default());
+    let notices = Arc::new(Mutex::new(
+        TrustedNoticeStore::new(path.join("trusted-notices.json")).unwrap(),
+    ));
+    let chrome = Arc::new(RemoteChrome {
+        sources: Default::default(),
+        pending: pending.clone(),
+        notices: notices.clone(),
+        events: events.clone(),
+        next_request_id: AtomicU64::new(0),
+    });
+    let paths =
+        HostPaths::resolve_startup_from(path.clone(), std::iter::empty::<OsString>(), |_| None)
+            .unwrap();
+    let auth = RemoteOwnerAuth::open(
+        paths.remote_owner_auth_path(),
+        paths.remote_owner_pairing_path(),
+        "https://kestral.example",
+        None,
+    )
+    .unwrap();
+    let state = Arc::new(ServerState {
+        host: build_host(paths, chrome, pending, notices).unwrap(),
+        events,
+        auth: Mutex::new(auth),
+        auth_revision: tokio::sync::watch::channel(0).0,
+        allowed_origin: "https://kestral.example".into(),
+        active_commands: AtomicUsize::new(0),
+    });
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let listener = runtime
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let address = listener.local_addr().unwrap();
+    let app = Router::new().fallback(handle_request).with_state(state);
+    let server = runtime.spawn(async move { axum::serve(listener, app).await });
+
+    let respond = |path: &str, length: usize, sent: &str| {
+        let mut connection = std::net::TcpStream::connect(address).unwrap();
+        connection
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        write!(
+            connection,
+            "POST {path} HTTP/1.1\r\nHost: kestral.example\r\nOrigin: https://kestral.example\r\nContent-Length: {length}\r\n\r\n{sent}"
+        )
+        .unwrap();
+        let mut response = vec![0; 4096];
+        let length = connection.read(&mut response).unwrap();
+        String::from_utf8_lossy(&response[..length]).to_ascii_lowercase()
+    };
+
+    // A proxy may forward the headers first, so the refusal overtakes the body.
+    let unread = respond("/api/invoke/list_apps", 2, "");
+    assert!(unread.starts_with("http/1.1 401"), "{unread}");
+    assert!(unread.contains("connection: close\r\n"), "{unread}");
+
+    let body = r#"{"pairing_code":"wrong"}"#;
+    let read = respond("/api/auth/register/start", body.len(), body);
+    assert!(read.starts_with("http/1.1 401"), "{read}");
+    assert!(!read.contains("connection: close"), "{read}");
+
+    server.abort();
+    drop(runtime);
+    let _ = std::fs::remove_dir_all(path);
+}
+
+#[test]
 fn remote_compare_and_update_app_config_refuses_a_stale_write() {
     let path = std::env::temp_dir().join(format!("remote-config-cas-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&path).unwrap();
@@ -284,6 +407,7 @@ fn remote_compare_and_update_app_config_refuses_a_stale_write() {
         TrustedNoticeStore::new(path.join("trusted-notices.json")).unwrap(),
     ));
     let chrome = Arc::new(RemoteChrome {
+        sources: Default::default(),
         pending: pending.clone(),
         notices: notices.clone(),
         events: events.clone(),
@@ -357,6 +481,7 @@ fn remote_mcp_server_save_does_not_nest_async_runtimes_or_poison_config() {
         TrustedNoticeStore::new(path.join("trusted-notices.json")).unwrap(),
     ));
     let chrome = Arc::new(RemoteChrome {
+        sources: Default::default(),
         pending: pending.clone(),
         notices: notices.clone(),
         events: events.clone(),
@@ -519,7 +644,7 @@ fn state_change_notifications_exclude_read_commands() {
     assert_eq!(state_change_scopes("list_artifacts"), None);
     assert_eq!(
         state_change_scopes("send_chat_message"),
-        Some(&["artifacts", "chat", "records"][..])
+        Some(&["artifacts", "chat", "grants", "records"][..])
     );
     assert!(state_change_scopes("update_host_config")
         .unwrap()
@@ -551,10 +676,71 @@ fn state_change_notifications_exclude_read_commands() {
         state_change_scopes("rotate_mcp_export_token"),
         Some(&["mcp-export"][..])
     );
+    for command in [
+        "request_system_reset",
+        "cancel_system_reset",
+        "dismiss_system_reset_notice",
+    ] {
+        assert_eq!(
+            state_change_scopes(command),
+            Some(&["system-reset"][..]),
+            "{command}"
+        );
+    }
     assert_eq!(
         state_change_scopes("create_kestral_profile"),
         Some(&["profiles"][..])
     );
+}
+
+/// A forgotten refresh leaves every other browser on stale data, so a command
+/// without scopes must either read, by name, or be listed here on purpose.
+#[test]
+fn commands_without_refresh_scopes_are_reads_or_deliberate_exceptions() {
+    const READS: &[&str] = &["list_", "get_", "has_", "inspect_"];
+    const EXCEPTIONS: &[&str] = &[
+        // Reads whose names do not say so.
+        "app_surface_events",
+        "artifact_retention",
+        "available_capabilities_for",
+        "check_credential_store",
+        "discover_connector_models_draft",
+        "event_inbox_status",
+        "ledger_records",
+        "mcp_export_recent_activity",
+        "mcp_gateway_status",
+        "plan_managed_app_transition",
+        "preview_routine",
+        "test_connector_config",
+        "validate_extension_context",
+        // Each window keeps a missed request until its reader dismisses it.
+        "dismiss_timed_out_request",
+        // Private to one surface or caller.
+        "close_surface",
+        "drain_event_inbox",
+        "export_portable_profile",
+        "managed_data_request",
+        "open_surface",
+        "put_surface_state",
+        // Changes routine state, which no scope covers yet.
+        "set_routine_paused",
+        // Ends in the result of the `connect_mcp_server` it stops.
+        "cancel_mcp_connect",
+        // Reported on their own event channel.
+        "cancel_llm_oauth",
+        "resolve_approval",
+        "resolve_install_approval",
+        "resolve_llm_oauth_prompt",
+        "start_llm_oauth",
+    ];
+    for command in tauri_command_handlers() {
+        let reads = READS.iter().any(|prefix| command.starts_with(prefix));
+        let excepted = EXCEPTIONS.contains(&command.as_str());
+        assert!(
+            state_change_scopes(&command).is_some() != (reads || excepted),
+            "{command}: give it scopes in `state_change_scopes`, or list it here if no other view can go stale"
+        );
+    }
 }
 
 #[test]
@@ -562,6 +748,7 @@ fn remote_chrome_groups_one_apps_permissions_into_one_install_request() {
     let pending = Arc::new(PendingApprovals::default());
     let notice_path = std::env::temp_dir().join(format!("remote-notices-{}.json", Uuid::new_v4()));
     let chrome = Arc::new(RemoteChrome {
+        sources: Default::default(),
         pending: pending.clone(),
         notices: Arc::new(Mutex::new(
             TrustedNoticeStore::new(notice_path.clone()).unwrap(),
@@ -598,7 +785,9 @@ fn remote_chrome_groups_one_apps_permissions_into_one_install_request() {
             request
         })
         .map(|request| match request {
-            ChromeRequest::InstallApproval { request_id, prompt } => {
+            ChromeRequest::InstallApproval {
+                request_id, prompt, ..
+            } => {
                 assert_eq!(prompt.app_id, AppId::new("notes"));
                 assert_eq!(prompt.grants.len(), 2);
                 request_id
@@ -625,6 +814,7 @@ fn remote_chrome_replay_retains_only_a_capability_approval_wake_up_id() {
     let notice_path =
         std::env::temp_dir().join(format!("remote-capability-notices-{}.json", Uuid::new_v4()));
     let chrome = Arc::new(RemoteChrome {
+        sources: Default::default(),
         pending: pending.clone(),
         notices: Arc::new(Mutex::new(
             TrustedNoticeStore::new(notice_path.clone()).unwrap(),
@@ -647,6 +837,7 @@ fn remote_chrome_replay_retains_only_a_capability_approval_wake_up_id() {
         grant_id: GrantId::new("grant-1"),
         run_id: RunId::new("run-1"),
         goal: "Save a note".into(),
+        input: Default::default(),
     };
 
     let approval = std::thread::spawn(move || chrome.approve_capability(prompt));
@@ -692,4 +883,23 @@ fn remote_chrome_replay_retains_only_a_capability_approval_wake_up_id() {
     pending.resolve(request_id, false).unwrap();
     assert_eq!(approval.join().unwrap(), ApprovalDecision::Denied);
     let _ = std::fs::remove_file(notice_path);
+}
+
+#[test]
+fn a_finished_sign_in_is_not_replayed() {
+    let events = RemoteEventHub::default();
+    for (session, kind) in [("one", "progress"), ("two", "progress")] {
+        events
+            .publish(
+                CHROME_OAUTH_EVENT,
+                &json!({ "kind": kind, "session_id": session }),
+            )
+            .unwrap();
+    }
+
+    events.forget_oauth_session("one").unwrap();
+
+    let replay = events.since(0).unwrap().events;
+    assert_eq!(replay.len(), 1);
+    assert_eq!(replay[0].payload["session_id"], "two");
 }

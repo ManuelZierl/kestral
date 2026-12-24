@@ -224,6 +224,7 @@ pub struct ChatThreadSummary {
     pub created_at: String,
     pub updated_at: String,
     pub message_count: usize,
+    pub identity_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -471,6 +472,28 @@ fn validate_loaded_injected_contexts(thread: &ChatThread) -> Result<(), String> 
     Ok(())
 }
 
+fn interrupt_pending(threads: &mut [ChatThread]) -> bool {
+    let mut changed = false;
+    for thread in threads {
+        let mut thread_changed = false;
+        for message in &mut thread.messages {
+            if message.client_request_id.is_some()
+                && message.status == Some(ChatMessageStatus::Pending)
+            {
+                message.status = Some(ChatMessageStatus::Interrupted);
+                message.completed_at = Some(now_iso());
+                thread_changed = true;
+            }
+        }
+        if thread_changed {
+            // `updated_at` stays, so a restart does not reorder the chat list.
+            thread.revision += 1;
+            changed = true;
+        }
+    }
+    changed
+}
+
 pub struct ChatStore {
     path: PathBuf,
     document: ChatStoreDocument,
@@ -538,11 +561,29 @@ impl ChatStore {
             persist_json_document(&path, &document, "chat storage", writer.as_ref())
                 .map_err(|error| error.into_message())?;
         }
+        // Nothing survives the process that was running it. This is derived on
+        // every load and reaches disk with the next change.
+        interrupt_pending(&mut document.threads);
         Ok(Self {
             path,
             document,
             writer,
         })
+    }
+
+    /// Close a thread's pending request that no send is running any more. Its
+    /// effects are unknown, so it is marked interrupted and never replayed.
+    pub(crate) fn interrupt_abandoned_requests(&mut self, thread_id: &str) -> Result<(), String> {
+        let mut candidate = self.document.clone();
+        let interrupted = candidate
+            .threads
+            .iter_mut()
+            .find(|thread| thread.id == thread_id)
+            .is_some_and(|thread| interrupt_pending(std::slice::from_mut(thread)));
+        if interrupted {
+            self.commit(candidate)?;
+        }
+        Ok(())
     }
 
     pub fn list_thread_refs(&self) -> Vec<ChatThreadRef> {
@@ -565,8 +606,8 @@ impl ChatStore {
         self.list_thread_refs()
             .into_iter()
             .map(|thread| {
-                let message_count = self
-                    .find_thread_by_resource_id(&thread.resource_id)
+                let stored = self.find_thread_by_resource_id(&thread.resource_id);
+                let message_count = stored
                     .map(|stored| stored.messages.len())
                     .unwrap_or_default();
                 ChatThreadSummary {
@@ -575,6 +616,7 @@ impl ChatStore {
                     created_at: thread.created_at,
                     updated_at: thread.updated_at,
                     message_count,
+                    identity_id: stored.and_then(|stored| stored.identity_id.clone()),
                 }
             })
             .collect()

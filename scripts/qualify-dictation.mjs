@@ -1,5 +1,5 @@
 // Real-browser qualification of Chat dictation: the shipped shell, a virtual
-// microphone, the Local Dictation example and a fake Whisper-compatible server.
+// microphone, the Local Dictation app and a fake Whisper-compatible server.
 //
 //   node scripts/qualify-dictation.mjs --engine chromium   --binary target/debug/host-server
 //   node scripts/qualify-dictation.mjs --engine webkitgtk  --binary target/debug/kestral
@@ -459,7 +459,7 @@ async function writeDraft() {
 
 async function recordClip(milliseconds = 2_500) {
   await click(button("Dictate"));
-  await see("Recording ·");
+  await see("up to 2 minutes");
   await sleep(milliseconds);
   await click(button("Stop"));
   await see("Recording ready");
@@ -571,7 +571,7 @@ async function reload() {
 
 try {
   const packageDirectory = path.join(work, "dictation");
-  await cp(path.join(root, "examples", "dictation"), packageDirectory, { recursive: true });
+  await cp(path.join(root, "apps", "dictation"), packageDirectory, { recursive: true });
   const built = spawnSync(process.execPath, [path.join(packageDirectory, "build.mjs"), "--endpoint", `http://127.0.0.1:${speechPort}/v1/audio/transcriptions`], { encoding: "utf8" });
   assert.equal(built.status, 0, built.stderr);
 
@@ -584,7 +584,7 @@ try {
     });
     await control.wd("POST", "/url", { url: remote.origin });
     await see("Pairing code");
-    await enter("input[type=password]", remote.code);
+    await enter("input[autocomplete=one-time-code]", remote.code);
     await click(button("Pair this browser"));
   }
   await ready();
@@ -624,7 +624,7 @@ try {
 
   await writeDraft();
   await click(button("Dictate"));
-  await see("Recording ·");
+  await see("up to 2 minutes");
   await sleep(500);
   await click(button("Cancel"));
   await see("Dictate");
@@ -639,11 +639,11 @@ try {
   });
   await failsSafely("an interrupted speech server keeps the draft", "drop", async () => {
     await click(button("Allow once"));
-    return alertMatching(/transcription failed/i);
+    return alertMatching(/No speech server answers/);
   });
   await failsSafely("a speech server that rejects the format keeps the draft", "unsupported", async () => {
     await click(button("Allow once"));
-    return alertMatching(/transcription failed/i);
+    return alertMatching(/returned HTTP 415/);
   });
   await failsSafely("cancelling a transcription aborts the request", "hang", async () => {
     await click(button("Allow once"));

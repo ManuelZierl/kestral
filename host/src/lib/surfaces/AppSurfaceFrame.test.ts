@@ -44,6 +44,7 @@ vi.mock("$lib/api", async (importOriginal) => {
     updateAppConfig: vi.fn(async (_id: string, config: unknown) => config),
     listAppArtifacts: vi.fn(async () => []),
     appSurfaceEvents: vi.fn(async () => []),
+    listGrants: vi.fn(async () => []),
     eventInboxStatus: vi.fn(async () => ({ queued_events: 1, dropped_events: 3 })),
     drainEventInbox: vi.fn(async () => []),
   };
@@ -458,5 +459,33 @@ describe("AppSurfaceFrame guards", () => {
     expect(alert.textContent).toContain("config store unavailable");
     expect(screen.queryByTitle("Weather: Weather panel")).toBeNull();
     await waitFor(() => expect(closeSurface).toHaveBeenCalled());
+  });
+});
+
+describe("AppSurfaceFrame permission refusals", () => {
+  it("says which permission is missing and clears the notice after a success", async () => {
+    vi.mocked(api.submitAction).mockResolvedValueOnce({ run_id: "run-1", result: { kind: "refused", reason: "no-grant" } });
+    const onRefusal = vi.fn();
+    render(AppSurfaceFrame, { ...props(), onRefusal });
+    const iframe = await frame();
+    window.dispatchEvent(readyEventFrom(iframe.contentWindow));
+    const invoke = (requestId: number) => window.dispatchEvent(requestEventFrom(iframe.contentWindow, requestId, {
+      kind: "invoke",
+      capability: { provider: "weather", capability: "get_forecast" },
+      input: {},
+      data_scope: { kind: "none" },
+      goal: "Forecast",
+    }));
+
+    invoke(1);
+    expect(await screen.findByText("weather/get_forecast")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Review permissions" })).toBeTruthy();
+
+    // The page around the surface is told, so it can drop its vaguer line.
+    expect(onRefusal.mock.calls).toEqual([[true]]);
+
+    invoke(2);
+    await waitFor(() => expect(screen.queryByText("weather/get_forecast")).toBeNull());
+    expect(onRefusal.mock.calls).toEqual([[true], [false]]);
   });
 });

@@ -14,6 +14,8 @@
   let language = $state("auto");
   let phase = $state<"idle" | "permission" | "recording" | "finishing" | "ready" | "transcribing">("idle");
   let failure = $state("");
+  let failureDetail = $state("");
+  let seconds = $state(0);
   let session: AbortController | undefined;
   let stop: (() => void) | undefined;
   let clip: Clip | undefined;
@@ -26,6 +28,7 @@
     stop = undefined;
     phase = "idle";
     failure = "";
+    failureDetail = "";
     if (requestId) {
       void cancelChatAudio(requestId).catch(error => console.error("Could not cancel transcription", error));
       requestId = undefined;
@@ -44,6 +47,13 @@
     }
     return String(error);
   }
+
+  $effect(() => {
+    if (phase !== "recording") return;
+    seconds = 0;
+    const tick = setInterval(() => seconds++, 1000);
+    return () => clearInterval(tick);
+  });
 
   async function begin() {
     cancel();
@@ -75,6 +85,7 @@
     const current = session;
     const workspace = workspaceSession();
     failure = "";
+    failureDetail = "";
     phase = "transcribing";
     try {
       requestId = crypto.randomUUID();
@@ -86,7 +97,10 @@
     } catch (error) {
       if (current.signal.aborted || workspace !== workspaceSession()) return;
       requestId = undefined;
-      failure = String(error);
+      // The provider's own sentence, without the layers that carried it.
+      const detail = String(error).replace(/^Error: /, "");
+      failure = detail.replace(/^.*?MCP tool failed: /, "");
+      failureDetail = failure === detail ? "" : detail;
       phase = "ready";
     }
   }
@@ -98,7 +112,8 @@
   {:else if phase === "permission"}
     <span role="status">Waiting for microphone permission…</span>
   {:else if phase === "recording"}
-    <span role="status">Recording · up to 2 minutes / 720 KB</span>
+    <span role="status">Recording</span>
+    <span>{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")} · up to 2 minutes / 720 KB</span>
     <button type="button" onclick={finish}>Stop</button>
   {:else if phase === "finishing"}
     <span role="status">Finishing recording…</span>
@@ -112,7 +127,8 @@
     <button type="button" onclick={cancel}>Cancel</button>
   {/if}
   {#if phase === "idle" || phase === "ready"}
-    <select aria-label="Speech provider" bind:value={selected}>
+    <select aria-label="Speech provider" value={provider?.provider_app_id}
+      onchange={(event) => (selected = event.currentTarget.value)}>
       {#each providers as item}
         <option value={item.provider_app_id}>{item.provider_display_name}</option>
       {/each}
@@ -130,6 +146,7 @@
     <small>Transcribe sends audio to your host and {provider.provider_app_id}, which may process it remotely. {provider.description}</small>
   {/if}
   {#if failure}<span role="alert">{failure}</span>{/if}
+  {#if failureDetail}<details><summary>Details</summary>{failureDetail}</details>{/if}
 </div>
 
 <style>

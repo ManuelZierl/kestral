@@ -1,24 +1,30 @@
 use super::*;
 use crate::chat_runtime::tool_feedback;
 use crate::chat_store::{ChatMessageRole, ChatMessageStatus};
+use crate::file_resources::{file_broker_handlers, file_broker_manifest};
+use crate::kernel_access::install_kernel_app_phased;
+use crate::startup::install_bundled_apps_phased;
 use app_host_kernel::ids::{ArtifactId, ArtifactTypeName, CapabilityName, ResourceId, RunId};
 use app_host_kernel::invocation::{CapabilityHandler, CapabilityOutcome, InvocationRequest};
+use app_host_kernel::kernel::PrepareInvocation;
 use app_host_kernel::manifest::{seal, AppManifest};
 use app_host_kernel::primitives::capability::{
     CapabilityDeclaration, CapabilityEffect, CapabilityRef,
 };
-use app_host_kernel::primitives::grant::DenialReason;
+use app_host_kernel::primitives::grant::{
+    DataScope, DenialReason, GrantCondition, GrantDuration, GrantOrigin, GrantScope,
+};
 use app_host_kernel::primitives::run::{Initiator, RunTerminalState};
 use app_host_kernel::services::chrome::{
     ApprovalDecision, CapabilityApprovalPrompt, ChromeNotice, ChromeNoticeError,
     EventSubscriptionPrompt, GrantIssuancePrompt, TrustedChrome,
 };
 use app_host_kernel::services::ledger::{LedgerEvent, LedgerRecord};
-use app_host_kernel::PrepareInvocation;
+use app_host_kernel::services::router::AppDataChangeKind;
 use chrono::Utc;
-use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use uuid::Uuid;
+mod grounded_chat;
 
 mod provider_change;
 
@@ -55,86 +61,6 @@ fn startup_failure_message_includes_the_cause_and_recovery() {
     assert!(message.starts_with("Kestral could not start:"));
     assert!(message.contains("read host config failed: permission denied"));
     assert!(message.contains("Delete the named file (or the profile data directory)"));
-}
-
-#[test]
-fn download_path_uses_requested_name_and_avoids_existing_files() {
-    let directory = startup_test_dir("download-path");
-    let first = available_download_path(&directory, "chat-plan.md", |_| false);
-    assert_eq!(first, directory.join("chat-plan.md"));
-
-    std::fs::write(&first, "existing").unwrap();
-    let second = available_download_path(&directory, "chat-plan.md", |_| false);
-    assert_eq!(second, directory.join("chat-plan (1).md"));
-
-    std::fs::write(&second, "existing").unwrap();
-    assert_eq!(
-        available_download_path(&directory, "chat-plan.md", |_| false),
-        directory.join("chat-plan (2).md")
-    );
-    let _ = std::fs::remove_dir_all(directory);
-}
-
-#[test]
-fn download_path_avoids_an_in_flight_reservation() {
-    let directory = startup_test_dir("reserved-download-path");
-    let reserved = directory.join("chat-plan.md");
-
-    assert_eq!(
-        available_download_path(&directory, "chat-plan.md", |candidate| candidate
-            == reserved),
-        directory.join("chat-plan (1).md")
-    );
-    let _ = std::fs::remove_dir_all(directory);
-}
-
-#[test]
-fn pending_downloads_preserve_every_path_for_the_same_url() {
-    let mut pending = PendingDownloads::new();
-    let first = PathBuf::from("/tmp/chat-plan.md");
-    let second = PathBuf::from("/tmp/chat-plan (1).md");
-
-    reserve_download(&mut pending, "blob:export".to_string(), first.clone());
-    reserve_download(&mut pending, "blob:export".to_string(), second.clone());
-
-    assert_eq!(
-        take_download(&mut pending, "blob:export", None),
-        Some(first)
-    );
-    assert_eq!(
-        take_download(&mut pending, "blob:export", None),
-        Some(second)
-    );
-    assert!(pending.is_empty());
-}
-
-#[test]
-fn pending_downloads_match_out_of_order_completion_paths() {
-    let mut pending = PendingDownloads::new();
-    let first = PathBuf::from("/tmp/chat-plan.md");
-    let second = PathBuf::from("/tmp/chat-plan (1).md");
-
-    reserve_download(&mut pending, "blob:export".to_string(), first.clone());
-    reserve_download(&mut pending, "blob:export".to_string(), second.clone());
-
-    assert_eq!(
-        take_download(&mut pending, "blob:export", Some(&second)),
-        Some(second)
-    );
-    assert_eq!(
-        take_download(&mut pending, "blob:export", Some(&first)),
-        Some(first)
-    );
-    assert!(pending.is_empty());
-}
-
-#[test]
-fn download_file_name_never_preserves_parent_components() {
-    assert_eq!(
-        download_file_name(Path::new("../../chat-plan.md")),
-        "chat-plan.md"
-    );
-    assert_eq!(download_file_name(Path::new("")), "download");
 }
 
 #[test]
@@ -187,7 +113,8 @@ fn existing_alpha_profile_upgrades_chat_when_a_presentation_point_is_added() {
     let bundled = GrantOrigin::SystemBundled;
     tauri::async_runtime::block_on(async {
         install_kernel_app_phased(
-            host.clone(),
+            host.kernel.clone(),
+            host.permission_memory.clone(),
             seal(llm_provider::llm_provider_manifest()),
             llm_provider::llm_provider_handlers(host.config.clone()),
             bundled,
@@ -195,7 +122,8 @@ fn existing_alpha_profile_upgrades_chat_when_a_presentation_point_is_added() {
         .await
         .unwrap();
         install_kernel_app_phased(
-            host.clone(),
+            host.kernel.clone(),
+            host.permission_memory.clone(),
             seal(artifacts_app::artifacts_manifest()),
             artifacts_app::artifacts_handlers(),
             bundled,
@@ -203,7 +131,8 @@ fn existing_alpha_profile_upgrades_chat_when_a_presentation_point_is_added() {
         .await
         .unwrap();
         install_kernel_app_phased(
-            host.clone(),
+            host.kernel.clone(),
+            host.permission_memory.clone(),
             seal(permissions_app::permissions_manifest()),
             permissions_app::permissions_handlers(),
             bundled,
@@ -211,7 +140,8 @@ fn existing_alpha_profile_upgrades_chat_when_a_presentation_point_is_added() {
         .await
         .unwrap();
         install_kernel_app_phased(
-            host.clone(),
+            host.kernel.clone(),
+            host.permission_memory.clone(),
             seal(file_broker_manifest()),
             file_broker_handlers(host.file_resources.clone()),
             bundled,
@@ -229,7 +159,8 @@ fn existing_alpha_profile_upgrades_chat_when_a_presentation_point_is_added() {
         .extension_points
         .retain(|point| point.name.as_str() != "message-presentation");
     tauri::async_runtime::block_on(install_kernel_app_phased(
-        host.clone(),
+        host.kernel.clone(),
+        host.permission_memory.clone(),
         seal(released),
         chat_app::chat_handlers(host.chat_store.clone()),
         bundled,
@@ -305,12 +236,169 @@ fn existing_alpha_profile_upgrades_chat_when_a_presentation_point_is_added() {
 }
 
 #[test]
-fn alpha_profile_chat_keeps_llm_grant_when_provider_is_replaced_and_chat_upgrades() {
-    // Regression: on the first startup after an update, a replaced LLM
-    // Provider revokes every grant other apps held over it. Chat's own
-    // declaration changed compatibly in the same update; its in-place upgrade
-    // must still re-request the lost manifest grant like a rebind does, or
-    // Chat silently has no `llm.generate` until the next restart.
+fn alpha_profile_gains_ranged_reads_without_losing_or_widening_file_grants() {
+    // A v0.1.0-alpha.1 profile on disk: the File Broker declaration that release
+    // pinned by hash, with per-operation grants and one provider-wide grant.
+    let path = startup_test_dir("alpha-file-broker-ranged-read");
+    let host = build_test_host(path.clone()).unwrap();
+    let note = path.join("note.txt");
+    std::fs::write(&note, "note").unwrap();
+    let mut released = file_broker_manifest();
+    released.version = "0.1.0".into();
+    released.capabilities.truncate(4);
+    let released = seal(released);
+    let released_hash = "e1b9eb4163898ef0ff66a7c00b77e9e3f3de0bd6f29bf54a13b4b5e82c1f19f8";
+    assert_eq!(released.content_hash, released_hash);
+    let mut handlers = file_broker_handlers(host.file_resources.clone());
+    handlers.retain(|name, _| {
+        released
+            .manifest
+            .capabilities
+            .iter()
+            .any(|capability| capability.name == *name)
+    });
+    tauri::async_runtime::block_on(async {
+        // First, so that the normal startup below keeps this declaration.
+        install_kernel_app_phased(
+            host.kernel.clone(),
+            host.permission_memory.clone(),
+            released,
+            handlers,
+            GrantOrigin::SystemBundled,
+        )
+        .await
+        .unwrap();
+        install_kernel_app_phased(
+            host.kernel.clone(),
+            host.permission_memory.clone(),
+            seal(permissions_app::permissions_manifest()),
+            permissions_app::permissions_handlers(),
+            GrantOrigin::SystemBundled,
+        )
+        .await
+        .unwrap();
+    });
+    let resource = host
+        .file_resources
+        .lock()
+        .unwrap()
+        .register_resource(&note)
+        .unwrap()
+        .resource
+        .resource_id;
+    let holder = permissions_app::permissions_manifest().app_id;
+    let broker = file_resources::file_broker_app_id();
+    let data = DataScope::resources(vec![resource.clone()]).unwrap();
+    let (kept, wide) = {
+        let mut kernel = host.kernel.lock().unwrap();
+        for operation in [
+            FileResourceGrantOperation::Read,
+            FileResourceGrantOperation::Delete,
+        ] {
+            let request = file_resource_grant_request(holder.clone(), resource.clone(), operation);
+            kernel.issue_grant(&holder, &request).unwrap();
+        }
+        let kept: Vec<_> = kernel.grants_for(&holder).into_iter().cloned().collect();
+        assert_eq!(kept.len(), 2);
+        let mut request = file_resource_grant_request(
+            holder.clone(),
+            resource.clone(),
+            FileResourceGrantOperation::Read,
+        );
+        request.scope = GrantScope::AllProviderCapabilities {
+            provider: broker.clone(),
+        };
+        let wide = match kernel.issue_grant(&holder, &request).unwrap() {
+            app_host_kernel::services::broker::IssueResult::Issued(grant) => grant,
+            other => panic!("{other:?}"),
+        };
+        (kept, wide)
+    };
+    drop(host);
+
+    let mut installed_at = None;
+    for restart in 0..2 {
+        let host = build_test_host(path.clone()).unwrap();
+        let before = {
+            let kernel = host.kernel.lock().unwrap();
+            let installed = kernel.installed_app(&broker).unwrap();
+            if restart == 0 {
+                assert_eq!(installed.content_hash, released_hash);
+                installed_at = Some(installed.installed_at);
+            }
+            kernel.grants_for(&holder).len()
+        };
+        tauri::async_runtime::block_on(install_bundled_apps_phased(
+            host.clone(),
+            host.config.clone(),
+            host.file_resources.clone(),
+        ))
+        .unwrap();
+
+        let kernel = host.kernel.lock().unwrap();
+        let installed = kernel.installed_app(&broker).unwrap();
+        assert_eq!(installed.manifest, file_broker_manifest());
+        assert_eq!(Some(installed.installed_at), installed_at);
+        let grants = kernel.grants_for(&holder);
+        for grant in &kept {
+            assert!(grants.contains(&grant), "lost {grant:?}");
+        }
+        // The wide grant became one exact grant per capability it covered.
+        assert_eq!(grants.len(), kept.len() + 4);
+        assert_eq!(before, if restart == 0 { 3 } else { grants.len() });
+        assert!(grants.iter().all(|grant| {
+            grant.data_scope == data
+                && grant.condition == GrantCondition::RequiresApproval
+                && matches!(&grant.scope, GrantScope::ExactCapability { capability, .. }
+                    if capability.as_str() != "file.read-range")
+        }));
+        assert!(!grants.iter().any(|grant| grant.grant_id == wide.grant_id));
+        drop(kernel);
+
+        for (capability, granted) in [("file.read", true), ("file.read-range", false)] {
+            let mut kernel = host.kernel.lock().unwrap();
+            let run = kernel
+                .start_run(
+                    Initiator::App {
+                        app_id: holder.clone(),
+                        reason: "test".into(),
+                    },
+                    "read",
+                )
+                .unwrap();
+            let input = serde_json::json!({"resource_id": resource, "offset_bytes": 0});
+            let mut input = input.as_object().unwrap().clone();
+            if granted {
+                input.remove("offset_bytes");
+            }
+            let prepared = kernel
+                .prepare_invocation(
+                    &run,
+                    &CapabilityRef {
+                        provider: broker.clone(),
+                        capability: CapabilityName::new(capability),
+                    },
+                    InvocationRequest {
+                        input,
+                        data_scope: data.clone(),
+                    },
+                )
+                .unwrap();
+            assert_eq!(
+                matches!(prepared, PrepareInvocation::Prepared(_)),
+                granted,
+                "{capability}"
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(path);
+}
+
+#[test]
+fn restored_chat_is_asked_later_for_a_lost_grant_when_it_upgrades() {
+    // On the first startup after an update, a replaced LLM Provider and a
+    // compatibly changed Chat must not wait for an answer. A grant that went
+    // missing is kept as a question for after startup.
     let path = startup_test_dir("alpha-provider-replaced-chat-upgraded");
     let host = build_test_host(path.clone()).unwrap();
     let bundled = GrantOrigin::SystemBundled;
@@ -321,7 +409,8 @@ fn alpha_profile_chat_keeps_llm_grant_when_provider_is_replaced_and_chat_upgrade
     }
     tauri::async_runtime::block_on(async {
         install_kernel_app_phased(
-            host.clone(),
+            host.kernel.clone(),
+            host.permission_memory.clone(),
             seal(released_llm),
             llm_provider::llm_provider_handlers(host.config.clone()),
             bundled,
@@ -329,7 +418,8 @@ fn alpha_profile_chat_keeps_llm_grant_when_provider_is_replaced_and_chat_upgrade
         .await
         .unwrap();
         install_kernel_app_phased(
-            host.clone(),
+            host.kernel.clone(),
+            host.permission_memory.clone(),
             seal(artifacts_app::artifacts_manifest()),
             artifacts_app::artifacts_handlers(),
             bundled,
@@ -337,7 +427,8 @@ fn alpha_profile_chat_keeps_llm_grant_when_provider_is_replaced_and_chat_upgrade
         .await
         .unwrap();
         install_kernel_app_phased(
-            host.clone(),
+            host.kernel.clone(),
+            host.permission_memory.clone(),
             seal(permissions_app::permissions_manifest()),
             permissions_app::permissions_handlers(),
             bundled,
@@ -345,7 +436,8 @@ fn alpha_profile_chat_keeps_llm_grant_when_provider_is_replaced_and_chat_upgrade
         .await
         .unwrap();
         install_kernel_app_phased(
-            host.clone(),
+            host.kernel.clone(),
+            host.permission_memory.clone(),
             seal(file_broker_manifest()),
             file_broker_handlers(host.file_resources.clone()),
             bundled,
@@ -362,7 +454,8 @@ fn alpha_profile_chat_keeps_llm_grant_when_provider_is_replaced_and_chat_upgrade
         .extension_points
         .retain(|point| point.name.as_str() != "message-presentation");
     tauri::async_runtime::block_on(install_kernel_app_phased(
-        host.clone(),
+        host.kernel.clone(),
+        host.permission_memory.clone(),
         seal(released_chat),
         chat_app::chat_handlers(host.chat_store.clone()),
         bundled,
@@ -370,17 +463,24 @@ fn alpha_profile_chat_keeps_llm_grant_when_provider_is_replaced_and_chat_upgrade
     .unwrap();
 
     let chat = AppId::new("chat");
-    let llm_generate = GrantScope::ExactCapability {
-        provider: llm_provider::llm_provider_app_id(),
-        capability: CapabilityName::new("llm.generate"),
+    let list_active = GrantScope::ExactCapability {
+        provider: permissions_app::permissions_app_id(),
+        capability: CapabilityName::new(permissions_app::LIST_ACTIVE),
     };
     let other_grants_before: Vec<_> = {
-        let kernel = host.kernel.lock().unwrap();
-        let grants = kernel.grants_for(&chat);
-        assert!(grants.iter().any(|grant| grant.scope == llm_generate));
-        grants
+        let mut kernel = host.kernel.lock().unwrap();
+        let lost = kernel
+            .grants_for(&chat)
             .iter()
-            .filter(|grant| grant.scope != llm_generate)
+            .find(|grant| grant.scope == list_active)
+            .unwrap()
+            .grant_id
+            .clone();
+        // Lost without the owner's doing, so nothing remembers a refusal.
+        kernel.revoke_grant(&lost).unwrap();
+        kernel
+            .grants_for(&chat)
+            .iter()
             .map(|grant| grant.grant_id.clone())
             .collect()
     };
@@ -408,125 +508,31 @@ fn alpha_profile_chat_keeps_llm_grant_when_provider_is_replaced_and_chat_upgrade
             kernel.installed_app(&chat).unwrap().manifest.version,
             "0.7.1"
         );
-        let grants = kernel.grants_for(&chat);
-        assert!(
-            grants.iter().any(|grant| grant.scope == llm_generate),
-            "Chat must hold llm.generate on the first startup after the update"
-        );
-        let other_grants_after: Vec<_> = grants
+        let grants: Vec<_> = kernel
+            .grants_for(&chat)
             .iter()
-            .filter(|grant| grant.scope != llm_generate)
             .map(|grant| grant.grant_id.clone())
             .collect();
-        assert_eq!(other_grants_after, other_grants_before);
+        assert_eq!(grants, other_grants_before);
     }
+    let wanted = reopened.permission_memory.take_deferred().unwrap();
+    assert_eq!(wanted.len(), 1);
+    assert_eq!(wanted[0].1.scope, list_active);
+    tauri::async_runtime::block_on(crate::grants::issue_grant_group(
+        reopened.kernel.clone(),
+        chat.clone(),
+        vec![wanted[0].1.clone()],
+    ))
+    .unwrap();
+    assert!(reopened
+        .kernel
+        .lock()
+        .unwrap()
+        .grants_for(&chat)
+        .iter()
+        .any(|grant| grant.scope == list_active));
     drop(reopened);
     let _ = std::fs::remove_dir_all(path);
-}
-
-#[test]
-fn cancelling_mcp_dial_or_approval_releases_the_slot_for_retry() {
-    use app_host_kernel::services::chrome::{InstallApprovalDecision, InstallApprovalPrompt};
-    use std::sync::mpsc;
-    use std::time::Duration;
-
-    struct BlockingChrome(mpsc::Sender<mpsc::Sender<()>>);
-    impl TrustedChrome for BlockingChrome {
-        fn confirm_install(&self, prompt: InstallApprovalPrompt) -> InstallApprovalDecision {
-            let (release, wait) = mpsc::channel();
-            self.0.send(release).unwrap();
-            wait.recv_timeout(Duration::from_secs(10)).unwrap();
-            StartupTestChrome.confirm_install(prompt)
-        }
-        fn confirm_grant(&self, _: GrantIssuancePrompt) -> ApprovalDecision {
-            unreachable!()
-        }
-        fn approve_capability(&self, _: CapabilityApprovalPrompt) -> ApprovalDecision {
-            unreachable!()
-        }
-        fn confirm_event_subscriptions(&self, _: EventSubscriptionPrompt) -> ApprovalDecision {
-            unreachable!()
-        }
-        fn show_notice(&self, _: ChromeNotice) -> Result<(), ChromeNoticeError> {
-            Ok(())
-        }
-    }
-
-    let path = startup_test_dir("mcp-cancel");
-    let host = build_test_host(path.clone()).unwrap();
-    let (arrived, approval) = mpsc::channel();
-    *host.kernel.lock().unwrap() = Kernel::new(Arc::new(BlockingChrome(arrived)));
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let id = "cancel-test";
-    let mut server = McpServerConfigView {
-        id: id.into(),
-        display_name: "Cancellation test".into(),
-        transport: config::McpTransportConfig::StreamableHttp {
-            url: format!("http://{}/mcp", listener.local_addr().unwrap()),
-            authentication: config::McpHttpAuthentication::None,
-        },
-    };
-    let state = || HostState::direct(&host);
-    upsert_mcp_server(state(), server.clone()).unwrap();
-    tauri::async_runtime::block_on(async {
-        let connect = || tokio::spawn(connect_mcp_server_for_host(host.clone(), id.into(), true));
-        let task = connect();
-        let listener = tokio::net::TcpListener::from_std({
-            listener.set_nonblocking(true).unwrap();
-            listener
-        })
-        .unwrap();
-        let (socket, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(upsert_mcp_server(state(), server.clone())
-            .unwrap_err()
-            .contains("busy"));
-        assert!(delete_mcp_server(state(), id.into())
-            .unwrap_err()
-            .contains("busy"));
-        assert!(clear_mcp_http_auth_secret(state(), id.into())
-            .unwrap_err()
-            .contains("busy"));
-        task.abort();
-        assert!(task.await.unwrap_err().is_cancelled());
-        drop(socket);
-        server.transport = config::McpTransportConfig::Stdio {
-            command: "node".into(),
-            args: vec![
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../demo-mcp-server/server.mjs").into(),
-            ],
-        };
-        upsert_mcp_server(state(), server.clone()).unwrap();
-        let task = connect();
-        let release = approval.recv_timeout(Duration::from_secs(10)).unwrap();
-        task.abort();
-        assert!(task.await.unwrap_err().is_cancelled());
-        release.send(()).unwrap();
-        assert!(!host.mcp_connections.is_active(id).unwrap());
-        assert!(!host
-            .kernel
-            .lock()
-            .unwrap()
-            .is_app_live(&mcp::app_id_for_server(id)));
-        let retry = connect();
-        approval
-            .recv_timeout(Duration::from_secs(10))
-            .unwrap()
-            .send(())
-            .unwrap();
-        retry.await.unwrap().unwrap();
-        assert!(host
-            .kernel
-            .lock()
-            .unwrap()
-            .is_app_live(&mcp::app_id_for_server(id)));
-        disconnect_mcp_server(state(), id.into()).await.unwrap();
-        delete_mcp_server(state(), id.into()).unwrap();
-    });
-    drop(host);
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -548,65 +554,6 @@ fn fresh_profile_docs_shortcut_remains_inert_during_bootstrap() {
 
     drop(host);
     let _ = std::fs::remove_dir_all(path);
-}
-
-fn write_agent_worker_package(path: &std::path::Path) {
-    const APP_ID: &str = "com.example.agent-worker";
-    let worker = b"// activation-only agent worker fixture\n";
-    std::fs::create_dir_all(path.join("backend")).unwrap();
-    std::fs::write(path.join("backend/worker.mjs"), worker).unwrap();
-    let document = serde_json::json!({
-        "format_version": 1,
-        "id": APP_ID,
-        "version": "1.0.0",
-        "display_name": "Agent worker fixture",
-        "description": "Host-owned activation fixture.",
-        "min_host_version": "0.0.1",
-        "manifest": {
-            "capabilities": [{
-                "name": "agent.run",
-                "description": "Run the fixture agent.",
-                "input_schema": {
-                    "type": "object",
-                    "properties": {"messages": {"type": "array", "items": {"type": "object"}}},
-                    "required": ["messages"],
-                    "additionalProperties": false
-                },
-                "effect": "external-write"
-            }],
-            "artifact_types": [{
-                "name": "agent-transcript",
-                "description": "Fixture agent transcript.",
-                "json_schema": {"type": "array", "items": {"type": "object"}}
-            }]
-        },
-        "consumer_grant_requests": [{
-            "holder": "chat",
-            "request": {
-                "scope": {"kind": "exact-capability", "provider": APP_ID, "capability": "agent.run"},
-                "data_scope": {"kind": "none"},
-                "condition": "silent",
-                "reason": "Let Chat use the test agent adapter.",
-                "duration": {"kind": "non-expiring"}
-            }
-        }],
-        "backend": {
-            "kind": "agent-worker",
-            "authority_mode": "unsandboxed",
-            "protocol_version": 1,
-            "entry": "backend/worker.mjs"
-        },
-        "data": {"kind": "none"},
-        "integrity": {
-            "algorithm": "sha256",
-            "assets": {"backend/worker.mjs": format!("sha256-{:x}", Sha256::digest(worker))}
-        }
-    });
-    std::fs::write(
-        path.join("app.json"),
-        serde_json::to_vec_pretty(&document).unwrap(),
-    )
-    .unwrap();
 }
 
 fn seed_stale_mcp_app(path: &std::path::Path) -> Vec<u8> {
@@ -937,28 +884,6 @@ fn event_inbox_requires_live_binding_and_preserves_overflow_count() {
 }
 
 #[test]
-fn app_status_waits_for_manager_without_owning_kernel() {
-    let path = startup_test_dir("app-status-lock-order");
-    let host = build_test_host(path.clone()).unwrap();
-    let manager = host.app_manager.lock().unwrap();
-    let reader_host = host.clone();
-    let (started_tx, started_rx) = std::sync::mpsc::channel();
-    let reader = std::thread::spawn(move || {
-        started_tx.send(()).unwrap();
-        list_installed_apps(HostState::direct(&reader_host))
-    });
-
-    started_rx.recv().unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(50));
-    assert!(host.kernel.try_lock().is_ok());
-
-    drop(manager);
-    reader.join().unwrap().unwrap();
-    drop(host);
-    let _ = std::fs::remove_dir_all(path);
-}
-
-#[test]
 fn chat_choice_read_waits_for_a_kernel_transition() {
     let path = startup_test_dir("chat-choice-kernel-wait");
     let host = build_test_host(path.clone()).unwrap();
@@ -1005,631 +930,6 @@ fn tool_capability() -> CapabilityRef {
         provider: AppId::new("notes"),
         capability: CapabilityName::new("create"),
     }
-}
-
-#[test]
-fn editor_grant_uses_an_audit_reason_when_the_optional_reason_is_blank() {
-    let request = GrantEditorRequest {
-        holder: AppId::new("chat"),
-        scope: GrantScope::ExactCapability {
-            provider: AppId::new("llm-provider"),
-            capability: CapabilityName::new("llm.generate"),
-        },
-        data_scope: DataScope::None,
-        condition: GrantCondition::Silent,
-        duration: GrantDuration::NonExpiring,
-        reason: "  ".into(),
-        allow_all_provider_scope: false,
-        acknowledge_less_interactive_mcp: false,
-    };
-
-    assert_eq!(
-        request.grant_request().unwrap().reason,
-        "Added from the permissions page"
-    );
-}
-
-#[test]
-fn editor_grant_requires_acknowledgement_for_less_interactive_mcp_access() {
-    let mut request = GrantEditorRequest {
-        holder: AppId::new("chat"),
-        scope: GrantScope::ExactCapability {
-            provider: AppId::new("mcp-calendar"),
-            capability: CapabilityName::new("create_event"),
-        },
-        data_scope: DataScope::None,
-        condition: GrantCondition::Silent,
-        duration: GrantDuration::NonExpiring,
-        reason: "User chose silent access".into(),
-        allow_all_provider_scope: false,
-        acknowledge_less_interactive_mcp: false,
-    };
-
-    assert!(request.grant_request().is_err());
-    request.acknowledge_less_interactive_mcp = true;
-    assert!(request.grant_request().is_ok());
-}
-
-#[test]
-fn editor_rejects_an_equivalent_active_non_expiring_permission() {
-    let path = startup_test_dir("duplicate-editor-grant");
-    let host = build_test_host(path.clone()).unwrap();
-    tauri::async_runtime::block_on(install_bundled_apps_phased(
-        host.clone(),
-        host.config.clone(),
-        host.file_resources.clone(),
-    ))
-    .unwrap();
-    let request = GrantEditorRequest {
-        holder: AppId::new("chat"),
-        scope: GrantScope::ExactCapability {
-            provider: permissions_app::permissions_app_id(),
-            capability: CapabilityName::new(permissions_app::PROPOSE_GRANT),
-        },
-        data_scope: DataScope::None,
-        condition: GrantCondition::Silent,
-        duration: GrantDuration::NonExpiring,
-        reason: "Duplicate permission".into(),
-        allow_all_provider_scope: false,
-        acknowledge_less_interactive_mcp: false,
-    };
-
-    let error =
-        tauri::async_runtime::block_on(issue_editor_grant(HostState::direct(&host), request))
-            .unwrap_err();
-
-    assert_eq!(error, "an equivalent active permission already exists");
-    let matching = host
-        .kernel
-        .lock()
-        .unwrap()
-        .grants_for(&AppId::new("chat"))
-        .into_iter()
-        .filter(|grant| {
-            grant.scope
-                == (GrantScope::ExactCapability {
-                    provider: permissions_app::permissions_app_id(),
-                    capability: CapabilityName::new(permissions_app::PROPOSE_GRANT),
-                })
-        })
-        .count();
-    assert_eq!(matching, 1);
-    drop(host);
-    let _ = std::fs::remove_dir_all(path);
-}
-
-#[test]
-fn editor_rejects_artifact_capabilities_without_artifact_access() {
-    let path = startup_test_dir("unscoped-artifact-editor-grant");
-    let host = build_test_host(path.clone()).unwrap();
-    tauri::async_runtime::block_on(install_bundled_apps_phased(
-        host.clone(),
-        host.config.clone(),
-        host.file_resources.clone(),
-    ))
-    .unwrap();
-    let request = GrantEditorRequest {
-        holder: AppId::new("chat"),
-        scope: GrantScope::ExactCapability {
-            provider: artifacts_app::artifacts_app_id(),
-            capability: CapabilityName::new(artifacts_app::ARTIFACTS_READ),
-        },
-        data_scope: DataScope::None,
-        condition: GrantCondition::RequiresApproval,
-        duration: GrantDuration::NonExpiring,
-        reason: "Broken artifact access".into(),
-        allow_all_provider_scope: false,
-        acknowledge_less_interactive_mcp: false,
-    };
-
-    let error =
-        tauri::async_runtime::block_on(issue_editor_grant(HostState::direct(&host), request))
-            .unwrap_err();
-
-    assert_eq!(
-        error,
-        "Artifact permissions must allow selected artifacts or all current and future artifacts"
-    );
-    drop(host);
-    let _ = std::fs::remove_dir_all(path);
-}
-
-#[test]
-fn artifact_access_command_groups_exact_query_and_read_permissions() {
-    let path = startup_test_dir("grant-all-artifact-access");
-    let host = build_test_host(path.clone()).unwrap();
-    tauri::async_runtime::block_on(install_bundled_apps_phased(
-        host.clone(),
-        host.config.clone(),
-        host.file_resources.clone(),
-    ))
-    .unwrap();
-
-    tauri::async_runtime::block_on(grant_artifact_access(
-        HostState::direct(&host),
-        AppId::new("chat"),
-        artifacts_app::ArtifactAccessTarget::AllArtifacts,
-    ))
-    .unwrap();
-
-    let kernel = host.kernel.lock().unwrap();
-    let artifact_grants = kernel
-        .grants_for(&AppId::new("chat"))
-        .into_iter()
-        .filter(|grant| grant.scope.provider() == &artifacts_app::artifacts_app_id())
-        .collect::<Vec<_>>();
-    assert_eq!(artifact_grants.len(), 2);
-    assert!(artifact_grants
-        .iter()
-        .all(|grant| grant.data_scope == DataScope::AllResources));
-    assert!(artifact_grants
-        .iter()
-        .all(|grant| matches!(grant.scope, GrantScope::ExactCapability { .. })));
-    drop(kernel);
-    drop(host);
-    let _ = std::fs::remove_dir_all(path);
-}
-
-#[test]
-fn submitted_permission_proposal_issues_an_exact_approval_required_grant() {
-    let path = startup_test_dir("permission-proposal");
-    let host = build_test_host(path.clone()).unwrap();
-    tauri::async_runtime::block_on(install_bundled_apps_phased(
-        host.clone(),
-        host.config.clone(),
-        host.file_resources.clone(),
-    ))
-    .unwrap();
-
-    let artifact_id = {
-        let mut kernel = host.kernel.lock().unwrap();
-        let notes_capability = CapabilityName::new("notes.create");
-        let notes_handler: CapabilityHandler = Box::new(|_, _| {
-            Ok(CapabilityOutcome {
-                result: serde_json::json!({"created": true}),
-                artifacts: vec![],
-            })
-        });
-        let prepared = kernel
-            .prepare_install(
-                seal(AppManifest {
-                    app_id: AppId::new("com.example.notes"),
-                    version: "0.1.0".into(),
-                    display_name: "Notes".into(),
-                    description: "Permission proposal fixture".into(),
-                    capabilities: vec![CapabilityDeclaration {
-                        output_data_class: None,
-                        projection: false,
-                        name: notes_capability.clone(),
-                        description: "Create a note".into(),
-                        input_schema: serde_json::json!({
-                            "type": "object",
-                            "additionalProperties": false
-                        })
-                        .as_object()
-                        .unwrap()
-                        .clone(),
-                        output_schema: None,
-                        effect: CapabilityEffect::LocalWrite,
-                    }],
-                    surfaces: vec![],
-                    agents: vec![],
-                    skills: vec![],
-                    assistant_profiles: vec![],
-                    automations: vec![],
-                    connectors: vec![],
-                    config_declarations: vec![],
-                    artifact_types: vec![],
-                    extension_points: vec![],
-                    extension_contributions: vec![],
-                    grant_requests: vec![],
-                    event_subscriptions: vec![],
-                }),
-                std::collections::BTreeMap::from([(notes_capability, notes_handler)]),
-            )
-            .unwrap();
-        kernel.commit_install(prepared.await_approval()).unwrap();
-
-        let mut available = kernel
-            .available_capabilities_for(&AppId::new("chat"))
-            .unwrap();
-        permissions_app::contextualize_tools(&kernel, &AppId::new("chat"), &mut available).unwrap();
-        let list_tool = available
-            .iter()
-            .find(|view| {
-                view.provider_app_id == permissions_app::permissions_app_id()
-                    && view.capability == CapabilityName::new(permissions_app::LIST_ACTIVE)
-            })
-            .unwrap();
-        assert!(list_tool
-            .description
-            .contains("standing active capability grants"));
-        assert!(list_tool
-            .description
-            .contains("not necessarily a tool supplied to the model"));
-        let snapshot = list_tool.input_schema["properties"]["snapshot"]["const"].clone();
-        assert_eq!(snapshot["holder"], "chat");
-        assert!(snapshot["permissions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|permission| {
-                permission["provider"] == "llm-provider"
-                    && permission["capability"] == "llm.generate"
-            }));
-
-        let list_run_id = kernel
-            .start_run(
-                Initiator::App {
-                    app_id: AppId::new("chat"),
-                    reason: "test active permission inspection".into(),
-                },
-                "List active permissions",
-            )
-            .unwrap();
-        let prepared = match kernel
-            .prepare_invocation(
-                &list_run_id,
-                &app_host_kernel::primitives::capability::CapabilityRef {
-                    provider: permissions_app::permissions_app_id(),
-                    capability: CapabilityName::new(permissions_app::LIST_ACTIVE),
-                },
-                InvocationRequest {
-                    input: serde_json::json!({"snapshot": snapshot})
-                        .as_object()
-                        .unwrap()
-                        .clone(),
-                    data_scope: DataScope::None,
-                },
-            )
-            .unwrap()
-        {
-            PrepareInvocation::Prepared(prepared) => prepared,
-            PrepareInvocation::Refused(result) => panic!("permission read refused: {result:?}"),
-        };
-        let authorized = match kernel
-            .authorize_invocation(prepared.await_approval())
-            .unwrap()
-        {
-            app_host_kernel::kernel::AuthorizeInvocation::Authorized(authorized) => authorized,
-            app_host_kernel::kernel::AuthorizeInvocation::Refused(result) => {
-                panic!("permission read authorization refused: {result:?}")
-            }
-        };
-        let result = kernel.finalize_invocation(authorized.execute()).unwrap();
-        kernel
-            .end_run(&list_run_id, RunTerminalState::Completed)
-            .unwrap();
-        assert!(matches!(
-            result,
-            app_host_kernel::invocation::InvocationResult::Completed { ref result, .. }
-                if result["holder"] == "chat"
-        ));
-
-        let requestable_tool = available
-            .iter()
-            .find(|view| {
-                view.provider_app_id == permissions_app::permissions_app_id()
-                    && view.capability == CapabilityName::new(permissions_app::LIST_REQUESTABLE)
-            })
-            .unwrap();
-        let requestable_snapshot =
-            requestable_tool.input_schema["properties"]["snapshot"]["const"].clone();
-        assert!(requestable_snapshot["permissions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|permission| permission
-                == &serde_json::json!({
-                    "provider": "com.example.notes",
-                    "provider_display_name": "Notes",
-                    "capability": "notes.create",
-                    "description": "Create a note",
-                    "effect": "local-write"
-                })));
-
-        let requestable_run_id = kernel
-            .start_run(
-                Initiator::App {
-                    app_id: AppId::new("chat"),
-                    reason: "test requestable permission inspection".into(),
-                },
-                "List requestable permissions",
-            )
-            .unwrap();
-        let prepared = match kernel
-            .prepare_invocation(
-                &requestable_run_id,
-                &CapabilityRef {
-                    provider: permissions_app::permissions_app_id(),
-                    capability: CapabilityName::new(permissions_app::LIST_REQUESTABLE),
-                },
-                InvocationRequest {
-                    input: serde_json::json!({"snapshot": requestable_snapshot})
-                        .as_object()
-                        .unwrap()
-                        .clone(),
-                    data_scope: DataScope::None,
-                },
-            )
-            .unwrap()
-        {
-            PrepareInvocation::Prepared(prepared) => prepared,
-            PrepareInvocation::Refused(result) => {
-                panic!("requestable permission read refused: {result:?}")
-            }
-        };
-        let authorized = match kernel
-            .authorize_invocation(prepared.await_approval())
-            .unwrap()
-        {
-            app_host_kernel::kernel::AuthorizeInvocation::Authorized(authorized) => authorized,
-            app_host_kernel::kernel::AuthorizeInvocation::Refused(result) => {
-                panic!("requestable permission read authorization refused: {result:?}")
-            }
-        };
-        let result = kernel.finalize_invocation(authorized.execute()).unwrap();
-        kernel
-            .end_run(&requestable_run_id, RunTerminalState::Completed)
-            .unwrap();
-        assert!(matches!(
-            result,
-            app_host_kernel::invocation::InvocationResult::Completed { ref result, .. }
-                if result["permissions"].as_array().is_some_and(|permissions| {
-                    permissions.iter().any(|permission| {
-                        permission["provider"] == "com.example.notes"
-                            && permission["capability"] == "notes.create"
-                    })
-                })
-        ));
-
-        let proposal_tool = available
-            .iter()
-            .find(|view| {
-                view.provider_app_id == permissions_app::permissions_app_id()
-                    && view.capability == CapabilityName::new(permissions_app::PROPOSE_GRANT)
-            })
-            .unwrap();
-        assert!(proposal_tool.input_schema["oneOf"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|choice| {
-                choice["properties"]["provider"]["const"] == "com.example.notes"
-                    && choice["properties"]["capability"]["const"] == "notes.create"
-            }));
-        assert!(proposal_tool
-            .description
-            .contains("exact requestable choice"));
-        let proposal_snapshot =
-            proposal_tool.input_schema["properties"]["snapshot"]["const"].clone();
-
-        let run_id = kernel
-            .start_run(
-                Initiator::App {
-                    app_id: AppId::new("chat"),
-                    reason: "test permission proposal".into(),
-                },
-                "Propose permission",
-            )
-            .unwrap();
-        let prepared = match kernel
-            .prepare_invocation(
-                &run_id,
-                &permissions_app::propose_grant_ref(),
-                InvocationRequest {
-                    input: serde_json::json!({
-                        "provider": "com.example.notes",
-                        "capability": "notes.create",
-                        "reason": "Create the note requested by the user",
-                        "snapshot": proposal_snapshot
-                    })
-                    .as_object()
-                    .unwrap()
-                    .clone(),
-                    data_scope: DataScope::None,
-                },
-            )
-            .unwrap()
-        {
-            PrepareInvocation::Prepared(prepared) => prepared,
-            PrepareInvocation::Refused(result) => panic!("proposal refused: {result:?}"),
-        };
-        let authorized = match kernel
-            .authorize_invocation(prepared.await_approval())
-            .unwrap()
-        {
-            app_host_kernel::kernel::AuthorizeInvocation::Authorized(authorized) => authorized,
-            app_host_kernel::kernel::AuthorizeInvocation::Refused(result) => {
-                panic!("proposal authorization refused: {result:?}")
-            }
-        };
-        let result = kernel.finalize_invocation(authorized.execute()).unwrap();
-        kernel
-            .end_run(&run_id, RunTerminalState::Completed)
-            .unwrap();
-        match result {
-            app_host_kernel::invocation::InvocationResult::Completed { artifacts, .. } => {
-                artifacts[0].artifact_id.clone()
-            }
-            other => panic!("proposal failed: {other:?}"),
-        }
-    };
-
-    let submission = tauri::async_runtime::block_on(submit_permission_proposal(
-        HostState::direct(&host),
-        artifact_id.clone(),
-    ))
-    .unwrap();
-    let PermissionProposalSubmission::Issued {
-        effective_condition,
-        ..
-    } = submission
-    else {
-        panic!("proposal was not issued")
-    };
-    assert_eq!(effective_condition, GrantCondition::RequiresApproval);
-    let kernel = host.kernel.lock().unwrap();
-    assert!(kernel.grants_for(&AppId::new("chat")).iter().any(|grant| {
-        grant.condition == GrantCondition::RequiresApproval
-            && grant.scope
-                == (GrantScope::ExactCapability {
-                    provider: AppId::new("com.example.notes"),
-                    capability: CapabilityName::new("notes.create"),
-                })
-    }));
-    let mut available_after_grant = kernel
-        .available_capabilities_for(&AppId::new("chat"))
-        .unwrap();
-    // Simulate a later caller narrowing the turn's tool list. Permission state
-    // must still come from the broker, not from this transient presentation.
-    available_after_grant.retain(|view| view.provider_app_id != AppId::new("com.example.notes"));
-    permissions_app::contextualize_tools(&kernel, &AppId::new("chat"), &mut available_after_grant)
-        .unwrap();
-    let active_after_grant = available_after_grant
-        .iter()
-        .find(|view| {
-            view.provider_app_id == permissions_app::permissions_app_id()
-                && view.capability == CapabilityName::new(permissions_app::LIST_ACTIVE)
-        })
-        .unwrap();
-    assert!(
-        active_after_grant.input_schema["properties"]["snapshot"]["const"]["permissions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|permission| {
-                permission["provider"] == "com.example.notes"
-                    && permission["capability"] == "notes.create"
-            })
-    );
-    let requestable_after_grant = available_after_grant
-        .iter()
-        .find(|view| {
-            view.provider_app_id == permissions_app::permissions_app_id()
-                && view.capability == CapabilityName::new(permissions_app::LIST_REQUESTABLE)
-        })
-        .unwrap();
-    assert!(
-        !requestable_after_grant.input_schema["properties"]["snapshot"]["const"]["permissions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|permission| {
-                permission["provider"] == "com.example.notes"
-                    && permission["capability"] == "notes.create"
-            })
-    );
-    assert!(available_after_grant.iter().any(|view| {
-        view.provider_app_id == permissions_app::permissions_app_id()
-            && view.capability == CapabilityName::new(permissions_app::PROPOSE_GRANT)
-    }));
-    drop(kernel);
-
-    let repeated = tauri::async_runtime::block_on(submit_permission_proposal(
-        HostState::direct(&host),
-        artifact_id.clone(),
-    ))
-    .unwrap();
-    assert!(matches!(
-        repeated,
-        PermissionProposalSubmission::AlreadyActive {
-            effective_condition: GrantCondition::RequiresApproval,
-            ..
-        }
-    ));
-
-    host.kernel
-        .lock()
-        .unwrap()
-        .issue_grant(
-            &AppId::new("chat"),
-            &GrantRequest {
-                scope: GrantScope::ExactCapability {
-                    provider: AppId::new("com.example.notes"),
-                    capability: CapabilityName::new("notes.create"),
-                },
-                data_scope: DataScope::None,
-                condition: GrantCondition::Silent,
-                duration: GrantDuration::NonExpiring,
-                reason: "User deliberately relaxed the permission policy".into(),
-            },
-        )
-        .unwrap();
-    let less_interactive = tauri::async_runtime::block_on(submit_permission_proposal(
-        HostState::direct(&host),
-        artifact_id,
-    ))
-    .unwrap();
-    assert!(matches!(
-        less_interactive,
-        PermissionProposalSubmission::AlreadyActive {
-            effective_condition: GrantCondition::Silent,
-            ..
-        }
-    ));
-
-    drop(host);
-    let _ = std::fs::remove_dir_all(path);
-}
-
-#[test]
-fn permission_proposal_is_hidden_when_every_installed_capability_is_granted() {
-    let path = startup_test_dir("no-requestable-permissions");
-    let host = build_test_host(path.clone()).unwrap();
-    tauri::async_runtime::block_on(install_bundled_apps_phased(
-        host.clone(),
-        host.config.clone(),
-        host.file_resources.clone(),
-    ))
-    .unwrap();
-
-    let mut kernel = host.kernel.lock().unwrap();
-    let providers = kernel
-        .installed_apps()
-        .filter(|app| !app.manifest.capabilities.is_empty())
-        .map(|app| app.manifest.app_id.clone())
-        .collect::<Vec<_>>();
-    for provider in providers {
-        kernel
-            .issue_grant(
-                &AppId::new("chat"),
-                &GrantRequest {
-                    scope: GrantScope::AllProviderCapabilities { provider },
-                    data_scope: DataScope::None,
-                    condition: GrantCondition::Silent,
-                    duration: GrantDuration::NonExpiring,
-                    reason: "Test complete permission catalog".into(),
-                },
-            )
-            .unwrap();
-    }
-
-    let mut available = kernel
-        .available_capabilities_for(&AppId::new("chat"))
-        .unwrap();
-    permissions_app::contextualize_tools(&kernel, &AppId::new("chat"), &mut available).unwrap();
-    let requestable = available
-        .iter()
-        .find(|view| {
-            view.provider_app_id == permissions_app::permissions_app_id()
-                && view.capability == CapabilityName::new(permissions_app::LIST_REQUESTABLE)
-        })
-        .unwrap();
-    assert!(
-        requestable.input_schema["properties"]["snapshot"]["const"]["permissions"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
-    assert!(!available.iter().any(|view| {
-        view.provider_app_id == permissions_app::permissions_app_id()
-            && view.capability == CapabilityName::new(permissions_app::PROPOSE_GRANT)
-    }));
-
-    drop(kernel);
-    drop(host);
-    let _ = std::fs::remove_dir_all(path);
 }
 
 #[test]
@@ -1707,61 +1007,6 @@ fn harmless_bundled_app_manifest_upgrade_preserves_authority() {
             .version,
         llm_provider::llm_provider_manifest().version
     );
-    drop(kernel);
-    drop(host);
-    let _ = std::fs::remove_dir_all(path);
-}
-
-#[test]
-fn agent_worker_package_installs_and_grants_chat() {
-    let path = startup_test_dir("agent-worker-package");
-    let host = build_test_host(path.clone()).unwrap();
-    tauri::async_runtime::block_on(install_bundled_apps_phased(
-        host.clone(),
-        host.config.clone(),
-        host.file_resources.clone(),
-    ))
-    .unwrap();
-    let package_dir = path.join("agent-package");
-    write_agent_worker_package(&package_dir);
-    let (record, prepared) = {
-        let mut manager = host.app_manager.lock().unwrap();
-        let inspection = manager.inspect(&package_dir).unwrap();
-        assert!(inspection.installable);
-        assert_eq!(inspection.signature.label(), "unsigned");
-        let record = manager
-            .install_record(
-                &inspection.staged_id,
-                &inspection.package_digest,
-                "2026-07-17T00:00:00Z",
-            )
-            .unwrap();
-        assert_eq!(record.revisions[0].signature_verdict, "unsigned");
-        assert!(record.revisions[0].signature_key_id.is_none());
-        let prepared = manager
-            .prepare_activation_with_invoker(&record.id, host.kernel_invoker.clone())
-            .unwrap();
-        (record, prepared)
-    };
-
-    tauri::async_runtime::block_on(activate_managed_app(
-        host.clone(),
-        record.id.clone(),
-        prepared,
-    ))
-    .unwrap();
-
-    let kernel = host.kernel.lock().unwrap();
-    assert!(kernel
-        .installed_app(&AppId::new("com.example.agent-worker"))
-        .is_ok());
-    assert!(kernel.grants_for(&AppId::new("chat")).iter().any(|grant| {
-        grant.scope
-            == GrantScope::ExactCapability {
-                provider: AppId::new("com.example.agent-worker"),
-                capability: CapabilityName::new("agent.run"),
-            }
-    }));
     drop(kernel);
     drop(host);
     let _ = std::fs::remove_dir_all(path);
@@ -2260,4 +1505,41 @@ fn surface_action_recording_failure_says_whether_the_action_ran() {
         drop(host);
         let _ = std::fs::remove_dir_all(path);
     }
+}
+
+#[test]
+fn a_revoked_permission_is_not_asked_for_again_after_a_restart() {
+    let path = startup_test_dir("revoked-stays-revoked");
+    let chat = AppId::new("chat");
+    let host = build_test_host(path.clone()).unwrap();
+    let install = |host: Arc<Host>| {
+        tauri::async_runtime::block_on(install_bundled_apps_phased(
+            host.clone(),
+            host.config.clone(),
+            host.file_resources.clone(),
+        ))
+        .unwrap();
+    };
+    install(host.clone());
+    let held = {
+        let mut kernel = host.kernel.lock().unwrap();
+        let grant = kernel.grants_for(&chat)[0].grant_id.clone();
+        host.permission_memory.revoke(&mut kernel, &grant).unwrap();
+        kernel.grants_for(&chat).len()
+    };
+    drop(host);
+
+    let reopened = build_test_host(path.clone()).unwrap();
+    install(reopened.clone());
+    assert!(reopened
+        .permission_memory
+        .take_deferred()
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        reopened.kernel.lock().unwrap().grants_for(&chat).len(),
+        held
+    );
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(path);
 }

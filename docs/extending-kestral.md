@@ -38,7 +38,7 @@ changes app state. [Writing app packages]({{ internal_link_prefix }}{% link writ
 explains how to turn that starter into a specific product.
 
 For a backend-driven example, see the
-[Hindsight Memory example]({{ internal_link_prefix }}{% link hindsight-memory.md %}). It pairs an
+[Hindsight Memory app]({{ internal_link_prefix }}{% link hindsight-memory.md %}). It pairs an
 MCP stdio backend with a dashboard, a Chat conversation strip, Chat tools bound
 to the current conversation, and a versioned app-data file.
 

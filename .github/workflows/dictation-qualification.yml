@@ -10,7 +10,7 @@ on:
     paths:
       - .github/workflows/dictation-qualification.yml
       - scripts/qualify-dictation.mjs
-      - examples/dictation/**
+      - apps/dictation/**
       - host/src/lib/chat/Dictation.svelte
       - host/src/lib/chat/opusInMp4.ts
       - host/src/lib/chat/recording.ts

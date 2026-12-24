@@ -13,7 +13,8 @@ use super::{
 pub fn conversation_history(transcript: &[ChatMessage]) -> Vec<LlmChatMessage> {
     let mut history = transcript
         .iter()
-        .filter_map(history_message)
+        .enumerate()
+        .filter_map(|(index, view)| history_message(view, is_partial_reply(transcript, index)))
         .collect::<Vec<_>>();
     if history.len() > MAX_HISTORY_MESSAGES {
         history.drain(..history.len() - MAX_HISTORY_MESSAGES);
@@ -33,7 +34,25 @@ pub fn conversation_history(transcript: &[ChatMessage]) -> Vec<LlmChatMessage> {
     history
 }
 
-fn history_message(view: &ChatMessage) -> Option<LlmChatMessage> {
+/// Marks text the host wrote into an assistant turn, so the model does not read
+/// it back as something it said.
+const HOST_STATUS_PREFIX: &str = "[host status, not a model reply]";
+
+/// How `keep_partial_reply` opens the explanation behind a reply that stopped
+/// part-way.
+pub(crate) const INCOMPLETE_REPLY_PREFIX: &str = "The reply above is incomplete.";
+
+/// Whether this stopped turn is the model's own text, kept ahead of the host's
+/// explanation of why it stopped.
+fn is_partial_reply(transcript: &[ChatMessage], index: usize) -> bool {
+    transcript.get(index + 1).is_some_and(|next| {
+        next.role == ChatMessageRole::Assistant
+            && next.status == transcript[index].status
+            && next.text.starts_with(INCOMPLETE_REPLY_PREFIX)
+    })
+}
+
+fn history_message(view: &ChatMessage, partial_reply: bool) -> Option<LlmChatMessage> {
     let plain = |role: &str, content: String| LlmChatMessage {
         role: role.into(),
         content,
@@ -49,9 +68,16 @@ fn history_message(view: &ChatMessage) -> Option<LlmChatMessage> {
         ChatMessageRole::User => (view.status == Some(ChatMessageStatus::Completed))
             .then(|| plain("user", view.text.clone())),
         // Replay assistant turns unless they are still in flight, so a failed or
-        // refused answer stays part of the record the model reasons over.
-        ChatMessageRole::Assistant => (view.status != Some(ChatMessageStatus::Pending))
-            .then(|| plain("assistant", view.text.clone())),
+        // refused answer stays part of the record the model reasons over. Text
+        // of a failed or cancelled turn is the host's explanation, except for
+        // the partial reply kept ahead of it.
+        ChatMessageRole::Assistant => match view.status {
+            Some(ChatMessageStatus::Pending) => None,
+            Some(ChatMessageStatus::Failed | ChatMessageStatus::Cancelled) if !partial_reply => {
+                Some(plain("assistant", format!("{HOST_STATUS_PREFIX} {text}")))
+            }
+            _ => Some(plain("assistant", view.text.clone())),
+        },
         ChatMessageRole::ToolStatus => match view.status {
             Some(ChatMessageStatus::Completed) if view.run_id.is_some() => {
                 Some(plain("assistant", format!("[tool success] {text}")))

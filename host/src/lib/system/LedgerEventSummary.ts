@@ -36,6 +36,8 @@ export function ledgerEventSummary(record: LedgerRecord): string {
       return `Approval granted for ${capabilityLabel(event.capability)}`;
     case "approval-denied":
       return `Approval denied for ${capabilityLabel(event.capability)}`;
+    case "approval-expired":
+      return `Approval request for ${capabilityLabel(event.capability)} expired unanswered`;
     case "artifact-produced":
       return `Produced ${event.artifact_type}`;
     case "run-ended":
@@ -56,6 +58,7 @@ export function ledgerEventDetail(record: LedgerRecord): string | null {
     case "approval-requested":
     case "approval-granted":
     case "approval-denied":
+    case "approval-expired":
       return `Grant ${event.grant_id} · Requested scope: ${dataScopeLabel(event.data_scope)}`;
     case "invocation-refused":
     case "invocation-cancelled":

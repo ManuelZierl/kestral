@@ -51,11 +51,14 @@ impl Trigger {
             Self::Cron { expression }
                 if expression.len() <= 128 && expression.split_whitespace().count() == 5 =>
             {
+                const INVALID: &str =
+                    "That cron schedule is not valid. Use five fields: minute, hour, \
+                    day, month and weekday, for example 0 9 * * 1-5.";
                 Cron::from_str(expression)
-                    .map_err(|e| e.to_string())?
+                    .map_err(|_| INVALID)?
                     .find_next_occurrence(&now, false)
                     .map(Some)
-                    .map_err(|e| e.to_string())
+                    .map_err(|_| INVALID.into())
             }
             Self::Event {
                 topic,
@@ -197,10 +200,36 @@ impl Routine {
         self.history.truncate(HISTORY_LIMIT);
     }
 
-    pub fn pause(&mut self, reason: &str) {
+    pub fn pause(&mut self, reason: &str, run_id: Option<RunId>) {
         self.paused = true;
         self.pause_reason = Some(reason.into());
-        self.record(None, reason);
+        self.record(run_id, reason);
+    }
+
+    /// Pause for one Run at most once, so a resume the owner chose since
+    /// survives further restarts.
+    pub fn pause_once(&mut self, reason: &str, run_id: &RunId) {
+        let paused_before = self
+            .history
+            .iter()
+            .any(|e| e.run_id.as_ref() == Some(run_id) && e.message == reason);
+        if !paused_before {
+            self.pause(reason, Some(run_id.clone()));
+        }
+    }
+
+    pub fn redefine(&mut self, spec: RoutineSpec) -> Result<(), String> {
+        if !self.active.is_empty() {
+            return Err("A run is still open. Pause the routine, then edit it".into());
+        }
+        self.next_at = spec.trigger.next(Utc::now())?;
+        // The stored runs must fit the new limit; the newest ones count.
+        let excess = self.starts.len().saturating_sub(spec.budget.max_runs);
+        self.starts.drain(..excess);
+        self.spec = spec;
+        self.failures = 0;
+        self.record(None, "Edited");
+        Ok(())
     }
 
     pub fn resume(&mut self) -> Result<(), String> {
@@ -222,7 +251,7 @@ impl Routine {
         let cutoff = now - chrono::Duration::seconds(i64::from(b.window_seconds));
         self.starts.retain(|at| *at > cutoff);
         if self.starts.len() >= b.max_runs {
-            self.pause("Paused: rolling run budget exhausted");
+            self.pause("Paused: rolling run budget exhausted", None);
         } else if self.active.len() >= b.max_concurrent {
             return Ok(false);
         } else {
@@ -234,6 +263,13 @@ impl Routine {
         Ok(true)
     }
 
+    /// Close a Run without judging the provider: an unanswered approval or a
+    /// step left over from a restart neither trips nor resets the breaker.
+    pub fn settle(&mut self, run_id: &RunId, message: &str) {
+        self.active.remove(run_id);
+        self.record(Some(run_id.clone()), message);
+    }
+
     pub fn finish(&mut self, run_id: &RunId, success: bool, child_limit: bool, message: &str) {
         self.active.remove(run_id);
         self.record(Some(run_id.clone()), message);
@@ -243,9 +279,9 @@ impl Routine {
             self.failures.saturating_add(1)
         };
         if child_limit {
-            self.pause("Paused: child invocation budget exhausted");
+            self.pause("Paused: child invocation budget exhausted", None);
         } else if self.failures >= self.spec.budget.max_failures {
-            self.pause("Paused: consecutive failure limit reached");
+            self.pause("Paused: consecutive failure limit reached", None);
         }
     }
 }
@@ -312,6 +348,12 @@ impl Store {
         }
         let mut candidate = self.document.clone();
         candidate.routines.push(routine);
+        self.commit(candidate)
+    }
+
+    pub fn remove(&mut self, id: &str) -> Result<(), String> {
+        let mut candidate = self.document.clone();
+        candidate.routines.retain(|r| r.id != id);
         self.commit(candidate)
     }
 
