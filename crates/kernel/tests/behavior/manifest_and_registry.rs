@@ -419,3 +419,22 @@ fn uninstalled_app_cannot_keep_acting_through_an_open_run() {
         .unwrap_err();
     assert!(matches!(error, KernelError::RunAlreadyEnded(_)));
 }
+
+#[test]
+fn renaming_an_app_changes_only_its_name_and_keeps_its_grants() {
+    let (mut kernel, _, _) = test_kernel();
+    install_notes(&mut kernel, GrantCondition::Silent);
+    install_chat(&mut kernel);
+    let before = kernel.installed_app(&notes_app()).unwrap().manifest.clone();
+    let grants = kernel.grants_for(&chat_app()).len();
+
+    kernel.rename_app(&notes_app(), "Journal").unwrap();
+
+    let after = kernel.installed_app(&notes_app()).unwrap().manifest.clone();
+    assert_eq!(after.display_name, "Journal");
+    assert_eq!(after.capabilities, before.capabilities);
+    assert_eq!(after.grant_requests, before.grant_requests);
+    assert_eq!(kernel.grants_for(&chat_app()).len(), grants);
+    assert!(kernel.is_app_live(&notes_app()));
+    assert!(kernel.rename_app(&notes_app(), "").is_err());
+}

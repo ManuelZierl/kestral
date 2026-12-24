@@ -80,6 +80,11 @@ export KESTRAL_DATA_DIR="$HOME/.local/share/kestral-alpha"
 ./host-server
 ```
 
+This foreground process ends with your SSH session. For a backend that keeps
+running, use the systemd unit in the
+[secure LAN access guide]({{ internal_link_prefix }}{% link lan-access.md %}#3-run-the-backend-on-loopback)
+with your own origin.
+
 `HOST_RESOURCE_DIR` lets the backend locate the packaged Node runtime and
 provider worker. When `KESTRAL_WORKER_RESOURCE_DIR` is unset, the backend uses
 the same resource root for provider and external agent workers.
@@ -159,6 +164,11 @@ not on `/api/*`. Custom app documents are returned under
 must be frameable by that same trusted origin. A proxy that appends the shell
 CSP or `X-Frame-Options: DENY` to those responses will stop every custom app
 surface from starting.
+
+The published `v0.1.0-alpha.1` client starts from an inline script, so this
+policy leaves its page blank. For that release only, use the
+[documented exceptions]({{ internal_link_prefix }}{% link lan-access.md %}#exceptions-for-the-published-v010-alpha1).
+Later clients contain no inline script.
 
 `microphone=(self)` lets the optional Chat dictation request the microphone on
 the Kestral origin only; the browser still asks before any capture. Custom app
@@ -281,7 +291,8 @@ the browser, custom-surface progress is bridged by request ID, package paths and
 File Broker paths refer to the Ubuntu host, and browser-local file dialogs are
 intentionally not treated as host filesystem access.
 
-For ChatGPT Codex sign-in in split mode, choose **Device code login**. Browser
+For ChatGPT Codex sign-in from a browser client, **Device code login** is
+preselected. Browser
 login starts a loopback callback listener beside the provider worker on the
 Ubuntu backend, so a callback to the client device's `localhost` cannot reach
 it. Device-code login avoids that callback topology.
@@ -339,11 +350,22 @@ The minimum acceptance result is:
 2. Apps, Settings, Artifacts, and System views load without remote transport errors.
 3. **Sign out** revokes the server session and returns to the connection screen.
 
+The connection screen leads with **Sign in with passkey**, or with pairing when
+no passkey is registered yet. **Cancel** closes a waiting passkey prompt. A
+pairing code is used up as soon as pairing starts, so a cancelled pairing needs
+a new code. **Check connection** also names the address the backend accepts; to
+make that possible `/api/auth/status` reports `HOST_REMOTE_ORIGIN` without
+sign-in. **Sign out** asks first.
+
 Starting another connection closes the previous event stream. A late response
 from an earlier pairing, sign-in or sign-out attempt cannot change the active
 connection in the client.
 Signing out stops workspace polling and clears in-memory workspace data,
 including unsent drafts. Signing back in loads the active profile again.
+When a session ends on its own, for example because the backend restarted, the
+sign-in page says so and unsent text stays in the tab until you sign in again.
+While the backend does not answer, Kestral shows **Can't reach your Kestral
+host** and keeps trying; a busy backend is retried silently.
 Chat selection and pending retry IDs are scoped to that host and profile.
 4. Reconnecting and restarting `host-server` preserves the test profile.
 5. Install a compatible test app package from its own checkout or release,
@@ -425,11 +447,12 @@ the background. Check the thread before retrying an interrupted send.
 By default, unsent text stays in memory. In browser Chat, **Keep unsent text
 in this tab across reloads** saves current and future unsent text in the
 tab's `sessionStorage` as plaintext. Only enable it on a trusted device.
-Recovery requires the same login, host, profile and thread. It never sends
-recovered text automatically. Submitting clears that draft; disabling the
+Recovery requires the same host, profile and thread, after the same login or
+after a session that ended without **Sign out**. It never sends recovered text
+automatically. Submitting clears that draft; disabling the
 option or signing out clears this tab's saved drafts. Browser tab duplication
 and session restoration can copy or retain storage. Closing a tab, losing the
-session, storage eviction or restarting the host can lose drafts.
+or storage eviction can lose drafts.
 Physical iOS and Android home-screen workflows are not yet qualified.
 
 The SSE stream uses the same HttpOnly owner-session cookie as command requests.

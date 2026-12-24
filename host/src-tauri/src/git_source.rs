@@ -22,6 +22,20 @@ const MAX_FETCH_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_PACKAGE_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_PACKAGE_FILES: usize = 10_000;
 
+/// Where an app lives: a repository, and optionally one folder of it at one
+/// branch or tag. The second form is the address a browser shows for a folder.
+#[derive(Debug, PartialEq, Eq)]
+struct AppAddress {
+    repository: Url,
+    folder: Option<RepositoryFolder>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct RepositoryFolder {
+    revision: String,
+    path: String,
+}
+
 #[derive(Debug)]
 struct ValidatedGitUrl {
     url: Url,
@@ -51,12 +65,66 @@ pub(crate) fn export_public_repository(
     git_url: &str,
     staging_root: &Path,
 ) -> Result<ExportedRepository, String> {
-    let url = validate_public_git_url(git_url)?;
-    export_repository(&url, staging_root)
+    let address = parse_app_address(git_url)?;
+    let url = validate_public_git_url(address.repository)?;
+    export_repository(&url, address.folder.as_ref(), staging_root)
 }
 
-fn validate_public_git_url(git_url: &str) -> Result<ValidatedGitUrl, String> {
-    let url = Url::parse(git_url).map_err(|error| format!("invalid Git URL: {error}"))?;
+/// Splits `<repository>/tree/<revision>/<folder>` (GitHub, Gitea) and
+/// `<repository>/-/tree/<revision>/<folder>` (GitLab). Every other address is
+/// a plain repository.
+fn parse_app_address(git_url: &str) -> Result<AppAddress, String> {
+    let mut url = Url::parse(git_url).map_err(|error| format!("invalid Git URL: {error}"))?;
+    let segments: Vec<String> = url
+        .path_segments()
+        .map(|parts| {
+            parts
+                .filter(|part| !part.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    // Owner and repository name come first, so "tree" cannot be one of them.
+    let Some(marker) = (2..segments.len()).find(|index| segments[*index] == "tree") else {
+        return Ok(AppAddress {
+            repository: url,
+            folder: None,
+        });
+    };
+    let [revision, folder @ ..] = &segments[marker + 1..] else {
+        return Err("the folder address must name a branch or tag after 'tree'".into());
+    };
+    if let Some(unsafe_part) = segments[marker + 1..]
+        .iter()
+        .find(|part| !is_plain_name(part))
+    {
+        return Err(format!(
+            "the folder address contains '{unsafe_part}'; use letters, digits, '.', '_' and '-' only"
+        ));
+    }
+    let repository_end = marker - usize::from(segments[marker - 1] == "-");
+    url.set_path(&segments[..repository_end].join("/"));
+    url.set_query(None);
+    url.set_fragment(None);
+    Ok(AppAddress {
+        repository: url,
+        folder: Some(RepositoryFolder {
+            revision: revision.clone(),
+            path: folder.join("/"),
+        }),
+    })
+}
+
+/// A name that Git cannot read as an option, a revision operator or a parent.
+fn is_plain_name(name: &str) -> bool {
+    !name.starts_with(['-', '.'])
+        && !name.contains("..")
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+fn validate_public_git_url(url: Url) -> Result<ValidatedGitUrl, String> {
     if url.scheme() != "https" {
         return Err("public Git URLs must use HTTPS".into());
     }
@@ -121,6 +189,7 @@ fn is_public_ip(address: IpAddr) -> bool {
 
 fn export_repository(
     git_url: &ValidatedGitUrl,
+    folder: Option<&RepositoryFolder>,
     staging_root: &Path,
 ) -> Result<ExportedRepository, String> {
     fs::create_dir_all(staging_root)
@@ -156,15 +225,35 @@ fn export_repository(
             .arg(&repository)
             .args(["fetch", "--depth=1", "--no-tags"])
             .arg(git_url.url.as_str())
-            .arg("HEAD");
+            .arg(folder.map_or("HEAD", |folder| folder.revision.as_str()));
         run_git(&mut fetch, &temporary_root, "fetch repository")?;
+        let tree = folder.map_or("FETCH_HEAD".to_string(), |folder| {
+            format!("FETCH_HEAD:{}", folder.path)
+        });
+        if let Some(folder) = folder {
+            run_git(
+                Command::new("git").arg("--git-dir").arg(&repository).args([
+                    "cat-file",
+                    "-e",
+                    &format!("{tree}^{{tree}}"),
+                ]),
+                &temporary_root,
+                "find folder",
+            )
+            .map_err(|_| {
+                format!(
+                    "the repository has no folder '{}' at '{}'",
+                    folder.path, folder.revision
+                )
+            })?;
+        }
         run_git(
             Command::new("git")
                 .args(["--git-dir"])
                 .arg(&repository)
                 .args(["archive", "--format=tar", "--output"])
                 .arg(&archive)
-                .arg("FETCH_HEAD"),
+                .arg(&tree),
             &temporary_root,
             "export repository",
         )?;

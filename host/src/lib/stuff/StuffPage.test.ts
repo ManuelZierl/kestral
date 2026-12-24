@@ -85,15 +85,54 @@ describe("StuffPage artifact access", () => {
     expect(screen.queryByText("Allow Chat")).toBeNull();
   });
 
-  it("applies retention only to the selected type", async () => {
+  it("says how many artifacts retention purges before applying it to that type only", async () => {
     render(StuffPage);
-    await fireEvent.change(screen.getByLabelText("Type"), { target: { value: "report" } });
-    await fireEvent.click(screen.getByText("Manage retention"));
-    const input = await screen.findByRole("spinbutton") as HTMLInputElement;
+    await waitFor(() => expect(api.artifactRetention).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByText(/report after 30 days/)).toBeTruthy());
+    await fireEvent.change(screen.getByLabelText("Keep artifacts of type"), { target: { value: "report" } });
+    const input = screen.getByRole("spinbutton") as HTMLInputElement;
     expect(input.value).toBe("30");
     await fireEvent.input(input, { target: { value: "7" } });
+    expect(screen.getByText("1 item will be purged now")).toBeTruthy();
+    expect(api.setArtifactRetention).not.toHaveBeenCalled();
     await fireEvent.click(screen.getByText("Apply retention"));
     expect(api.setArtifactRetention).toHaveBeenCalledWith("report", 7);
+  });
+
+  it("lists newest first, keeps model replies out until asked and pages the rest", async () => {
+    const at = (index: number, over: Partial<Artifact> = {}): Artifact => ({
+      ...artifact,
+      artifact_id: `artifact-${index}`,
+      title: `Report ${index}`,
+      provenance: { ...artifact.provenance, recorded_at: new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString() },
+      ...over,
+    });
+    const reply = at(99, {
+      artifact_type: "llm-response",
+      title: "LLM response (stop)",
+      content: { message: { role: "assistant", content: "The answer" }, finish_reason: "stop" },
+    });
+    artifacts.set([...Array.from({ length: 25 }, (_, index) => at((index * 7) % 25)), reply]);
+    render(StuffPage);
+    const titles = () => screen.getAllByRole("article").map((card) => card.querySelector("h2")?.textContent);
+
+    expect(titles()).toHaveLength(20);
+    expect(titles().slice(0, 3)).toEqual(["Report 24", "Report 23", "Report 22"]);
+    await fireEvent.click(screen.getByRole("button", { name: "Older" }));
+    expect(titles()).toEqual(["Report 4", "Report 3", "Report 2", "Report 1", "Report 0"]);
+
+    await fireEvent.click(screen.getByLabelText("Show model replies (1)"));
+    expect(titles()[0]).toBe("Model reply");
+    expect(screen.getByText("The answer", { selector: "p.preview" })).toBeTruthy();
+  });
+
+  it("says there are only model replies, and speaks of filters only when one is set", async () => {
+    artifacts.set([{ ...artifact, artifact_type: "llm-response", content: { message: { content: "Hi" } } }]);
+    render(StuffPage);
+    expect(screen.getByText("Only model replies so far")).toBeTruthy();
+    expect(screen.queryByText("No matching artifacts")).toBeNull();
+    await fireEvent.input(screen.getByRole("searchbox"), { target: { value: "nothing" } });
+    expect(screen.getByText("No matching artifacts")).toBeTruthy();
   });
 
   it("lets the user allow one artifact without entering a resource id", async () => {

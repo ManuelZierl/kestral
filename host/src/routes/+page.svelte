@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
+  import { startAddressSync } from "$lib/shell/address";
   import AppsPage from "$lib/apps/AppsPage.svelte";
   import ChatSurface from "$lib/chat/ChatSurface.svelte";
   import HostShell from "$lib/shell/HostShell.svelte";
@@ -19,12 +20,17 @@
     shellError,
     startPolling,
     disconnectWorkspace,
+    hostInitialized,
     type Tab,
   } from "$lib/stores/hostState";
   import { workspaceSession } from "$lib/stores/workspace";
 
   let mounted = $state(false);
   const connected = $derived(!needsRemoteConnection() || $remoteConnectionAuthenticated);
+
+  $effect(() => {
+    if (connected && $hostInitialized) return untrack(() => startAddressSync());
+  });
 
   onMount(() => {
     let active = true;

@@ -1,9 +1,11 @@
 <script lang="ts">
+  import { counted } from "$lib/plural";
   import { artifacts } from "$lib/stores/artifacts";
   import { apps } from "$lib/stores/apps";
   import { chatThreads } from "$lib/stores/chatThreads";
-  import { isRemoteTransport, signOutRemoteConnection } from "$lib/hostTransport";
+  import { hostUnreachable, isRemoteTransport, signOutRemoteConnection } from "$lib/hostTransport";
   import { shellError } from "$lib/stores/hostState";
+  import { isInternalPrincipal } from "$lib/identities/principals";
 
   interface Props {
     compact?: boolean;
@@ -12,7 +14,12 @@
   let { compact = false }: Props = $props();
   let signOutError = $state<string | null>(null);
 
+  const problem = $derived(
+    signOutError ?? ($hostUnreachable ? "Can't reach your Kestral host" : $shellError),
+  );
+
   async function disconnectRemoteHost() {
+    if (!window.confirm("Sign out of this browser? Unsent text in this tab is erased.")) return;
     signOutError = null;
     try {
       await signOutRemoteConnection();
@@ -24,19 +31,19 @@
 
 <footer class="status" class:compact aria-label="Host status">
   <div class="counts">
-    <span>{ $chatThreads.length } chats</span>
-    <span>{ $apps.length } apps</span>
-    <span>{ $artifacts.length } artifacts</span>
+    <span>{counted($chatThreads.length, "chat")}</span>
+    <span>{counted($apps.filter((app) => !isInternalPrincipal(app.manifest.app_id)).length, "app")}</span>
+    <span>{counted($artifacts.length, "artifact")}</span>
   </div>
   <div
     class="connection"
-    class:warning={Boolean($shellError || signOutError)}
-    title={signOutError ?? $shellError ?? "Host connected"}
+    class:warning={Boolean(problem)}
+    title={problem ?? "Host connected"}
   >
     <span class="indicator" aria-hidden="true"></span>
-    <span class="connection-label">{ signOutError ?? $shellError ?? "Host connected" }</span>
+    <span class="connection-label">{ $hostUnreachable ? "Host unreachable" : problem ?? "Host connected" }</span>
     {#if isRemoteTransport()}
-      <button type="button" aria-label="Sign out" title="Sign out" onclick={disconnectRemoteHost}>
+      <button type="button" aria-label="Sign out" title="Sign out and erase unsent text in this tab" onclick={disconnectRemoteHost}>
         <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
           <path
             d="M10 5H5v14h5M14 8l4 4-4 4M18 12H9"

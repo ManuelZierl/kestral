@@ -14,7 +14,7 @@
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
     "check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
     "test": "vitest run",
-    "test:split-dev": "node --test ../scripts/dev-split.test.mjs ../scripts/host-server-listen-address.test.mjs && node ../scripts/smoke-split-dev-proxy.mjs",
+    "test:split-dev": "node --test ../scripts/dev-split.test.mjs ../scripts/externalize-bootstrap.test.mjs ../scripts/host-server-listen-address.test.mjs ../scripts/qualification/cross-machine/runbook.test.mjs && node ../scripts/smoke-split-dev-proxy.mjs",
     "test:split-proxy": "node ../scripts/smoke-split-dev-proxy.mjs",
     "provider-worker:runtime": "node provider-worker/scripts/install-node-runtime.mjs",
     "provider-worker:build": "esbuild provider-worker/src/worker.ts --bundle --platform=node --format=esm --target=node22.19 --tsconfig=provider-worker/tsconfig.json --outfile=provider-worker/dist/worker.mjs",

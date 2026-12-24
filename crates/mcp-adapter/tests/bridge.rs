@@ -105,6 +105,7 @@ fn obj(value: Value) -> JsonObject {
 
 fn forecast_tools() -> Vec<McpToolDefinition> {
     vec![McpToolDefinition {
+        title: None,
         name: "get_forecast".into(),
         description: "Get the weather forecast for a city".into(),
         input_schema: obj(json!({
@@ -158,6 +159,8 @@ fn criterion_5_degraded_mode_does_real_work_safely() {
         .iter()
         .find(|surface| surface.name.as_str() == "get_forecast-form")
         .expect("bridge declares a form surface per tool");
+    // People read this as the form's heading and button.
+    assert_eq!(form_surface.title, "Get forecast");
     assert_eq!(
         form_surface.intents,
         vec![CapabilityRef {
@@ -270,6 +273,7 @@ fn advertised_output_schemas_are_imported_and_enforced() {
     let mut kernel = Kernel::new(chrome);
     let server_id = AppId::new("mcp-typed");
     let tools = vec![McpToolDefinition {
+        title: None,
         name: "typed_tool".into(),
         description: "Returns a typed result".into(),
         input_schema: obj(json!({"type": "object", "additionalProperties": false})),

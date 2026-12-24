@@ -98,7 +98,7 @@ there is no time-based deprecation window in `0.1`.
 
 ## Release evidence contracts
 
-`release/promoted-apps.json` format 1 is the core-owned roster for external app
+`release/promoted-apps.json` format 1 is the core-owned roster for app
 compatibility claims. `schemas/external-app-release-evidence.schema.json` format
 1 is the app-owned result contract. Both are release metadata, not user data and
 not an app package format.
@@ -113,8 +113,8 @@ fields, missing checks, non-exact host or extension versions, dirty-source
 evidence, unreachable commits, changed evidence bytes, and any result other than
 `passed` fail release validation.
 
-Core CI does not import the external source or package to validate this record.
-The app repository owns its build and tests; the evidence producer owns the
+Validating this record does not build the app. The app owns its build and tests;
+the evidence producer owns the
 claim that the recorded package bytes completed the lifecycle run. Kestral's
 release workflow verifies the immutable pins and contract consistency rather
 than silently substituting another build.
@@ -141,6 +141,7 @@ new candidate and new external evidence.
 | Profile migration journal | v1 |
 | Chat threads | v4 |
 | Trusted notices | v1 |
+| Declined permissions (`declined-permissions.json`) | v1 |
 | Publisher trust store | v1 |
 | File resources | v1 |
 | Profile registry, transition, and profile identity | v1 |
@@ -150,6 +151,7 @@ new candidate and new external evidence.
 | Portable import journal | v2 (reads v1) |
 | Portable post-import recovery index | v1 |
 | MCP gateway audit event | v1 JSONL record |
+| Remembered tool server access (`mcp-remembered-access.json`) | v1, new after alpha.1; not part of portable archives |
 | Browser custom color profiles | v2 |
 | Browser sidebar layout | v2 |
 | Browser pending-send recovery | v2 |
@@ -174,6 +176,7 @@ One owner parses and evolves each durable representation:
 | Secret-reference index and derived vault account identities | `config` | Profile root and OS credential vault |
 | Checksummed kernel projection | `kernel_state` with the kernel durable types | Profile root |
 | Chat threads and pending backend send markers | `chat_store` | Profile root |
+| Refused, revoked and replaced permissions; absent means none, and portable archives leave it behind | `startup_grants` | Profile root |
 | Named identities and routine state | `identities`, `routines` | Profile root |
 | Installed-app registry, revision records, payloads, and update journal | `app_manager` | Profile root |
 | App-data active revision and backup index | `app_data` | Profile root |
@@ -187,6 +190,7 @@ One owner parses and evolves each durable representation:
 | Pending system reset | `system_reset` | Profile root |
 | Portable archive, staged import, and recovery index | `portable` | User-selected archive path, default root, and profile root |
 | MCP gateway audit | `mcp_gateway` | Profile root |
+| Remembered tool server access | `mcp::remembered_access` | Profile root |
 | Custom themes and preference | Frontend Appearance store | Device-local browser storage |
 | Sidebar order, visibility, and collapsed state | Frontend Sidebar store | Device-local browser storage |
 | Pending-send retry IDs and active-thread selection | Frontend Chat store | Device-local browser storage |
@@ -327,15 +331,20 @@ Pending-send recovery v2 is device-local. The host address (or desktop) and
 authenticated profile ID scope the active thread and retry records. Each
 pending send stores a thread ID, request ID and SHA-256 digest of the text,
 not the text itself. A manual retry of that message reuses the request ID.
-No automatic replay occurs. The client clears entries for deleted threads
+No automatic replay occurs; **Send again** drops the retry record and sends a
+new request ID. A request still marked pending when the chat store loads, or
+when its chat has no running send, is marked interrupted using the existing
+chat store v4 status. The client clears entries for deleted threads
 and completed requests it observes. The unscoped v1 keys remain untouched:
 their owner cannot be verified. Check the original conversation before
 retrying a pre-upgrade send whose result was uncertain.
 
 Opt-in tab drafts use the separate `kestral.tab-drafts.v1` session storage
 key with a public random login identifier and `[scoped thread key, text]`
-pairs. The scope includes the host and active profile. A new login discards
-previous entries. This ID cannot authenticate a request. No draft text is
+pairs. The scope includes the host and active profile. When a session ends
+without **Sign out**, the entry is kept as `{"interrupted": true, "drafts": …}`
+for the next login in that tab. Otherwise a new login discards previous
+entries. This ID cannot authenticate a request. No draft text is
 included in pending-send recovery or portable workspace archives.
 
 Each MCP gateway audit line is a strict v1 envelope with `format_version`, an
@@ -629,7 +638,8 @@ At startup every recovered app is dormant until its handlers bind. A dormant
 bundled app whose new declaration passes these rules is upgraded in place in
 the same atomic step that rebinds it, and, exactly like a plain rebind, any
 manifest grant without an active grant behind it is re-requested through
-trusted chrome. This matters when another bundled app is replaced in the same
+trusted chrome after startup, unless the owner earlier refused, revoked or
+replaced it. This matters when another bundled app is replaced in the same
 startup: replacing a provider revokes the grants other apps held over it, and
 the consumer's upgrade re-requests them instead of leaving them silently absent.
 A dormant bundled app whose declaration changed incompatibly is replaced and

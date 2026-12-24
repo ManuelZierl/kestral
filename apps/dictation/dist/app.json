@@ -1,0 +1,87 @@
+{
+  "format_version": 1,
+  "id": "com.ma-zierl.dictation",
+  "version": "0.1.1",
+  "display_name": "Local Dictation",
+  "description": "Send a short microphone recording to a Whisper-compatible speech server on this host's loopback interface. Returns editable text.",
+  "license": "MIT",
+  "min_host_version": "0.1.0-alpha.1",
+  "manifest": {
+    "capabilities": [
+      {
+        "name": "speech.transcribe",
+        "description": "Send a short microphone recording to a Whisper-compatible speech server on this host's loopback interface. Returns editable text.",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "audio_base64",
+            "mime_type",
+            "language"
+          ],
+          "properties": {
+            "audio_base64": {
+              "type": "string",
+              "minLength": 4,
+              "maxLength": 960000
+            },
+            "mime_type": {
+              "type": "string",
+              "enum": [
+                "audio/webm",
+                "audio/mp4",
+                "audio/ogg"
+              ]
+            },
+            "language": {
+              "type": "string",
+              "pattern": "^(auto|[a-z]{2})$"
+            }
+          }
+        },
+        "effect": "external-write"
+      }
+    ],
+    "surfaces": [],
+    "grant_requests": []
+  },
+  "consumer_grant_requests": [
+    {
+      "holder": "chat",
+      "request": {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.dictation",
+          "capability": "speech.transcribe"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "requires-approval",
+        "duration": {
+          "kind": "non-expiring"
+        },
+        "reason": "Allow Chat to send each approved microphone recording to the speech server at http://127.0.0.1:8080/v1/audio/transcriptions on this host."
+      }
+    }
+  ],
+  "backend": {
+    "kind": "mcp-stdio",
+    "authority_mode": "unsandboxed",
+    "command": "node",
+    "args": [
+      "backend/server.mjs",
+      "--endpoint",
+      "http://127.0.0.1:8080/v1/audio/transcriptions"
+    ]
+  },
+  "data": {
+    "kind": "none"
+  },
+  "integrity": {
+    "algorithm": "sha256",
+    "assets": {
+      "backend/server.mjs": "sha256-d3328f19d2b13d29c1a23d9442f78fd6e6a05ffe9bdf60732292009bc82164b8"
+    }
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "name": "kestral-web-search",
+  "version": "0.2.1",
+  "private": true,
+  "license": "MIT",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test test.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

@@ -2,6 +2,7 @@
   import { isKernelBusy } from "$lib/commandError";
   import {
     availableCapabilitiesFor,
+    cancelSurfaceAction,
     closeSurface,
     openSurface,
     submitAction,
@@ -22,19 +23,28 @@
     schemaFields,
     supportsJsonSchemaForm,
   } from "$lib/settings/jsonSchemaFormModel";
+  import { humanName } from "$lib/apps/humanName";
+  import { readableResult } from "$lib/apps/toolResult";
+  import { isRemoteTransport } from "$lib/hostTransport";
   import { grantsRevision } from "$lib/stores/grants";
+  import { openActivity, openArtifact } from "$lib/stores/navigation";
 
   interface Props {
     appId: string;
     surface: string;
     capability: CapabilityDeclaration;
+    /** Label of the submit button, usually the form's title. */
+    actionLabel?: string;
     onOutcome: (outcome: SurfaceActionOutcome) => void;
   }
 
-  let { appId, surface, capability, onOutcome }: Props = $props();
+  let { appId, surface, capability, actionLabel = "Run", onOutcome }: Props = $props();
 
   const scalarFormSupported = $derived(supportsJsonSchemaForm(capability.input_schema));
-  const fields = $derived(scalarFormSupported ? schemaFields(capability.input_schema) : []);
+  // Required fields first, otherwise in the schema's order.
+  const fields = $derived(scalarFormSupported
+    ? schemaFields(capability.input_schema).sort((a, b) => Number(b.required) - Number(a.required))
+    : []);
   const inputSchema = $derived(JSON.stringify(capability.input_schema, null, 2));
   const inputSchemaFingerprint = $derived(JSON.stringify(capability.input_schema));
   const formIdentity = $derived(
@@ -45,9 +55,15 @@
   let values = $state<Record<string, string>>({});
   let rawInput = $state("{}");
   let submitting = $state(false);
+  let elapsedSeconds = $state(0);
+  // Set once the host has started the Run, which is what makes it cancellable.
+  let cancel = $state<(() => Promise<void>) | null>(null);
   let error = $state<string | null>(null);
   let lastOutcome = $state<SurfaceActionOutcome | null>(null);
   let availableCapabilities = $state<CapabilityUseView[]>([]);
+  const readable = $derived(
+    lastOutcome?.result.kind === "completed" ? readableResult(lastOutcome.result.result) : null,
+  );
   let capabilityRequestId = 0;
   let submissionRequestId = 0;
 
@@ -103,6 +119,14 @@
     };
   });
 
+  // The desktop shell must not navigate to a result page itself.
+  async function openLink(event: MouseEvent, url: string) {
+    if (isRemoteTransport()) return;
+    event.preventDefault();
+    const { openUrl } = await import("@tauri-apps/plugin-opener");
+    await openUrl(url);
+  }
+
   async function loadAvailableCapabilities() {
     const requestId = ++capabilityRequestId;
     try {
@@ -114,6 +138,23 @@
       if (!isKernelBusy(failure)) {
         error = String(failure);
       }
+    }
+  }
+
+  function isInvocationStart(value: unknown): value is { run_id: string } {
+    return typeof value === "object" && value !== null
+      && "kind" in value && value.kind === "invocation-start"
+      && "run_id" in value && typeof value.run_id === "string";
+  }
+
+  async function cancelRun() {
+    const stop = cancel;
+    if (!stop) return;
+    cancel = null;
+    try {
+      await stop();
+    } catch (failure) {
+      error = String(failure);
     }
   }
 
@@ -149,17 +190,39 @@
       return;
     }
     submitting = true;
+    elapsedSeconds = 0;
+    cancel = null;
+    let cancelled = false;
+    const startedAt = Date.now();
+    const clock = setInterval(() => {
+      if (isCurrent()) elapsedSeconds = Math.floor((Date.now() - startedAt) / 1000);
+    }, 1000);
     let binding: Awaited<ReturnType<typeof openSurface>> | null = null;
     try {
       binding = await openSurface(submittedAppId, submittedSurface);
       if (!isCurrent()) return;
+      const opened = binding;
       const outcome = await submitAction(binding, {
         capability: { provider: submittedAppId, capability: submittedCapabilityName },
         input,
         data_scope: submittedDataScope,
         goal: `${submittedCapabilityName} via ${submittedSurface} form`,
+      }, (progress) => {
+        if (isCurrent() && isInvocationStart(progress)) {
+          const runId = progress.run_id;
+          cancel = () => {
+            cancelled = true;
+            return cancelSurfaceAction(opened, runId);
+          };
+        }
       });
       if (!isCurrent()) return;
+      if (cancelled && outcome.result.kind !== "completed") {
+        // The call was already on its way, so nothing can promise it did nothing.
+        error = "Cancelled. The tool may already have done some of the work.";
+        submittedOnOutcome(outcome);
+        return;
+      }
       lastOutcome = outcome;
       if (outcome.result.kind === "refused") {
         error =
@@ -177,6 +240,8 @@
     } catch (failure) {
       if (isCurrent()) error = String(failure);
     } finally {
+      clearInterval(clock);
+      if (isCurrent()) cancel = null;
       if (binding) {
         try {
           await closeSurface(binding);
@@ -200,14 +265,35 @@
   </div>
   {#if scalarFormSupported}
     {#each fields as field}
-      <label>
-        {field.title}{#if field.required}<span class="required" aria-hidden="true"> *</span>{/if}
-        <input
-          bind:value={values[field.name]}
-          placeholder={field.type}
-          disabled={!access.available || submitting}
-          aria-required={field.required}
-        />
+      {@const label = field.title === field.name ? humanName(field.name) : field.title}
+      <label class:boolean={field.type === "boolean"}>
+        {#if field.type === "boolean"}
+          <input
+            type="checkbox"
+            checked={values[field.name] === "true"}
+            disabled={!access.available || submitting}
+            aria-label={label}
+            onchange={(event) => (values[field.name] = event.currentTarget.checked ? "true" : "false")}
+          />
+        {/if}
+        <span>{label}{#if field.required}<span class="required" aria-hidden="true"> *</span>{/if}</span>
+        {#if field.type === "string" && field.input === "multiline"}
+          <textarea
+            bind:value={values[field.name]}
+            disabled={!access.available || submitting}
+            aria-label={label}
+            aria-required={field.required}
+          ></textarea>
+        {:else if field.type !== "boolean"}
+          <input
+            bind:value={values[field.name]}
+            inputmode={field.type === "integer" ? "numeric" : field.type === "number" ? "decimal" : undefined}
+            disabled={!access.available || submitting}
+            aria-label={label}
+            aria-required={field.required}
+          />
+        {/if}
+        {#if field.description}<small>{field.description}</small>{/if}
       </label>
     {/each}
   {:else}
@@ -232,9 +318,17 @@
       </details>
     </div>
   {/if}
-  <button type="submit" disabled={submitting || !access.available}>
-    {submitting ? "running..." : capability.name}
-  </button>
+  <div class="submit-row">
+    <button type="submit" disabled={submitting || !access.available}>
+      {submitting ? "Running…" : actionLabel}
+    </button>
+    {#if submitting}
+      <span class="elapsed">{elapsedSeconds} s</span>
+      {#if cancel}
+        <button type="button" class="cancel" onclick={() => void cancelRun()}>Cancel</button>
+      {/if}
+    {/if}
+  </div>
   {#if error}
     <p class="error" role="alert">{error}</p>
   {/if}
@@ -248,10 +342,27 @@
               ? "Action failed"
               : "Action not run"}
         </strong>
-        <span>Run <code>{lastOutcome.run_id}</code></span>
+        <span>Run
+          <button type="button" class="link" title="Show this run in System" onclick={() => openActivity(lastOutcome!.run_id)}>
+            <code>{lastOutcome.run_id}</code>
+          </button>
+        </span>
       </div>
       {#if lastOutcome.result.kind === "completed"}
-        <details open>
+        {#if readable?.kind === "text"}
+          <p class="result-text">{readable.text}</p>
+        {:else if readable?.kind === "links"}
+          <ol class="result-links">
+            {#each readable.links as item}
+              <li>
+                <a href={item.url} target="_blank" rel="noopener noreferrer" onclick={(event) => void openLink(event, item.url)}>{item.title}</a>
+                <small>{item.host}</small>
+                {#if item.summary}<p>{item.summary}</p>{/if}
+              </li>
+            {/each}
+          </ol>
+        {/if}
+        <details open={!readable}>
           <summary>Returned result</summary>
           <pre>{JSON.stringify(lastOutcome.result.result, null, 2)}</pre>
         </details>
@@ -262,7 +373,9 @@
               {#each lastOutcome.result.artifacts as artifact (artifact.artifact_id)}
                 <li>
                   <span>{artifact.title} <small>({artifact.artifact_type})</small></span>
-                  <code>{artifact.artifact_id}</code>
+                  <button type="button" class="link" title="Open in Artifacts" onclick={() => openArtifact(artifact.artifact_id)}>
+                    <code>{artifact.artifact_id}</code>
+                  </button>
                 </li>
               {/each}
             </ul>
@@ -275,11 +388,12 @@
 
 <style>
   form {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.6rem;
-    align-items: flex-end;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.75rem;
+    justify-items: start;
   }
+  form > label,
   .meta,
   .warning,
   .error {
@@ -304,10 +418,73 @@
     gap: 0.25rem;
     font-size: 0.82rem;
   }
+  label.boolean {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    column-gap: 0.5rem;
+    min-height: 1.5rem;
+  }
+  label.boolean small {
+    grid-column: 2;
+  }
+  label small {
+    color: var(--color-text-muted);
+  }
+  .result-text {
+    margin: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .result-links {
+    margin: 0;
+    padding-left: 1.25rem;
+    display: grid;
+    gap: 0.75rem;
+    overflow-wrap: anywhere;
+  }
+  .result-links li {
+    display: list-item;
+  }
+  .submit-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.6rem;
+  }
+  .elapsed {
+    color: var(--color-text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .submit-row .cancel {
+    border: 1px solid var(--color-border-strong);
+    background: var(--color-surface-raised);
+    color: var(--color-text);
+  }
+  button.link {
+    border: none;
+    background: transparent;
+    color: var(--color-accent-text);
+    padding: 0.2rem 0;
+    text-decoration: underline;
+    min-height: 1.5rem;
+  }
+  .result-links a {
+    color: var(--color-accent);
+  }
+  .result-links small {
+    margin-left: 0.4rem;
+  }
+  .result-links p {
+    margin: 0.2rem 0 0;
+  }
   .required {
     color: var(--color-danger-text);
   }
-  input {
+  input:not([type="checkbox"]) {
+    width: 100%;
+    background: var(--color-surface);
+    color: var(--color-text);
     border: 1px solid var(--color-border-strong);
     border-radius: 8px;
     padding: 0.45rem 0.55rem;
@@ -364,7 +541,10 @@
     margin: 0;
   }
   .outcome {
+    box-sizing: border-box;
+    min-width: 0;
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 0.65rem;
     width: 100%;
     padding: 0.75rem;

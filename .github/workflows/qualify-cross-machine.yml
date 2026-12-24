@@ -1,0 +1,133 @@
+name: Qualify cross-machine split deployment
+
+# Two KVM virtual machines on one runner act as the owner's server and the
+# owner's other device. The server runs an exact release archive behind HTTPS
+# set up from docs/lan-access.md; Chromium on the other machine uses it.
+# Nothing is published or reachable from outside the runner.
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/qualify-cross-machine.yml
+      - docs/lan-access.md
+      - host/src-tauri/src/bin/host-server.rs
+      - host/src-tauri/src/remote_api.rs
+      - host/src-tauri/src/remote_auth.rs
+      - host/src/lib/hostTransport.ts
+      - host/src/lib/remotePasskeys.ts
+      - host/src/lib/shell/RemoteConnection.svelte
+      - host/vite.config.js
+      - scripts/externalize-bootstrap.mjs
+      - scripts/package-linux-server.sh
+      - scripts/qualification/cross-machine/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  published:
+    name: Published v0.1.0-alpha.1 archives
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      RELEASE: v0.1.0-alpha.1
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          # The custom app comes from the release's own source.
+          ref: ${{ env.RELEASE }}
+      - name: Download and verify the exact archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir candidate
+          gh release download "$RELEASE" --dir candidate \
+            --pattern '*-linux-x86_64-server.tar.gz' --pattern 'kestral-browser-client-*.zip' --pattern SHA256SUMS.txt
+          (cd candidate && sha256sum --strict --check --ignore-missing SHA256SUMS.txt && rm SHA256SUMS.txt)
+          cp -r examples/daily-review/dist candidate/app
+          jq -n --arg commit "$(git rev-parse HEAD)" --arg release "$RELEASE" \
+            '{label: "published \($release)", release: $release, source_commit: $commit}' > candidate/candidate.json
+      - uses: actions/upload-artifact@v6
+        with:
+          name: candidate-published
+          path: candidate
+          if-no-files-found: error
+
+  current:
+    name: Build current archives
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: host/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+          npm ci --prefix host
+          node scripts/generate-third-party-notices.mjs
+      - name: Build and package the backend and browser client
+        run: |
+          npm run --prefix host build
+          cargo build --locked -p host --release --bin host-server
+          version="$(node -p 'require("./host/package.json").version')"
+          bash scripts/package-linux-server.sh "$version"
+          (cd host/build && zip -qr "../../target/release/public/kestral-browser-client-${version}.zip" .)
+          mkdir candidate
+          mv target/release/public/* candidate/
+          cp -r examples/daily-review/dist candidate/app
+          jq -n --arg commit "$(git rev-parse HEAD)" --arg version "$version" \
+            '{label: "unreleased build of \($version) at \($commit)", release: null, source_commit: $commit}' > candidate/candidate.json
+      - uses: actions/upload-artifact@v6
+        with:
+          name: candidate-current
+          path: candidate
+          if-no-files-found: error
+
+  qualify:
+    name: Two machines (${{ matrix.candidate }})
+    needs: [published, current]
+    # Each candidate reports its own result even when the other one is missing.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        candidate: [published, current]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v7
+        with:
+          name: candidate-${{ matrix.candidate }}
+          path: candidate
+      - name: Start two virtual machines on a private LAN
+        run: scripts/qualification/cross-machine/vm-lan.sh "$RUNNER_TEMP/lan"
+      - name: Provision both machines and qualify the deployment
+        env:
+          QUALIFICATION_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: scripts/qualification/cross-machine/qualify.sh "$RUNNER_TEMP/lan" candidate evidence
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: cross-machine-${{ matrix.candidate }}
+          path: evidence
+          if-no-files-found: ignore

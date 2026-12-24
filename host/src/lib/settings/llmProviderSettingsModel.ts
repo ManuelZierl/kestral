@@ -27,14 +27,10 @@ export function defaultBaseUrlForConnectorKind(kind: ConnectorConfigView["kind"]
   return connectorKindSemantics(kind).defaultBaseUrl;
 }
 
-// Monotonic per session so two "Add profile" clicks in the same millisecond
-// can never mint the same id (a duplicate id silently overwrites on save).
-let nextProfileSeed = Date.now();
-
-export function blankLlmProviderProfile(seed?: number): ConnectorConfigView {
-  nextProfileSeed += 1;
+export function blankLlmProviderProfile(): ConnectorConfigView {
   return {
-    id: `llm-provider/profile-${seed ?? nextProfileSeed}`,
+    // The owner names the profile; the id follows from that name.
+    id: "llm-provider/",
     kind: "ollama",
     base_url: defaultBaseUrlForConnectorKind("ollama"),
     default_model: "llama3.1",
@@ -248,7 +244,7 @@ export function discoverySuccess(
 export function normalizeConnectorDraft(draft: ConnectorConfigView): ConnectorConfigView {
   const normalized: ConnectorConfigView = {
     ...draft,
-    id: draft.id.trim(),
+    id: draft.id.split("/").map((part) => part.trim()).join("/"),
     base_url: draft.base_url.trim(),
     default_model: draft.default_model.trim(),
     secret_refs: { ...draft.secret_refs },
@@ -338,8 +334,8 @@ export function discoveryInputsChanged(
 ): boolean {
   const currentBaseUrl = current.base_url.trim().replace(/\/+$/, "");
   const nextBaseUrl = next.base_url.trim().replace(/\/+$/, "");
-  return current.id !== next.id ||
-    current.kind !== next.kind ||
+  // Renaming a draft does not change which endpoint or credential is probed.
+  return current.kind !== next.kind ||
     currentBaseUrl !== nextBaseUrl ||
     current.secret_refs.api_key !== next.secret_refs.api_key ||
     current.secret_refs.oauth !== next.secret_refs.oauth;

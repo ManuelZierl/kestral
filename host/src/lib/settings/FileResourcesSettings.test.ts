@@ -9,6 +9,8 @@ vi.mock("$lib/api", async (importOriginal) => {
     registerFileResource: vi.fn(async () => undefined),
     removeFileResource: vi.fn(async () => undefined),
     grantFileResourceAccess: vi.fn(async () => undefined),
+    revokeGrant: vi.fn(async () => undefined),
+    listGrants: vi.fn(async () => []),
     setFileResourceWatch: vi.fn(async () => undefined),
   };
 });
@@ -19,6 +21,7 @@ import FileResourcesSettings from "./FileResourcesSettings.svelte";
 import * as api from "$lib/api";
 import type { TrustedFileResourceView } from "$lib/api";
 import { apps } from "$lib/stores/apps";
+import { grants } from "$lib/stores/grants";
 import { fileResources, fileResourcesLoaded, refreshFileResources } from "$lib/stores/fileResources";
 
 beforeEach(() => {
@@ -100,11 +103,65 @@ it("sends backend operation names when granting file access", async () => {
   }]);
   render(FileResourcesSettings);
 
-  await fireEvent.click(await screen.findByRole("button", { name: "List" }));
+  await fireEvent.click(await screen.findByRole("checkbox", { name: "List files" }));
 
   await waitFor(() => expect(api.grantFileResourceAccess).toHaveBeenCalledWith(
     "chat",
     "resource-1",
     ["list"],
   ));
+});
+
+const documents = {
+  resource_id: "resource-1",
+  display_name: "Documents",
+  canonical_path: "/documents",
+  kind: "directory",
+  created_at: "2026-07-20T12:00:00Z",
+  status: "active",
+  watch_enabled: false,
+} satisfies TrustedFileResourceView;
+
+it("shows current access as a checked box and revokes it when unchecked", async () => {
+  apps.set([{ manifest: { app_id: "chat", display_name: "Chat" } } as never]);
+  const grant = {
+    grant_id: "grant-1",
+    holder: "chat",
+    status: "active",
+    scope: { kind: "exact-capability", provider: "com.ma-zierl.host.file-broker", capability: "file.read" },
+    data_scope: { kind: "resources", resource_ids: ["resource-1"] },
+  } as never;
+  vi.mocked(api.listTrustedFileResources).mockResolvedValue([documents]);
+  vi.mocked(api.listGrants).mockResolvedValue([]);
+  grants.set([grant]);
+  render(FileResourcesSettings);
+
+  const read = await screen.findByRole("checkbox", { name: "Read" }) as HTMLInputElement;
+  expect(read.checked).toBe(true);
+  expect(screen.getByText("Chat may: Read")).toBeTruthy();
+  await fireEvent.click(read);
+
+  await waitFor(() => expect(api.revokeGrant).toHaveBeenCalledWith("grant-1"));
+  expect(api.grantFileResourceAccess).not.toHaveBeenCalled();
+});
+
+it("marks a missing folder and offers no new access to it", async () => {
+  apps.set([{ manifest: { app_id: "chat", display_name: "Chat" } } as never]);
+  grants.set([]);
+  vi.mocked(api.listTrustedFileResources).mockResolvedValue([{ ...documents, status: "missing" }]);
+  render(FileResourcesSettings);
+
+  expect(await screen.findByText("Missing")).toBeTruthy();
+  expect((screen.getByRole("checkbox", { name: "Read" }) as HTMLInputElement).disabled).toBe(true);
+});
+
+it("explains an unusable server path at the field", async () => {
+  sessionStorage.setItem("host.remote.url", "http://localhost:1420");
+  render(FileResourcesSettings);
+
+  await fireEvent.input(screen.getByLabelText("File or folder path on the Kestral host"), { target: { value: "~/notes" } });
+  await fireEvent.click(screen.getByRole("button", { name: "Register host path" }));
+
+  expect((await screen.findByRole("alert")).textContent).toContain("Enter the full path");
+  expect(api.registerFileResource).not.toHaveBeenCalled();
 });

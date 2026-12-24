@@ -45,6 +45,7 @@ vi.mock("$lib/api", async (importOriginal) => {
     requestManagedData: vi.fn(async () => null),
     // GenericFormSurface dependency.
     availableCapabilitiesFor: vi.fn(async () => []),
+    cancelSurfaceAction: vi.fn(async () => {}),
   };
 });
 
@@ -52,6 +53,7 @@ const api = await import("$lib/api");
 const getSurfaceUi = vi.mocked(api.getSurfaceUi);
 const availableCapabilitiesFor = vi.mocked(api.availableCapabilitiesFor);
 const closeSurface = vi.mocked(api.closeSurface);
+const cancelSurfaceAction = vi.mocked(api.cancelSurfaceAction);
 const openSurface = vi.mocked(api.openSurface);
 const submitAction = vi.mocked(api.submitAction);
 
@@ -159,7 +161,7 @@ describe("SurfaceRenderer routing", () => {
     }]);
     render(SurfaceRenderer, { app: app(form), surface: form, onOutcome: () => {} });
     // The generic form renders a submit button labelled with the capability.
-    await waitFor(() => expect(screen.getByRole("button", { name: /get_forecast/ })).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Forecast" })).toBeTruthy());
     expect(screen.queryByTitle("Weather: Forecast")).toBeNull();
   });
 
@@ -174,7 +176,7 @@ describe("SurfaceRenderer routing", () => {
     }]);
     render(SurfaceRenderer, { app: app(form), surface: form, onOutcome: () => {} });
 
-    (await screen.findByRole("button", { name: /get_forecast/ })).click();
+    (await screen.findByRole("button", { name: "Forecast" })).click();
 
     await waitFor(() => expect(submitAction).toHaveBeenCalledOnce());
     await waitFor(() => expect(closeSurface).toHaveBeenCalledWith({
@@ -204,7 +206,7 @@ describe("SurfaceRenderer routing", () => {
     }]);
     render(SurfaceRenderer, { app: app(form, inputSchema), surface: form, onOutcome: () => {} });
 
-    const submit = await screen.findByRole("button", { name: /get_forecast/ });
+    const submit = await screen.findByRole("button", { name: "Forecast" });
     await waitFor(() => expect((submit as HTMLButtonElement).disabled).toBe(false));
     await fireEvent.click(submit);
 
@@ -216,7 +218,44 @@ describe("SurfaceRenderer routing", () => {
           resource_ids: ["app-data:weather:tasks"],
         },
       }),
+      expect.any(Function),
     ));
+  });
+
+  it("shows elapsed time and can cancel a long generated-form call", async () => {
+    const form: SurfaceDeclaration = {
+      name: "form",
+      title: "Forecast",
+      description: "Forecast",
+      kind: "form",
+      intents: [{ provider: "weather", capability: "get_forecast" }],
+    };
+    availableCapabilitiesFor.mockResolvedValueOnce([{
+      provider_app_id: "weather",
+      provider_display_name: "Weather",
+      capability: "get_forecast",
+      description: "Forecast",
+      input_schema: {},
+      authorizations: [{ data_scope: { kind: "none" }, condition: "silent" }],
+    }]);
+    let finish: (outcome: import("$lib/api").SurfaceActionOutcome) => void = () => {};
+    const pending = { promise: new Promise<import("$lib/api").SurfaceActionOutcome>((resolve) => { finish = resolve; }) };
+    submitAction.mockImplementationOnce((_binding, _intent, onProgress) => {
+      onProgress?.({ kind: "invocation-start", run_id: "run-7" });
+      return pending.promise;
+    });
+    render(SurfaceRenderer, { app: app(form), surface: form, onOutcome: () => {} });
+
+    const submit = await screen.findByRole("button", { name: "Forecast" });
+    await waitFor(() => expect((submit as HTMLButtonElement).disabled).toBe(false));
+    await fireEvent.click(submit);
+
+    expect(await screen.findByText("0 s")).toBeTruthy();
+    await fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    expect(cancelSurfaceAction).toHaveBeenCalledWith(expect.anything(), "run-7");
+
+    finish({ run_id: "run-7", result: { kind: "refused", reason: "cancelled" } } as never);
+    expect((await screen.findByRole("alert")).textContent).toContain("Cancelled.");
   });
 
   it("disables a managed-data export form without a covering data authorization", async () => {
@@ -236,7 +275,7 @@ describe("SurfaceRenderer routing", () => {
     }]);
     render(SurfaceRenderer, { app: app(form, inputSchema), surface: form, onOutcome: () => {} });
 
-    const submit = await screen.findByRole("button", { name: /get_forecast/ });
+    const submit = await screen.findByRole("button", { name: "Forecast" });
     await waitFor(() => expect((submit as HTMLButtonElement).disabled).toBe(true));
     await fireEvent.click(submit);
 
@@ -273,9 +312,9 @@ describe("SurfaceRenderer routing", () => {
       onOutcome: firstOutcome,
     });
 
-    const firstInput = await screen.findByLabelText("query") as HTMLInputElement;
+    const firstInput = await screen.findByLabelText("Query") as HTMLInputElement;
     await fireEvent.input(firstInput, { target: { value: "first value" } });
-    const firstSubmit = screen.getByRole("button", { name: "first" });
+    const firstSubmit = screen.getByRole("button", { name: "Run" });
     await waitFor(() => expect((firstSubmit as HTMLButtonElement).disabled).toBe(false));
     await fireEvent.click(firstSubmit);
     await waitFor(() => expect(openSurface).toHaveBeenCalledWith("weather", "first-form"));
@@ -286,8 +325,8 @@ describe("SurfaceRenderer routing", () => {
       capability: capabilities[1],
       onOutcome: secondOutcome,
     });
-    const secondInput = await screen.findByLabelText("query") as HTMLInputElement;
-    await waitFor(() => expect((screen.getByRole("button", { name: "second" }) as HTMLButtonElement).disabled).toBe(false));
+    const secondInput = await screen.findByLabelText("Query") as HTMLInputElement;
+    await waitFor(() => expect((screen.getByRole("button", { name: "Run" }) as HTMLButtonElement).disabled).toBe(false));
     await fireEvent.input(secondInput, { target: { value: "second draft" } });
 
     pendingOpen.resolve({ app_id: "weather", surface: "first-form", instance_id: "stale-binding" });
@@ -333,9 +372,9 @@ describe("SurfaceRenderer routing", () => {
       onOutcome: firstOutcome,
     });
 
-    const firstInput = await screen.findByLabelText("query") as HTMLInputElement;
+    const firstInput = await screen.findByLabelText("Query") as HTMLInputElement;
     await fireEvent.input(firstInput, { target: { value: "first value" } });
-    const firstSubmit = screen.getByRole("button", { name: "first" });
+    const firstSubmit = screen.getByRole("button", { name: "Run" });
     await waitFor(() => expect((firstSubmit as HTMLButtonElement).disabled).toBe(false));
     await fireEvent.click(firstSubmit);
     await waitFor(() => expect(submitAction).toHaveBeenCalledWith(
@@ -344,6 +383,7 @@ describe("SurfaceRenderer routing", () => {
         capability: { provider: "weather", capability: "first" },
         input: { query: "first value" },
       }),
+      expect.any(Function),
     ));
 
     await view.rerender({
@@ -352,8 +392,8 @@ describe("SurfaceRenderer routing", () => {
       capability: capabilities[1],
       onOutcome: secondOutcome,
     });
-    const secondInput = await screen.findByLabelText("query") as HTMLInputElement;
-    await waitFor(() => expect((screen.getByRole("button", { name: "second" }) as HTMLButtonElement).disabled).toBe(false));
+    const secondInput = await screen.findByLabelText("Query") as HTMLInputElement;
+    await waitFor(() => expect((screen.getByRole("button", { name: "Run" }) as HTMLButtonElement).disabled).toBe(false));
     await fireEvent.input(secondInput, { target: { value: "second draft" } });
 
     pendingAction.resolve({
@@ -436,7 +476,7 @@ describe("SurfaceRenderer routing", () => {
       "options": { "retries": 2 }
     }`;
     await fireEvent.input(editor, { target: { value: source } });
-    const submit = screen.getByRole("button", { name: /get_forecast/ });
+    const submit = screen.getByRole("button", { name: "Forecast" });
     await waitFor(() => expect((submit as HTMLButtonElement).disabled).toBe(false));
     await fireEvent.click(submit);
 
@@ -448,6 +488,7 @@ describe("SurfaceRenderer routing", () => {
           options: { retries: 2 },
         },
       }),
+      expect.any(Function),
     ));
     expect((editor as HTMLTextAreaElement).value).toBe(source);
     expect(await screen.findByText("Action completed")).toBeTruthy();
@@ -482,7 +523,7 @@ describe("SurfaceRenderer routing", () => {
     const editor = await screen.findByRole("textbox", { name: "Structured JSON input" }) as HTMLTextAreaElement;
     const source = `{ "profiles": ["local"] }`;
     await fireEvent.input(editor, { target: { value: source } });
-    const submit = screen.getByRole("button", { name: /get_forecast/ });
+    const submit = screen.getByRole("button", { name: "Forecast" });
     await waitFor(() => expect((submit as HTMLButtonElement).disabled).toBe(false));
     await fireEvent.click(submit);
 
@@ -511,7 +552,7 @@ describe("SurfaceRenderer routing", () => {
     const editor = await screen.findByRole("textbox", { name: "Structured JSON input" }) as HTMLTextAreaElement;
     const source = `{ "profiles": ["local" }`;
     await fireEvent.input(editor, { target: { value: source } });
-    const submit = screen.getByRole("button", { name: /get_forecast/ });
+    const submit = screen.getByRole("button", { name: "Forecast" });
     await waitFor(() => expect((submit as HTMLButtonElement).disabled).toBe(false));
     await fireEvent.click(submit);
 
@@ -522,6 +563,6 @@ describe("SurfaceRenderer routing", () => {
 
   it("falls back to the degraded placeholder for a non-form surface with no bundle", async () => {
     render(SurfaceRenderer, { app: app(panel), surface: panel, onOutcome: () => {} });
-    await waitFor(() => expect(screen.getByText(/reserved here/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/no screen to show here/)).toBeTruthy());
   });
 });

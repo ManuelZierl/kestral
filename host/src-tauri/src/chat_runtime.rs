@@ -65,7 +65,11 @@ pub(crate) async fn send_chat_message_with_progress(
     };
     let identity = identity_id
         .as_deref()
-        .map(|id| crate::identities::get(&host, id))
+        .map(|id| {
+            crate::identities::get(&host, id).map_err(|_| {
+                "The identity this chat uses was deleted. Start a new chat.".to_string()
+            })
+        })
         .transpose()?;
     let consumer_app_id = match identity_id {
         Some(id) => crate::identities::identity_app_id(&id),
@@ -88,7 +92,11 @@ pub(crate) async fn send_chat_message_with_progress(
         let app_id = identity.spec.agent_app_id.clone();
         let holder = consumer_app_id.clone();
         with_kernel_blocking(host.clone(), move |kernel| {
-            chat_app::resolve_engine_for(kernel, &app_id, &holder)
+            chat_app::resolve_engine_for(kernel, &app_id, &holder).map_err(|error| {
+                format!(
+                    "The agent engine of this chat's identity is not available. Enable it in Apps. Details: {error}"
+                )
+            })
         })
         .await?
         .into()
@@ -407,6 +415,7 @@ pub(crate) async fn send_chat_message_with_progress(
         let history = history.clone();
         let trimmed = trimmed.clone();
         let current_thread_id = thread_id.clone();
+        let file_resources = host.file_resources.clone();
         let model_contributions = contribution_receipt.clone();
         move |kernel| {
             chat_app::prepare_chat_message_with_prompt_for_consumer(
@@ -427,12 +436,27 @@ pub(crate) async fn send_chat_message_with_progress(
                 Duration::from_secs(agent_timeout_secs),
                 model_settings,
                 execution_engine.clone(),
+                Some(&file_resources),
                 consumer_app_id,
             )
         }
     })
     .await;
 
+    // Kept here so a cancelled or failed reply does not lose what was shown.
+    let partial = Arc::new(Mutex::new(PartialReply::default()));
+    let on_event: Arc<dyn Fn(ChatStreamEvent) + Send + Sync> = {
+        let partial = partial.clone();
+        Arc::new(move |event| {
+            if let Ok(mut partial) = partial.lock() {
+                partial.record(&event);
+            }
+            on_event(event);
+        })
+    };
+
+    // The parent run of a send that failed, so the message can link to it.
+    let mut failed_run = None;
     let run_outcome = match prepared_chat {
         Err(error) => Err(error),
         Ok(chat_app::ChatStart::Immediate(reply)) => {
@@ -451,13 +475,17 @@ pub(crate) async fn send_chat_message_with_progress(
                 cancelled,
                 thread_id.clone(),
                 *session,
+                &mut failed_run,
             )
             .await
         }
     };
 
     match run_outcome {
-        Ok((messages, prompt_receipt)) => {
+        Ok((mut messages, prompt_receipt)) => {
+            if let Ok(partial) = partial.lock() {
+                keep_partial_reply(&mut messages, &partial);
+            }
             let identities: Vec<ContributionIdentity> = contributions
                 .iter()
                 .map(ContributionIdentity::from)
@@ -500,27 +528,37 @@ pub(crate) async fn send_chat_message_with_progress(
             } else {
                 ChatMessageStatus::Failed
             };
+            let tools_ran = match failed_run.clone() {
+                Some(run_id) => with_kernel_blocking(host.clone(), move |kernel| {
+                    Ok(tool_feedback(kernel.records(), run_id.as_str())
+                        .iter()
+                        .any(|message| message.status == Some(ChatMessageStatus::Completed)))
+                })
+                .await
+                .unwrap_or(false),
+                None => false,
+            };
+            let mut responses = vec![ChatMessage {
+                message_id: String::new(),
+                role: ChatMessageRole::Assistant,
+                status: Some(status),
+                text: user_facing_chat_error(&error, tools_ran),
+                reasoning: None,
+                run_id: failed_run.map(|run_id| run_id.as_str().to_string()),
+                artifact_ids: vec![],
+                client_request_id: None,
+                created_at: chrono::Utc::now().to_rfc3339(),
+                completed_at: None,
+            }];
+            if let Ok(partial) = partial.lock() {
+                keep_partial_reply(&mut responses, &partial);
+            }
             let thread = {
                 let mut store = host
                     .chat_store
                     .lock()
                     .map_err(|_| "chat store lock poisoned".to_string())?;
-                store.complete_request(
-                    &thread_id,
-                    &request_id,
-                    vec![ChatMessage {
-                        message_id: String::new(),
-                        role: ChatMessageRole::Assistant,
-                        status: Some(status),
-                        text: user_facing_chat_error(&error),
-                        reasoning: None,
-                        run_id: None,
-                        artifact_ids: vec![],
-                        client_request_id: None,
-                        created_at: chrono::Utc::now().to_rfc3339(),
-                        completed_at: None,
-                    }],
-                )?
+                store.complete_request(&thread_id, &request_id, responses)?
             };
             crate::publish_chat_thread_change(
                 &host,
@@ -532,6 +570,50 @@ pub(crate) async fn send_chat_message_with_progress(
             Ok(SendChatMessageResult { thread })
         }
     }
+}
+
+#[derive(Default)]
+struct PartialReply {
+    text: String,
+    reasoning: String,
+}
+
+impl PartialReply {
+    fn record(&mut self, event: &ChatStreamEvent) {
+        if event.kind == "llm-stream-start" {
+            *self = Self::default();
+        }
+        self.text.push_str(&event.content);
+        self.reasoning.push_str(&event.reasoning);
+    }
+}
+
+/// A cancelled or failed turn keeps the text that had already arrived: it is
+/// stored ahead of the explanation, with the same status.
+fn keep_partial_reply(messages: &mut Vec<ChatMessage>, partial: &PartialReply) {
+    if partial.text.trim().is_empty() {
+        return;
+    }
+    let Some(index) = messages.iter().rposition(|message| {
+        message.role == ChatMessageRole::Assistant
+            && matches!(
+                message.status,
+                Some(ChatMessageStatus::Cancelled | ChatMessageStatus::Failed)
+            )
+            && message.text != partial.text
+    }) else {
+        return;
+    };
+    let mut shown = messages[index].clone();
+    shown.text = partial.text.clone();
+    shown.reasoning = Some(partial.reasoning.clone()).filter(|text| !text.is_empty());
+    shown.artifact_ids = vec![];
+    messages[index].text = format!(
+        "{} {}",
+        chat_app::INCOMPLETE_REPLY_PREFIX,
+        messages[index].text
+    );
+    messages.insert(index, shown);
 }
 
 pub(crate) fn authorize_injected_contexts(
@@ -615,6 +697,7 @@ async fn execute_chat_session(
     cancelled: Arc<AtomicBool>,
     thread_id: String,
     session: chat_app::ChatSession,
+    failed_run: &mut Option<app_host_kernel::ids::RunId>,
 ) -> Result<(Vec<ChatMessage>, Option<ChatCompositionReceipt>), String> {
     let prompt_receipt = prompt_receipt(&session);
     let mut prompt_was_sent = false;
@@ -624,6 +707,7 @@ async fn execute_chat_session(
         .map_err(|_| "chat session lock poisoned".to_string())?
         .parent_run_id()
         .clone();
+    *failed_run = Some(parent_run_id.clone());
     let status_message = session
         .lock()
         .map_err(|_| "chat session lock poisoned".to_string())?
@@ -804,7 +888,11 @@ async fn execute_chat_session(
         .lock()
         .map(|session| session.failed())
         .unwrap_or(true);
-    let messages = finish_chat_session(
+    let rejected = session
+        .lock()
+        .map(|mut session| session.take_rejected_tool_calls())
+        .unwrap_or_default();
+    let mut messages = finish_chat_session(
         host,
         parent_run_id,
         cancelled,
@@ -814,6 +902,9 @@ async fn execute_chat_session(
         status_message,
     )
     .await?;
+    // Ahead of the reply, with the other tool notes.
+    let reply_at = messages.len().saturating_sub(1);
+    messages.splice(reply_at..reply_at, rejected);
     Ok((messages, prompt_was_sent.then_some(prompt_receipt)))
 }
 
@@ -1189,6 +1280,11 @@ pub(crate) fn tool_refusal_message(
         ) => format!(
             "No active Chat permission covers {capability_name} for the requested resource. Review Chat's resource access in Settings -> Permissions."
         ),
+        (RefusalReason::NoGrant, DataScope::None)
+            if capability.provider == crate::llm_provider::llm_provider_app_id() =>
+        {
+            "No model is set up for Chat. Add a provider and choose it under Settings -> Model providers.".into()
+        }
         (RefusalReason::NoGrant, _) => format!(
             "Chat has no active permission for {capability_name}. Open Settings -> Permissions to review grants."
         ),
@@ -1229,7 +1325,33 @@ fn descendant_run_ids(records: &[LedgerRecord], root_run_id: &str) -> BTreeSet<S
     run_ids
 }
 
-fn user_facing_chat_error(error: &str) -> String {
+/// One sentence per cause the provider worker can name. The code is the
+/// worker's own, never read from the provider's wording.
+fn provider_failure_sentence(error: &str) -> &'static str {
+    let code = error
+        .split_once("LLM call failed: ")
+        .and_then(|(_, failure)| failure.split_once(": "))
+        .map_or("", |(code, _)| code);
+    match code {
+        "provider_auth" => "The model provider refused the API key or sign-in. Check it in Settings -> Model providers.",
+        "provider_rate_limit" => "The model provider is limiting requests (rate limit or quota). Wait before sending again, or check your plan with the provider.",
+        "provider_server" => "The model provider had an internal error. Try again later.",
+        "provider_rejected" => "The model provider rejected the request. Check the model and address in Settings -> Model providers.",
+        "provider_redirect" => "The provider address redirects elsewhere, which Kestral does not follow. Enter the final address in Settings -> Model providers.",
+        "provider_unreachable" => "Kestral could not reach the model provider. Check the address in Settings -> Model providers and that the server is running.",
+        "provider_disconnected" => "The connection to the model provider dropped before the reply was complete. Send the message again.",
+        "provider_not_api" => "The provider address answered, but not like a model API. Check the address in Settings -> Model providers.",
+        "provider_invalid_response" => "The model provider sent data Kestral could not read. Check that the provider type matches the server.",
+        _ => "The selected model provider could not complete the request. Check its settings in Settings -> Model providers.",
+    }
+}
+
+fn user_facing_chat_error(error: &str, tools_ran: bool) -> String {
+    let history = if tools_ran {
+        " Completed tool calls remain in the run history."
+    } else {
+        ""
+    };
     // The executor's post-dispatch recording failure outranks every other
     // cause: the call may have had effects that no Run records.
     if error.contains("may have executed, but recording failed") {
@@ -1246,12 +1368,12 @@ fn user_facing_chat_error(error: &str) -> String {
     }
     if error.contains("pi-ai worker response timed out") {
         return format!(
-            "The model provider did not respond within {} seconds. Completed tool calls remain in the run history.",
+            "The model provider did not respond within {} seconds.{history}",
             crate::llm_client::RESPONSE_TIMEOUT.as_secs()
         );
     }
     if error.contains("deadline") || error.contains("timed out") {
-        return "The request timed out before Chat could finish. Completed tool calls remain in the run history.".into();
+        return format!("The request timed out before Chat could finish.{history}");
     }
     if error.contains("kernel busy") {
         return "The host is waiting on another trusted decision. Finish that prompt and try again.".into();
@@ -1260,13 +1382,7 @@ fn user_facing_chat_error(error: &str) -> String {
         return "Chat's model permission is no longer available. Open Settings -> Permissions to review it, then try again.".into();
     }
     if error.contains("LLM call failed:") {
-        return "The selected model provider could not complete the request. Check its connection and credentials in Settings -> Model providers. Completed tool calls remain in the run history.".into();
-    }
-    if error.contains("Agent Engine was denied.") {
-        return "Chat's Agent Engine permission is no longer available. Open Settings -> Permissions to review it, then try again.".into();
-    }
-    if error.contains("Agent Engine could not complete this message.") {
-        return "Agent Engine could not complete this request. Retry once. If it keeps failing, open System for the run details.".into();
+        return format!("{}{history}", provider_failure_sentence(error));
     }
     "The request failed before Chat could finish. Open System for run and grant details.".into()
 }

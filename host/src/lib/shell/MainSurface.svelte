@@ -10,7 +10,7 @@
   let { flush = false, children }: Props = $props();
 </script>
 
-<main class="surface" class:flush>
+<main class="surface" class:flush tabindex="-1">
   {@render children()}
 </main>
 

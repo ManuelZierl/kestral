@@ -8,15 +8,17 @@
 //! timeout — a hung server fails the request, never the host.
 
 mod process;
+mod stderr;
 pub use process::SandboxedProcess;
 use process::{build_command, process_tree_cleanup_support, BackendProcess, SandboxLaunch};
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+pub use stderr::StderrTail;
 
 use serde_json::{json, Value};
 
@@ -65,7 +67,6 @@ const CANCEL_ANNOUNCE_TIMEOUT: Duration = Duration::from_secs(1);
 /// of growing for the life of the connection.
 const INCOMING_QUEUE_LIMIT: usize = 4;
 const OUTGOING_QUEUE_LIMIT: usize = 8;
-const STDERR_DIAGNOSTIC_BYTES: usize = 16 * 1024;
 
 enum IncomingMessage {
     Message(Value),
@@ -203,6 +204,7 @@ pub struct StdioTransport {
     outgoing: Mutex<Option<mpsc::SyncSender<WriteRequest>>>,
     incoming: Mutex<mpsc::Receiver<IncomingMessage>>,
     next_request_id: AtomicU64,
+    stderr: StderrTail,
 }
 
 impl StdioTransport {
@@ -224,7 +226,13 @@ impl StdioTransport {
         if let Some(dir) = working_dir {
             command_builder.current_dir(dir);
         }
-        Self::spawn_command(command, command_builder)
+        Self::spawn_command(command, command_builder, true)
+    }
+
+    /// The last lines the server wrote to standard error, for diagnosing a
+    /// failed launch or handshake. The handle outlives the transport.
+    pub fn stderr_tail(&self) -> StderrTail {
+        self.stderr.clone()
     }
 
     /// Launch a packaged backend with no inherited environment except the
@@ -321,10 +329,17 @@ impl StdioTransport {
             }
         }
         command_builder.envs(environment.iter().copied());
-        Self::spawn_command(command, command_builder)
+        Self::spawn_command(command, command_builder, true)
     }
 
-    fn spawn_command(command: &str, mut command_builder: Command) -> Result<Self, McpError> {
+    /// `forward_stderr` repeats the server's log on the host console. Sandboxed
+    /// servers stay off the console; only their tail is kept.
+    fn spawn_command(
+        command: &str,
+        mut command_builder: Command,
+        forward_stderr: bool,
+    ) -> Result<Self, McpError> {
+        command_builder.stderr(Stdio::piped());
         let mut child = command_builder.spawn().map_err(|error| {
             McpError::Transport(format!("failed to spawn '{command}': {error}"))
         })?;
@@ -339,11 +354,17 @@ impl StdioTransport {
         let (sender, receiver) = mpsc::sync_channel::<IncomingMessage>(INCOMING_QUEUE_LIMIT);
         spawn_reader_thread(stdout, outgoing.clone(), sender);
 
+        let stderr = StderrTail::drain(
+            child.stderr.take().expect("stderr is piped"),
+            forward_stderr,
+        );
+
         Ok(Self {
             process: Mutex::new(Some(process)),
             outgoing: Mutex::new(Some(outgoing)),
             incoming: Mutex::new(receiver),
             next_request_id: AtomicU64::new(1),
+            stderr,
         })
     }
 
@@ -356,14 +377,13 @@ impl StdioTransport {
             outgoing.clone(),
             sender,
         );
-        // Detached: the drain ends at EOF, and a blocked console sink must not
-        // hold up shutdown.
-        spawn_stderr_drain(sandboxed.take_stderr().ok_or_else(missing)?);
+        let stderr = StderrTail::drain(sandboxed.take_stderr().ok_or_else(missing)?, false);
         Ok(Self {
             process: Mutex::new(Some(sandboxed.into_process())),
             outgoing: Mutex::new(Some(outgoing)),
             incoming: Mutex::new(receiver),
             next_request_id: AtomicU64::new(1),
+            stderr,
         })
     }
 
@@ -640,26 +660,6 @@ fn spawn_writer_thread(mut writer: Box<dyn Write + Send>) -> mpsc::SyncSender<Wr
         }
     });
     sender
-}
-
-/// Keep the pipe flowing but print only a bounded prefix, so an untrusted
-/// backend can neither block on stderr nor flood the host console.
-fn spawn_stderr_drain(mut stderr: impl Read + Send + 'static) {
-    std::thread::spawn(move || {
-        let mut diagnostic = Vec::with_capacity(STDERR_DIAGNOSTIC_BYTES);
-        let mut buffer = [0u8; 4096];
-        loop {
-            let read = match stderr.read(&mut buffer) {
-                Ok(0) | Err(_) => break,
-                Ok(read) => read,
-            };
-            let remaining = STDERR_DIAGNOSTIC_BYTES.saturating_sub(diagnostic.len());
-            diagnostic.extend_from_slice(&buffer[..read.min(remaining)]);
-        }
-        if !diagnostic.is_empty() {
-            eprint!("{}", String::from_utf8_lossy(&diagnostic));
-        }
-    });
 }
 
 /// A `node` invocation for an .mjs server script, the common case for
