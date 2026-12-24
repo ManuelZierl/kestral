@@ -55,6 +55,7 @@
     selectChatThread,
     setChatDraft,
     setChatDraftText,
+    sendMessageAgain,
     sendMessageToActiveThread,
     sendingChatThreadIds,
     streamingChatReplies,
@@ -443,6 +444,10 @@
     }
   }
 
+  const lastUserMessageIndex = $derived(
+    ($activeChatThread?.messages ?? []).findLastIndex((message) => message.role === "user"),
+  );
+
   function toggleTools() {
     toolsOpen = !toolsOpen;
     if (toolsOpen) void loadAvailableTools();
@@ -476,6 +481,23 @@
         contributions: [...submittedDraft.contributions, ...(currentDraft?.contributions ?? [])],
       });
       forceScrollToBottom = false;
+      sendError = describeChatActionError("send", error);
+      console.error(error);
+    } finally {
+      if (session === workspaceSession()) await refreshHost();
+    }
+  }
+
+  async function sendAgain(text: string) {
+    const threadId = $activeChatThread?.id;
+    if (!threadId || $sendingChatThreadIds.has(threadId) || !chatInstalled) return;
+    forceScrollToBottom = true;
+    sendError = null;
+    const session = workspaceSession();
+    try {
+      await sendMessageAgain(text);
+    } catch (error) {
+      if (session !== workspaceSession()) return;
       sendError = describeChatActionError("send", error);
       console.error(error);
     } finally {
@@ -1101,6 +1123,9 @@
                     {showMetadata}
                     {showThinking}
                     {readingObservation}
+                    onSendAgain={!activeThreadWorking && chatInstalled && messageIndex === lastUserMessageIndex
+                      ? sendAgain
+                      : undefined}
                   />
                   {#if message.role === "user"}
                     {@const receipt = receiptFor(message)}

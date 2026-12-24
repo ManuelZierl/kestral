@@ -327,7 +327,10 @@ Pending-send recovery v2 is device-local. The host address (or desktop) and
 authenticated profile ID scope the active thread and retry records. Each
 pending send stores a thread ID, request ID and SHA-256 digest of the text,
 not the text itself. A manual retry of that message reuses the request ID.
-No automatic replay occurs. The client clears entries for deleted threads
+No automatic replay occurs; **Send again** drops the retry record and sends a
+new request ID. A request still marked pending when the chat store loads, or
+when its chat has no running send, is marked interrupted using the existing
+chat store v4 status. The client clears entries for deleted threads
 and completed requests it observes. The unscoped v1 keys remain untouched:
 their owner cannot be verified. Check the original conversation before
 retrying a pre-upgrade send whose result was uncertain.

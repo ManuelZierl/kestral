@@ -152,9 +152,13 @@ from a cancelled Run are not committed.
 
 Chat serializes sends within each thread and records a durable request identity
 and lifecycle state before model work begins. If Kestral stops while a request
-is pending, the request remains visibly interrupted and is not replayed on
-restart; ambiguous work is never reported as completed. Retrying creates a new
-request rather than risking duplicate tool side effects.
+is pending, or the request is lost before an outcome is stored, the message
+stays in the chat marked **Interrupted** and the chat remains usable. It is
+never replayed automatically, because what it already did is unknown; ambiguous
+work is never reported as completed. **Send again** on the latest interrupted
+message is your explicit choice to send it as a new request.
+A cancelled or failed reply keeps the text that had already arrived, followed by
+a note that it is incomplete.
 If a model or tool call may have run but Kestral could not record it, the
 reply says so. Restart Kestral and check **System** before sending again.
 

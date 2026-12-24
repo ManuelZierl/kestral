@@ -84,6 +84,7 @@ vi.mock("$lib/stores/chatThreads", async () => {
     renameExistingChatThread: vi.fn(async () => {}),
     selectChatThread: vi.fn(async () => {}),
     sendMessageToActiveThread: vi.fn(async () => {}),
+    sendMessageAgain: vi.fn(async () => {}),
     cancelMessageForActiveThread: vi.fn(async () => {}),
     setChatDraft: vi.fn((threadId, draft) => chatDrafts.update((current) => new Map(current).set(threadId, draft))),
     setChatDraftText: vi.fn((threadId, text) => chatDrafts.update((current) => {
@@ -1031,5 +1032,22 @@ describe("ChatSurface empty state", () => {
 
     expect(screen.queryByText("Ask anything")).toBeNull();
     expect(screen.getByText("What's on my list?")).toBeTruthy();
+  });
+
+  it("offers to send an interrupted turn again and never does so by itself", async () => {
+    seedActiveThread(
+      thread({
+        messages: [
+          chatMessage({ id: "m1", role: "user", text: "Book the room", status: "interrupted" }),
+        ],
+      }),
+    );
+    render(ChatSurface);
+
+    expect(screen.getByText(/was not sent again/)).toBeTruthy();
+    expect(chatStores.sendMessageAgain).not.toHaveBeenCalled();
+    await fireEvent.click(screen.getByRole("button", { name: "Send again" }));
+
+    expect(chatStores.sendMessageAgain).toHaveBeenCalledWith("Book the room");
   });
 });

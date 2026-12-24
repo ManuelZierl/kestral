@@ -433,6 +433,18 @@ pub(crate) async fn send_chat_message_with_progress(
     })
     .await;
 
+    // Kept here so a cancelled or failed reply does not lose what was shown.
+    let partial = Arc::new(Mutex::new(PartialReply::default()));
+    let on_event: Arc<dyn Fn(ChatStreamEvent) + Send + Sync> = {
+        let partial = partial.clone();
+        Arc::new(move |event| {
+            if let Ok(mut partial) = partial.lock() {
+                partial.record(&event);
+            }
+            on_event(event);
+        })
+    };
+
     let run_outcome = match prepared_chat {
         Err(error) => Err(error),
         Ok(chat_app::ChatStart::Immediate(reply)) => {
@@ -457,7 +469,10 @@ pub(crate) async fn send_chat_message_with_progress(
     };
 
     match run_outcome {
-        Ok((messages, prompt_receipt)) => {
+        Ok((mut messages, prompt_receipt)) => {
+            if let Ok(partial) = partial.lock() {
+                keep_partial_reply(&mut messages, &partial);
+            }
             let identities: Vec<ContributionIdentity> = contributions
                 .iter()
                 .map(ContributionIdentity::from)
@@ -500,27 +515,27 @@ pub(crate) async fn send_chat_message_with_progress(
             } else {
                 ChatMessageStatus::Failed
             };
+            let mut responses = vec![ChatMessage {
+                message_id: String::new(),
+                role: ChatMessageRole::Assistant,
+                status: Some(status),
+                text: user_facing_chat_error(&error),
+                reasoning: None,
+                run_id: None,
+                artifact_ids: vec![],
+                client_request_id: None,
+                created_at: chrono::Utc::now().to_rfc3339(),
+                completed_at: None,
+            }];
+            if let Ok(partial) = partial.lock() {
+                keep_partial_reply(&mut responses, &partial);
+            }
             let thread = {
                 let mut store = host
                     .chat_store
                     .lock()
                     .map_err(|_| "chat store lock poisoned".to_string())?;
-                store.complete_request(
-                    &thread_id,
-                    &request_id,
-                    vec![ChatMessage {
-                        message_id: String::new(),
-                        role: ChatMessageRole::Assistant,
-                        status: Some(status),
-                        text: user_facing_chat_error(&error),
-                        reasoning: None,
-                        run_id: None,
-                        artifact_ids: vec![],
-                        client_request_id: None,
-                        created_at: chrono::Utc::now().to_rfc3339(),
-                        completed_at: None,
-                    }],
-                )?
+                store.complete_request(&thread_id, &request_id, responses)?
             };
             crate::publish_chat_thread_change(
                 &host,
@@ -532,6 +547,46 @@ pub(crate) async fn send_chat_message_with_progress(
             Ok(SendChatMessageResult { thread })
         }
     }
+}
+
+#[derive(Default)]
+struct PartialReply {
+    text: String,
+    reasoning: String,
+}
+
+impl PartialReply {
+    fn record(&mut self, event: &ChatStreamEvent) {
+        if event.kind == "llm-stream-start" {
+            *self = Self::default();
+        }
+        self.text.push_str(&event.content);
+        self.reasoning.push_str(&event.reasoning);
+    }
+}
+
+/// A cancelled or failed turn keeps the text that had already arrived: it is
+/// stored ahead of the explanation, with the same status.
+fn keep_partial_reply(messages: &mut Vec<ChatMessage>, partial: &PartialReply) {
+    if partial.text.trim().is_empty() {
+        return;
+    }
+    let Some(index) = messages.iter().rposition(|message| {
+        message.role == ChatMessageRole::Assistant
+            && matches!(
+                message.status,
+                Some(ChatMessageStatus::Cancelled | ChatMessageStatus::Failed)
+            )
+            && message.text != partial.text
+    }) else {
+        return;
+    };
+    let mut shown = messages[index].clone();
+    shown.text = partial.text.clone();
+    shown.reasoning = Some(partial.reasoning.clone()).filter(|text| !text.is_empty());
+    shown.artifact_ids = vec![];
+    messages[index].text = format!("The reply above is incomplete. {}", messages[index].text);
+    messages.insert(index, shown);
 }
 
 pub(crate) fn authorize_injected_contexts(

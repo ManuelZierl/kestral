@@ -136,3 +136,45 @@ fn post_dispatch_recording_failure_warns_against_blind_retry() {
     drop(host);
     let _ = std::fs::remove_dir_all(path);
 }
+
+#[test]
+fn a_cancelled_reply_keeps_the_streamed_text_and_says_it_is_incomplete() {
+    let mut partial = PartialReply::default();
+    for (kind, content) in [
+        ("llm-stream-start", ""),
+        ("llm-stream-delta", "earlier step"),
+        ("llm-stream-start", ""),
+        ("llm-stream-delta", "Half an "),
+        ("llm-stream-delta", "answer"),
+    ] {
+        partial.record(&ChatStreamEvent {
+            kind: kind.into(),
+            content: content.into(),
+            reasoning: String::new(),
+        });
+    }
+
+    let explanation = ChatMessage {
+        message_id: String::new(),
+        role: ChatMessageRole::Assistant,
+        status: Some(ChatMessageStatus::Cancelled),
+        text: "Stopped.".into(),
+        reasoning: None,
+        run_id: None,
+        artifact_ids: vec![],
+        client_request_id: None,
+        created_at: chrono::Utc::now().to_rfc3339(),
+        completed_at: None,
+    };
+    let mut messages = vec![explanation.clone()];
+
+    keep_partial_reply(&mut messages, &partial);
+
+    assert_eq!(messages[0].text, "Half an answer");
+    assert_eq!(messages[0].status, Some(ChatMessageStatus::Cancelled));
+    assert_eq!(messages[1].text, "The reply above is incomplete. Stopped.");
+    let mut nothing_shown = vec![explanation];
+    keep_partial_reply(&mut nothing_shown, &PartialReply::default());
+    assert_eq!(nothing_shown.len(), 1);
+    assert_eq!(nothing_shown[0].text, "Stopped.");
+}

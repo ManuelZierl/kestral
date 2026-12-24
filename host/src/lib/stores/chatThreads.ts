@@ -406,6 +406,13 @@ async function messageDigest(message: string): Promise<string> {
   return Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+/// An explicit resend is a new request, never a retry of the interrupted one.
+export async function sendMessageAgain(message: string) {
+  const threadId = get(activeChatThreadId);
+  if (threadId) persistPendingSend(threadId, null);
+  await sendMessageToActiveThread(message);
+}
+
 export async function sendMessageToActiveThread(
   message: string,
 ) {

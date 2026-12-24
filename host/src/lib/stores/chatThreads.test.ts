@@ -135,6 +135,7 @@ import {
   resetChatThreads,
   selectAssistantProfile,
   selectChatThread,
+  sendMessageAgain,
   sendMessageToActiveThread,
   chatDrafts,
   setChatDraftText,
@@ -407,6 +408,17 @@ describe("chatThreads store", () => {
     // A different message is new work and gets a fresh key.
     await sendMessageToActiveThread("something else");
     expect(vi.mocked(sendChatMessage).mock.calls.at(-1)![2]).not.toBe(failedRequestId);
+  });
+
+  it("uses a new request id when the owner explicitly sends an interrupted message again", async () => {
+    await createNewChatThread();
+    vi.mocked(sendChatMessage).mockRejectedValueOnce(new Error("transport lost"));
+    await expect(sendMessageToActiveThread("hello")).rejects.toThrow("transport lost");
+    const lostRequestId = vi.mocked(sendChatMessage).mock.calls.at(-1)![2];
+
+    await sendMessageAgain("hello");
+
+    expect(vi.mocked(sendChatMessage).mock.calls.at(-1)![2]).not.toBe(lostRequestId);
   });
 
   it("restores a retry request id from local storage after module state is lost", async () => {

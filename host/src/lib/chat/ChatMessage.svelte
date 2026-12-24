@@ -57,6 +57,9 @@
     assistantMessageNumber?: number;
     showMetadata?: boolean;
     showThinking?: boolean;
+    /// Offered only for the latest turn when it was interrupted. Sending it
+    /// again is the owner's explicit choice; nothing is replayed by itself.
+    onSendAgain?: (text: string) => void;
     /// Chat's single observation controller. A message registers its rendered
     /// body and forwards the aggregates it receives to the asking extension;
     /// it never observes anything itself.
@@ -78,6 +81,7 @@
     assistantMessageNumber = 1,
     showMetadata = false,
     showThinking = false,
+    onSendAgain,
     readingObservation,
   }: Props = $props();
 
@@ -636,6 +640,17 @@
         </dialog>
       {/if}
 
+      {#if message.role === "user" && message.status === "interrupted"}
+        <p class="interrupted-note">
+          Kestral stopped before a reply was saved. This was not sent again, because it may already
+          have had effects.
+        </p>
+        {#if onSendAgain}
+          <button type="button" class="send-again" onclick={() => onSendAgain(message.text)}>
+            Send again
+          </button>
+        {/if}
+      {/if}
       {#if showThinking && message.role === "assistant" && message.reasoning}
         <details class="reasoning">
           <summary>Thinking</summary>
@@ -1050,6 +1065,25 @@
   .status-refused {
     background: var(--color-warning-soft);
     color: var(--color-warning-text);
+  }
+  .status-interrupted {
+    background: var(--color-warning-soft);
+    color: var(--color-warning-text);
+  }
+  .interrupted-note {
+    margin: 0.35rem 0;
+    font-size: 0.85rem;
+  }
+  .send-again {
+    align-self: flex-start;
+    width: fit-content;
+    border: 1px solid var(--color-border-strong);
+    border-radius: 0.375rem;
+    background: var(--color-surface);
+    color: var(--color-text);
+    padding: 0.3rem 0.7rem;
+    font: inherit;
+    font-size: 0.85rem;
   }
   .status-cancelled {
     background: var(--color-warning-soft);
