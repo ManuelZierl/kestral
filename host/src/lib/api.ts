@@ -327,7 +327,8 @@ export interface McpExportActivity {
   event: string;
   profile?: string;
   tool?: string;
-  outcome?: string;
+  outcome?: string | null;
+  reason?: string | null;
   remote?: string;
 }
 
@@ -1762,6 +1763,8 @@ export const disconnectMcpServer = (serverId: string) =>
 export const listMcpExportProfiles = () => invoke<McpExportProfileView[]>("list_mcp_export_profiles");
 export const upsertMcpExportProfile = (profile: McpExportProfileView) =>
   invoke<McpExportProfileView>("upsert_mcp_export_profile", { profile });
+export const listMcpShareableCapabilities = () =>
+  invoke<McpExportedCapability[]>("list_mcp_shareable_capabilities");
 export const setMcpExportEnabled = (profileId: string, enabled: boolean) =>
   invoke<void>("set_mcp_export_enabled", { profileId, enabled });
 export const deleteMcpExportProfile = (profileId: string) =>

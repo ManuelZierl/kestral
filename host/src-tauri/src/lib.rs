@@ -1261,18 +1261,42 @@ async fn upsert_mcp_export_profile(
     // let the pending install commit the stale snapshot, leaving the installed
     // principal's grants permanently disagreeing with the saved profile.
     let _transition_guard = host.mcp_export_transition.lock().await;
+    let saved = host
+        .config
+        .lock()
+        .map_err(|_| "config lock poisoned".to_string())?
+        .mcp_export_profile(&profile.id);
+    // Saving what is already saved changes nothing, whether or not it is live.
+    if saved.as_ref() == Some(&profile.profile) {
+        return Ok(profile);
+    }
     let profile_id = profile.id.clone();
+    let next = profile.profile.clone();
     let installed = with_kernel_blocking(host.inner().clone(), move |kernel| {
-        Ok(mcp_export::is_principal_installed(kernel, &profile_id))
+        let installed = mcp_export::is_principal_installed(kernel, &profile_id);
+        if !installed {
+            mcp_export::check_profile_change(kernel, saved.as_ref(), &next)?;
+        }
+        Ok(installed)
     })
     .await?;
     if installed {
-        return Err("disable an MCP export profile before editing it".into());
+        return Err("Disable this sharing profile before changing it.".into());
     }
     host.config
         .lock()
         .map_err(|_| "config lock poisoned".to_string())?
         .upsert_mcp_export_profile(profile)
+}
+
+#[tauri::command]
+async fn list_mcp_shareable_capabilities(
+    host: HostState<'_>,
+) -> Result<Vec<config::McpExportedCapability>, String> {
+    with_kernel_blocking(host.inner().clone(), |kernel| {
+        Ok(mcp_export::shareable_capabilities(kernel))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -4680,6 +4704,7 @@ pub fn run() {
             upsert_connector_config,
             upsert_mcp_server,
             upsert_mcp_export_profile,
+            list_mcp_shareable_capabilities,
             set_mcp_export_enabled,
             delete_mcp_export_profile,
             rotate_mcp_export_token,

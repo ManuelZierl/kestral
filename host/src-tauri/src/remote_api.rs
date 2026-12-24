@@ -753,6 +753,9 @@ async fn dispatch(
             done!(crate::disconnect_mcp_server(state!(), argument(&arguments, "serverId")?).await)
         }
         "list_mcp_export_profiles" => done!(crate::list_mcp_export_profiles(state!())),
+        "list_mcp_shareable_capabilities" => {
+            done!(crate::list_mcp_shareable_capabilities(state!()).await)
+        }
         "upsert_mcp_export_profile" => done!(
             crate::upsert_mcp_export_profile(state!(), argument(&arguments, "profile")?).await
         ),
@@ -1085,6 +1088,7 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "list_trusted_notices"
         | "managed_data_request"
         | "mcp_export_recent_activity"
+        | "list_mcp_shareable_capabilities"
         | "mcp_gateway_status"
         | "open_surface"
         | "plan_managed_app_transition"
