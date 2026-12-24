@@ -1249,6 +1249,7 @@ pub struct ChatSession {
     status_message: Option<ChatMessage>,
     preparation_error: Option<String>,
     failed: bool,
+    file_resources: Option<crate::file_resources::SharedFileResources>,
 }
 
 enum ChatMode {
@@ -1500,7 +1501,15 @@ impl ChatSession {
                                 &tool_call.capability,
                                 &tool_call.arguments,
                                 PrepareInvocation::Prepared(prepared),
-                            ) {
+                            )
+                            .and_then(|prepared| {
+                                crate::file_resources::refuse_accepted_call(
+                                    self.file_resources.as_ref(),
+                                    &tool_call.capability,
+                                    &tool_call.arguments,
+                                    prepared,
+                                )
+                            }) {
                                 Ok(PrepareInvocation::Prepared(prepared)) => prepared,
                                 refused => {
                                     let _ = kernel.end_run(&child_run_id, RunTerminalState::Failed);
@@ -2070,6 +2079,7 @@ pub(crate) fn prepare_chat_message_with_prompt(
         agent_timeout,
         model_settings,
         execution_engine,
+        None,
         chat_app_id(),
     )
 }
@@ -2093,6 +2103,7 @@ pub(crate) fn prepare_chat_message_with_prompt_for_consumer(
     agent_timeout: Duration,
     model_settings: ChatModelSettings,
     execution_engine: ChatExecutionEngine,
+    file_resources: Option<&crate::file_resources::SharedFileResources>,
     consumer_app_id: AppId,
 ) -> Result<ChatStart, String> {
     let message = message.trim();
@@ -2116,6 +2127,7 @@ pub(crate) fn prepare_chat_message_with_prompt_for_consumer(
     available.retain(|view| view.capability.as_str() != crate::dictation::CAPABILITY);
     crate::permissions_app::contextualize_tools(kernel, &consumer_app_id, &mut available)?;
     crate::artifacts_app::contextualize_tools(kernel, &mut available);
+    crate::file_resources::name_tool_resources(file_resources, &mut available);
     let compatible_agent_engines = compatible_granted_agent_engines(kernel, &available);
     let has_granted_agent_engine = !compatible_agent_engines.is_empty();
     let agent_capability = match execution_engine {
@@ -2272,6 +2284,7 @@ pub(crate) fn prepare_chat_message_with_prompt_for_consumer(
             status_message,
             preparation_error: None,
             failed: false,
+            file_resources: file_resources.cloned(),
         }
     } else {
         let available_tools = plain_chat_tools(
@@ -2314,6 +2327,7 @@ pub(crate) fn prepare_chat_message_with_prompt_for_consumer(
             status_message,
             preparation_error: None,
             failed: false,
+            file_resources: file_resources.cloned(),
         }
     };
 

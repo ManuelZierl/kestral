@@ -466,7 +466,7 @@ export interface PortableRecoveryStatus {
 }
 
 export type FileResourceKind = "file" | "directory";
-export type FileResourceStatus = "active" | "removing";
+export type FileResourceStatus = "active" | "removing" | "missing";
 export type FileEntryKind = "file" | "directory" | "symlink" | "other";
 export type FileResourceGrantOperation = "list" | "read" | "create-or-replace" | "delete";
 

@@ -4508,6 +4508,7 @@ fn build_host_with_lock(
     app_manager.set_app_config_source(&config);
     let kernel_invoker =
         agent_worker::KernelInvokerClient::spawn(kernel.clone(), Some(config.clone()));
+    kernel_invoker.use_file_resources(file_resources.clone());
     let surface_ui = Arc::new(Mutex::new(SurfaceUiRegistry::new()));
     {
         let mut kernel_guard = kernel

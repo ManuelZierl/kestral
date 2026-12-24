@@ -4,7 +4,7 @@
   import { isRemoteTransport } from "$lib/hostTransport";
   import { setFileResourceWatch } from "$lib/api";
   import { apps } from "$lib/stores/apps";
-  import { grants, refreshGrants } from "$lib/stores/grants";
+  import { grants, refreshGrants, revokeGrantAndRefresh } from "$lib/stores/grants";
   import {
     grantFileResourceAccessAndRefresh,
     fileResources,
@@ -13,21 +13,15 @@
     removeFileResourceAndRefresh,
     refreshFileResources,
   } from "$lib/stores/fileResources";
-  import type { FileResourceGrantOperation, GrantScope, TrustedFileResourceView } from "$lib/api";
+  import type { FileResourceGrantOperation, TrustedFileResourceView } from "$lib/api";
 
   const FILE_BROKER_APP_ID = "com.ma-zierl.host.file-broker";
-  const OPERATION_LABELS: Record<FileResourceGrantOperation, string> = {
-    "list": "List",
-    "read": "Read",
-    "create-or-replace": "Create or replace",
-    "delete": "Delete",
-  };
-  const CAPABILITY_LABELS: Record<string, string> = {
-    "file.list": "List",
-    "file.read": "Read",
-    "file.create-or-replace": "Create or replace",
-    "file.delete": "Delete",
-  };
+  const OPERATIONS: { operation: FileResourceGrantOperation; capability: string; label: string }[] = [
+    { operation: "list", capability: "file.list", label: "List files" },
+    { operation: "read", capability: "file.read", label: "Read" },
+    { operation: "create-or-replace", capability: "file.create-or-replace", label: "Create or replace files" },
+    { operation: "delete", capability: "file.delete", label: "Delete files" },
+  ];
 
   let error = $state<string | null>(null);
   let busyResourceId = $state<string | null>(null);
@@ -35,6 +29,7 @@
   let selectedHolders = $state<Record<string, string>>({});
   let hostResourcePath = $state("");
   let initialLoadFailed = $state(false);
+  let pathError = $state<string | null>(null);
 
   onMount(() => void loadResources());
 
@@ -52,7 +47,8 @@
   function resourceGrants(resource: TrustedFileResourceView) {
     return $grants.filter(
       (grant) =>
-        grant.scope.kind === "exact-capability"
+        grant.status === "active"
+        && grant.scope.kind === "exact-capability"
         && grant.scope.provider === FILE_BROKER_APP_ID
         && grant.data_scope.kind === "resources"
         && grant.data_scope.resource_ids.includes(resource.resource_id),
@@ -63,11 +59,29 @@
     return $apps.find((app) => app.manifest.app_id === holder)?.manifest.display_name ?? holder;
   }
 
-  function grantOperationLabel(scope: GrantScope) {
-    if (scope.kind !== "exact-capability" || scope.provider !== FILE_BROKER_APP_ID) {
-      return scope.kind;
-    }
-    return CAPABILITY_LABELS[scope.capability] ?? scope.capability;
+  function selectedHolder(resourceId: string) {
+    return selectedHolders[resourceId]
+      ?? ($apps.find((app) => app.manifest.app_id === "chat") ?? $apps[0])?.manifest.app_id
+      ?? "";
+  }
+
+  function grantsFor(resource: TrustedFileResourceView, holder: string, capability: string) {
+    return resourceGrants(resource).filter(
+      (grant) =>
+        grant.holder === holder
+        && grant.scope.kind === "exact-capability"
+        && grant.scope.capability === capability,
+    );
+  }
+
+  function accessSummary(resource: TrustedFileResourceView) {
+    const held = resourceGrants(resource);
+    return [...new Set(held.map((grant) => grant.holder))].map((holder) => ({
+      holder,
+      allowed: OPERATIONS.filter(({ capability }) => grantsFor(resource, holder, capability).length > 0)
+        .map(({ label }) => label)
+        .join(", "),
+    }));
   }
 
   async function pickResourcePath(directory: boolean) {
@@ -87,15 +101,25 @@
 
   async function registerResourcePath(path: string) {
     const trimmed = path.trim();
-    if (!trimmed || busyResourceId !== null) return;
+    if (busyResourceId !== null) return;
     error = null;
+    pathError = null;
+    if (!trimmed) {
+      pathError = "Enter the full path of a file or folder on the host.";
+      return;
+    }
+    if (trimmed === "~" || trimmed.startsWith("~/")) {
+      pathError = "~ is not expanded. Enter the full path.";
+      return;
+    }
     busyResourceId = "registering";
     try {
       await registerFileResourceAndRefresh(trimmed);
       await refreshGrants(true);
       hostResourcePath = "";
     } catch (failure) {
-      error = String(failure);
+      if (isRemoteTransport()) pathError = String(failure);
+      else error = String(failure);
     } finally {
       busyResourceId = null;
     }
@@ -115,21 +139,30 @@
     }
   }
 
-  async function grantAccess(resourceId: string, operation: FileResourceGrantOperation) {
-    const holder = selectedHolders[resourceId] ?? $apps[0]?.manifest.app_id;
-    if (!holder) {
-      error = "Install an app before granting access.";
-      return;
-    }
+  async function setAccess(
+    resource: TrustedFileResourceView,
+    operation: (typeof OPERATIONS)[number],
+    input: HTMLInputElement,
+  ) {
+    const resourceId = resource.resource_id;
+    const holder = selectedHolder(resourceId);
     error = null;
     busyResourceId = resourceId;
     try {
-      await grantFileResourceAccessAndRefresh(holder, resourceId, [operation]);
+      if (input.checked) {
+        await grantFileResourceAccessAndRefresh(holder, resourceId, [operation.operation]);
+      } else {
+        for (const grant of grantsFor(resource, holder, operation.capability)) {
+          await revokeGrantAndRefresh(grant.grant_id);
+        }
+      }
       await refreshGrants(true);
     } catch (failure) {
       error = String(failure);
     } finally {
       busyResourceId = null;
+      // The box states what is granted, not what was clicked.
+      input.checked = grantsFor(resource, holder, operation.capability).length > 0;
     }
   }
 
@@ -153,7 +186,7 @@
   </p>
 
   {#if isRemoteTransport()}
-    <form class="host-path" onsubmit={(event) => { event.preventDefault(); void registerResourcePath(hostResourcePath); }}>
+    <form class="host-path" novalidate onsubmit={(event) => { event.preventDefault(); void registerResourcePath(hostResourcePath); }}>
       <label for="host-resource-path">File or folder path on the Kestral host</label>
       <div class="toolbar">
         <input
@@ -162,10 +195,14 @@
           placeholder="/home/user/Documents"
           autocomplete="off"
           disabled={busyResourceId === "registering"}
-          required
+          aria-invalid={pathError !== null}
+          aria-describedby={pathError ? "host-resource-path-error" : undefined}
         />
         <button type="submit" disabled={busyResourceId === "registering"}>Register host path</button>
       </div>
+      {#if pathError}
+        <p id="host-resource-path-error" class="error" role="alert">{pathError}</p>
+      {/if}
     </form>
   {:else}
     <div class="toolbar">
@@ -187,8 +224,8 @@
             <p>Resource ID: <code>{resource.resource_id}</code></p>
             <p>
               {resource.kind}
-              <span class:removing={resource.status === "removing"} class="status">
-                {resource.status}
+              <span class:removing={resource.status !== "active"} class="status">
+                {resource.status === "missing" ? "Missing" : resource.status}
               </span>
             </p>
           </div>
@@ -214,73 +251,74 @@
           </div>
         </header>
 
+        {#if resource.status === "missing"}
+          <p class="missing">
+            It was moved or deleted, so apps cannot use it. Restore it, or remove it here and add it again.
+          </p>
+        {/if}
+
         <details class="trusted-path">
           <summary>Trusted path</summary>
           <p>{resource.canonical_path}</p>
         </details>
 
-        <div class="grants">
-          <div class="grant-heading">
-            <strong>App access</strong>
-            <span>{resourceGrants(resource).length} grant(s)</span>
+        <fieldset class="access">
+          <legend>App access</legend>
+          <label class="holder">
+            Allow
+            <select
+              value={selectedHolder(resource.resource_id)}
+              onchange={(event) =>
+                (selectedHolders = {
+                  ...selectedHolders,
+                  [resource.resource_id]: event.currentTarget.value,
+                })}
+            >
+              {#each $apps as app (app.manifest.app_id)}
+                <option value={app.manifest.app_id}>{app.manifest.display_name}</option>
+              {/each}
+            </select>
+            to:
+          </label>
+          <div class="operations">
+            {#each OPERATIONS as operation (operation.operation)}
+              {@const held = grantsFor(resource, selectedHolder(resource.resource_id), operation.capability).length > 0}
+              <label>
+                <input
+                  type="checkbox"
+                  checked={held}
+                  disabled={$apps.length === 0 || busyResourceId === resource.resource_id || (!held && resource.status !== "active")}
+                  onchange={(event) => void setAccess(resource, operation, event.currentTarget)}
+                />
+                {operation.label}
+              </label>
+            {/each}
           </div>
-
-          {#each resourceGrants(resource) as grant (grant.grant_id)}
-            <div class="grant-row">
-              <span>{holderName(grant.holder)}</span>
-              <span>{grantOperationLabel(grant.scope)}</span>
-            </div>
+          {#each accessSummary(resource) as entry (entry.holder)}
+            <p class="held">{holderName(entry.holder)} may: {entry.allowed}</p>
           {:else}
             <p class="empty">No app has access yet.</p>
           {/each}
-         </div>
+        </fieldset>
 
         {#if resource.kind === "directory"}
-          <div class="watch-actions">
-            <div>
-              <strong>Watch for new or modified files</strong>
-              <p class="watch-hint">Only metadata is reported, using this exact resource ID.</p>
-            </div>
-            <button
-              type="button"
-              aria-pressed={resource.watch_enabled}
+          <label class="watch">
+            <input
+              type="checkbox"
+              role="switch"
+              checked={resource.watch_enabled}
               disabled={busyResourceId === resource.resource_id}
-              onclick={() => void toggleWatch(resource)}
-            >
-              {resource.watch_enabled ? "Watching" : "Start watching"}
-            </button>
-          </div>
-        {/if}
-
-        <div class="grant-actions">
-          <label class="grant-label" for={`holder-${resource.resource_id}`}>
-            Grant access to an app
+              onchange={(event) => {
+                event.currentTarget.checked = resource.watch_enabled;
+                void toggleWatch(resource);
+              }}
+            />
+            <span>
+              Watch for file changes
+              <small>Added, changed and deleted files can start routines. Contents are not read.</small>
+            </span>
           </label>
-          <select
-            id={`holder-${resource.resource_id}`}
-            value={selectedHolders[resource.resource_id] ?? $apps[0]?.manifest.app_id ?? ""}
-            onchange={(event) =>
-              (selectedHolders = {
-                ...selectedHolders,
-                [resource.resource_id]: (event.currentTarget as HTMLSelectElement).value,
-              })}
-          >
-            {#each $apps as app (app.manifest.app_id)}
-              <option value={app.manifest.app_id}>{app.manifest.display_name}</option>
-            {/each}
-          </select>
-          <div class="grant-buttons">
-            {#each Object.entries(OPERATION_LABELS) as [operation, label]}
-              <button
-                type="button"
-                disabled={$apps.length === 0 || busyResourceId === resource.resource_id}
-                onclick={() => void grantAccess(resource.resource_id, operation as FileResourceGrantOperation)}
-              >
-                {label}
-              </button>
-            {/each}
-          </div>
-        </div>
+        {/if}
       </article>
     {:else}
       {#if fileResourcesLoaded && !initialLoadFailed}
@@ -330,7 +368,6 @@
     font: inherit;
   }
   .toolbar button,
-  .grant-buttons button,
   .resource-actions button,
   .confirm-inline button {
     border: 1px solid var(--color-border-strong);
@@ -417,73 +454,90 @@
     overflow-wrap: anywhere;
     color: var(--color-text);
   }
-  .grants {
-    display: grid;
-    gap: 0.45rem;
+  .missing,
+  .held {
+    margin: 0;
   }
-  .grant-heading {
-    display: flex;
-    justify-content: space-between;
-    gap: 0.5rem;
-    color: var(--color-text-muted);
-    flex-wrap: wrap;
+  .missing {
+    color: var(--color-warning-text);
   }
-  .grant-row {
-    display: flex;
-    justify-content: space-between;
-    gap: 0.75rem;
-    flex-wrap: wrap;
-    border: 1px solid var(--color-border-subtle);
-    border-radius: 10px;
-    padding: 0.45rem 0.6rem;
-  }
-  .grant-row span:last-child {
-    color: var(--color-text-muted);
-  }
-  .grant-actions {
+  .access {
     display: grid;
     gap: 0.5rem;
-  }
-  .watch-actions {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.75rem;
-    flex-wrap: wrap;
+    min-width: 0;
+    margin: 0;
     border: 1px solid var(--color-border-subtle);
     border-radius: 12px;
     padding: 0.65rem 0.75rem;
   }
-  .watch-actions p {
-    margin: 0.2rem 0 0;
+  .access legend {
+    font-weight: 600;
   }
-  .watch-hint {
-    color: var(--color-text-muted);
-    font-size: 0.82rem;
-  }
-  .grant-label {
-    color: var(--color-text-muted);
-    font-size: 0.86rem;
-  }
-  select {
-    min-width: 0;
-    max-width: 100%;
-    border: 1px solid var(--color-border-strong);
-    border-radius: 10px;
-    padding: 0.55rem 0.7rem;
-    background: var(--color-surface);
-    color: var(--color-text);
-  }
-  .grant-buttons {
+  .holder,
+  .operations,
+  .operations label,
+  .watch {
     display: flex;
     flex-wrap: wrap;
-    gap: 0.45rem;
-  }
-  .confirm-inline {
-    display: inline-flex;
     align-items: center;
-    gap: 0.4rem;
-    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+  .operations {
+    gap: 0.5rem 1rem;
+  }
+  .operations label {
+    min-height: 1.5rem;
+  }
+  .holder select {
+    flex: 1 1 8rem;
+    min-width: 0;
+    min-height: 2rem;
+    border: 1px solid var(--color-border);
+    border-radius: 0.4rem;
+    color: var(--color-text);
+    background: var(--color-surface-raised);
+    font: inherit;
+  }
+  .held {
+    color: var(--color-text-muted);
+  }
+  .watch {
+    flex-wrap: nowrap;
+  }
+  .watch small {
+    display: block;
+    color: var(--color-text-muted);
+  }
+  .watch input {
+    appearance: none;
+    flex: none;
+    position: relative;
+    width: 2.75rem;
+    height: 1.5rem;
+    margin: 0;
+    border: 1px solid var(--color-border-strong);
+    border-radius: 999px;
+    background: var(--color-surface-raised);
+    cursor: pointer;
+  }
+  .watch input::after {
+    content: "";
+    position: absolute;
+    top: 0.15rem;
+    left: 0.15rem;
+    width: 1.05rem;
+    height: 1.05rem;
+    border-radius: 50%;
+    background: var(--color-text-muted);
+    transition: transform 0.15s;
+  }
+  .watch input:checked {
+    border-color: var(--color-success-text);
+    background: var(--color-success-soft);
+  }
+  .watch input:checked::after {
+    transform: translateX(1.25rem);
+    background: var(--color-success-text);
   }
   .error {
     margin: 0;

@@ -248,21 +248,32 @@ Do not grant an app an arbitrary path. Instead:
 
 1. Open **Settings → File resources**.
 2. Choose **Add file** or **Add folder** and select the resource in the trusted
-   file picker.
-3. Select an installed app.
-4. Grant only the operation it needs: list, read, create or replace, or delete.
+   file picker. In the browser against a backend-only server, enter the full
+   path on the server under **File or folder path on the Kestral host** and
+   choose **Register host path**; `~` is not expanded.
+3. Under **App access**, choose the app after **Allow**.
+4. Check only what it needs: **List files**, **Read**, **Create or replace
+   files**, or **Delete files**. A checked box shows current access; unchecking
+   it revokes that access. The card also lists every app that has access.
 5. Review the resulting entry under **Settings → Permissions**.
 
-For a registered folder, **Start watching** is an explicit opt-in. Kestral
-polls opted-in folders in the host background (whether the desktop surface is
-open or not) with a bounded metadata-only scan. New or modified regular files
-publish an `app-data-changed` event from File Broker using the exact folder
-resource ID; file names, contents, and paths are not included. Watching does
-not grant an app any additional read or write access, and it can be stopped
-from the same resource card.
+A card marked **Missing** points at a file or folder that was moved or deleted.
+Chat is told it is missing, and a call for it is refused before you are asked
+to approve anything.
+
+For a registered folder, **Watch for file changes** is an explicit opt-in.
+Kestral polls opted-in folders in the host background (whether the desktop
+surface is open or not) with a bounded metadata-only scan. Added, changed and
+deleted regular files publish an `app-data-changed` event from File Broker using
+the exact folder resource ID; file names, contents, and paths are not included.
+Watching does not grant an app any additional read or write access, and the
+same switch turns it off.
 
 The File Broker keeps the canonical path in host-owned settings. Apps receive a
-bounded resource view and must call the broker with the resource ID. Different
+bounded resource view and must call the broker with the resource ID. When Chat
+may use a resource, the model receives that ID together with the file or folder
+name, so that it can tell resources apart. File errors name the resource and the
+relative path, never the location on the host. Different
 files and folders can be granted to different apps independently.
 One list call accepts at most 1,024 directory entries. Reads and create-or-replace
 writes accept at most 1 MiB per call; register a narrower folder or split larger
