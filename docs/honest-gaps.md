@@ -277,6 +277,13 @@ These limits apply to the optional Documents app (`apps/documents`).
   a holder's routines is a fixed cap of eight active routine Runs. Several
   routines for one identity can together exceed any single routine's rolling,
   child Run or failure budget.
+- An agent's working state lives only in its worker. If Kestral restarts while
+  an agent in a routine waits for an approval, the waiting step can still be
+  allowed and runs once, but the agent does not continue from there. Requests
+  for tools of a connected tool server end with the restart.
+- An approved routine step must finish before the deadline shown in the inbox.
+  A step allowed shortly before it can be cut off, and an external effect
+  already started cannot be undone.
 
 ## Intentionally absent
 

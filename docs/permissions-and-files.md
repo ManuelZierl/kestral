@@ -85,7 +85,33 @@ for your approval** on the Routines page and in the pending approvals banner,
 and waits until you choose **Review…** and answer, or the wait time passes.
 The host must be running to trigger work. A running backend-only server can
 continue with the desktop closed; quitting the only host stops scheduling.
-Nested interactive actions still need a connected owner for live prompts.
+
+### Approvals inside a routine
+
+A routine that runs an agent can reach steps with their own **Requires
+approval** permission, such as a tool call. Those steps wait in the same inbox,
+even when no owner is connected. The inbox shows the exact input of each step.
+**Allow once** lets that step run once and the agent continues. **Deny** tells
+the agent that the step was refused; it can finish without it.
+
+- **Approval expiry** is one deadline for the whole routine Run, counted from its
+  start. A step expires up to ten minutes before that, but never earlier than
+  half of the remaining time, so the agent can still finish. An answer never
+  extends a deadline. The default is five minutes. Set a longer time, and a
+  child Run limit above zero, for an agent that works while you are away.
+- Waiting for you does not use up the agent's own time limit. It does occupy
+  the routine's slot, so further triggers are skipped meanwhile.
+- An unanswered request is recorded as **expired** and its action never runs.
+  A Run that ends for this reason does not count toward the failure limit. A
+  request you deny does count.
+- **Pause** withdraws every waiting request of the routine.
+
+If Kestral restarts while a step waits, the request stays in the inbox with the
+same input and deadline, but the agent's work is lost. Kestral marks the
+routine Run as interrupted and pauses the routine. You can still allow the
+waiting step: only that step runs, once, and the agent does not continue. Check
+the routine history before you choose **Resume**. A waiting request for a tool
+server's tool does not survive a restart, because tool servers disconnect.
 
 ## How grants work
 

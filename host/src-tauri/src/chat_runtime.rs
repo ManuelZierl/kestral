@@ -1128,7 +1128,9 @@ fn derive_run_status(records: &[LedgerRecord], run_id: Option<&str>) -> ChatMess
             continue;
         }
         match &record.event {
-            LedgerEvent::InvocationRefused { .. } | LedgerEvent::ApprovalDenied { .. } => {
+            LedgerEvent::InvocationRefused { .. }
+            | LedgerEvent::ApprovalDenied { .. }
+            | LedgerEvent::ApprovalExpired { .. } => {
                 return ChatMessageStatus::Failed;
             }
             LedgerEvent::CapabilityFailed { .. }
@@ -1296,6 +1298,9 @@ pub(crate) fn tool_refusal_message(
         ),
         (RefusalReason::ApprovalDenied, _) => format!(
             "You declined approval for {capability_name}. No action was performed."
+        ),
+        (RefusalReason::ApprovalExpired, _) => format!(
+            "The approval request for {capability_name} expired. No action was performed."
         ),
         (RefusalReason::Cancelled, _) => "Request cancelled.".into(),
     }

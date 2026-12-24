@@ -983,6 +983,11 @@
         {@const title = hostActionTitle(ref)}
         <p><strong>{currentRoutineApproval.routine_name}</strong> wants to {#if title}<strong>{title.toLowerCase()}</strong>{:else}run <code>{ref.capability}</code>{/if} with {provider.name}.</p>
         {@render origin(provider)}
+        {#if currentRoutineApproval.origin === "step"}
+          <p class="detail">This is one step of a running routine. The routine waits for your answer.</p>
+        {:else if currentRoutineApproval.origin === "interrupted-step"}
+          <p class="detail">Kestral restarted while this step was waiting. Allowing it runs only this step, once. The interrupted routine Run will not continue.</p>
+        {/if}
         <p class="detail">Permission holder: {holder.name}</p>
         {#if !title}
           <p class="detail"><span class="attribution">The app describes this action as:</span> {firstSentence(currentRoutineApproval.description)}</p>

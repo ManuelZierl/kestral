@@ -594,7 +594,7 @@ export type Initiator =
   | { kind: "run"; app_id: string; parent_run_id: string }
   | { kind: "delegated-run"; app_id: string; parent_run_id: string; delegated_by: string };
 
-export type RunTerminalState = "completed" | "failed" | "cancelled" | "interrupted";
+export type RunTerminalState = "completed" | "failed" | "cancelled" | "refused" | "interrupted";
 
 // Mirrors the kernel's closed LedgerEvent enum, variant for variant.
 export type LedgerEvent =
@@ -652,6 +652,13 @@ export type LedgerEvent =
     }
   | {
       kind: "approval-denied";
+      run_id: string;
+      capability: CapabilityRef;
+      grant_id: string;
+      data_scope: DataScope;
+    }
+  | {
+      kind: "approval-expired";
       run_id: string;
       capability: CapabilityRef;
       grant_id: string;
@@ -938,6 +945,7 @@ export type RefusalReason =
   | "grant-expired"
   | "grant-revoked"
   | "approval-denied"
+  | "approval-expired"
   | "cancelled"
   | "data-egress-blocked";
 

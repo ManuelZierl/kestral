@@ -1,14 +1,23 @@
 use super::*;
+use crate::agent_worker::{
+    agent_worker_handlers, test_agent_app_id, test_agent_sealed_manifest, AgentEngine,
+};
+use crate::agent_worker_protocol::{
+    AgentFinishReason, AgentHostBridge, AgentJob, AgentResult, ToolInvocationOutcome,
+};
 use crate::test_app::{test_app_install_parts, test_capability_ref};
 use crate::tests::{build_test_host, startup_test_dir};
 use app_host_kernel::ids::CapabilityName;
-use app_host_kernel::invocation::{CapabilityHandler, CapabilityOutcome};
+use app_host_kernel::invocation::{
+    CancellationHandle, CapabilityHandler, CapabilityOutcome, ProgressReporter,
+};
 use app_host_kernel::manifest::GrantRequest;
 use app_host_kernel::primitives::grant::{GrantCondition, GrantDuration, GrantScope};
 use app_host_kernel::services::ledger::LedgerEvent;
 use app_host_kernel::services::registry::APP_DATA_CHANGED_TOPIC;
 use app_host_kernel::services::router::AppDataChangeKind;
 use std::path::Path;
+use std::sync::Mutex;
 use std::time::Instant;
 
 /// Messages of the durable routine notices, read back from disk.
@@ -362,9 +371,12 @@ fn routine_approval_survives_restart_and_runs_once() {
     let run = approvals(&host).unwrap().remove(0).run_id;
     drop(host);
     let host = open(&path);
+    recover(&host).unwrap();
     assert_eq!(approvals(&host).unwrap()[0].run_id, run);
     resolve(&host, run.clone(), true).unwrap();
     assert!(resolve(&host, run.clone(), true).is_err());
+    let history = wait_for_history(&host, &id, "Completed · ");
+    assert!(!history.iter().any(|m| m.starts_with("Paused")));
     assert_eq!(
         kernel(&host)
             .unwrap()
@@ -373,7 +385,7 @@ fn routine_approval_survives_restart_and_runs_once() {
             .terminal_state,
         Some(RunTerminalState::Completed)
     );
-    drop(host);
+    stop(host);
     std::fs::remove_dir_all(path).unwrap();
 }
 
@@ -572,5 +584,479 @@ fn a_run_skipped_while_one_is_open_leaves_one_trace() {
         .count();
     assert_eq!(skipped, 1);
     drop(host);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+/// What the agent was told about each step, in order.
+type Answers = Arc<Mutex<Vec<String>>>;
+
+/// Calls its only tool once per title and fails if a step did not complete.
+struct CreatingAgent {
+    titles: &'static [&'static str],
+    answers: Answers,
+}
+
+impl AgentEngine for CreatingAgent {
+    fn run(
+        &self,
+        job: AgentJob,
+        bridge: &dyn AgentHostBridge,
+        _progress: &ProgressReporter,
+        cancellation: &CancellationHandle,
+    ) -> Result<AgentResult, String> {
+        for title in self.titles {
+            let input = serde_json::json!({"title": title, "body": "exact"});
+            let outcome = bridge.invoke_tool(
+                &job.tools[0].function.name,
+                input.as_object().unwrap().clone(),
+                Duration::from_secs(5),
+                &|| cancellation.is_cancelled(),
+            );
+            let (answer, completed) = match outcome {
+                Ok(ToolInvocationOutcome::Completed(_)) => ("completed".into(), true),
+                Ok(ToolInvocationOutcome::Refused(message)) => (message, false),
+                Ok(ToolInvocationOutcome::Failed(message)) | Err(message) => (message, false),
+            };
+            self.answers.lock().unwrap().push(answer.clone());
+            if !completed {
+                return Err(answer);
+            }
+        }
+        Ok(AgentResult {
+            text: "finished".into(),
+            reasoning: None,
+            finish_reason: AgentFinishReason::Stop,
+            turns: 1,
+            transcript: vec![],
+        })
+    }
+}
+
+fn open_with_agent(path: &Path, titles: &'static [&'static str]) -> (Arc<Host>, Answers) {
+    let host = open(path);
+    let answers = Answers::default();
+    let engine = CreatingAgent {
+        titles,
+        answers: answers.clone(),
+    };
+    let handlers = agent_worker_handlers(
+        test_agent_app_id(),
+        host.kernel_invoker.clone(),
+        Arc::new(engine),
+    );
+    let mut k = kernel(&host).unwrap();
+    let token = k
+        .prepare_install(test_agent_sealed_manifest(), handlers)
+        .unwrap();
+    k.commit_install(token.await_approval()).unwrap();
+    drop(k);
+    (host, answers)
+}
+
+/// A routine that may run the agent freely but needs approval for each item
+/// the agent creates.
+fn create_agent_routine(host: &Arc<Host>, approval_ttl_seconds: u64) -> String {
+    let agent = CapabilityRef {
+        provider: test_agent_app_id(),
+        capability: CapabilityName::new("agent.run"),
+    };
+    for (target, condition) in [
+        (agent.clone(), GrantCondition::Silent),
+        (
+            test_capability_ref("create"),
+            GrantCondition::RequiresApproval,
+        ),
+    ] {
+        kernel(host)
+            .unwrap()
+            .issue_grant(
+                &app_id(),
+                &GrantRequest {
+                    scope: GrantScope::ExactCapability {
+                        provider: target.provider,
+                        capability: target.capability,
+                    },
+                    data_scope: DataScope::None,
+                    condition,
+                    reason: "test".into(),
+                    duration: GrantDuration::NonExpiring,
+                },
+            )
+            .unwrap();
+    }
+    let input = serde_json::json!({
+        "messages": [{"role": "user", "content": "create"}],
+        "tools": {"allow_capabilities": [
+            test_capability_ref("create").qualified_name()
+        ]}
+    });
+    let mut request = RoutineSpec {
+        capability: agent,
+        input: input.as_object().unwrap().clone(),
+        approval_ttl_seconds,
+        ..spec()
+    };
+    request.budget.max_children = 2;
+    tauri::async_runtime::block_on(create(host.clone(), request)).unwrap();
+    list(host).unwrap().remove(0).id
+}
+
+fn wait_for_approval(host: &Host) -> Pending {
+    for _ in 0..200 {
+        if let Some(pending) = approvals(host).unwrap().pop() {
+            return pending;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("no step waits for approval");
+}
+
+/// Contents of everything the fixture's `create` really produced.
+fn created(host: &Host) -> Vec<serde_json::Value> {
+    kernel(host)
+        .unwrap()
+        .artifacts()
+        .filter(|a| a.provenance.capability == test_capability_ref("create"))
+        .map(|a| a.content.clone())
+        .collect()
+}
+
+fn terminal_state(host: &Host, run_id: &RunId) -> Option<RunTerminalState> {
+    kernel(host)
+        .unwrap()
+        .run_view(run_id)
+        .unwrap()
+        .terminal_state
+}
+
+/// The routine's own Run, recorded with its first history entry.
+fn root_run(host: &Host) -> RunId {
+    let routine = list(host).unwrap().remove(0);
+    routine
+        .history
+        .iter()
+        .find_map(|e| e.run_id.clone())
+        .unwrap()
+}
+
+/// Files in use by the running process. A crash releases the locks, and SQLite
+/// rebuilds its shared-memory index.
+fn belongs_to_process(path: &Path) -> bool {
+    let name = path.to_string_lossy();
+    name.ends_with(".lock") || name.ends_with("-shm")
+}
+
+fn copy_profile(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let source = entry.unwrap().path();
+        let target = to.join(source.file_name().unwrap());
+        if source.is_dir() {
+            copy_profile(&source, &target);
+        } else if !belongs_to_process(&source) {
+            std::fs::copy(source, target).unwrap();
+        }
+    }
+}
+
+/// Drops the host and waits until its background work released it too.
+fn stop(host: Arc<Host>) {
+    let stopped = Arc::downgrade(&host);
+    drop(host);
+    while stopped.strong_count() > 0 {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Stops the host and puts the profile back to the moment `host` was in when
+/// this was called, as if the process had died there.
+fn crash(host: Arc<Host>, id: &str, path: &Path) {
+    let image = startup_test_dir("routine-crash-image");
+    {
+        let _store = store(&host).unwrap();
+        let _kernel = kernel(&host).unwrap();
+        copy_profile(path, &image);
+    }
+    pause(&host, id, true).unwrap();
+    stop(host);
+    std::fs::remove_dir_all(path).unwrap();
+    copy_profile(&image, path);
+    std::fs::remove_dir_all(image).unwrap();
+}
+
+#[test]
+fn nested_steps_park_and_the_live_agent_continues_after_each_answer() {
+    let path = startup_test_dir("routine-nested");
+    let (host, answers) = open_with_agent(&path, &["one", "two"]);
+    let id = create_agent_routine(&host, 3600);
+    super::test(&host, &id).unwrap();
+
+    for (done, title) in ["one", "two"].into_iter().enumerate() {
+        let pending = wait_for_approval(&host);
+        assert_eq!(pending.origin, Origin::Step);
+        assert_eq!(pending.input["title"], title);
+        assert_eq!(created(&host).len(), done);
+        // The owner has less time than the Run, so the agent can still finish.
+        let left = pending.expires_at - Utc::now();
+        assert!(left > chrono::Duration::seconds(2900), "{left}");
+        assert!(left <= chrono::Duration::seconds(3000), "{left}");
+        resolve(&host, pending.run_id.clone(), true).unwrap();
+        assert!(resolve(&host, pending.run_id, true).is_err());
+    }
+
+    let history = wait_for_history(&host, &id, "Completed · 1 artifact");
+    assert!(!history.iter().any(|m| m.starts_with("Paused")));
+    assert_eq!(*answers.lock().unwrap(), ["completed", "completed"]);
+    assert_eq!(created(&host).len(), 2);
+    stop(host);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn denied_nested_step_is_reported_to_the_agent_and_never_runs() {
+    let path = startup_test_dir("routine-nested-denied");
+    let (host, answers) = open_with_agent(&path, &["one"]);
+    let id = create_agent_routine(&host, 3600);
+    super::test(&host, &id).unwrap();
+
+    let step = wait_for_approval(&host).run_id;
+    resolve(&host, step.clone(), false).unwrap();
+
+    wait_for_history(&host, &id, "Failed: tool refused: ApprovalDenied");
+    assert_eq!(*answers.lock().unwrap(), ["tool refused: ApprovalDenied"]);
+    assert!(created(&host).is_empty());
+    assert_eq!(
+        terminal_state(&host, &step),
+        Some(RunTerminalState::Refused)
+    );
+    stop(host);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn nested_step_survives_a_restart_and_runs_exactly_once_without_its_agent() {
+    let path = startup_test_dir("routine-nested-restart");
+    let (live, _) = open_with_agent(&path, &["one", "two"]);
+    let id = create_agent_routine(&live, 3600);
+    super::test(&live, &id).unwrap();
+    let before = wait_for_approval(&live);
+    crash(live, &id, &path);
+
+    let (host, answers) = open_with_agent(&path, &["one", "two"]);
+    recover(&host).unwrap();
+    // A second start must not pause the routine again.
+    recover(&host).unwrap();
+    let root = root_run(&host);
+    assert_eq!(
+        terminal_state(&host, &root),
+        Some(RunTerminalState::Interrupted)
+    );
+    let routine = list(&host).unwrap().remove(0);
+    assert_eq!(routine.pause_reason.as_deref(), Some(INTERRUPTED_STEP));
+    let pauses = routine
+        .history
+        .iter()
+        .filter(|e| e.message == INTERRUPTED_STEP);
+    assert_eq!(pauses.count(), 1);
+    let pending = wait_for_approval(&host);
+    assert_eq!(pending.origin, Origin::InterruptedStep);
+    assert_eq!(
+        (&pending.run_id, &pending.input, pending.expires_at),
+        (&before.run_id, &before.input, before.expires_at)
+    );
+
+    resolve(&host, pending.run_id.clone(), true).unwrap();
+    assert!(resolve(&host, pending.run_id.clone(), true).is_err());
+    let step = test_capability_ref("create").qualified_name();
+    wait_for_history(
+        &host,
+        &id,
+        &format!("Step {step} completed after a restart; the interrupted Run did not resume"),
+    );
+
+    assert_eq!(created(&host).len(), 1);
+    assert!(answers.lock().unwrap().is_empty());
+    assert_eq!(
+        terminal_state(&host, &pending.run_id),
+        Some(RunTerminalState::Completed)
+    );
+    assert_eq!(
+        terminal_state(&host, &root),
+        Some(RunTerminalState::Interrupted)
+    );
+    let routine = list(&host).unwrap().remove(0);
+    assert!(routine.paused && routine.active.is_empty());
+    assert!(approvals(&host).unwrap().is_empty());
+    stop(host);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn pausing_withdraws_a_step_left_by_a_restart() {
+    let path = startup_test_dir("routine-leftover-pause");
+    let (live, _) = open_with_agent(&path, &["one"]);
+    let id = create_agent_routine(&live, 3600);
+    super::test(&live, &id).unwrap();
+    let step = wait_for_approval(&live).run_id;
+    crash(live, &id, &path);
+
+    let (host, _) = open_with_agent(&path, &["one"]);
+    recover(&host).unwrap();
+    pause(&host, &id, true).unwrap();
+
+    assert!(approvals(&host).unwrap().is_empty());
+    assert!(resolve(&host, step.clone(), true).is_err());
+    assert_eq!(
+        terminal_state(&host, &step),
+        Some(RunTerminalState::Cancelled)
+    );
+    assert!(created(&host).is_empty());
+    stop(host);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn pausing_withdraws_the_live_nested_step_and_stops_the_agent() {
+    let path = startup_test_dir("routine-nested-pause");
+    let (host, answers) = open_with_agent(&path, &["one"]);
+    let id = create_agent_routine(&host, 3600);
+    super::test(&host, &id).unwrap();
+    let step = wait_for_approval(&host).run_id;
+
+    pause(&host, &id, true).unwrap();
+
+    for _ in 0..200 {
+        if !answers.lock().unwrap().is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(*answers.lock().unwrap(), ["tool refused: Cancelled"]);
+    assert!(resolve(&host, step, true).is_err());
+    assert!(approvals(&host).unwrap().is_empty());
+    assert!(created(&host).is_empty());
+    stop(host);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+/// Lets the scheduler run until it records `message`.
+fn tick_until(host: &Arc<Host>, id: &str, message: &str) {
+    for _ in 0..200 {
+        tick(host).unwrap();
+        let routine = store(host).unwrap().get(id).unwrap().clone();
+        if routine.history.iter().any(|e| e.message == message) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("routine never recorded {message:?}");
+}
+
+/// Ledger event kinds of one Run, in order.
+fn event_kinds(host: &Host, run_id: &RunId) -> Vec<&'static str> {
+    kernel(host)
+        .unwrap()
+        .records()
+        .iter()
+        .filter(|r| r.event.run_id() == run_id)
+        .map(|r| r.event.kind())
+        .collect()
+}
+
+#[test]
+fn scheduler_expires_an_unanswered_approval_without_counting_a_failure() {
+    let path = startup_test_dir("routine-expiry");
+    let host = open(&path);
+    grant_target(&host, GrantCondition::RequiresApproval);
+    let mut request = RoutineSpec {
+        approval_ttl_seconds: 1,
+        ..spec()
+    };
+    // One counted failure would pause this routine.
+    request.budget.max_failures = 1;
+    tauri::async_runtime::block_on(create(host.clone(), request)).unwrap();
+    let id = list(&host).unwrap().remove(0).id;
+    fire(&host, &id, true).unwrap();
+    let run = wait_for_approval(&host).run_id;
+
+    tick_until(&host, &id, "The approval request expired");
+
+    assert_eq!(
+        event_kinds(&host, &run),
+        [
+            "run-started",
+            "approval-requested",
+            "approval-expired",
+            "run-ended"
+        ]
+    );
+    assert_eq!(terminal_state(&host, &run), Some(RunTerminalState::Refused));
+    let routine = list(&host).unwrap().remove(0);
+    assert!(!routine.paused && routine.active.is_empty());
+    assert!(resolve(&host, run, true).is_err());
+    stop(host);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn scheduler_expires_a_nested_step_in_time_for_the_agent_to_report_it() {
+    let path = startup_test_dir("routine-nested-expiry");
+    let (host, answers) = open_with_agent(&path, &["one"]);
+    let id = create_agent_routine(&host, 6);
+    store(&host)
+        .unwrap()
+        .update(&id, |r| {
+            r.spec.budget.max_failures = 1;
+            Ok(())
+        })
+        .unwrap();
+    super::test(&host, &id).unwrap();
+    let step = wait_for_approval(&host).run_id;
+
+    tick_until(
+        &host,
+        &id,
+        "A step's approval request expired before the run could finish",
+    );
+
+    assert_eq!(*answers.lock().unwrap(), ["tool refused: ApprovalExpired"]);
+    assert!(event_kinds(&host, &step).contains(&"approval-expired"));
+    assert_eq!(
+        terminal_state(&host, &root_run(&host)),
+        Some(RunTerminalState::Refused)
+    );
+    assert!(!list(&host).unwrap()[0].paused);
+    assert!(created(&host).is_empty());
+    stop(host);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn scheduler_expires_a_step_left_by_a_restart_and_frees_its_slot() {
+    let path = startup_test_dir("routine-leftover-expiry");
+    let (live, _) = open_with_agent(&path, &["one"]);
+    let id = create_agent_routine(&live, 6);
+    super::test(&live, &id).unwrap();
+    let step = wait_for_approval(&live).run_id;
+    crash(live, &id, &path);
+
+    // Settled before startup recovery ran: the routine must still pause.
+    let (host, _) = open_with_agent(&path, &["one"]);
+    let name = test_capability_ref("create").qualified_name();
+    tick_until(
+        &host,
+        &id,
+        &format!("Step {name} from the interrupted Run: The approval request expired"),
+    );
+
+    let routine = list(&host).unwrap().remove(0);
+    assert!(routine.active.is_empty());
+    assert_eq!(routine.pause_reason.as_deref(), Some(INTERRUPTED_STEP));
+    assert_eq!(
+        terminal_state(&host, &step),
+        Some(RunTerminalState::Refused)
+    );
+    assert!(created(&host).is_empty());
+    stop(host);
     std::fs::remove_dir_all(path).unwrap();
 }

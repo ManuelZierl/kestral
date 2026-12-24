@@ -1479,8 +1479,9 @@ Declare `event_subscriptions` in the manifest, for example
 Run topics are `run-started`, `run-ended`, `capability-invoked`,
 `capability-completed`, `capability-failed`, `invocation-refused`,
 `invocation-cancelled`, `approval-requested`, `approval-granted`,
-`approval-denied` and `artifact-produced`. These subscriptions can include
-other apps' activity. They do not authorize any capability or content read.
+`approval-denied`, `approval-expired` and `artifact-produced`. These
+subscriptions can include other apps' activity. They do not authorize any
+capability or content read.
 
 On desktop and in the remote browser shell, a subscribed custom surface uses
 the following `window.appHost` methods. The host checks the live binding;

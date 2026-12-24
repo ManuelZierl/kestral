@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { DataScope, LlmOAuthEvent } from "$lib/api";
+import type { PendingRoutineApproval } from "$lib/routinesApi";
 import {
   oauthSessionResults,
   pendingChromeRequests,
@@ -23,6 +24,7 @@ const mocks = vi.hoisted(() => ({
   remote: { value: false },
   dismissTimedOut: vi.fn(),
   listRoutineApprovals: vi.fn(),
+  resolveRoutineApproval: vi.fn(),
 }));
 
 vi.mock("$lib/hostTransport", () => ({
@@ -49,6 +51,7 @@ vi.mock("$lib/api", async (importOriginal) => {
 vi.mock("$lib/routinesApi", async (importOriginal) => ({
   ...(await importOriginal<typeof import("$lib/routinesApi")>()),
   listRoutineApprovals: mocks.listRoutineApprovals,
+  resolveRoutineApproval: mocks.resolveRoutineApproval,
 }));
 
 function emit(event: LlmOAuthEvent) {
@@ -65,6 +68,7 @@ beforeEach(() => {
   mocks.resolveInstallApproval.mockResolvedValue(undefined);
   mocks.listTimedOut.mockResolvedValue([]);
   mocks.listRoutineApprovals.mockResolvedValue([]);
+  mocks.resolveRoutineApproval.mockResolvedValue(undefined);
   mocks.remote.value = false;
   mocks.dismissTimedOut.mockResolvedValue(undefined);
   startedOAuthSessions.set([]);
@@ -601,5 +605,78 @@ describe("TrustedChrome routine approvals", () => {
     expect(screen.queryByRole("alertdialog")).toBeNull();
     await fireEvent.click(review);
     expect(await screen.findByRole("button", { name: "Allow once" })).toBeTruthy();
+  });
+});
+
+describe("TrustedChrome routine approval inbox", () => {
+  const pending: PendingRoutineApproval = {
+    run_id: "run-step",
+    holder: "routines",
+    routine_name: "Daily review",
+    capability: { provider: "notes", capability: "create" },
+    input: { title: "Exact title" },
+    data_scope: { kind: "none" },
+    expires_at: "2026-07-25T12:00:00Z",
+    effect: "local-write",
+    description: "Create a note",
+    origin: "routine",
+  };
+
+  async function openInbox(item: PendingRoutineApproval = pending) {
+    mocks.listRoutineApprovals.mockResolvedValue([item]);
+    render(TrustedChrome, { onReady: vi.fn() });
+    await fireEvent.click(await screen.findByRole("button", { name: "Review pending approvals" }));
+    return screen.findByRole("alertdialog", { name: "Allow this routine action?" });
+  }
+
+  it("shows the exact request and approves it once", async () => {
+    const dialog = await openInbox();
+    expect(dialog.textContent).toContain("Daily review");
+    expect(dialog.textContent).toContain("Exact title");
+
+    await fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
+
+    expect(mocks.resolveRoutineApproval).toHaveBeenCalledExactlyOnceWith("run-step", true);
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  });
+
+  it("denies the request", async () => {
+    await openInbox();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Deny" }));
+
+    expect(mocks.resolveRoutineApproval).toHaveBeenCalledExactlyOnceWith("run-step", false);
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  });
+
+  it("keeps a request pending when the owner reviews it later", async () => {
+    await openInbox();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Review later" }));
+
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(mocks.resolveRoutineApproval).not.toHaveBeenCalled();
+    expect(get(pendingChromeRequests)).toBe(1);
+
+    await fireEvent.click(screen.getByRole("button", { name: /Review/ }));
+    expect(await screen.findByRole("alertdialog", { name: "Allow this routine action?" })).toBeTruthy();
+  });
+
+  it("keeps the request open when the decision did not land", async () => {
+    mocks.resolveRoutineApproval.mockRejectedValue("Approval no longer pending");
+    await openInbox();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
+
+    expect((await screen.findByRole("alert")).textContent).toContain("Approval no longer pending");
+    expect(screen.getByRole("alertdialog")).toBeTruthy();
+  });
+
+  it.each([
+    ["step", "This is one step of a running routine"],
+    ["interrupted-step", "The interrupted routine Run will not continue"],
+  ] as const)("explains what approving a %s continues", async (origin, text) => {
+    const dialog = await openInbox({ ...pending, origin });
+    expect(dialog.textContent).toContain(text);
   });
 });

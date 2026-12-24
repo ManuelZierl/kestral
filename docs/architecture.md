@@ -339,6 +339,21 @@ admission limits and failure policy. Separate grant-free topic subscribers
 receive bounded event metadata. The host starts the scheduler after app
 bootstrap. The kernel supplies child Run limits and durable parking of prepared
 approval requests; it does not interpret cron expressions or execute workflows.
+
+An approval needed below a routine Run, by an agent tool call or a named
+identity's release step, is parked like the routine's own action instead of
+asking live trusted chrome. The host recognizes these requests by Run lineage,
+not by a label the caller supplies. The thread that needs the answer waits
+without the kernel lock and without a dispatcher worker. A decision is recorded
+durably first and then handed to that thread. Expiry is its own ledger outcome,
+`approval-expired`, and the refused Run ends as `refused`.
+
+After a restart no thread waits. The kernel ends the parent Runs as
+`interrupted` and keeps only the parked child. If the owner approves it, the
+host dispatches that one stored request and does not reconstruct the agent
+loop. The approval is consumed durably before dispatch, so a second crash
+interrupts the step instead of repeating it.
+
 Invocation input and result bodies are not duplicated into audit history; the
 ledger retains their SHA-256 digests while artifacts hold durable content.
 `all-resources` exists only as a standing grant scope. Trusted chrome presents
@@ -526,7 +541,9 @@ coordinated release; there is no compatibility fallback.
 
 Agent callbacks enter a bounded host dispatcher: eight workers, a bounded
 queue, and at most four outstanding requests per initiating app. Saturation is
-reported as an overload failure instead of spawning another OS thread. The
+reported as an overload failure instead of spawning another OS thread. A child
+that waits in the routine approval inbox releases its worker and its place in
+the limit; after approval it runs on the agent's own thread. The
 language-neutral protocol is documented for third-party agent packages in
 [Agent workers]({{ internal_link_prefix }}{% link agent-workers.md %}); Kestral Pi is its first external
 implementation, not a privileged runtime class.
@@ -564,9 +581,9 @@ is exposed; any prepared or executing invocation first receives a cancellation
 record. Recovery rejects impossible parent/child attribution, unmatched
 invocation outcomes, invalid grant lifetimes, and artifact provenance that does
 not agree with its Run, capability, and grant. Executable handlers are rebound
-only when recovered manifest bytes and seals match. Pending invocations, leases,
-surfaces, and event inboxes are session state and are not restored, so a crash
-cannot preserve lease authority.
+only when recovered manifest bytes and seals match. Pending invocations other
+than parked approvals, leases, surfaces, and event inboxes are session state and
+are not restored, so a crash cannot preserve lease authority.
 
 The host uses SQLite transactions for kernel state. Ordinary Run transitions
 append sequenced ledger rows and insert newly produced artifacts. Changes

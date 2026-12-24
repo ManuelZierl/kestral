@@ -6,7 +6,7 @@ use app_host_kernel::primitives::run::RunTerminalState;
 use app_host_kernel::{
     AuthorizeInvocation, AuthorizedInvocation, ExecutedInvocation, Kernel, PrepareInvocation,
 };
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 pub(crate) struct Outcome {
     pub result: InvocationResult,
@@ -35,34 +35,42 @@ pub(crate) fn execute(
     refusal: RunTerminalState,
     dispatch: impl FnOnce(AuthorizedInvocation) -> ExecutedInvocation,
 ) -> Result<Outcome, Failure> {
-    let lock = || {
-        kernel
-            .lock()
-            .map_err(|_| "kernel lock poisoned".to_string())
-    };
+    let authorized = prepared.and_then(|prepared| match prepared {
+        PrepareInvocation::Refused(result) => Ok(AuthorizeInvocation::Refused(result)),
+        PrepareInvocation::Prepared(token) => {
+            let approval = token.await_approval();
+            lock(kernel)?
+                .authorize_invocation(approval)
+                .map_err(|e| e.to_string())
+        }
+    });
+    resume(kernel, run, authorized, refusal, dispatch)
+}
+
+/// Second half of [`execute`]: dispatch, record and close a Run whose approval
+/// was already decided, for example in the routine approval inbox.
+pub(crate) fn resume(
+    kernel: &Mutex<Kernel>,
+    run: &RunId,
+    authorized: Result<AuthorizeInvocation, String>,
+    refusal: RunTerminalState,
+    dispatch: impl FnOnce(AuthorizedInvocation) -> ExecutedInvocation,
+) -> Result<Outcome, Failure> {
     let mut dispatched = false;
     let result = (|| {
-        let token = match prepared? {
-            PrepareInvocation::Refused(result) => return Ok(result),
-            PrepareInvocation::Prepared(token) => token,
-        };
-        let approval = token.await_approval();
-        let authorized = lock()?
-            .authorize_invocation(approval)
-            .map_err(|e| e.to_string())?;
-        let token = match authorized {
+        let token = match authorized? {
             AuthorizeInvocation::Refused(result) => return Ok(result),
             AuthorizeInvocation::Authorized(token) => token,
         };
         dispatched = true;
         let executed = dispatch(token);
-        lock()?
+        lock(kernel)?
             .finalize_invocation(executed)
             .map_err(|e| e.to_string())
     })();
     let terminal = terminal_state(&result, refusal);
-    let close =
-        lock().and_then(|mut kernel| kernel.end_run(run, terminal).map_err(|e| e.to_string()));
+    let close = lock(kernel)
+        .and_then(|mut kernel| kernel.end_run(run, terminal).map_err(|e| e.to_string()));
     match (result, close) {
         (Ok(result), Ok(())) => Ok(Outcome { result, dispatched }),
         (Err(detail), Ok(())) => Err(Failure { detail, dispatched }),
@@ -77,6 +85,10 @@ pub(crate) fn execute(
             })
         }
     }
+}
+
+fn lock(kernel: &Mutex<Kernel>) -> Result<MutexGuard<'_, Kernel>, String> {
+    kernel.lock().map_err(|_| "kernel lock poisoned".into())
 }
 
 fn terminal_state(

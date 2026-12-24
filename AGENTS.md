@@ -247,6 +247,7 @@ kernel/
 │   │   │   ├── app_data.rs      # host-indexed app-data revisions, staged migration protocol, backups, retention
 │   │   │   ├── file_resources.rs   # host file-broker app: user-registered file/dir resources behind data-scoped grants
 │   │   │   ├── chat_app.rs      # Chat app: delegates to selected agent workers, with plain-LLM fallback
+│   │   │   ├── approval_inbox.rs  # durable approvals for steps nested below an unattended routine Run
 │   │   │   ├── chat_runtime.rs  # drives a chat send through the phased action path off the kernel lock
 │   │   │   ├── chat_store.rs    # persistent chat threads (JSON on disk)
 │   │   │   ├── test_app.rs      # generic capability-provider fixture; test-only
@@ -456,7 +457,8 @@ generic manifests, schemas, handlers, and artifacts.
 The Tauri 2 shell. Depends on `app-host-kernel` and `mcp-adapter`. Contributes:
 
 - **Trusted chrome** (`chrome.rs`): `ShellChrome` implements `TrustedChrome`
-  via Tauri events + mpsc channels. 5-minute timeout, deny-by-default. The
+  via Tauri events + mpsc channels. 5-minute timeout, deny-by-default. Requests
+  below a routine Run are parked in the kernel instead (`approval_inbox.rs`). The
   frontend `TrustedChrome.svelte` renders approval modals in shell-owned UI.
 
 - **A window**: Svelte frontend renders views over the public kernel API.
