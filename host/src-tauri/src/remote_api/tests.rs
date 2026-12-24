@@ -703,14 +703,18 @@ fn commands_without_refresh_scopes_are_reads_or_deliberate_exceptions() {
         "app_surface_events",
         "artifact_retention",
         "available_capabilities_for",
+        "check_credential_store",
         "discover_connector_models_draft",
         "event_inbox_status",
         "ledger_records",
         "mcp_export_recent_activity",
         "mcp_gateway_status",
         "plan_managed_app_transition",
+        "preview_routine",
         "test_connector_config",
         "validate_extension_context",
+        // Each window keeps a missed request until its reader dismisses it.
+        "dismiss_timed_out_request",
         // Private to one surface or caller.
         "close_surface",
         "drain_event_inbox",
@@ -718,9 +722,10 @@ fn commands_without_refresh_scopes_are_reads_or_deliberate_exceptions() {
         "managed_data_request",
         "open_surface",
         "put_surface_state",
-        "request_system_reset",
         // Changes routine state, which no scope covers yet.
         "set_routine_paused",
+        // Ends in the result of the `connect_mcp_server` it stops.
+        "cancel_mcp_connect",
         // Reported on their own event channel.
         "cancel_llm_oauth",
         "resolve_approval",
