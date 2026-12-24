@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import {
+    cancelSystemReset,
     getActiveKestralProfile,
     getConfigStorageInfo,
     requestSystemReset,
@@ -11,9 +12,7 @@
   import RunLedgerTable from "$lib/system/RunLedgerTable.svelte";
   import TrustedNoticeTable from "$lib/system/TrustedNoticeTable.svelte";
   import { refreshRecords, shellError } from "$lib/stores/hostState";
-  import { resetThemeState } from "$lib/stores/theme";
-  import { clearWorkspaceChatStorage } from "$lib/stores/workspace";
-  import { resetSidebarLayout } from "$lib/stores/sidebarLayout";
+  import { refreshSystemReset, systemReset } from "$lib/stores/systemReset";
   import { refreshTrustedNotices } from "$lib/stores/trustedNotices";
 
   let storageInfo = $state<ConfigStorageInfo | null>(null);
@@ -52,19 +51,17 @@
     resetStatus = null;
   }
 
-  function cancelSystemReset() {
-    resetReviewOpen = false;
-    resetConfirmation = "";
+  async function keepData() {
     resetError = null;
-  }
-
-  function clearResetUiState() {
-    if (typeof localStorage === "undefined") return;
-    resetThemeState();
-    resetSidebarLayout();
-    clearWorkspaceChatStorage();
-    localStorage.removeItem("kernel.active-chat-thread");
-    localStorage.removeItem("kernel.pending-chat-sends");
+    try {
+      await cancelSystemReset();
+      resetReviewOpen = false;
+      resetConfirmation = "";
+      resetStatus = null;
+      await refreshSystemReset();
+    } catch (error) {
+      resetError = String(error);
+    }
   }
 
   async function resetSystem() {
@@ -73,12 +70,15 @@
     resetError = null;
     try {
       const result = await requestSystemReset(resetConfirmation);
-      clearResetUiState();
+      resetReviewOpen = false;
+      resetConfirmation = "";
       resetStatus = result.restart_required
         ? "Reset scheduled. Stop and restart the Kestral backend to finish it. This console will need to pair again."
         : "Reset scheduled. Kestral is restarting to finish it.";
+      await refreshSystemReset();
     } catch (error) {
       resetError = String(error);
+    } finally {
       resetBusy = false;
     }
   }
@@ -146,7 +146,10 @@
         Current profile: <strong>{activeProfile.display_name}</strong>
         <code>{activeProfile.root}</code>
       </p>
-      {#if resetReviewOpen}
+      {#if $systemReset.pending_since}
+        <p>A reset is scheduled. Your data is still there until the next start.</p>
+        <button type="button" class="secondary" onclick={() => void keepData()}>Keep my data</button>
+      {:else if resetReviewOpen}
         <section class="reset-review" aria-labelledby="reset-review-title">
           <h3 id="reset-review-title">Review permanent deletion</h3>
           <p>
@@ -171,9 +174,9 @@
               onclick={() => void resetSystem()}
               disabled={resetBusy || resetConfirmation !== confirmationPhrase}
             >
-              {resetBusy ? "Reset scheduled" : isRemoteTransport() ? "Schedule reset" : "Reset and restart Kestral"}
+              {isRemoteTransport() ? "Schedule reset" : "Reset and restart Kestral"}
             </button>
-            <button type="button" class="secondary" onclick={cancelSystemReset} disabled={resetBusy}>
+            <button type="button" class="secondary" onclick={() => void keepData()} disabled={resetBusy}>
               Keep my data
             </button>
           </div>

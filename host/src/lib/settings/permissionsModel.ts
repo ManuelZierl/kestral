@@ -4,6 +4,7 @@
 // append-only audit facts) stays intact underneath — this is presentation
 // grouping only, kept pure for unit testing.
 
+import { namesNoModel } from "$lib/apps/appMetadata";
 import type {
   DataScope,
   GrantCondition,
@@ -86,7 +87,10 @@ export function groupPermissions(
   const declaredByHolder = new Map<string, GrantRequest[]>();
   for (const app of apps) {
     holderNames.set(app.manifest.app_id, app.manifest.display_name);
-    declaredByHolder.set(app.manifest.app_id, app.manifest.grant_requests);
+    declaredByHolder.set(
+      app.manifest.app_id,
+      app.manifest.grant_requests.filter((request) => !namesNoModel(request)),
+    );
   }
 
   const holders = new Set<string>([...byHolder.keys(), ...declaredByHolder.keys()]);

@@ -141,6 +141,7 @@ new candidate and new external evidence.
 | Profile migration journal | v1 |
 | Chat threads | v4 |
 | Trusted notices | v1 |
+| Declined permissions (`declined-permissions.json`) | v1 |
 | Publisher trust store | v1 |
 | File resources | v1 |
 | Profile registry, transition, and profile identity | v1 |
@@ -175,6 +176,7 @@ One owner parses and evolves each durable representation:
 | Secret-reference index and derived vault account identities | `config` | Profile root and OS credential vault |
 | Checksummed kernel projection | `kernel_state` with the kernel durable types | Profile root |
 | Chat threads and pending backend send markers | `chat_store` | Profile root |
+| Refused, revoked and replaced permissions; absent means none, and portable archives leave it behind | `startup_grants` | Profile root |
 | Named identities and routine state | `identities`, `routines` | Profile root |
 | Installed-app registry, revision records, payloads, and update journal | `app_manager` | Profile root |
 | App-data active revision and backup index | `app_data` | Profile root |
@@ -329,7 +331,10 @@ Pending-send recovery v2 is device-local. The host address (or desktop) and
 authenticated profile ID scope the active thread and retry records. Each
 pending send stores a thread ID, request ID and SHA-256 digest of the text,
 not the text itself. A manual retry of that message reuses the request ID.
-No automatic replay occurs. The client clears entries for deleted threads
+No automatic replay occurs; **Send again** drops the retry record and sends a
+new request ID. A request still marked pending when the chat store loads, or
+when its chat has no running send, is marked interrupted using the existing
+chat store v4 status. The client clears entries for deleted threads
 and completed requests it observes. The unscoped v1 keys remain untouched:
 their owner cannot be verified. Check the original conversation before
 retrying a pre-upgrade send whose result was uncertain.
@@ -631,7 +636,8 @@ At startup every recovered app is dormant until its handlers bind. A dormant
 bundled app whose new declaration passes these rules is upgraded in place in
 the same atomic step that rebinds it, and, exactly like a plain rebind, any
 manifest grant without an active grant behind it is re-requested through
-trusted chrome. This matters when another bundled app is replaced in the same
+trusted chrome after startup, unless the owner earlier refused, revoked or
+replaced it. This matters when another bundled app is replaced in the same
 startup: replacing a provider revokes the grants other apps held over it, and
 the consumer's upgrade re-requests them instead of leaving them silently absent.
 A dormant bundled app whose declaration changed incompatibly is replaced and

@@ -343,6 +343,7 @@ describe("remote owner session", () => {
     const request = {
       kind: "grant-issuance",
       request_id: 77,
+      expires_at: "2030-01-01T00:00:00Z",
       prompt: { app_id: "notes" },
     };
     const fetch = vi.fn(async (input: string | URL | Request) => {
@@ -505,6 +506,7 @@ describe("remote owner session", () => {
     const request = () => ({
       kind: "grant-issuance",
       request_id: 0,
+      expires_at: "2030-01-01T00:00:00Z",
       prompt: { app_id: instanceId },
     });
     const fetch = vi.fn(async (input: string | URL | Request) => {
@@ -583,7 +585,7 @@ describe("remote owner session", () => {
       clearRemoteConnection();
       finishApprovals(new Response(JSON.stringify({
         instance_id: "instance-old",
-        requests: [{ kind: "grant-issuance", request_id: 0, prompt: {} }],
+        requests: [{ kind: "grant-issuance", request_id: 0, expires_at: "2030-01-01T00:00:00Z", prompt: {} }],
       }), { status: 200 }));
       await Promise.resolve();
       await Promise.resolve();
@@ -606,7 +608,7 @@ describe("remote owner session", () => {
       if (url.endsWith("/api/approvals")) {
         return new Response(JSON.stringify({
           instance_id: "instance-old",
-          requests: [{ kind: "grant-issuance", request_id: 0, prompt: {} }],
+          requests: [{ kind: "grant-issuance", request_id: 0, expires_at: "2030-01-01T00:00:00Z", prompt: {} }],
         }), { status: 200 });
       }
       if (url.includes("/api/events")) {

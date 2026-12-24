@@ -177,7 +177,8 @@ approving.
    **Add another provider** for API-key and local providers.
 3. Enter the endpoint, model, and required credential; use **Discover models**
    and **Test** where available.
-4. Save the profile, then select it under **Default for Chat** on the same page.
+4. Name the profile and save it, then select it under **Default for Chat** on
+   the same page.
 
 Cloud profiles require explicit data-egress acknowledgement. Credential values
 stay in the backend operating system's credential store; the frontend retains
@@ -194,8 +195,9 @@ account. It does not use an OpenAI API key or OpenAI API billing.
    can list the worker's bundled Codex catalog before sign-in.
 3. Choose **Connect ChatGPT account**.
 4. In the verified host dialog, choose **Browser login** for a desktop host. In
-   split mode, choose **Device code login** because the provider worker and its
-   callback listener run on the Ubuntu backend.
+   browser access and split mode, **Device code login** is preselected because
+   the provider worker and its callback listener run on the host. **Cancel**
+   closes the dialog.
 5. Complete the OpenAI sign-in page. Return to Kestral and confirm that the
    account status says **Connected**.
 6. Select the profile under **Default for Chat** on the same page and accept the

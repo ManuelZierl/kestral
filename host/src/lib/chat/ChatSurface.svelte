@@ -1,6 +1,6 @@
 <script lang="ts">
   import { isKernelBusy } from "$lib/commandError";
-  import { onDestroy, onMount, tick } from "svelte";
+  import { onDestroy, onMount, tick, untrack } from "svelte";
   import { latestRead, latestRequest } from "./latestRead";
   import {
     getChatPromptPreview,
@@ -28,6 +28,7 @@
     getChatContentVersion,
     isNearBottomPosition,
   } from "$lib/chat/chatScroll";
+  import { currentTab } from "$lib/stores/hostState";
   import { describeChatActionError } from "$lib/chat/chatThreadsModel";
   import ChatExtensionSlot from "$lib/chat/ChatExtensionSlot.svelte";
   import KestralMark from "$lib/shell/KestralMark.svelte";
@@ -47,6 +48,8 @@
     cancelMessageForActiveThread,
     createNewChatThread,
     clearChatDraft,
+    cancelAndDeleteChatThread,
+    chatSendStartedAt,
     deleteExistingChatThread,
     renameExistingChatThread,
     removeChatContributionFromThread,
@@ -56,6 +59,7 @@
     selectChatThread,
     setChatDraft,
     setChatDraftText,
+    sendMessageAgain,
     sendMessageToActiveThread,
     sendingChatThreadIds,
     streamingChatReplies,
@@ -119,10 +123,10 @@
   let promptPreviewError = $state<string | null>(null);
   let promptPreviewStatus = $state<"idle" | "loading" | "error" | "ready">("idle");
   const promptPreviewRequest = latestRequest();
-  let promptPreviewThreadId: string | null | undefined = undefined;
   let availableProfiles = $state<import("$lib/api").ChatProfileView[]>([]);
   let availableModelProfiles = $state<import("$lib/api").ChatModelProfileView[]>([]);
   let availableAgentEngines = $state<import("$lib/api").ChatAgentEngineView[]>([]);
+  let agentEnginesLoaded = $state(false);
   let chatChoicesError = $state<string | null>(null);
   const choices = latestRead(readChoices);
   const tools = latestRead(readTools);
@@ -145,6 +149,13 @@
   const usableProfiles = $derived(availableProfiles.filter((profile) => profile.availability === "available"));
   const usableModelProfiles = $derived(availableModelProfiles.filter((profile) => profile.available));
   const usableAgentEngines = $derived(availableAgentEngines.filter((engine) => engine.available));
+  // A selected engine that cannot run: say so before the send, not after it.
+  const unavailableEngine = $derived.by(() => {
+    const ref = $activeChatThread?.chat_agent_engine_ref;
+    if (!ref || !agentEnginesLoaded || usableAgentEngines.some((engine) => engine.app_id === ref)) return null;
+    const known = availableAgentEngines.find((engine) => engine.app_id === ref);
+    return { name: known?.display_name ?? ref, reason: known?.availability_reason ?? "It is disabled or no longer installed." };
+  });
   let defaultEngine = $state<string | null>(null);
   const threadEngine = $derived($activeChatThread?.chat_agent_engine_ref ?? null);
   $effect(() => {
@@ -197,6 +208,8 @@
       }
     >();
     for (const tool of activeTools) {
+      // Chat calls these itself; they are never offered to the model as tools.
+      if (tool.capability === "llm.generate" || tool.capability === "agent.run") continue;
       const group = groups.get(tool.provider_app_id) ?? {
         id: tool.provider_app_id,
         name: tool.provider_display_name,
@@ -232,9 +245,32 @@
   const activeThreadWorking = $derived(
     $activeChatThread !== null && $sendingChatThreadIds.has($activeChatThread.id),
   );
+  // One indicator for a running reply: what it is waiting for and how long.
+  let now = $state(Date.now());
+  $effect(() => {
+    if (!activeThreadWorking) return;
+    now = Date.now();
+    const timer = setInterval(() => (now = Date.now()), 1000);
+    return () => clearInterval(timer);
+  });
+  const elapsed = $derived.by(() => {
+    const started = $activeChatThread ? chatSendStartedAt.get($activeChatThread.id) : undefined;
+    if (!activeThreadWorking || started === undefined) return "";
+    const seconds = Math.max(0, Math.floor((now - started) / 1000));
+    return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+  });
   const isEmpty = $derived(!$activeChatThread || $activeChatThread.messages.length === 0);
   const streamingReply = $derived(
     $activeChatThread ? ($streamingChatReplies.get($activeChatThread.id) ?? null) : null,
+  );
+  const replyPhase = $derived(
+    waitingForApproval
+      ? "Waiting for approval"
+      : streamingReply?.text
+        ? "Writing the reply"
+        : streamingReply?.reasoning
+          ? "Thinking"
+          : "Waiting for the reply",
   );
   const activeDraft = $derived(
     $activeChatThread
@@ -346,19 +382,27 @@
       availableProfiles = [];
       availableModelProfiles = [];
       availableAgentEngines = [];
+      agentEnginesLoaded = false;
       toolsError = null;
       chatChoicesError = null;
       invalidateConfiguration();
     }
   });
 
+  // The inputs of the prompt preview, compared by value: host polling publishes
+  // new but equal objects, which must not count as a change.
+  const promptInputs = $derived(JSON.stringify([
+    $activeChatThread?.id,
+    $activeChatThread?.revision,
+    $grantsRevision,
+    $hostConfig,
+  ]));
+
   $effect(() => {
-    $grantsRevision;
-    $hostConfig;
-    // Prompt context belongs to the selected thread; refresh it when the
-    // selection changes even if the host configuration is unchanged.
-    $activeChatThread?.id;
-    if (modelContextOpen) void loadPromptPreview();
+    promptInputs;
+    // Loading reads and writes its own state; only the inputs above may
+    // trigger it, or it would restart itself forever.
+    if (modelContextOpen) untrack(() => void loadPromptPreview());
   });
 
   async function loadChatConfiguration() {
@@ -410,8 +454,6 @@
 
   async function loadPromptPreview() {
     const threadId = $activeChatThread?.id;
-    if (promptPreviewThreadId === threadId && promptPreviewStatus === "loading") return;
-    promptPreviewThreadId = threadId;
     const current = promptPreviewRequest.begin();
     promptPreviewStatus = "loading";
     promptPreviewError = null;
@@ -440,7 +482,10 @@
     if (!current()) return;
     if (profiles.status === "fulfilled") availableProfiles = profiles.value;
     if (modelProfiles.status === "fulfilled") availableModelProfiles = modelProfiles.value;
-    if (engines.status === "fulfilled") availableAgentEngines = engines.value;
+    if (engines.status === "fulfilled") {
+      availableAgentEngines = engines.value;
+      agentEnginesLoaded = true;
+    }
     const failures = [profiles, modelProfiles, engines]
       .filter((result): result is PromiseRejectedResult => result.status === "rejected");
     for (const failure of failures) console.error(failure.reason);
@@ -467,13 +512,39 @@
     }
   }
 
+  const lastUserMessageIndex = $derived(
+    ($activeChatThread?.messages ?? []).findLastIndex((message) => message.role === "user"),
+  );
+
+  // One panel at a time, so the conversation stays on screen.
   function toggleTools() {
     toolsOpen = !toolsOpen;
+    modelContextOpen = false;
     if (toolsOpen) void loadAvailableTools();
   }
 
   function toggleModelContext() {
     modelContextOpen = !modelContextOpen;
+    toolsOpen = false;
+  }
+
+  function closePanelOnEscape(event: KeyboardEvent) {
+    // A trusted prompt, the rename field and dictation handle their own Escape.
+    if (event.key !== "Escape" || event.defaultPrevented || $pendingChromeRequests > 0) return;
+    if (!toolsOpen && !modelContextOpen) return;
+    if (event.target instanceof HTMLInputElement) return;
+    const panel = toolsOpen ? "chat-tools-inspector" : "chat-model-context-inspector";
+    toolsOpen = modelContextOpen = false;
+    document.querySelector<HTMLButtonElement>(`[aria-controls="${panel}"]`)?.focus();
+  }
+
+  function firstSentence(text: string): string {
+    return text.trim().split(/(?<=\.)\s+/)[0];
+  }
+
+  function localTime(iso: string): string {
+    const time = new Date(iso);
+    return Number.isNaN(time.getTime()) ? iso : time.toLocaleString();
   }
 
   async function sendCurrentMessage() {
@@ -505,6 +576,37 @@
     } finally {
       if (session === workspaceSession()) await refreshHost();
     }
+  }
+
+  async function sendAgain(text: string) {
+    const threadId = $activeChatThread?.id;
+    if (!threadId || $sendingChatThreadIds.has(threadId) || !chatInstalled) return;
+    forceScrollToBottom = true;
+    sendError = null;
+    const session = workspaceSession();
+    try {
+      await sendMessageAgain(text);
+    } catch (error) {
+      if (session !== workspaceSession()) return;
+      sendError = describeChatActionError("send", error);
+      console.error(error);
+    } finally {
+      if (session === workspaceSession()) await refreshHost();
+    }
+  }
+
+  async function retryWithPlainLlm() {
+    const thread = $activeChatThread;
+    const message = thread?.messages[lastUserMessageIndex];
+    if (!thread || !message) return;
+    try {
+      await selectChatAgentEngine(thread.id, null);
+    } catch (error) {
+      sendError = describeChatActionError("engine", error);
+      console.error(error);
+      return;
+    }
+    await sendAgain(message.text);
   }
 
   async function send(event: SubmitEvent) {
@@ -722,15 +824,21 @@
     deleteConfirmThreadId = null;
   }
 
+  let deletingThreadId = $state<string | null>(null);
+
   async function handleDelete(threadId: string) {
+    deletingThreadId = threadId;
     try {
-      await deleteExistingChatThread(threadId);
+      if ($sendingChatThreadIds.has(threadId)) await cancelAndDeleteChatThread(threadId);
+      else await deleteExistingChatThread(threadId);
       // Success closes the confirmation; failure keeps it open for a retry.
       deleteConfirmThreadId = null;
       threadActionError = null;
     } catch (error) {
       threadActionError = describeChatActionError("delete", error);
       return;
+    } finally {
+      deletingThreadId = null;
     }
     if (!$activeChatThread) {
       await handleNewChat();
@@ -753,10 +861,10 @@
 
   function grantConditionLabel(condition: GrantCondition): string {
     return condition === "silent"
-      ? "Allowed"
+      ? "Runs without asking"
       : condition === "notify"
-        ? "Notify"
-        : "Approval";
+        ? "Runs and notifies you"
+        : "Asks you first";
   }
 
   function assistantMessageNumber(messages: ChatMessageView[], index: number): number {
@@ -797,6 +905,8 @@
     return new Date(iso).toLocaleDateString();
   }
 </script>
+
+<svelte:window onkeydown={closePanelOnEscape} />
 
 <section class="chat">
   <aside class="threads">
@@ -843,7 +953,7 @@
             <button type="button" class="thread-button" onclick={() => void handleSelectThread(thread.id)}>
               <span class="thread-title">
                 {thread.title}
-                {#if $sendingChatThreadIds.has(thread.id)}
+                {#if $sendingChatThreadIds.has(thread.id) && thread.id !== $activeChatThread?.id}
                   <span class="thread-working" aria-hidden="true" title="Working on a reply"></span>
                   <span class="sr-only">Working on a reply</span>
                 {/if}
@@ -852,9 +962,20 @@
             </button>
             {#if deleteConfirmThreadId === thread.id}
               <div class="thread-confirm-delete">
-                <span>Delete this chat?</span>
+                {#if $sendingChatThreadIds.has(thread.id)}
+                  <span>This chat is still replying. Deleting it stops the reply first.</span>
+                {:else}
+                  <span>Delete this chat?</span>
+                {/if}
                 <div class="thread-confirm-actions">
-                  <button type="button" class="mini-btn danger" onclick={() => void handleDelete(thread.id)}>Delete</button>
+                  <button
+                    type="button"
+                    class="mini-btn danger"
+                    disabled={deletingThreadId === thread.id}
+                    onclick={() => void handleDelete(thread.id)}
+                  >
+                    {$sendingChatThreadIds.has(thread.id) ? "Cancel and delete" : "Delete"}
+                  </button>
                   <button type="button" class="mini-btn ghost" onclick={cancelDelete}>Cancel</button>
                 </div>
               </div>
@@ -914,12 +1035,6 @@
         </span>
       </div>
       <div class="header-right">
-        {#if activeThreadWorking || waitingForApproval}
-          <span class="running {waitingForApproval ? 'waiting' : ''}">
-            <span class="dots"><i></i><i></i><i></i></span>
-            {waitingForApproval ? "Waiting for approval" : "Working"}
-          </span>
-        {/if}
         <button
           type="button"
           class="tools-toggle"
@@ -969,11 +1084,12 @@
 
     {#if activeThreadWorking || waitingForApproval}
       <div class="activity-banner" class:waiting={waitingForApproval} role="status" aria-live="polite">
-        <strong>{waitingForApproval ? "Waiting for approval" : "Working"}</strong>
+        <strong>{replyPhase}</strong>
         <span>
-          {waitingForApproval
-            ? "Respond to the approval prompt to continue."
-            : "Working on your request…"}
+          {#if waitingForApproval}
+            Respond to the approval prompt to continue.
+          {/if}
+          <span class="elapsed" aria-hidden="true">{elapsed}</span>
         </span>
         <button type="button" class="cancel-run" onclick={() => void cancelActiveMessage()}>Cancel</button>
       </div>
@@ -1001,23 +1117,27 @@
         {:else if toolGroups.length === 0}
           <p class="tools-empty">No tools available right now.</p>
         {:else}
-          {#each toolGroups as group}
+          {#each toolGroups as group (group.id)}
             <div class="tool-group">
-              <span class="tool-group-label">{group.name}</span>
-              <div class="tool-list">
-                {#each group.tools as tool}
-                  <span
-                    class="tool-chip"
-                    class:approval={tool.grantCondition === "requires-approval"}
-                    class:notify={tool.grantCondition === "notify"}
-                  >
-                    {tool.capability}
-                    <small>{grantConditionLabel(tool.grantCondition)}</small>
-                    <small>{tool.description}</small>
-                    <code>{group.id}/{tool.capability}</code>
-                  </span>
+              <h3 class="tool-group-label">{group.name}</h3>
+              <ul class="tool-rows">
+                {#each group.tools as tool (tool.capability)}
+                  <li class="tool-row">
+                    <strong>{tool.capability}</strong>
+                    <span
+                      class="tool-state"
+                      class:approval={tool.grantCondition === "requires-approval"}
+                      class:notify={tool.grantCondition === "notify"}
+                    >{grantConditionLabel(tool.grantCondition)}</span>
+                    <p>{firstSentence(tool.description)}</p>
+                    <details>
+                      <summary>Details</summary>
+                      <code>{group.id}/{tool.capability}</code>
+                      <p>{tool.description}</p>
+                    </details>
+                  </li>
                 {/each}
-              </div>
+              </ul>
             </div>
           {/each}
         {/if}
@@ -1044,7 +1164,7 @@
           <section class="tool-group">
             <h4 class="tool-group-label">Current authoritative prompt layers</h4>
             {#each promptPreview.layers as layer}
-              <div class="tool-chip inline-layer">
+              <div class="inline-layer">
                 <strong>{layer.title}</strong>
                 <small>{layer.kind}</small>
                 <small>{layer.included ? "included" : "excluded"}</small>
@@ -1056,7 +1176,7 @@
           <section class="tool-group">
             <h4 class="tool-group-label">Stored app context</h4>
             {#each $activeChatThread?.injected_contexts ?? [] as context}
-              <div class="tool-chip inline-layer">
+              <div class="inline-layer">
                 <strong>{context.source_app_id} · {context.source_app_version}</strong>
                 <small>{context.item_id} · revision {context.revision}</small>
                 <small>Source Run {context.source_run_id}</small>
@@ -1069,11 +1189,10 @@
           <section class="tool-group">
             <h4 class="tool-group-label">Tools</h4>
             {#each toolGroups as group}
-              <div class="tool-chip inline-layer">
+              <div class="inline-layer">
                 <strong>{group.name}</strong>
                 {#each group.tools as tool}
-                  <span>{tool.capability}: {tool.description} ({grantConditionLabel(tool.grantCondition)})</span>
-                  <code>{group.id}/{tool.capability}</code>
+                  <span>{tool.capability}: {firstSentence(tool.description)} ({grantConditionLabel(tool.grantCondition)})</span>
                 {/each}
               </div>
             {:else}
@@ -1124,6 +1243,15 @@
                     {showMetadata}
                     {showThinking}
                     {readingObservation}
+                    onSendAgain={!activeThreadWorking && chatInstalled && messageIndex === lastUserMessageIndex
+                      ? sendAgain
+                      : undefined}
+                    onRetryPlain={!activeThreadWorking
+                      && !$activeChatThread?.identity_id
+                      && messageIndex === ($activeChatThread?.messages.length ?? 0) - 1
+                      && lastUserMessageIndex >= 0
+                      ? retryWithPlainLlm
+                      : undefined}
                   />
                   {#if message.role === "user"}
                     {@const receipt = receiptFor(message)}
@@ -1136,7 +1264,11 @@
                             · {receipt.injected_context.exact_message === null ? "app metadata only" : "exact app text recorded"}
                           {/if}
                         </summary>
-                        <p class="receipt-meta">{receipt.created_at} · {receipt.system_prompt_digest}</p>
+                        <p class="receipt-meta"><time datetime={receipt.created_at}>{localTime(receipt.created_at)}</time></p>
+                        <details class="receipt-hash">
+                          <summary>Details</summary>
+                          <code>{receipt.system_prompt_digest}</code>
+                        </details>
                         {#if receiptLabel}
                           <pre>{receipt.system_prompt}</pre>
                           {#each receipt.layers as layer}
@@ -1144,7 +1276,6 @@
                               <strong>{layer.title}</strong>
                               <span>{layer.kind}</span>
                               <span>{layer.source ?? "No source"}</span>
-                              <pre>{layer.content}</pre>
                             </section>
                           {/each}
                         {/if}
@@ -1173,7 +1304,7 @@
                 </div>
               {/if}
             {/each}
-            {#if activeThreadWorking}
+            {#if activeThreadWorking && (streamingReply?.text || (showThinking && streamingReply?.reasoning))}
               <ChatMessage
                 message={{
                   id: "active-assistant-work",
@@ -1331,14 +1462,14 @@
         {#if usableAgentEngines.length > 0 || $activeChatThread?.chat_agent_engine_ref}
           <label class="engine-select">
             <span>Agent engine</span>
-            <select value={threadEngine ?? "plain-llm"} onchange={handleAgentEngineChange}>
+            <select value={unavailableEngine ? "plain-llm" : (threadEngine ?? "plain-llm")} onchange={handleAgentEngineChange}>
               <option value="plain-llm">Plain LLM</option>
               {#each usableAgentEngines as engine}
                 <option value={engine.app_id}>{engine.display_name} / {engine.version}</option>
               {/each}
             </select>
           </label>
-          {#if threadEngine !== null || defaultEngine !== null}
+          {#if !unavailableEngine && (threadEngine !== null || defaultEngine !== null)}
             <label class="engine-default">
               <input
                 type="checkbox"
@@ -1364,7 +1495,16 @@
           {/key}
         {/if}
       </div>
-      {#if $activeChatThread?.chat_agent_engine_state?.status}
+      {#if unavailableEngine}
+        <p class="profile-help" role="status">
+          {#if $activeChatThread?.identity_id}
+            This chat's identity uses {unavailableEngine.name}, which is not available. {unavailableEngine.reason}
+          {:else}
+            <strong>Using Plain LLM.</strong> {unavailableEngine.name} is not available. {unavailableEngine.reason}
+          {/if}
+          <button type="button" class="mini-btn ghost" onclick={() => currentTab.set("apps")}>Open Apps</button>
+        </p>
+      {:else if $activeChatThread?.chat_agent_engine_state?.status}
         <p class="profile-help" role="status">
           <strong>{$activeChatThread.chat_agent_engine_state.status === "fallback" ? "Using Plain LLM." : $activeChatThread.chat_agent_engine_state.status}</strong>
           {#if $activeChatThread.chat_agent_engine_state.fallback_reason}
@@ -1706,43 +1846,8 @@
     flex-wrap: wrap;
     justify-content: flex-end;
   }
-  .running {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.45rem;
-    border-radius: 999px;
-    padding: 0.3rem 0.7rem;
-    background: var(--color-accent-soft);
-    color: var(--color-accent-text);
-    font-size: 0.78rem;
-    font-weight: 500;
-    white-space: nowrap;
-  }
-  .running.waiting {
-    background: var(--color-warning-soft);
-    color: var(--color-warning-text);
-  }
-  .dots {
-    display: inline-flex;
-    gap: 0.18rem;
-  }
-  .dots i {
-    width: 0.32rem;
-    height: 0.32rem;
-    border-radius: 50%;
-    background: currentColor;
-    display: inline-block;
-    animation: blink 1.2s infinite ease-in-out;
-  }
-  .dots i:nth-child(2) {
-    animation-delay: 0.2s;
-  }
-  .dots i:nth-child(3) {
-    animation-delay: 0.4s;
-  }
-  @keyframes blink {
-    0%, 60%, 100% { opacity: 0.25; }
-    30% { opacity: 1; }
+  .elapsed {
+    font-variant-numeric: tabular-nums;
   }
   .tools-toggle {
     display: inline-flex;
@@ -1807,9 +1912,12 @@
   }
   .tool-group {
     display: flex;
-    align-items: center;
-    gap: 0.75rem;
-    flex-wrap: wrap;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.4rem;
+  }
+  .tool-group + .tool-group {
+    margin-top: 0.75rem;
   }
   .tool-group-label {
     color: var(--color-text-faint);
@@ -1817,49 +1925,53 @@
     font-weight: 600;
     margin: 0;
   }
-  .tool-list {
-    display: flex;
-    gap: 0.4rem;
-    flex-wrap: wrap;
+  .tool-rows {
+    list-style: none;
+    margin: 0;
+    padding: 0;
   }
-  .tool-chip {
-    border-radius: 999px;
-    background: var(--color-success-soft);
+  .tool-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.15rem 0.75rem;
+    padding: 0.4rem 0;
+    border-top: 1px solid var(--color-border-subtle);
+    font-size: 0.82rem;
+    overflow-wrap: anywhere;
+  }
+  .tool-row p,
+  .tool-row details {
+    grid-column: 1 / -1;
+    margin: 0;
+  }
+  .tool-row summary {
+    width: fit-content;
+    min-height: 1.5rem;
+    cursor: pointer;
+    color: var(--color-text-soft);
+  }
+  .tool-state {
+    justify-self: end;
     color: var(--color-success-text);
-    padding: 0.22rem 0.65rem;
-    font-size: 0.76rem;
-    display: inline-flex;
-    align-items: center;
-    gap: 0.35rem;
   }
-  .tool-chip.notify {
-    background: var(--color-accent-soft);
+  .tool-state.notify {
     color: var(--color-accent-text);
   }
-  .tool-chip.approval {
-    background: var(--color-warning-soft);
+  .tool-state.approval {
     color: var(--color-warning-text);
   }
-  .tool-chip small {
-    font-size: 0.68rem;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.02em;
-  }
-  .tool-chip code {
-    max-width: 100%;
-    color: currentColor;
-    font-size: 0.68rem;
-    overflow-wrap: anywhere;
-    white-space: normal;
-  }
-  .tool-chip.inline-layer {
-    width: 100%;
+  .inline-layer {
     min-width: 0;
-    border-radius: 0.75rem;
     display: grid;
-    align-items: start;
-    white-space: normal;
+    gap: 0.2rem;
+    padding: 0.5rem 0.65rem;
+    border: 1px solid var(--color-border-subtle);
+    border-radius: 0.65rem;
+    font-size: 0.8rem;
+    overflow-wrap: anywhere;
+  }
+  .receipt-hash code {
+    overflow-wrap: anywhere;
   }
   .inline-layer pre,
   .prompt-receipt pre,
@@ -1892,7 +2004,7 @@
   .prompt-receipt {
     width: min(100%, 48rem);
     min-width: 0;
-    margin: -0.45rem auto 0.7rem;
+    margin: 0 auto 0.7rem;
     padding-inline: 1rem;
     color: var(--color-text-muted);
     font-size: 0.78rem;
@@ -2369,9 +2481,6 @@
     }
     .composer-box .send-btn {
       order: 2;
-    }
-    .running {
-      display: none;
     }
   }
 </style>

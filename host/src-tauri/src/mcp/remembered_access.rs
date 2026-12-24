@@ -13,7 +13,6 @@ use app_host_kernel::ids::AppId;
 use app_host_kernel::kernel::Kernel;
 use app_host_kernel::manifest::GrantRequest;
 use app_host_kernel::primitives::grant::{DataScope, GrantCondition, GrantDuration, GrantScope};
-use app_host_kernel::PreparedGrant;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -182,20 +181,7 @@ pub(crate) async fn offer(host: Arc<crate::Host>, server_id: String) -> Result<(
     })
     .await?;
     for prepared in groups {
-        let approvals = tauri::async_runtime::spawn_blocking(move || {
-            PreparedGrant::await_grouped_approvals(prepared).map_err(|error| error.to_string())
-        })
-        .await
-        .map_err(|error| format!("grant approval task failed: {error}"))??;
-        crate::with_kernel_blocking(host.clone(), move |kernel| {
-            for approval in approvals {
-                kernel
-                    .commit_grant(approval)
-                    .map_err(|error| error.to_string())?;
-            }
-            Ok(())
-        })
-        .await?;
+        crate::approve_grant_group(host.clone(), prepared).await?;
     }
     forget(&root, &server_id)
 }

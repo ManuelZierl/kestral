@@ -136,6 +136,7 @@ fn cancelling_one_app_prefix_denies_and_removes_its_pending_approval() {
     let removed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let request = ChromeRequest::CapabilityApproval {
         request_id: 7,
+        expires_at: expiry(),
         prompt: CapabilityApprovalPrompt {
             app_id: AppId::new("mcp-export/profile-1"),
             app_display_name: "Remote profile".into(),
@@ -161,7 +162,7 @@ fn cancelling_one_app_prefix_denies_and_removes_its_pending_approval() {
                 7,
                 request,
                 || true,
-                move || {
+                move |_| {
                     removed.store(true, Ordering::Relaxed);
                 },
             )
@@ -179,4 +180,57 @@ fn cancelling_one_app_prefix_denies_and_removes_its_pending_approval() {
     assert_eq!(waiter.join().unwrap(), ApprovalDecision::Denied);
     assert!(removed.load(Ordering::Relaxed));
     assert!(pending.pending_requests().is_empty());
+}
+
+#[test]
+fn an_answer_given_elsewhere_closes_the_request_and_is_named_to_later_answers() {
+    let pending = Arc::new(PendingApprovals::default());
+    let removal = Arc::new(Mutex::new(None));
+    let request = ChromeRequest::CapabilityApproval {
+        request_id: 3,
+        expires_at: expiry(),
+        prompt: CapabilityApprovalPrompt {
+            app_id: AppId::new("notes"),
+            app_display_name: "Notes".into(),
+            capability: CapabilityRef {
+                provider: AppId::new("files"),
+                capability: CapabilityName::new("write"),
+            },
+            capability_description: "Write".into(),
+            effect: CapabilityEffect::LocalWrite,
+            input_summary: "{}".into(),
+            input_summary_truncated: false,
+            data_scope: app_host_kernel::primitives::grant::DataScope::None,
+            grant_id: GrantId::new("grant-1"),
+            run_id: RunId::new("run-1"),
+            goal: "Write".into(),
+        },
+    };
+    let waiter = {
+        let pending = pending.clone();
+        let removal = removal.clone();
+        std::thread::spawn(move || {
+            pending.wait_for_decision(
+                3,
+                request,
+                || true,
+                move |reason| *removal.lock().unwrap() = Some(reason),
+            )
+        })
+    };
+    for _ in 0..100 {
+        if !pending.pending_requests().is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    assert_eq!(pending.resolve(3, true), Ok(Resolution::Recorded));
+    assert_eq!(pending.resolve(3, false), Ok(Resolution::AlreadyAllowed));
+    assert_eq!(pending.resolve(99, false), Ok(Resolution::Expired));
+    assert_eq!(waiter.join().unwrap(), ApprovalDecision::Approved);
+    assert_eq!(
+        *removal.lock().unwrap(),
+        Some(Removal::Answered { approved: true })
+    );
 }

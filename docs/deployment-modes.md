@@ -281,7 +281,8 @@ the browser, custom-surface progress is bridged by request ID, package paths and
 File Broker paths refer to the Ubuntu host, and browser-local file dialogs are
 intentionally not treated as host filesystem access.
 
-For ChatGPT Codex sign-in in split mode, choose **Device code login**. Browser
+For ChatGPT Codex sign-in from a browser client, **Device code login** is
+preselected. Browser
 login starts a loopback callback listener beside the provider worker on the
 Ubuntu backend, so a callback to the client device's `localhost` cannot reach
 it. Device-code login avoids that callback topology.

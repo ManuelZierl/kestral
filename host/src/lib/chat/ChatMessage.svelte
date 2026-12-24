@@ -5,6 +5,8 @@
   import ArtifactInlineCard from "$lib/chat/ArtifactInlineCard.svelte";
   import PermissionProposalCard from "$lib/chat/PermissionProposalCard.svelte";
   import { renderMarkdown } from "$lib/chat/markdown";
+  import { chatRemedy } from "$lib/chat/chatRemedy";
+  import { openAppPermissions, openAppSettings } from "$lib/stores/navigation";
   import { documentSources, linkSources, searchSources } from "$lib/chat/searchSources";
   import ChatExtensionSlot from "$lib/chat/ChatExtensionSlot.svelte";
   import {
@@ -47,7 +49,7 @@
     isRunAvailable,
   } from "$lib/provenance/sessionReferences";
   import { artifacts, artifactsLoaded } from "$lib/stores/artifacts";
-  import { openArtifact } from "$lib/stores/navigation";
+  import { openActivity, openArtifact } from "$lib/stores/navigation";
   import { currentTab, records, recordsLoaded } from "$lib/stores/hostState";
 
   interface Props {
@@ -57,6 +59,11 @@
     assistantMessageNumber?: number;
     showMetadata?: boolean;
     showThinking?: boolean;
+    /// Offered only for the latest turn when it was interrupted. Sending it
+    /// again is the owner's explicit choice; nothing is replayed by itself.
+    onSendAgain?: (text: string) => void;
+    /// Offered on the latest reply an agent engine failed to produce.
+    onRetryPlain?: () => void;
     /// Chat's single observation controller. A message registers its rendered
     /// body and forwards the aggregates it receives to the asking extension;
     /// it never observes anything itself.
@@ -81,6 +88,8 @@
     assistantMessageNumber = 1,
     showMetadata = false,
     showThinking = false,
+    onSendAgain,
+    onRetryPlain,
     readingObservation,
   }: Props = $props();
 
@@ -436,6 +445,12 @@
             : null,
   );
 
+  const remedy = $derived(
+    message.role === "assistant" && message.status === "failed" && message.run_id
+      ? chatRemedy($records, message.run_id)
+      : null,
+  );
+
   function openRun() {
     currentTab.set("system");
   }
@@ -458,7 +473,7 @@
     {/if}
 
     <div class="bubble">
-      {#if message.status === "pending" && message.role !== "user"}
+      {#if message.status === "pending" && message.role !== "user" && !message.text && !message.reasoning}
         <div class="status status-pending" role="status" aria-live="polite">Thinking</div>
       {:else if message.status === "failed" || message.status === "interrupted" || message.status === "cancelled"}
         <div class="status status-{message.status}" role="status" aria-live="polite">
@@ -639,6 +654,17 @@
         </dialog>
       {/if}
 
+      {#if message.role === "user" && message.status === "interrupted"}
+        <p class="interrupted-note">
+          Kestral stopped before a reply was saved. This was not sent again, because it may already
+          have had effects.
+        </p>
+        {#if onSendAgain}
+          <button type="button" class="send-again" onclick={() => onSendAgain(message.text)}>
+            Send again
+          </button>
+        {/if}
+      {/if}
       {#if showThinking && message.role === "assistant" && message.reasoning}
         <details class="reasoning">
           <summary>Thinking</summary>
@@ -686,6 +712,20 @@
       {#each permissionProposals as proposal (proposal.artifactId)}
         <PermissionProposalCard {proposal} />
       {/each}
+
+      {#if remedy === "providers"}
+        <button type="button" class="artifact-link" onclick={() => openAppSettings("llm-provider", "LLM Provider")}>
+          Open Model providers
+        </button>
+      {:else if remedy === "permissions"}
+        <button type="button" class="artifact-link" onclick={() => openAppPermissions("chat")}>Open Permissions</button>
+      {:else if remedy === "engine" && onRetryPlain}
+        <button type="button" class="artifact-link" onclick={onRetryPlain}>Retry with Plain LLM</button>
+      {/if}
+      {#if !showMetadata && message.status === "failed" && message.run_id && runAvailable}
+        {@const runId = message.run_id}
+        <button type="button" class="artifact-link" onclick={() => openActivity(runId)}>View activity in System</button>
+      {/if}
 
       {#if showMetadata && message.run_id}
         {#if runAvailable === true}
@@ -1053,6 +1093,25 @@
   .status-refused {
     background: var(--color-warning-soft);
     color: var(--color-warning-text);
+  }
+  .status-interrupted {
+    background: var(--color-warning-soft);
+    color: var(--color-warning-text);
+  }
+  .interrupted-note {
+    margin: 0.35rem 0;
+    font-size: 0.85rem;
+  }
+  .send-again {
+    align-self: flex-start;
+    width: fit-content;
+    border: 1px solid var(--color-border-strong);
+    border-radius: 0.375rem;
+    background: var(--color-surface);
+    color: var(--color-text);
+    padding: 0.3rem 0.7rem;
+    font: inherit;
+    font-size: 0.85rem;
   }
   .status-cancelled {
     background: var(--color-warning-soft);

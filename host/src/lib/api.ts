@@ -991,20 +991,23 @@ export interface InstallApprovalPrompt {
 }
 
 export type ChromeRequest =
-  | { kind: "grant-issuance"; request_id: number; prompt: GrantIssuancePrompt }
+  | { kind: "grant-issuance"; request_id: number; expires_at: string; prompt: GrantIssuancePrompt }
   | {
       kind: "capability-approval";
       request_id: number;
+      expires_at: string;
       prompt: CapabilityApprovalPrompt;
     }
   | {
       kind: "event-subscription";
       request_id: number;
+      expires_at: string;
       prompt: EventSubscriptionPrompt;
     }
   | {
       kind: "install-approval";
       request_id: number;
+      expires_at: string;
       prompt: InstallApprovalPrompt;
     };
 
@@ -1036,7 +1039,8 @@ export type LlmOAuthEvent =
       prompt: LlmOAuthPrompt;
     }
   | { kind: "completed"; session_id: string }
-  | { kind: "failed"; session_id: string; message: string };
+  | { kind: "failed"; session_id: string; message: string }
+  | { kind: "cancelled"; session_id: string };
 
 export type ChromeNotice =
   | {
@@ -1693,6 +1697,17 @@ export const revokePublisherKey = (request: RevokeKeyRequest) =>
   invoke<TrustRecord[]>("revoke_publisher_key", { request });
 export const getHostConfig = () => invoke<HostConfig>("get_host_config");
 export const getConfigStorageInfo = () => invoke<ConfigStorageInfo>("get_config_storage_info");
+export interface SystemResetStatus {
+  pending_since: string | null;
+  completed_at: string | null;
+}
+
+export const getSystemResetStatus = () => invoke<SystemResetStatus>("get_system_reset_status");
+
+export const cancelSystemReset = () => invoke<void>("cancel_system_reset");
+
+export const dismissSystemResetNotice = () => invoke<void>("dismiss_system_reset_notice");
+
 export const requestSystemReset = (confirmation: string) =>
   invoke<SystemResetRequestResult>("request_system_reset", { confirmation });
 export const updateHostConfig = (patch: JsonObject) =>
@@ -1718,6 +1733,9 @@ export const putSecret = (owner: string, secretName: string, value: string) =>
   invoke<void>("put_secret", { owner, secretName, value });
 export const clearSecret = (owner: string, secretName: string) =>
   invoke<void>("clear_secret", { owner, secretName });
+/** A reason when keys cannot be stored on the host, otherwise null. */
+export const checkCredentialStore = () => invoke<string | null>("check_credential_store");
+
 export const hasSecret = (owner: string, secretName: string) =>
   invoke<boolean>("has_secret", { owner, secretName });
 export const listFileResources = () => invoke<FileResourceView[]>("list_file_resources");
@@ -1878,14 +1896,21 @@ export const issueEditorGrant = (request: GrantEditorRequest) =>
 export const replaceGrant = (grantId: string, request: GrantEditorRequest) =>
   invoke<void>("replace_grant", { grantId, request });
 export const listTrustedNotices = () => invoke<TrustedNoticeRecord[]>("list_trusted_notices");
+/** Only "recorded" decided anything; the rest were settled before the answer arrived. */
+export type ApprovalResolution = "recorded" | "already-allowed" | "already-refused" | "expired";
 export const resolveApproval = (requestId: number, approved: boolean) =>
-  invoke<void>("resolve_approval", { requestId, approved });
+  invoke<ApprovalResolution>("resolve_approval", { requestId, approved });
+/** Permission requests denied because nobody answered in time. */
+export const listTimedOutRequests = () => invoke<ChromeRequest[]>("list_timed_out_requests");
+export const dismissTimedOutRequest = (requestId: number) =>
+  invoke<void>("dismiss_timed_out_request", { requestId });
+
 export const resolveInstallApproval = (
   requestId: number,
   eventApproved: boolean | null,
   grantApprovals: boolean[],
 ) =>
-  invoke<void>("resolve_install_approval", {
+  invoke<ApprovalResolution>("resolve_install_approval", {
     requestId,
     eventApproved,
     grantApprovals,

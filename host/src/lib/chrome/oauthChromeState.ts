@@ -34,6 +34,11 @@ export function applyOAuthEvent(
   event: LlmOAuthEvent,
 ): OAuthSessionState[] {
   const index = sessions.findIndex((session) => session.sessionId === event.session_id);
+  // Cancelling closes quietly, and an end this window never saw begin is old news.
+  if (event.kind === "cancelled") {
+    return sessions.filter((session) => session.sessionId !== event.session_id);
+  }
+  if (index === -1 && (event.kind === "completed" || event.kind === "failed")) return sessions;
   const current = index === -1 ? waitingOAuthSession(event.session_id) : sessions[index];
   const next = reduceOAuthSession(current, event);
   if (index === -1) {
@@ -51,7 +56,7 @@ export function registerOAuthSession(
     : [...sessions, waitingOAuthSession(sessionId)];
 }
 
-function reduceOAuthSession(current: OAuthSessionState, event: LlmOAuthEvent): OAuthSessionState {
+function reduceOAuthSession(current: OAuthSessionState, event: Exclude<LlmOAuthEvent, { kind: "cancelled" }>): OAuthSessionState {
   switch (event.kind) {
     case "auth-url":
       return {

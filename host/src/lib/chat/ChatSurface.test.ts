@@ -83,9 +83,12 @@ vi.mock("$lib/stores/chatThreads", async () => {
     ensureChatThread: vi.fn(async () => {}),
     createNewChatThread: vi.fn(async () => {}),
     deleteExistingChatThread: vi.fn(async () => {}),
+    cancelAndDeleteChatThread: vi.fn(async () => {}),
+    chatSendStartedAt: new Map(),
     renameExistingChatThread: vi.fn(async () => {}),
     selectChatThread: vi.fn(async () => {}),
     sendMessageToActiveThread: vi.fn(async () => {}),
+    sendMessageAgain: vi.fn(async () => {}),
     cancelMessageForActiveThread: vi.fn(async () => {}),
     setChatDraft: vi.fn((threadId, draft) => chatDrafts.update((current) => new Map(current).set(threadId, draft))),
     setChatDraftText: vi.fn((threadId, text) => chatDrafts.update((current) => {
@@ -116,6 +119,7 @@ const ensureChatThread = vi.mocked(chatStores.ensureChatThread);
 const sendMessageToActiveThread = vi.mocked(chatStores.sendMessageToActiveThread);
 const renameExistingChatThread = vi.mocked(chatStores.renameExistingChatThread);
 const deleteExistingChatThread = vi.mocked(chatStores.deleteExistingChatThread);
+const cancelAndDeleteChatThread = vi.mocked(chatStores.cancelAndDeleteChatThread);
 const createNewChatThread = vi.mocked(chatStores.createNewChatThread);
 const selectChatAgentEngine = vi.mocked(chatStores.selectChatAgentEngine);
 const selectModelProfile = vi.mocked(chatStores.selectModelProfile);
@@ -434,6 +438,42 @@ describe("ChatSurface prompt context", () => {
     expect(screen.getByText((content) => content.includes("current-model"))).toBeTruthy();
   });
 
+  it("requests the preview once per real change, also when the panel is reopened", async () => {
+    getChatPromptPreview.mockResolvedValue(promptPreview("model", "Layer"));
+    seedActiveThread();
+    render(ChatSurface);
+    const toggle = screen.getByRole("button", { name: "Model context" });
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+    await fireEvent.click(toggle);
+    await settle();
+    await fireEvent.click(toggle);
+    await fireEvent.click(toggle);
+    await settle();
+    expect(getChatPromptPreview).toHaveBeenCalledTimes(2);
+
+    // Polling publishes equal objects again; that is not a change.
+    activeChatThread.update((current) => current && { ...current });
+    hostConfig.update((current) => current && { ...current });
+    await settle();
+    expect(getChatPromptPreview).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps one panel open at a time and closes it with Escape", async () => {
+    seedActiveThread();
+    render(ChatSurface);
+    const tools = screen.getByRole("button", { name: "Tools" });
+    const context = screen.getByRole("button", { name: "Model context" });
+
+    await fireEvent.click(tools);
+    await fireEvent.click(context);
+    expect(tools.getAttribute("aria-expanded")).toBe("false");
+    expect(context.getAttribute("aria-expanded")).toBe("true");
+
+    await fireEvent.keyDown(window, { key: "Escape" });
+    expect(context.getAttribute("aria-expanded")).toBe("false");
+  });
+
   it("removes stale prompt details when the latest refresh fails", async () => {
     getChatPromptPreview
       .mockResolvedValueOnce(promptPreview("first-model", "Old layer"))
@@ -471,7 +511,8 @@ describe("ChatSurface prompt context", () => {
     expect(await screen.findByText("Current authoritative prompt layers")).toBeTruthy();
     expect(screen.getByRole("region", { name: "Model context" })).toBeTruthy();
     expect(screen.getByText(/Stored app context is revalidated against its original Run and grant/)).toBeTruthy();
-    expect(screen.getAllByText("exact prompt").length).toBeGreaterThan(1);
+    // The prompt text appears once in the receipt, not again per layer.
+    expect(screen.getAllByText("exact prompt")).toHaveLength(1);
     expect(screen.getByText((content) => content.includes("digest-1"))).toBeTruthy();
     expect(screen.getByText("System prompt used")).toBeTruthy();
   });
@@ -623,6 +664,17 @@ describe("ChatSurface agent engine selector", () => {
   beforeEach(() => {
     bindWorkspaceStorage("test-host", "profile");
     localStorage.clear();
+  });
+
+  it("says before sending that an unavailable engine falls back to Plain LLM", async () => {
+    vi.spyOn(api, "listChatAgentEngines").mockResolvedValueOnce([]);
+    seedActiveThread(thread({ chat_agent_engine_ref: "com.example.agent" }));
+    render(ChatSurface);
+
+    expect(await screen.findByText("Using Plain LLM.")).toBeTruthy();
+    const selector = screen.getByRole("combobox", { name: "Agent engine" }) as HTMLSelectElement;
+    expect(selector.value).toBe("plain-llm");
+    expect(screen.getByRole("button", { name: "Open Apps" })).toBeTruthy();
   });
 
   it("shows Plain LLM alongside one granted engine", async () => {
@@ -1015,16 +1067,30 @@ describe("ChatSurface thread management", () => {
     expect(screen.queryByText(/Couldn't create a new chat/)).toBeNull();
   });
 
-  it("marks threads that are still working on a reply", async () => {
+  it("marks only other threads in the list as working, the open one has its own indicator", async () => {
     const active = thread();
     seedActiveThread(active);
     sendingChatThreadIds.set(new Set([active.id]));
     render(ChatSurface);
 
-    await vi.waitFor(() => {
-      expect(screen.getByTitle("Working on a reply")).toBeTruthy();
-    });
-    expect(get(sendingChatThreadIds).has(active.id)).toBe(true);
+    expect(await screen.findByText("Waiting for the reply")).toBeTruthy();
+    expect(screen.queryByTitle("Working on a reply")).toBeNull();
+    expect(screen.queryByText("Working")).toBeNull();
+    expect(screen.queryByText("Thinking")).toBeNull();
+  });
+
+  it("explains that a running chat is stopped before it is deleted", async () => {
+    const active = thread();
+    seedActiveThread(active);
+    sendingChatThreadIds.set(new Set([active.id]));
+    render(ChatSurface);
+
+    await fireEvent.click(screen.getByLabelText("delete chat"));
+    expect(screen.getByText(/still replying/)).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "Cancel and delete" }));
+
+    expect(cancelAndDeleteChatThread).toHaveBeenCalledWith(active.id);
+    expect(deleteExistingChatThread).not.toHaveBeenCalled();
   });
 });
 
@@ -1073,5 +1139,22 @@ describe("ChatSurface empty state", () => {
 
     expect(screen.queryByText("Ask anything")).toBeNull();
     expect(screen.getByText("What's on my list?")).toBeTruthy();
+  });
+
+  it("offers to send an interrupted turn again and never does so by itself", async () => {
+    seedActiveThread(
+      thread({
+        messages: [
+          chatMessage({ id: "m1", role: "user", text: "Book the room", status: "interrupted" }),
+        ],
+      }),
+    );
+    render(ChatSurface);
+
+    expect(screen.getByText(/was not sent again/)).toBeTruthy();
+    expect(chatStores.sendMessageAgain).not.toHaveBeenCalled();
+    await fireEvent.click(screen.getByRole("button", { name: "Send again" }));
+
+    expect(chatStores.sendMessageAgain).toHaveBeenCalledWith("Book the room");
   });
 });

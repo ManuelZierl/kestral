@@ -1,13 +1,17 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
-  import { listenHostEvent, openExternalUrl } from "$lib/hostTransport";
+  import { get } from "svelte/store";
+  import { isRemoteTransport, listenHostEvent, openExternalUrl } from "$lib/hostTransport";
   import {
+    dismissTimedOutRequest,
+    listTimedOutRequests,
     cancelLlmOAuth,
     type LlmOAuthEvent,
     type TrustedNoticeRecord,
     resolveApproval,
     resolveInstallApproval,
     resolveLlmOAuthPrompt,
+    type ApprovalResolution,
     type ChromeRequest,
   } from "$lib/api";
   import {
@@ -25,9 +29,10 @@
     recordOAuthSessionResult,
     setPendingChromeRequests,
     startedOAuthSessions,
+    oauthSessionResults,
   } from "$lib/stores/chromeState";
   import { appendTrustedNotice } from "$lib/stores/trustedNotices";
-  import { openActivity, openPermission } from "$lib/stores/navigation";
+  import { openAppPermissions, openActivity, openPermission } from "$lib/stores/navigation";
   import {
     applyOAuthEvent,
     registerOAuthSession,
@@ -61,6 +66,14 @@
 
   let queue = $state<ChromeRequest[]>([]);
   let notices = $state<TrustedNoticeRecord[]>([]);
+  let timedOut = $state<ChromeRequest[]>([]);
+  let settledNotices = $state<{ id: number; message: string }[]>([]);
+  let nextSettledNoticeId = 0;
+  // Set briefly after the host swaps the dialog by itself, so that a click
+  // meant for the old request cannot answer the next one.
+  let settling = $state(false);
+  let decidingId: number | null = null;
+  let now = $state(Date.now());
   let downloadNotices = $state<DownloadNotice[]>([]);
   let nextDownloadNoticeId = 0;
   let deciding = $state(false);
@@ -96,6 +109,85 @@
     current?.kind === "grant-issuance" ? dataScopeSummary(current.prompt.data_scope) : null,
   );
 
+  async function loadTimedOut() {
+    try {
+      timedOut = (await listTimedOutRequests()) ?? [];
+    } catch {
+      // The notice is a reminder; the request itself was already denied.
+    }
+  }
+
+  async function dismissTimedOut(requestId: number) {
+    timedOut = timedOut.filter((request) => request.request_id !== requestId);
+    await dismissTimedOutRequest(requestId).catch(() => {});
+  }
+
+  function reviewTimedOut(request: ChromeRequest) {
+    openAppPermissions(request.prompt.app_id);
+    void dismissTimedOut(request.request_id);
+  }
+
+  const SETTLE_MS = 700;
+  const DEVICE_CODE = "device_code";
+
+  function optionLabel(label: string): string {
+    return isRemoteTransport() ? label.replace(/ \(default\)$/, "") : label;
+  }
+  const APPROVAL_SECONDS = 300;
+
+  function timeLeft(expiresAt: string): string {
+    const seconds = Math.ceil((Date.parse(expiresAt) - now) / 1000);
+    if (!Number.isFinite(seconds)) return "a few minutes";
+    const left = Math.min(APPROVAL_SECONDS, Math.max(0, seconds));
+    return `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+  }
+
+  function advance() {
+    activeInteraction = queue.length > 0 ? "approval" : oauthQueue.length > 0 ? "oauth" : null;
+  }
+
+  function explainSettled(message: string) {
+    const id = ++nextSettledNoticeId;
+    settledNotices = [...settledNotices, { id, message }].slice(-3);
+    setTimeout(() => {
+      settledNotices = settledNotices.filter((notice) => notice.id !== id);
+    }, 10_000);
+  }
+
+  function holdAnswers() {
+    settling = true;
+    setTimeout(() => (settling = false), SETTLE_MS);
+  }
+
+  function settledMessage(resolution: ApprovalResolution | "answered-allow" | "answered-deny"): string {
+    switch (resolution) {
+      case "already-allowed":
+      case "answered-allow":
+        return "Already allowed in another window.";
+      case "already-refused":
+      case "answered-deny":
+        return "Already refused in another window.";
+      default:
+        return "That request had already expired and was denied.";
+    }
+  }
+
+  function closeSettled(requestId: number, resolution: ApprovalResolution | "answered-allow" | "answered-deny") {
+    const index = queue.findIndex((request) => request.request_id === requestId);
+    if (index < 0) return;
+    queue = queue.filter((request) => request.request_id !== requestId);
+    explainSettled(settledMessage(resolution));
+    if (index === 0) holdAnswers();
+    advance();
+  }
+
+  // Keep the safe choice focused without scrolling the question out of view.
+  async function focusSafeChoice() {
+    await tick();
+    denyButton?.focus({ preventScroll: true });
+    if (dialog) dialog.scrollTop = 0;
+  }
+
   onMount(() => {
     const unlistenRequest = listenHostEvent<ChromeRequest>("trusted-chrome:request", (request) => {
       queue = [...queue, request];
@@ -112,9 +204,26 @@
     const unlistenExpired = listenHostEvent<number>("trusted-chrome:request-expired", (requestId) => {
       queue = queue.filter((request) => request.request_id !== requestId);
       activeInteraction = queue.length > 0 ? "approval" : oauthQueue.length > 0 ? "oauth" : null;
+      void loadTimedOut();
     });
+    const unlistenResolved = listenHostEvent<{ request_id: number; approved: boolean }>(
+      "trusted-chrome:request-resolved",
+      ({ request_id, approved }) => {
+        // This window's own answer is handled where it was given.
+        if (request_id === decidingId) return;
+        closeSettled(request_id, approved ? "answered-allow" : "answered-deny");
+      },
+    );
+    const clock = setInterval(() => (now = Date.now()), 1000);
+    void loadTimedOut();
     const unlistenOAuth = listenHostEvent<LlmOAuthEvent>("trusted-chrome:oauth", (event) => {
       oauthQueue = applyOAuthEvent(oauthQueue, event);
+      if (event.kind === "cancelled") {
+        recordOAuthSessionResult({ sessionId: event.session_id, status: "cancelled", message: null });
+        forgetStartedOAuthSession(event.session_id);
+        advance();
+        return;
+      }
       if (event.kind === "completed" || event.kind === "failed") {
         recordOAuthSessionResult({
           sessionId: event.session_id,
@@ -122,8 +231,10 @@
           message: event.kind === "failed" ? event.message : null,
         });
       }
-      activeInteraction ??= "oauth";
-      deferred = false;
+      if (oauthQueue.length > 0) {
+        activeInteraction ??= "oauth";
+        deferred = false;
+      }
     });
     const unlistenDownload = listenHostEvent<HostDownloadEvent>("host-download:event", (event) => {
       const id = ++nextDownloadNoticeId;
@@ -166,7 +277,16 @@
     });
     const unsubscribeStarted = startedOAuthSessions.subscribe((sessions) => {
       for (const sessionId of sessions) {
+        if (oauthQueue.some((session) => session.sessionId === sessionId)) continue;
+        // A sign-in can end before its start call has returned here.
+        const ended = get(oauthSessionResults).find((result) => result.sessionId === sessionId);
+        if (ended?.status === "cancelled") continue;
         oauthQueue = registerOAuthSession(oauthQueue, sessionId);
+        if (ended) {
+          oauthQueue = applyOAuthEvent(oauthQueue, ended.status === "completed"
+            ? { kind: "completed", session_id: sessionId }
+            : { kind: "failed", session_id: sessionId, message: ended.message ?? "" });
+        }
         activeInteraction ??= "oauth";
       }
     });
@@ -174,6 +294,7 @@
       unlistenRequest,
       unlistenNotice,
       unlistenExpired,
+      unlistenResolved,
       unlistenOAuth,
       unlistenDownload,
     ]).then(() => {
@@ -185,6 +306,8 @@
       unlistenRequest.then((unlisten) => unlisten());
       unlistenNotice.then((unlisten) => unlisten());
       unlistenExpired.then((unlisten) => unlisten());
+      unlistenResolved.then((unlisten) => unlisten());
+      clearInterval(clock);
       unlistenOAuth.then((unlisten) => unlisten());
       unlistenDownload.then((unlisten) => unlisten());
       unsubscribeStarted();
@@ -202,6 +325,10 @@
       const previous = routineApprovals[0]?.run_id;
       const selected = pending.find((item) => item.run_id === previous);
       routineApprovals = selected ? [selected, ...pending.filter((item) => item !== selected)] : pending;
+      if (previous && !selected && !deferred && activeInteraction === null) {
+        explainSettled("That routine request was answered elsewhere or has expired.");
+        holdAnswers();
+      }
       if (!selected) routineApprovalError = null;
     } catch (failure) {
       if (version !== inboxVersion) return;
@@ -224,7 +351,7 @@
   }
 
   async function decideRoutine(approved: boolean) {
-    if (!currentRoutineApproval || routineApprovalBusy) return;
+    if (!currentRoutineApproval || routineApprovalBusy || settling) return;
     const runId = currentRoutineApproval.run_id;
     ++inboxVersion;
     routineApprovalBusy = true;
@@ -239,43 +366,45 @@
     }
   }
 
-  async function decide(approved: boolean) {
-    if (!current || deciding) return;
+  // Send one answer and leave the queue only once it actually landed. A dropped
+  // Deny on a trust boundary must never look like it succeeded.
+  async function answer(requestId: number, send: () => Promise<ApprovalResolution>) {
     deciding = true;
+    decidingId = requestId;
     decisionError = null;
     try {
-      await resolveApproval(current.request_id, approved);
-      // Only advance once the decision actually landed. A dropped Deny on a
-      // trust boundary must never look like it succeeded.
-      queue = queue.slice(1);
-      activeInteraction = queue.length > 0 ? "approval" : oauthQueue.length > 0 ? "oauth" : null;
+      const resolution = await send();
+      if (resolution && resolution !== "recorded") {
+        closeSettled(requestId, resolution);
+        return;
+      }
+      queue = queue.filter((request) => request.request_id !== requestId);
+      advance();
     } catch (failure) {
       decisionError = String(failure);
     } finally {
       deciding = false;
+      decidingId = null;
     }
+  }
+
+  async function decide(approved: boolean) {
+    if (!current || deciding || settling) return;
+    const requestId = current.request_id;
+    await answer(requestId, () => resolveApproval(requestId, approved));
   }
 
   // Answer a batched install checklist in one decision. Approving issues the
   // grants the user left checked (the app installs with whatever it is given);
   // denying refuses everything, including the app's event feed.
   async function decideInstall(approve: boolean) {
-    if (!current || current.kind !== "install-approval" || deciding) return;
-    deciding = true;
-    decisionError = null;
-    try {
-      const grantApprovals = approve
-        ? current.prompt.grants.map((_, index) => installSelections[index] ?? false)
-        : current.prompt.grants.map(() => false);
-      const eventApproved = current.prompt.event ? approve : null;
-      await resolveInstallApproval(current.request_id, eventApproved, grantApprovals);
-      queue = queue.slice(1);
-      activeInteraction = queue.length > 0 ? "approval" : oauthQueue.length > 0 ? "oauth" : null;
-    } catch (failure) {
-      decisionError = String(failure);
-    } finally {
-      deciding = false;
-    }
+    if (!current || current.kind !== "install-approval" || deciding || settling) return;
+    const requestId = current.request_id;
+    const grantApprovals = approve
+      ? current.prompt.grants.map((_, index) => installSelections[index] ?? false)
+      : current.prompt.grants.map(() => false);
+    const eventApproved = current.prompt.event ? approve : null;
+    await answer(requestId, () => resolveInstallApproval(requestId, eventApproved, grantApprovals));
   }
 
   // A fresh request clears any stale error and moves focus to Deny (the safe
@@ -293,13 +422,13 @@
         (grant) => !scopeSummary(grant.scope).wildcard && !dataScopeIsBroad(grant.data_scope),
       );
     }
-    void tick().then(() => denyButton?.focus());
+    void focusSafeChoice();
   });
 
   $effect(() => {
     if (!currentRoutineApproval) return;
     currentRoutineApproval.run_id;
-    void tick().then(() => denyButton?.focus());
+    void focusSafeChoice();
   });
 
   $effect(() => {
@@ -309,8 +438,12 @@
   $effect(() => {
     if (!currentOAuth) return;
     currentOAuth.sessionId;
-    currentOAuth.prompt?.promptId;
-    oauthValue = "";
+    const prompt = currentOAuth.prompt?.value;
+    // A browser sign-in redirects to the host machine, which a remote browser is not on.
+    oauthValue = isRemoteTransport() && prompt?.type === "select"
+      && prompt.options.some((option) => option.id === DEVICE_CODE)
+      ? DEVICE_CODE
+      : "";
     oauthError = null;
     void tick().then(() => {
       const promptControl = oauthPrompt?.querySelector<HTMLInputElement>("input");
@@ -572,7 +705,7 @@
         </p>
       {/if}
 
-      <p class="timeout-note">Left unanswered, this is denied automatically after 5 minutes.</p>
+      <p class="timeout-note">Left unanswered, this is denied automatically in {timeLeft(current.expires_at)}.</p>
 
       <div class="chrome-actions">
         <button class="defer" type="button" onclick={deferCurrent} disabled={deciding}>
@@ -625,7 +758,7 @@
           <strong>Exact inputs</strong>
           <pre>{JSON.stringify(currentRoutineApproval.input, null, 2)}</pre>
         </section>
-        <p class="detail">Expires: <time datetime={currentRoutineApproval.expires_at}>{currentRoutineApproval.expires_at}</time></p>
+        <p class="detail">Expires: <time datetime={currentRoutineApproval.expires_at}>{new Date(currentRoutineApproval.expires_at).toLocaleString()}</time></p>
         {#if routineApprovalError}<p class="decision-error" role="alert">{routineApprovalError}</p>{/if}
       </div>
       <p class="timeout-note">This request expires automatically if unanswered.</p>
@@ -647,6 +780,11 @@
       {queue.length + oauthQueue.length + routineApprovals.length}
       pending trusted approval{queue.length + oauthQueue.length + routineApprovals.length === 1 ? "" : "s"}
     </span>
+    {#if queue.length > 0}
+      <span class="pending-hint">
+        Whatever is waiting for this answer stays unavailable. Denied automatically in {timeLeft(queue[0].expires_at)}.
+      </span>
+    {/if}
     <button type="button" class="approve" onclick={reviewPending}>Review pending approvals</button>
   </div>
 {/if}
@@ -717,7 +855,7 @@
                       bind:group={oauthValue}
                       disabled={oauthBusy}
                     />
-                    <span><strong>{option.label}</strong>{#if option.description}<small>{option.description}</small>{/if}</span>
+                    <span><strong>{optionLabel(option.label)}</strong>{#if option.description}<small>{option.description}</small>{/if}</span>
                   </label>
                 {/each}
               </fieldset>
@@ -767,8 +905,25 @@
 {/if}
 
 <div class="notices" role="status" aria-live="polite">
+  {#each settledNotices as notice (notice.id)}
+    <div class="download-notice">{notice.message}</div>
+  {/each}
   {#each downloadNotices as notice (notice.id)}
     <div class="download-notice {notice.status}">{notice.message}</div>
+  {/each}
+  {#each timedOut as request (request.request_id)}
+    <div class="notice">
+      <span>
+        Nobody answered the permission request from
+        <strong>{request.prompt.app_display_name}</strong> in time, so it was denied.
+      </span>
+      <button type="button" class="notice-link" onclick={() => reviewTimedOut(request)}>
+        Open Permissions
+      </button>
+      <button type="button" class="notice-link" onclick={() => void dismissTimedOut(request.request_id)}>
+        Dismiss
+      </button>
+    </div>
   {/each}
   {#each notices as notice (notice.sequence)}
     <div class="notice">
@@ -1021,6 +1176,10 @@
     color: var(--color-chrome-text);
     border: 1px solid var(--color-chrome-panel-border);
   }
+  .pending-hint {
+    flex-basis: 100%;
+    font-size: 0.78rem;
+  }
   .pending-inbox {
     position: fixed;
     right: 1rem;
@@ -1030,7 +1189,7 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 0.75rem;
-    max-width: calc(100vw - 2rem);
+    max-width: min(30rem, calc(100vw - 2rem));
     padding: 0.75rem 1rem;
     border: 1px solid var(--color-chrome-panel-border);
     border-radius: 8px;

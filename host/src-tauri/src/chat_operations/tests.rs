@@ -26,3 +26,41 @@ fn delete_excludes_sends_until_release_and_cancellation_does_not_release_early()
     ops.without_sends(|| Ok(())).unwrap();
     ops.reserve_delete(&id).unwrap();
 }
+
+#[test]
+fn an_abandoned_send_is_marked_interrupted_and_never_replayed() {
+    let path = std::env::temp_dir().join(format!("chat-ops-{}.json", uuid::Uuid::new_v4()));
+    let mut store = ChatStore::new(path).unwrap();
+    let id = store.create_thread().unwrap().id;
+    let store = Mutex::new(store);
+    let ops = Arc::new(ChatOperations::default());
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let Admission::Started(send) = ops
+        .admit(&store, &id, "lost", "hello", cancelled.clone())
+        .unwrap()
+    else {
+        panic!("unexpected replay")
+    };
+    store
+        .lock()
+        .unwrap()
+        .append_user_message(&id, "hello".into(), "lost".into())
+        .unwrap();
+    // The request was dropped before it could store an outcome.
+    drop(send);
+
+    let Admission::Completed(thread) = ops
+        .admit(&store, &id, "lost", "hello", cancelled.clone())
+        .unwrap()
+    else {
+        panic!("an interrupted request must not run again")
+    };
+    assert_eq!(
+        thread.messages()[0].status,
+        Some(crate::chat_store::ChatMessageStatus::Interrupted)
+    );
+    assert!(matches!(
+        ops.admit(&store, &id, "next", "hello", cancelled),
+        Ok(Admission::Started(_))
+    ));
+}

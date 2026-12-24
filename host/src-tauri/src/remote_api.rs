@@ -39,8 +39,9 @@ use uuid::Uuid;
 #[cfg(test)]
 use crate::build_host;
 use crate::chrome::{
-    ChromeRequest, PendingApprovals, TrustedNoticeStore, CHROME_NOTICE_EVENT, CHROME_OAUTH_EVENT,
-    CHROME_REQUEST_EVENT, CHROME_REQUEST_EXPIRED_EVENT,
+    expiry, ChromeRequest, PendingApprovals, Removal, ResolvedRequest, TrustedNoticeStore,
+    CHROME_NOTICE_EVENT, CHROME_OAUTH_EVENT, CHROME_REQUEST_EVENT, CHROME_REQUEST_EXPIRED_EVENT,
+    CHROME_REQUEST_RESOLVED_EVENT,
 };
 use crate::remote_auth::{AuthFailure, AuthenticationFinish, RegistrationFinish, RemoteOwnerAuth};
 use crate::{host_paths::HostPaths, ChatStreamEvent, Host, HostState};
@@ -129,6 +130,17 @@ impl RemoteEventHub {
         Ok(())
     }
 
+    fn forget_oauth_session(&self, session_id: &str) -> Result<(), String> {
+        self.events
+            .lock()
+            .map_err(|_| "remote event queue lock poisoned".to_string())?
+            .retain(|record| {
+                record.event != CHROME_OAUTH_EVENT
+                    || record.payload.get("session_id").and_then(Value::as_str) != Some(session_id)
+            });
+        Ok(())
+    }
+
     fn since(&self, sequence: u64) -> Result<RemoteEventBatch, String> {
         self.events
             .lock()
@@ -196,6 +208,19 @@ fn event_stream(
     )
 }
 
+fn publish_removal(events: &RemoteEventHub, request_id: u64, removal: Removal) {
+    let _ = match removal {
+        Removal::Expired => events.publish(CHROME_REQUEST_EXPIRED_EVENT, &request_id),
+        Removal::Answered { approved } => events.publish(
+            CHROME_REQUEST_RESOLVED_EVENT,
+            &ResolvedRequest {
+                request_id,
+                approved,
+            },
+        ),
+    };
+}
+
 struct RemoteChrome {
     pending: Arc<PendingApprovals>,
     notices: Arc<Mutex<TrustedNoticeStore>>,
@@ -218,9 +243,7 @@ impl RemoteChrome {
                     .publish(CHROME_REQUEST_EVENT, &request_id)
                     .is_ok()
             },
-            move || {
-                let _ = events.publish(CHROME_REQUEST_EXPIRED_EVENT, &request_id);
-            },
+            move |removal| publish_removal(&events, request_id, removal),
         )
     }
 }
@@ -230,7 +253,11 @@ impl TrustedChrome for RemoteChrome {
         let request_id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
         self.ask(
             request_id,
-            ChromeRequest::GrantIssuance { request_id, prompt },
+            ChromeRequest::GrantIssuance {
+                request_id,
+                expires_at: expiry(),
+                prompt,
+            },
         )
     }
 
@@ -238,7 +265,11 @@ impl TrustedChrome for RemoteChrome {
         let request_id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
         self.ask(
             request_id,
-            ChromeRequest::CapabilityApproval { request_id, prompt },
+            ChromeRequest::CapabilityApproval {
+                request_id,
+                expires_at: expiry(),
+                prompt,
+            },
         )
     }
 
@@ -262,7 +293,11 @@ impl TrustedChrome for RemoteChrome {
         let request_id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
         self.ask(
             request_id,
-            ChromeRequest::EventSubscription { request_id, prompt },
+            ChromeRequest::EventSubscription {
+                request_id,
+                expires_at: expiry(),
+                prompt,
+            },
         )
     }
 
@@ -278,7 +313,11 @@ impl TrustedChrome for RemoteChrome {
             event_decision: prompt.event.as_ref().map(|_| ApprovalDecision::Denied),
             grant_decisions: vec![ApprovalDecision::Denied; prompt.grants.len()],
         };
-        let request = ChromeRequest::InstallApproval { request_id, prompt };
+        let request = ChromeRequest::InstallApproval {
+            request_id,
+            expires_at: expiry(),
+            prompt,
+        };
         let events = self.events.clone();
         self.pending.wait_for_install_decision(
             request_id,
@@ -289,9 +328,7 @@ impl TrustedChrome for RemoteChrome {
                     .publish(CHROME_REQUEST_EVENT, &request_id)
                     .is_ok()
             },
-            move || {
-                let _ = events.publish(CHROME_REQUEST_EXPIRED_EVENT, &request_id);
-            },
+            move |removal| publish_removal(&events, request_id, removal),
         )
     }
 }
@@ -596,6 +633,12 @@ async fn dispatch(
                 restart_required: true,
             }))
         }
+        "get_system_reset_status" => done!(crate::get_system_reset_status(state!())),
+        "cancel_system_reset" => done!(crate::cancel_system_reset(state!())),
+        "dismiss_system_reset_notice" => {
+            crate::dismiss_system_reset_notice(state!());
+            done!(Ok::<_, String>(()))
+        }
         "export_portable_profile" => done!(crate::portable::export(
             &host.paths,
             std::path::Path::new(&argument::<String>(&arguments, "destination")?)
@@ -665,6 +708,12 @@ async fn dispatch(
             )
             .await
         ),
+        "list_timed_out_requests" => output(crate::list_timed_out_requests(state!())),
+        "dismiss_timed_out_request" => {
+            crate::dismiss_timed_out_request(state!(), argument(&arguments, "requestId")?);
+            output(())
+        }
+        "check_credential_store" => done!(crate::check_credential_store(state!())),
         "has_secret" => done!(crate::has_secret(
             state!(),
             argument(&arguments, "owner")?,
@@ -1006,7 +1055,9 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         "create_identity" | "update_identity" | "delete_identity" | "bind_thread_identity" => {
             Some(&["chat", "config", "grants", "records"])
         }
-        "send_chat_message" | "cancel_chat_message" => Some(&["artifacts", "chat", "records"]),
+        // A send may issue the chosen model's permission.
+        "send_chat_message" => Some(&["artifacts", "chat", "grants", "records"]),
+        "cancel_chat_message" => Some(&["artifacts", "chat", "records"]),
         // An event-triggered routine installs its host subscription app.
         "create_routine" => Some(&["apps", "grants", "records"]),
         "test_routine" | "resolve_routine_approval" => Some(&["artifacts", "records"]),
@@ -1048,6 +1099,9 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         "create_kestral_profile" | "delete_kestral_profile" | "import_portable_profile" => {
             Some(&["profiles"])
         }
+        "request_system_reset" | "cancel_system_reset" | "dismiss_system_reset_notice" => {
+            Some(&["system-reset"])
+        }
         // Reads and operations with private state or their own event channel.
         // Command parity tests require an explicit choice for each addition.
         "app_surface_events"
@@ -1070,6 +1124,9 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "get_surface_ui"
         | "has_mcp_export_token"
         | "has_mcp_http_auth_secret"
+        | "check_credential_store"
+        | "list_timed_out_requests"
+        | "dismiss_timed_out_request"
         | "has_secret"
         | "inspect_git_package"
         | "inspect_package"
@@ -1103,7 +1160,7 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "open_surface"
         | "plan_managed_app_transition"
         | "put_surface_state"
-        | "request_system_reset"
+        | "get_system_reset_status"
         | "resolve_approval"
         | "resolve_install_approval"
         | "resolve_llm_oauth_prompt"
@@ -1672,7 +1729,7 @@ pub fn run_from_env() -> Result<(), String> {
     )?;
     crate::portable::apply_pending(&host_paths)?;
     crate::profile_migration::run(&host_paths)?;
-    crate::system_reset::apply_pending(&host_paths)?;
+    let reset_applied = crate::system_reset::apply_pending(&host_paths)?;
     if std::env::var_os("KESTRAL_WORKER_RESOURCE_DIR").is_none() {
         if let Some(resource_dir) = std::env::var_os("HOST_RESOURCE_DIR") {
             std::env::set_var("KESTRAL_WORKER_RESOURCE_DIR", resource_dir);
@@ -1700,8 +1757,13 @@ pub fn run_from_env() -> Result<(), String> {
         next_request_id: AtomicU64::new(0),
     });
     let host = crate::build_host_with_lock(host_paths, profile_lock, chrome, pending, notices)?;
+    host.completed_reset.record(reset_applied);
     let oauth_events = events.clone();
     host.oauth.set_publisher(Arc::new(move |event| {
+        // A finished sign-in must not come back when a page replays events.
+        if let Some(session_id) = event.ends() {
+            oauth_events.forget_oauth_session(session_id)?;
+        }
         oauth_events.publish(CHROME_OAUTH_EVENT, event)
     }))?;
     let state = Arc::new(ServerState {

@@ -2,9 +2,13 @@ import { render, screen } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { refreshSystemReset, systemReset } from "$lib/stores/systemReset";
 import SystemPage from "./SystemPage.svelte";
 
-const { getActiveKestralProfile, getConfigStorageInfo, requestSystemReset } = vi.hoisted(() => ({
+const { getActiveKestralProfile, getConfigStorageInfo, requestSystemReset,
+  cancelSystemReset, getSystemResetStatus } = vi.hoisted(() => ({
+  cancelSystemReset: vi.fn(),
+  getSystemResetStatus: vi.fn(),
   getActiveKestralProfile: vi.fn(),
   getConfigStorageInfo: vi.fn(),
   requestSystemReset: vi.fn(),
@@ -17,6 +21,8 @@ vi.mock("$lib/api", async (importOriginal) => {
     getActiveKestralProfile,
     getConfigStorageInfo,
     requestSystemReset,
+    cancelSystemReset,
+    getSystemResetStatus,
     listTrustedNotices: vi.fn(async () => []),
   };
 });
@@ -48,6 +54,9 @@ beforeEach(() => {
     restart_instructions: "Restart Kestral with: --profile default",
   });
   requestSystemReset.mockResolvedValue({ restart_required: false });
+  cancelSystemReset.mockResolvedValue(undefined);
+  getSystemResetStatus.mockResolvedValue({ pending_since: null, completed_at: null });
+  systemReset.set({ pending_since: null, completed_at: null });
 });
 
 describe("SystemPage", () => {
@@ -85,9 +94,30 @@ describe("SystemPage", () => {
 
     expect(requestSystemReset).toHaveBeenCalledWith("RESET default");
     expect(await screen.findByText("Reset scheduled. Kestral is restarting to finish it.")).toBeTruthy();
+    // Nothing is removed from the browser until the reset has actually run.
+    expect(localStorage.getItem("host-theme-preference")).toBe("dark");
+    expect(localStorage.getItem("kernel.active-chat-thread")).toBe("thread-1");
+
+    getSystemResetStatus.mockResolvedValue({
+      pending_since: null,
+      completed_at: "2026-07-26T10:00:00Z",
+    });
+    await refreshSystemReset();
+
     expect(localStorage.getItem("host-theme-preference")).toBeNull();
     expect(localStorage.getItem("host-custom-theme-profiles")).toBeNull();
     expect(localStorage.getItem("host-sidebar-layout")).toBeNull();
     expect(localStorage.getItem("kernel.active-chat-thread")).toBeNull();
+  });
+
+  it("cancels a pending reset when the owner keeps their data, also after a reload", async () => {
+    const user = userEvent.setup();
+    systemReset.set({ pending_since: "2026-07-26T09:00:00Z", completed_at: null });
+    render(SystemPage);
+
+    await user.click(await screen.findByRole("button", { name: "Keep my data" }));
+
+    expect(cancelSystemReset).toHaveBeenCalledTimes(1);
+    expect(await screen.findByRole("button", { name: "Review system reset" })).toBeTruthy();
   });
 });
