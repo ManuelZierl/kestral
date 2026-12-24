@@ -49,7 +49,7 @@ jobs:
           gh release download "$RELEASE" --dir candidate \
             --pattern '*-linux-x86_64-server.tar.gz' --pattern 'kestral-browser-client-*.zip' --pattern SHA256SUMS.txt
           (cd candidate && sha256sum --strict --check --ignore-missing SHA256SUMS.txt && rm SHA256SUMS.txt)
-          cp -r examples/daily-review/dist candidate/app
+          cp -r apps/daily-review/dist candidate/app
           jq -n --arg commit "$(git rev-parse HEAD)" --arg release "$RELEASE" \
             '{label: "published \($release)", release: $release, source_commit: $commit}' > candidate/candidate.json
       - uses: actions/upload-artifact@v6
@@ -88,7 +88,7 @@ jobs:
           (cd host/build && zip -qr "../../target/release/public/kestral-browser-client-${version}.zip" .)
           mkdir candidate
           mv target/release/public/* candidate/
-          cp -r examples/daily-review/dist candidate/app
+          cp -r apps/daily-review/dist candidate/app
           jq -n --arg commit "$(git rev-parse HEAD)" --arg version "$version" \
             '{label: "unreleased build of \($version) at \($commit)", release: null, source_commit: $commit}' > candidate/candidate.json
       - uses: actions/upload-artifact@v6
