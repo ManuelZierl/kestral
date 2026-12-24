@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { routineReview } from "$lib/stores/routineReview";
+  import { approvalsAnswered, routineReview } from "$lib/stores/routineReview";
   import { onMount, tick, untrack } from "svelte";
   import { get } from "svelte/store";
   import { isRemoteTransport, listenHostEvent, openExternalUrl } from "$lib/hostTransport";
@@ -442,6 +442,7 @@
     routineApprovalError = null;
     try {
       await resolveRoutineApproval(runId, approved);
+      approvalsAnswered.update((count) => count + 1);
       routineApprovals = routineApprovals.filter((item) => item.run_id !== runId);
       if (routineApprovals.length === 0) reviewingRoutines = false;
     } catch (failure) {
@@ -459,6 +460,7 @@
     decisionError = null;
     try {
       const resolution = await send();
+      approvalsAnswered.update((count) => count + 1);
       if (resolution && resolution !== "recorded") {
         closeSettled(requestId, resolution);
         return;

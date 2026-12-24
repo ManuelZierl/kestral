@@ -5,6 +5,7 @@ import type { Routine } from "$lib/routinesApi";
 import type { InstalledApp } from "$lib/api";
 import { apps } from "$lib/stores/apps";
 import { grants } from "$lib/stores/grants";
+import { approvalsAnswered } from "$lib/stores/routineReview";
 
 const { listRoutines, listIdentities, createRoutine, setRoutinePaused, testRoutine, updateRoutine, deleteRoutine } = vi.hoisted(() => ({
   updateRoutine: vi.fn(),
@@ -202,5 +203,13 @@ describe("RoutinesSurface", () => {
     await fireEvent.click(within(card).getByRole("button", { name: "Delete" }));
     await waitFor(() => expect(deleteRoutine).toHaveBeenCalledWith("routine-1"));
     vi.unstubAllGlobals();
+  });
+
+  it("reloads as soon as an approval is answered in trusted chrome", async () => {
+    render(RoutinesSurface);
+    await screen.findByText("Inbox sweep");
+    const before = listRoutines.mock.calls.length;
+    approvalsAnswered.update((count) => count + 1);
+    await waitFor(() => expect(listRoutines.mock.calls.length).toBe(before + 1));
   });
 });

@@ -8,7 +8,7 @@
   import { artifacts } from "$lib/stores/artifacts";
   import { grants } from "$lib/stores/grants";
   import { openActivity, openArtifact } from "$lib/stores/navigation";
-  import { routineReview } from "$lib/stores/routineReview";
+  import { approvalsAnswered, routineReview } from "$lib/stores/routineReview";
   import { capabilityLabel } from "$lib/system/capabilityLabel";
   import {
     createRoutine,
@@ -60,6 +60,12 @@
     })();
     return loadingInFlight;
   }
+
+  // An answer given in trusted chrome shows at once. A load already running may
+  // have read the list before the answer, so another one follows it.
+  onMount(() => approvalsAnswered.subscribe((count) => {
+    if (count) void (loadingInFlight ?? Promise.resolve()).then(load);
+  }));
 
   onMount(() => {
     void load();
