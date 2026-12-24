@@ -540,7 +540,15 @@ instead of the example launching Bubblewrap itself. See
 Install the [Scoped Memory example](https://github.com/ManuelZierl/kestral/tree/develop/examples/scoped-memory)
 from its `dist` directory with Node.js 22.13+ on the host. This unsigned
 app runs unsandboxed and requires the unsafe native backend opt-in. It
-starts without permissions. In **Settings → Permissions → Add permission**:
+starts without permissions.
+
+To give Chat one artifact, open **Artifacts** and select **Add to memory** on
+its card. Kestral asks for per-use `memory.put` on Chat's private namespace and
+that artifact only and, the first time, per-use `memory.query` on the
+namespace. Nothing is copied yet; the card then shows the sentence to ask Chat.
+
+For identities, shared namespaces or `memory.summarize`, use
+**Settings → Permissions → Add permission**:
 
 1. Select the identity that gets access and **Scoped Memory** as provider.
 2. Select `memory.put`. Copy the displayed private namespace resource
