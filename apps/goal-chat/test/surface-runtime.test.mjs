@@ -140,7 +140,6 @@ async function mount({ initial = { state: [], messages: [] }, invoke = async () 
     url: "https://goal-chat.invalid/",
     beforeParse(window) {
       window.matchMedia = () => ({ matches: false });
-      window.confirm = () => true;
       window.appHost = {
         data: { v1: data.api },
         invoke,
@@ -174,6 +173,7 @@ async function submit(dom, text) {
 async function startNewConversation(dom) {
   const button = dom.window.document.getElementById("new-conversation");
   button.click();
+  dom.window.document.getElementById("clear-yes").click();
   await waitFor(() => !button.disabled, "conversation clearing did not finish");
 }
 
@@ -247,4 +247,16 @@ test("large conversation clearing reloads partial progress and can be resumed", 
   assert.equal(data.records("messages").length, 0);
   assert.equal(data.records("state").length, 0);
   assert.equal(dom.window.document.getElementById("empty").hidden, false);
+});
+
+test("a new conversation is started only after confirmation in the page", async () => {
+  const message = record(1, { role: "user", content: "Keep me", created_at: new Date(0).toISOString() });
+  const { dom, data } = await mount({ initial: { state: [], messages: [message] } });
+  const element = (id) => dom.window.document.getElementById(id);
+
+  element("new-conversation").click();
+  assert.equal(element("clear-confirm").hidden, false);
+  element("clear-cancel").click();
+  assert.equal(element("clear-confirm").hidden, true);
+  assert.equal(data.records("messages").length, 1);
 });

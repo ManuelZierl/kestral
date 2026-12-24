@@ -13,6 +13,7 @@ test("Goal Chat is an ordinary backend-free Kestral app", async () => {
   assert.deepEqual(manifest.manifest.surfaces[0].intents, [{ provider: "llm-provider", capability: "llm.generate" }]);
   assert.equal(manifest.manifest.grant_requests[0].scope.capability, "llm.generate");
   assert.equal(manifest.manifest.grant_requests[0].condition, "requires-approval");
+  assert.deepEqual(manifest.manifest.grant_requests[0].data_scope, { kind: "resources", resource_ids: ["llm-zone:local", "llm-zone:cloud"] });
   assert.ok(manifest.data.collections.state.operations.includes("transaction"));
   assert.ok(manifest.data.collections.messages.operations.includes("transaction"));
 });
@@ -55,4 +56,10 @@ test("package integrity describes exact generated UI bytes", async () => {
   const bytes = await readFile(new URL("dist/ui/index.html", root));
   const expected = `sha256-${createHash("sha256").update(bytes).digest("hex")}`;
   assert.equal(manifest.integrity.assets["ui/index.html"], expected);
+});
+
+test("the page asks its own questions, because the sandbox blocks browser dialogs", async () => {
+  const html = await source("dist/ui/index.html");
+  assert.doesNotMatch(html, /window\.(confirm|alert|prompt)\(/);
+  assert.match(html, /id="clear-confirm"[^>]*hidden/);
 });

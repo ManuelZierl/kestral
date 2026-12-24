@@ -160,11 +160,19 @@ export default function App() {
     };
     window.addEventListener("focus", refreshOnFocus);
     document.addEventListener("visibilitychange", refreshOnFocus);
+    // Kestral keeps a hidden app loaded, and showing it again fires no focus event.
+    let observedOnce = false;
+    const shownObserver = typeof IntersectionObserver === "undefined" ? null : new IntersectionObserver((entries) => {
+      if (observedOnce && entries.at(-1)?.isIntersecting) refreshOnFocus();
+      observedOnce = true;
+    });
+    shownObserver?.observe(document.documentElement);
 
     return () => {
       active = false;
       disposedRef.current = true;
       themeObserver.disconnect();
+      shownObserver?.disconnect();
       window.removeEventListener("focus", refreshOnFocus);
       document.removeEventListener("visibilitychange", refreshOnFocus);
       clearAutosaveTimer();
@@ -640,7 +648,7 @@ export default function App() {
         setPendingProposals((items) => items.filter((item) => item.artifactId !== proposal.artifactId));
         setStatus("Proposal was already recorded and was not replayed.");
       } else if (result.outcome === "stale" || result.outcome === "conflict") {
-        setStatus("Proposal is stale. Reload the canvas before deciding whether to keep the change.");
+        setStatus("The canvas changed after this proposal was made, so it can no longer be applied. Reject it, or ask for a new one.");
       } else {
         throw new Error("Proposal target was not found.");
       }

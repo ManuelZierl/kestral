@@ -1,7 +1,7 @@
 {
   "format_version": 1,
   "id": "dev.kestral.goal-chat",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "display_name": "Goal Chat",
   "description": "A goal-oriented conversation that maintains an explicit goal, working solution, decisions, constraints, questions, and assumptions.",
   "publisher": {
@@ -40,7 +40,11 @@
           "capability": "llm.generate"
         },
         "data_scope": {
-          "kind": "none"
+          "kind": "resources",
+          "resource_ids": [
+            "llm-zone:local",
+            "llm-zone:cloud"
+          ]
         },
         "condition": "requires-approval",
         "reason": "Send the current Goal Chat working state, recent conversation context, and latest user message to the configured model when you send a message.",
@@ -185,7 +189,7 @@
   "integrity": {
     "algorithm": "sha256",
     "assets": {
-      "ui/index.html": "sha256-5d5e5a620ce617b088e7798b9f189d9a3a4b7b9fb2cf279ae247a91fe08b685e"
+      "ui/index.html": "sha256-3678242708aa59218c3b331853dfc62df07d422dddf1cba55033478b22882fa9"
     }
   }
 }

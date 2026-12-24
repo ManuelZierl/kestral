@@ -261,6 +261,16 @@ describe("ChatSurface tool discovery", () => {
       new Promise(resolve => started(() => resolve({ audio_base64: "YWJj", mime_type: "audio/webm" }))));
   }
 
+  it("folds the chat controls behind an Options button that announces its state", async () => {
+    render(ChatSurface);
+    const toggle = document.querySelector<HTMLButtonElement>(".options-toggle")!;
+    const options = document.getElementById(toggle.getAttribute("aria-controls")!)!;
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    await fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(options.classList.contains("open")).toBe(true);
+  });
+
   it("keeps the draft on network failure and discards a late transcript after cancelling a retry", async () => {
     const capture = enableDictation();
     let finish!: (text: string) => void;

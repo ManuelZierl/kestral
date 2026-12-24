@@ -134,7 +134,7 @@ describe("document-only whiteboard", () => {
     window.dispatchEvent(new Event("focus"));
     await screen.findByText("Review canvas proposal");
     fireEvent.click(screen.getByRole("button", { name: "Apply" }));
-    await vi.waitFor(() => expect(screen.getByRole("status").textContent).toContain("stale"));
+    await vi.waitFor(() => expect(screen.getByRole("status").textContent).toContain("can no longer be applied"));
     expect([...fake.documents.values()][0].metadata.applied_proposals).toHaveLength(0);
   });
 });
@@ -157,7 +157,7 @@ describe("whiteboard edit and refresh races", () => {
     await screen.findByText("Review canvas proposal");
     fireEvent.click(screen.getByRole("button", { name: "Make dirty" }));
     fireEvent.click(screen.getByRole("button", { name: "Apply" }));
-    await vi.waitFor(() => expect(screen.getByRole("status").textContent).toMatch(/stale|unsaved/i));
+    await vi.waitFor(() => expect(screen.getByRole("status").textContent).toMatch(/can no longer be applied|unsaved/i));
     const saved = JSON.parse(new TextDecoder().decode(fake.documents.get(uuid(1)).bytes));
     expect(saved.elements[0].id).toBe("changed");
     expect(fake.documents.get(uuid(1)).metadata.applied_proposals).toHaveLength(0);

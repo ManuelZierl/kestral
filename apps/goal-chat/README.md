@@ -10,7 +10,7 @@ The distinction between **your stated goal** and **model interpretation** is del
 
 - `backend.kind = none`: no app process, server, or worker.
 - The sandboxed surface invokes only `llm-provider/llm.generate`; it does not contact a model endpoint directly or handle credentials.
-- The exact capability grant uses `data_scope: none` and requires Kestral approval.
+- The exact capability grant covers local and cloud model providers and requires Kestral approval.
 - Conversation messages and working state use private Kestral host-managed app data.
 - The package declares no network destinations, secrets, extension contributions, or exported data capabilities.
 - App identity remains `dev.kestral.goal-chat`; moving the source does not change the app's data identity.
@@ -19,7 +19,7 @@ Model requests include this app's working state and recent transcript. Depending
 
 ## Install
 
-Goal Chat 0.1.1 requires Kestral `0.1.0-alpha.1` or newer. Configure an LLM provider in Kestral before using the app.
+Goal Chat 0.1.2 requires a Kestral version newer than `0.1.0-alpha.1`; that release needs Goal Chat 0.1.1. Configure an LLM provider in Kestral before using the app.
 
 In Kestral, open **Apps → Install an app → Public Git URL** and enter:
 

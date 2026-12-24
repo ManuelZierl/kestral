@@ -130,7 +130,8 @@ export class CanvasRepository {
   }
 
   async rejectProposal(canvas: CanvasMeta, proposal: CanvasProposal): Promise<MutationResult> {
-    const target = await this.proposalTarget(canvas, proposal);
+    // An outdated proposal can never be applied, so rejecting it must still work.
+    const target = await this.proposalTarget(canvas, proposal, { allowStale: true });
     if ("outcome" in target) return target;
     return this.runMutation(target.canvas, {
       expectedGeneration: target.generation,
@@ -140,7 +141,7 @@ export class CanvasRepository {
     });
   }
 
-  private async proposalTarget(canvas: CanvasMeta, proposal: CanvasProposal): Promise<MutationResult | {
+  private async proposalTarget(canvas: CanvasMeta, proposal: CanvasProposal, { allowStale = false } = {}): Promise<MutationResult | {
     canvas: CanvasMeta; document: ManagedDocumentRecord<CanvasMetadata>; generation: number;
   }> {
     if (canvas.id !== proposal.targetId) throw new Error("The proposal targets a different canvas.");
@@ -148,7 +149,8 @@ export class CanvasRepository {
     if (!found.document) return { outcome: "not-found", canvas: null };
     const latest = toCanvasMeta(found.document);
     if (latest.metadata.applied_proposals.some((receipt) => receipt.proposal_id === proposal.artifactId)) return { outcome: "replayed", canvas: latest };
-    if (latest.trashed_at !== null || latest.revision !== proposal.targetRevision || found.generation !== proposal.targetGeneration) return { outcome: "stale", canvas: latest };
+    const stale = latest.trashed_at !== null || latest.revision !== proposal.targetRevision || found.generation !== proposal.targetGeneration;
+    if (stale && !allowStale) return { outcome: "stale", canvas: latest };
     return { canvas: latest, document: found.document, generation: found.generation };
   }
 

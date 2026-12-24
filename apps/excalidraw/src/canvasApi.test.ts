@@ -62,6 +62,16 @@ describe("canvas repository snapshot boundaries", () => {
     expect(fake.commits).toHaveLength(0);
   });
 
+  it("still rejects a proposal that can no longer be applied", async () => {
+    const { fake, repository, canvas } = await setup();
+    fake.generation += 1;
+    fake.documents.get(canvas.id).revision += 1;
+    expect((await repository.applyProposal(canvas, proposal())).outcome).toBe("stale");
+    const rejected = await repository.rejectProposal(canvas, proposal());
+    expect(rejected.outcome).toBe("applied");
+    expect(rejected.canvas?.metadata.applied_proposals[0].status).toBe("rejected");
+  });
+
   it("never applies a proposal to a different canvas", async () => {
     const { fake, repository, canvas } = await setup();
     await expect(repository.applyProposal(canvas, { ...proposal(), targetId: uuid(2) })).rejects.toThrow(/target/i);

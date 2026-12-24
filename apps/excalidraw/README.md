@@ -71,6 +71,7 @@ replay. Malformed, stale, missing-target, and already-receipted proposals are
 refused visibly. Pending manual edits are saved before a proposal decision;
 that save can make a proposal stale rather than silently rebasing it. A proposal
 must still match both its target revision and host generation at commit time.
+A stale proposal can still be rejected.
 Receipt storage is limited to 32 decisions per canvas and fails closed at that
 bound; old receipts are never evicted to make replay possible. Copying a canvas
 creates a new target identity and a fresh receipt history.

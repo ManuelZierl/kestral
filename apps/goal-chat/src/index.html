@@ -9,7 +9,7 @@
     [hidden] { display: none !important; }
     body { margin: 0; color: var(--color-text); background: var(--color-surface); font: 15px/1.5 system-ui, sans-serif; }
     button, textarea, input { font: inherit; }
-    button { min-height: 2.5rem; border: 0; border-radius: .55rem; padding: .55rem .85rem; font-weight: 650; cursor: pointer; color: var(--color-button-text, var(--color-text)); background: var(--color-accent); }
+    button { min-height: 2.5rem; border: 0; border-radius: .55rem; padding: .55rem .85rem; font-weight: 650; cursor: pointer; color: var(--color-accent-contrast); background: var(--color-accent); }
     button.secondary { color: var(--color-text); background: var(--color-surface-hover); border: 1px solid var(--color-border); }
     button.danger { color: var(--color-danger-text); background: transparent; border: 1px solid var(--color-border); }
     button:disabled { opacity: .6; cursor: wait; }
@@ -17,13 +17,15 @@
     textarea, input { width: 100%; color: var(--color-text); background: var(--color-surface); border: 1px solid var(--color-border); border-radius: .55rem; padding: .65rem .75rem; resize: vertical; }
     textarea { min-height: 5rem; }
     h1, h2, h3, p { margin-top: 0; }
-    .shell { min-height: 100vh; min-height: 100dvh; display: grid; grid-template-columns: minmax(0, 1fr) minmax(18rem, 26rem); }
-    .chat { min-width: 0; display: grid; grid-template-rows: auto 1fr auto; border-right: 1px solid var(--color-border); }
+    .shell { height: 100vh; height: 100dvh; display: grid; grid-template-rows: minmax(0, 1fr); grid-template-columns: minmax(0, 1fr) minmax(18rem, 26rem); }
+    .chat { min-width: 0; min-height: 0; display: grid; grid-template-rows: auto minmax(6rem, 1fr) auto; overflow-y: auto; border-right: 1px solid var(--color-border); }
     .chat-header { padding: 1rem 1.25rem; border-bottom: 1px solid var(--color-border); background: var(--color-surface-raised); }
     .chat-header-row, .panel-header, .composer-actions { display: flex; gap: .65rem; align-items: center; justify-content: space-between; flex-wrap: wrap; }
     h1 { font-size: 1.15rem; margin-bottom: .2rem; }
     .muted { color: var(--color-text-muted); }
     .goal-strip { margin-top: .75rem; padding: .65rem .75rem; border-radius: .55rem; background: var(--color-surface-hover); overflow-wrap: anywhere; }
+    .goal-strip p { margin-bottom: .55rem; }
+    .confirm-actions { display: flex; gap: .6rem; flex-wrap: wrap; }
     .messages { min-height: 0; overflow-y: auto; padding: 1rem max(1rem, calc((100% - 50rem) / 2)); display: flex; flex-direction: column; gap: .8rem; }
     .message { max-width: 46rem; padding: .8rem .9rem; border: 1px solid var(--color-border); border-radius: .75rem; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--color-surface-raised); }
     .message.user { align-self: flex-end; background: var(--color-surface-hover); }
@@ -42,12 +44,12 @@
     .state-section p { margin-bottom: .4rem; color: var(--color-text-muted); font-size: .8rem; }
     .state-section textarea { min-height: 4.4rem; }
     .state-section textarea.tall { min-height: 10rem; }
-    .state-actions { position: sticky; bottom: 0; display: flex; gap: .6rem; padding-top: .75rem; background: var(--color-surface-raised); }
+    .state-actions { position: sticky; bottom: -1rem; margin-bottom: -1rem; padding-bottom: 1rem; display: flex; gap: .6rem; padding-top: .75rem; background: var(--color-surface-raised); }
     #status { min-height: 1.4rem; margin: .45rem 0 0; font-size: .82rem; color: var(--color-text-muted); }
     .mobile-state { display: none; }
     @media (max-width: 52em) {
       .shell { display: block; }
-      .chat { min-height: 100vh; min-height: 100dvh; border-right: 0; }
+      .chat { height: 100%; border-right: 0; }
       .state-panel { position: fixed; inset: 0; z-index: 2; }
       .state-panel[hidden] { display: none !important; }
       .mobile-state { display: inline-flex; }
@@ -66,6 +68,13 @@
           <div>
             <button id="open-state" class="secondary mobile-state" type="button">Working state</button>
             <button id="new-conversation" class="secondary" type="button">New conversation</button>
+          </div>
+        </div>
+        <div id="clear-confirm" class="goal-strip" role="group" aria-label="Start a new conversation" hidden>
+          <p>Start a new conversation? This deletes the messages and the working state shown here.</p>
+          <div class="confirm-actions">
+            <button id="clear-cancel" class="secondary" type="button">Keep this conversation</button>
+            <button id="clear-yes" class="danger" type="button">Delete and start new</button>
           </div>
         </div>
         <div id="goal-strip" class="goal-strip">No goal yet — start by describing what you want to achieve.</div>
@@ -138,7 +147,7 @@
 
     const els = Object.fromEntries([
       "messages", "empty", "composer-form", "composer-input", "send", "status", "goal-strip",
-      "new-conversation", "open-state", "close-state", "state-panel", "user-goal",
+      "new-conversation", "clear-confirm", "clear-cancel", "clear-yes", "open-state", "close-state", "state-panel", "user-goal",
       "goal-interpretation", "working-solution", "open-questions", "decisions", "constraints",
       "assumptions", "save-state"
     ].map((id) => [id, document.getElementById(id)]));
@@ -165,7 +174,16 @@
     };
 
     function cloneEmptyState() { return { ...EMPTY_STATE, open_questions: [], decisions: [], constraints: [], assumptions: [] }; }
-    function errorText(error) { return error instanceof Error ? error.message : String(error); }
+    const REFUSALS = {
+      "no-grant": "Goal Chat has no permission to use the selected model. Allow it under Permissions for Goal Chat.",
+      "grant-expired": "The permission to use the model has expired. Renew it under Permissions for Goal Chat.",
+      "grant-revoked": "The permission to use the model was revoked. Allow it again under Permissions for Goal Chat.",
+      "approval-denied": "You did not allow this request to the model."
+    };
+    function errorText(error) {
+      const text = error instanceof Error ? error.message : String(error);
+      return REFUSALS[text] ?? text;
+    }
     function report(error, prefix) {
       const detail = errorText(error);
       els.status.textContent = `${prefix}: ${detail}`;
@@ -420,12 +438,19 @@
         await window.appHost.data.v1.transaction(operations.slice(offset, offset + 32));
       }
     }
+    // The surface sandbox blocks window.confirm, so the question is part of the page.
+    function askNewConversation() {
+      if (sending || stateSaving || clearing) return;
+      if (messages.length === 0 && !stateRecord) return void newConversation();
+      els["clear-confirm"].hidden = false;
+      els["clear-cancel"].focus();
+    }
+    function closeClearConfirm() {
+      els["clear-confirm"].hidden = true;
+      els["new-conversation"].focus();
+    }
     async function newConversation() {
       if (sending || stateSaving || clearing) return;
-      if (messages.length > 0 || stateRecord) {
-        const ok = window.confirm("Start a new conversation? This clears this Goal Chat conversation and its working state.");
-        if (!ok) return;
-      }
       clearing = true;
       els["new-conversation"].disabled = true;
       els.send.disabled = true;
@@ -465,7 +490,10 @@
       if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); els["composer-form"].requestSubmit(); }
     });
     els["save-state"].addEventListener("click", saveEditedState);
-    els["new-conversation"].addEventListener("click", newConversation);
+    els["new-conversation"].addEventListener("click", askNewConversation);
+    els["clear-cancel"].addEventListener("click", closeClearConfirm);
+    els["clear-confirm"].addEventListener("keydown", (event) => { if (event.key === "Escape") closeClearConfirm(); });
+    els["clear-yes"].addEventListener("click", () => { closeClearConfirm(); void newConversation(); });
     els["open-state"].addEventListener("click", () => { els["state-panel"].hidden = false; });
     els["close-state"].addEventListener("click", () => { if (matchMedia("(max-width: 52em)").matches) els["state-panel"].hidden = true; });
     window.appHost.onInit(() => {
