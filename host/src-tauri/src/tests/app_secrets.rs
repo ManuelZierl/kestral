@@ -4,6 +4,7 @@
 use super::*;
 use app_host_kernel::invocation::InvocationResult;
 use app_host_kernel::AuthorizeInvocation;
+use sha2::{Digest, Sha256};
 
 const APP: &str = "com.example.keyed-service";
 const SECRET: &str = "sk-test-0123456789-abcdef";
