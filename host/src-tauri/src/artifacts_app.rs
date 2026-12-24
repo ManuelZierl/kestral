@@ -147,12 +147,39 @@ fn authorized_artifact_resource_ids(
         .collect()
 }
 
+fn is_purged(kernel: &Kernel, artifact_id: &str) -> bool {
+    kernel
+        .artifacts()
+        .any(|artifact| artifact.artifact_id.as_str() == artifact_id && artifact.purge.is_some())
+}
+
+/// Why a call can only fail, so that nobody is asked to approve it first.
+pub fn refusal_before_approval(
+    kernel: &Kernel,
+    capability: &CapabilityRef,
+    input: &JsonObject,
+) -> Option<String> {
+    if capability.provider != artifacts_app_id()
+        || capability.capability != CapabilityName::new(ARTIFACTS_READ)
+    {
+        return None;
+    }
+    let artifact_id = input.get("artifact_id")?.as_str()?;
+    is_purged(kernel, artifact_id).then(|| {
+        format!("The content of artifact '{artifact_id}' was purged and can no longer be read.")
+    })
+}
+
 pub fn contextualize_tools(kernel: &Kernel, available: &mut Vec<CapabilityUseView>) {
     available.retain_mut(|view| {
         if view.provider_app_id != artifacts_app_id() {
             return true;
         }
-        let resource_ids = authorized_artifact_resource_ids(kernel, &view.authorizations);
+        let mut resource_ids = authorized_artifact_resource_ids(kernel, &view.authorizations);
+        if view.capability == CapabilityName::new(ARTIFACTS_READ) {
+            // A purged artifact stays listed, but there is nothing left to read.
+            resource_ids.retain(|resource_id| !is_purged(kernel, resource_id.as_str()));
+        }
         if resource_ids.is_empty() {
             return false;
         }

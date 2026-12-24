@@ -208,6 +208,22 @@ selected artifacts or explicitly change to **All current and future artifacts**.
 The **Add permission** form requires that broad artifact choice; use the
 Artifacts page for a narrower selection.
 
+## Find and purge artifacts
+
+**Artifacts** lists the newest first, with the time, 20 to a page. Every model
+call leaves a record of its answer; these stay out of the list until you select
+**Show model replies**. **Made by** names the producing app, and **View run**
+opens the run in **System**.
+
+**Purge content** removes one artifact's title and content after a second
+confirmation. Chat cannot read a purged artifact and is told so without asking
+you to approve the attempt.
+
+Under **Retention**, choose a type and the number of days to keep it. The page
+shows how many artifacts will be purged as soon as you apply it. Later ones are
+purged when Kestral starts after they reach that age. A blank number turns
+automatic purge off.
+
 ## Share a file or folder
 
 Do not grant an app an arbitrary path. Instead:

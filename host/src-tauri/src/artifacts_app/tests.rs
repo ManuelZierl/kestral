@@ -351,3 +351,22 @@ fn artifact_access_rejects_unscoped_requests_instead_of_returning_empty_results(
             if grant_id == &grant.grant_id
     )));
 }
+
+#[test]
+fn a_purged_artifact_is_refused_before_anyone_is_asked_to_approve_reading_it() {
+    let mut kernel = Kernel::new(Arc::new(AllowChrome));
+    let consumer = AppId::new("com.example.artifact-consumer");
+    install(&mut kernel, consumer_manifest(), BTreeMap::new());
+    let artifact_id = create_test_artifact(&mut kernel, &consumer);
+    let read = app_host_kernel::primitives::capability::CapabilityRef {
+        provider: artifacts_app_id(),
+        capability: CapabilityName::new(ARTIFACTS_READ),
+    };
+    let input = object(serde_json::json!({ "artifact_id": artifact_id.as_str() }));
+    assert_eq!(refusal_before_approval(&kernel, &read, &input), None);
+
+    kernel.purge_artifact(&artifact_id).unwrap();
+
+    assert!(refusal_before_approval(&kernel, &read, &input)
+        .is_some_and(|message| message.contains("purged")));
+}

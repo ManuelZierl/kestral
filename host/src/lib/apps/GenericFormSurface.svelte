@@ -27,6 +27,7 @@
   import { readableResult } from "$lib/apps/toolResult";
   import { isRemoteTransport } from "$lib/hostTransport";
   import { grantsRevision } from "$lib/stores/grants";
+  import { openActivity, openArtifact } from "$lib/stores/navigation";
 
   interface Props {
     appId: string;
@@ -341,7 +342,11 @@
               ? "Action failed"
               : "Action not run"}
         </strong>
-        <span>Run <code>{lastOutcome.run_id}</code></span>
+        <span>Run
+          <button type="button" class="link" title="Show this run in System" onclick={() => openActivity(lastOutcome!.run_id)}>
+            <code>{lastOutcome.run_id}</code>
+          </button>
+        </span>
       </div>
       {#if lastOutcome.result.kind === "completed"}
         {#if readable?.kind === "text"}
@@ -368,7 +373,9 @@
               {#each lastOutcome.result.artifacts as artifact (artifact.artifact_id)}
                 <li>
                   <span>{artifact.title} <small>({artifact.artifact_type})</small></span>
-                  <code>{artifact.artifact_id}</code>
+                  <button type="button" class="link" title="Open in Artifacts" onclick={() => openArtifact(artifact.artifact_id)}>
+                    <code>{artifact.artifact_id}</code>
+                  </button>
                 </li>
               {/each}
             </ul>
@@ -453,6 +460,14 @@
     border: 1px solid var(--color-border-strong);
     background: var(--color-surface-raised);
     color: var(--color-text);
+  }
+  button.link {
+    border: none;
+    background: transparent;
+    color: var(--color-accent-text);
+    padding: 0.2rem 0;
+    text-decoration: underline;
+    min-height: 1.5rem;
   }
   .result-links a {
     color: var(--color-accent);
