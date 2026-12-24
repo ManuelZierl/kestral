@@ -17,6 +17,7 @@
   );
 
   async function disconnectRemoteHost() {
+    if (!window.confirm("Sign out of this browser? Unsent text in this tab is erased.")) return;
     signOutError = null;
     try {
       await signOutRemoteConnection();

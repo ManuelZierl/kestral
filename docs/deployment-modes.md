@@ -340,6 +340,13 @@ The minimum acceptance result is:
 2. Apps, Settings, Artifacts, and System views load without remote transport errors.
 3. **Sign out** revokes the server session and returns to the connection screen.
 
+The connection screen leads with **Sign in with passkey**, or with pairing when
+no passkey is registered yet. **Cancel** closes a waiting passkey prompt. A
+pairing code is used up as soon as pairing starts, so a cancelled pairing needs
+a new code. **Check connection** also names the address the backend accepts; to
+make that possible `/api/auth/status` reports `HOST_REMOTE_ORIGIN` without
+sign-in. **Sign out** asks first.
+
 Starting another connection closes the previous event stream. A late response
 from an earlier pairing, sign-in or sign-out attempt cannot change the active
 connection in the client.

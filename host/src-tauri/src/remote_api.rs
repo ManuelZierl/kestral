@@ -1397,8 +1397,13 @@ async fn handle_request(
             .lock()
             .map(|mut auth| {
                 let authenticated = auth.authenticate_cookie(cookie);
-                let mut status =
-                    json!({ "paired": auth.is_paired(), "authenticated": authenticated });
+                // The accepted page address lets a browser that reaches the
+                // API through another one say where to go.
+                let mut status = json!({
+                    "paired": auth.is_paired(),
+                    "authenticated": authenticated,
+                    "origin": state.allowed_origin,
+                });
                 if authenticated {
                     status["draft_scope"] = json!(auth.draft_scope(cookie));
                 }
