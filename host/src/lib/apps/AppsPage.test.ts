@@ -107,7 +107,7 @@ function inspection(overrides: Partial<PackageInspection> = {}): PackageInspecti
     host_compatible: true,
     capabilities: [],
     grant_requests: [
-      { scope_label: "notes/create", data_scope_label: "All data", condition: "requires approval", reason: "make notes", duration_label: "does not expire" },
+      { scope_label: "notes/create", data_scope_label: "All data", condition: "Ask me every time", reason: "make notes", duration_label: "does not expire" },
     ],
     extension_contributions: [],
     surfaces: [],

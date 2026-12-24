@@ -175,8 +175,9 @@ and delete**.
 
 Chat serializes sends within each thread and records a durable request identity
 and lifecycle state before model work begins. If Kestral stops while a request
-is pending, or the request is lost before an outcome is stored, the message
-stays in the chat marked **Interrupted** and the chat remains usable. It is
+is pending, or the request is lost before an outcome is stored (for example
+because the page was reloaded), the message stays in the chat marked
+**Interrupted** the next time the chat is opened, and the chat remains usable. It is
 never replayed automatically, because what it already did is unknown; ambiguous
 work is never reported as completed. **Send again** on the latest interrupted
 message is your explicit choice to send it as a new request.

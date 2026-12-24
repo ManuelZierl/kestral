@@ -3817,10 +3817,8 @@ fn list_chat_threads(host: HostState<'_>) -> Result<Vec<ChatThreadSummary>, Stri
 
 #[tauri::command]
 fn get_chat_thread(host: HostState<'_>, thread_id: String) -> Result<ChatThread, String> {
-    host.chat_store
-        .lock()
-        .map_err(|_| "chat store lock poisoned".to_string())?
-        .get_thread(&thread_id)
+    host.chat_operations
+        .read_thread(&host.chat_store, &thread_id)
 }
 
 #[tauri::command]

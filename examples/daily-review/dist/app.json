@@ -1,7 +1,7 @@
 {
   "format_version": 1,
   "id": "com.ma-zierl.daily-review",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "display_name": "Daily Review",
   "description": "A local daily notes and hierarchical task review workflow with optional review-before-apply AI assistance.",
   "icon": {
@@ -501,7 +501,7 @@
   "integrity": {
     "algorithm": "sha256",
     "assets": {
-      "ui/index.html": "sha256-3d653126036829043fb706e4983d01529309e54077f2919cc28dcedf8e5961ae"
+      "ui/index.html": "sha256-12e830704538ca193dfa8bc165b28e0686656ece6dffe9a43e61c66b3de9ad91"
     }
   }
 }

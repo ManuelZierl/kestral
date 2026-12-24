@@ -2507,9 +2507,9 @@ pub(crate) fn grant_summary(request: &GrantRequest) -> GrantRequestSummary {
         ),
     };
     let condition = match request.condition {
-        GrantCondition::Silent => "silent",
-        GrantCondition::Notify => "notify",
-        GrantCondition::RequiresApproval => "requires approval",
+        GrantCondition::Silent => "Don’t ask",
+        GrantCondition::Notify => "Tell me",
+        GrantCondition::RequiresApproval => "Ask me every time",
     };
     let duration_label = match request.duration {
         GrantDuration::NonExpiring => "does not expire".to_string(),

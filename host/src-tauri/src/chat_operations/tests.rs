@@ -46,8 +46,21 @@ fn an_abandoned_send_is_marked_interrupted_and_never_replayed() {
         .unwrap()
         .append_user_message(&id, "hello".into(), "lost".into())
         .unwrap();
+    let status = |ops: &ChatOperations| {
+        ops.read_thread(&store, &id).unwrap().messages()[0]
+            .status
+            .clone()
+    };
+    assert_eq!(
+        status(&ops),
+        Some(crate::chat_store::ChatMessageStatus::Pending)
+    );
     // The request was dropped before it could store an outcome.
     drop(send);
+    assert_eq!(
+        status(&ops),
+        Some(crate::chat_store::ChatMessageStatus::Interrupted)
+    );
 
     let Admission::Completed(thread) = ops
         .admit(&store, &id, "lost", "hello", cancelled.clone())
