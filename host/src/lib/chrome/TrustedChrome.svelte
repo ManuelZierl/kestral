@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { get } from "svelte/store";
   import { isRemoteTransport, listenHostEvent, openExternalUrl } from "$lib/hostTransport";
   import {
@@ -12,6 +12,10 @@
     resolveInstallApproval,
     resolveLlmOAuthPrompt,
     type ApprovalResolution,
+    listArtifacts,
+    listIdentities,
+    listInstalledApps,
+    listTrustedFileResources,
     type ChromeRequest,
   } from "$lib/api";
   import {
@@ -43,8 +47,18 @@
     resolveRoutineApproval,
     type PendingRoutineApproval,
   } from "$lib/routinesApi";
-  import { capabilityLabel } from "$lib/system/capabilityLabel";
-  import { dataScopeLabel } from "$lib/system/dataScopeLabel";
+  import {
+    appSubject,
+    EMPTY_DIRECTORY,
+    firstSentence,
+    hostActionTitle,
+    mentionedSubjects,
+    scopeText,
+    sizeLabel,
+    type ApprovalDirectory,
+  } from "$lib/chrome/approvalSubjects";
+  import { artifacts } from "$lib/stores/artifacts";
+  import { identities } from "$lib/stores/identities";
 
   interface Props {
     onReady: () => void;
@@ -102,6 +116,33 @@
   const currentRoutineApproval = $derived(
     !deferred && activeInteraction === null && !current && !currentOAuth ? routineApprovals[0] : undefined,
   );
+  // The host's records, used to name what a request is about.
+  let directory = $state<ApprovalDirectory>(EMPTY_DIRECTORY);
+
+  /** A list that cannot be read just now keeps what is already known. */
+  async function read<T>(load: () => Promise<T[]>, known: T[]): Promise<T[]> {
+    try {
+      return (await load()) ?? known;
+    } catch {
+      return known;
+    }
+  }
+
+  async function loadDirectory(known: ApprovalDirectory) {
+    const [apps, artifactList, resources, identityList] = await Promise.all([
+      read(() => listInstalledApps(), known.apps),
+      read(() => listArtifacts(), known.artifacts.length > 0 ? known.artifacts : get(artifacts)),
+      read(() => listTrustedFileResources(), known.resources),
+      read(() => listIdentities(), known.identities.length > 0 ? known.identities : get(identities)),
+    ]);
+    directory = { apps, artifacts: artifactList, resources, identities: identityList };
+  }
+
+  const subjectKey = $derived(current?.request_id ?? currentRoutineApproval?.run_id);
+  $effect(() => {
+    if (subjectKey !== undefined) void loadDirectory(untrack(() => directory));
+  });
+
   const scope = $derived(
     current?.kind === "grant-issuance" ? scopeSummary(current.prompt.scope) : null,
   );
@@ -572,6 +613,28 @@
   }
 </script>
 
+{#snippet origin(subject: ReturnType<typeof appSubject>)}
+  {#if subject.provenance || subject.selfNamed}
+    <p class="detail origin">
+      {subject.name}: {subject.provenance ?? "Not yet installed"}.{subject.selfNamed
+        ? " It chose this name itself."
+        : ""}
+    </p>
+  {/if}
+{/snippet}
+
+{#snippet exactIds(rows: [string, string][])}
+  <details class="approval-details">
+    <summary>Ids and details</summary>
+    <dl>
+      {#each rows as [label, value]}
+        <dt>{label}</dt>
+        <dd><code>{value}</code></dd>
+      {/each}
+    </dl>
+  </details>
+{/snippet}
+
 {#if current}
   <div class="chrome-backdrop">
     <div
@@ -592,16 +655,22 @@
       </div>
       <div id="chrome-body">
         {#if current.kind === "grant-issuance" && scope}
+          {@const holder = appSubject(current.prompt.app_id, current.prompt.app_display_name, directory)}
+          {@const provider = appSubject(current.prompt.scope.provider, current.prompt.scope.provider, directory)}
+          {@const title = current.prompt.scope.kind === "exact-capability"
+            ? hostActionTitle({ provider: current.prompt.scope.provider, capability: current.prompt.scope.capability })
+            : null}
+          {@const data = scopeText(current.prompt.data_scope, provider.id, directory)}
           <h2 id="chrome-title">Permission request</h2>
           <p>
-            <strong>{current.prompt.app_display_name}</strong> is asking for a standing
-            permission.
+            <strong>{holder.name}</strong> is asking for a standing permission.
           </p>
+          {@render origin(holder)}
           <p class="grant-scope" class:wildcard={scope.wildcard || dataScopeIsBroad(current.prompt.data_scope)}>
-            {scope.text}
+            {title ?? scope.text}{provider.id === holder.id ? "" : ` · ${provider.name}`}
             <code>{scope.code}</code>
           </p>
-          <p class="detail">Data scope: {dataScope}</p>
+          <p class="detail">Data scope: {data.summary}</p>
           {#if scope.wildcard || dataScopeIsBroad(current.prompt.data_scope)}
             <p class="scope-warning">
               {scope.wildcard
@@ -611,49 +680,118 @@
           {/if}
           <p class="consequence">{conditionSummary(current.prompt.condition)}</p>
           <p class="consequence">{durationSummary(current.prompt.duration)}</p>
-          <p class="detail">Why: {current.prompt.reason}</p>
+          <p class="detail"><span class="attribution">Reason given:</span> {current.prompt.reason}</p>
+          {@render exactIds([["App", holder.id], ["Provided by", provider.id], ...data.ids.map((id): [string, string] => ["Resource", id])])}
         {:else if current.kind === "event-subscription"}
           <h2 id="chrome-title">Event subscription request</h2>
+          {@const holder = appSubject(current.prompt.app_id, current.prompt.app_display_name, directory)}
           <p>
-            <strong>{current.prompt.app_display_name}</strong> wants to be notified about
-            these host events:
+            <strong>{holder.name}</strong> wants to be notified about these host events:
           </p>
+          {@render origin(holder)}
           <ul class="topic-list">
             {#each current.prompt.topics as topic}
               <li><code>{topic}</code></li>
             {/each}
           </ul>
         {:else if current.kind === "capability-approval"}
+          {@const holder = appSubject(current.prompt.app_id, current.prompt.app_display_name, directory)}
+          {@const ref = current.prompt.capability}
+          {@const provider = appSubject(ref.provider, ref.provider, directory)}
+          {@const title = hostActionTitle(ref)}
+          {@const data = scopeText(current.prompt.data_scope, provider.id, directory)}
+          {@const facts = current.facts}
+          {@const binary = facts?.binary ?? []}
+          {@const mentioned = mentionedSubjects(current.prompt.input_summary, directory)}
           <h2 id="chrome-title">Allow this action once?</h2>
           <p>
-            <strong>{current.prompt.app_display_name}</strong> wants to run
-            <code>{current.prompt.capability.provider}/{current.prompt.capability.capability}</code>
+            <strong>{holder.name}</strong> wants to
+            {#if title}<strong>{title.toLowerCase()}</strong>{:else}run <code>{ref.capability}</code>{/if}{provider.id === holder.id ? "" : ` with ${provider.name}`},
             one time.
           </p>
-          <p class="detail">{current.prompt.capability_description}</p>
+          {@render origin(holder)}
+          {#if provider.id !== holder.id}{@render origin(provider)}{/if}
+          {#if facts?.file_write}
+            {@const write = facts.file_write}
+            <section class="approval-input" aria-label="File to be written">
+              <p class="consequence">
+                {write.replaces_existing === true
+                  ? "Replaces an existing file"
+                  : write.replaces_existing === false
+                    ? "Creates a new file"
+                    : "Kestral could not check whether this file already exists"}
+              </p>
+              <p>{write.relative_path ? "In folder" : "File"}: <strong>{write.resource_name}</strong></p>
+              {#if write.relative_path}<p>File name: <strong>{write.relative_path}</strong></p>{/if}
+              <strong>New content ({sizeLabel(write.bytes)})</strong>
+              {#if write.text === null}
+                <p class="detail">Not readable text.</p>
+              {:else}
+                <pre>{write.text}</pre>
+                {#if write.text_truncated}
+                  <p class="scope-warning">Only the beginning of the new content is shown.</p>
+                {/if}
+              {/if}
+            </section>
+          {/if}
+          {#each binary as item}
+            <p class="consequence">
+              Sends {sizeLabel(item.bytes)} of {item.media_type ?? "binary data"} to {provider.name}
+              (<code>{item.field}</code>).
+            </p>
+          {/each}
+          {#each mentioned.filter((subject) => !data.ids.includes(subject.id)) as subject (subject.id)}
+            <p class="detail">The input refers to: {subject.name}</p>
+          {/each}
           <p class="consequence">
             Provider-declared effect: {capabilityEffectSummary(current.prompt.effect)}
           </p>
-          <p class="detail">Data scope: {dataScopeSummary(current.prompt.data_scope)}</p>
-          <p class="detail"><span class="attribution">The app says:</span> {current.prompt.goal}</p>
-          <section
-            class="approval-input"
-            aria-label={current.prompt.input_summary_truncated
-              ? "Action input preview"
-              : "Exact action input"}
-          >
-            <strong>
-              {current.prompt.input_summary_truncated
-                ? "Action input preview (first 4 KB)"
+          <p class="detail">Data scope: {data.summary}</p>
+          {#if !title}
+            <p class="detail">
+              <span class="attribution">The app describes this action as:</span>
+              {firstSentence(current.prompt.capability_description)}
+            </p>
+          {/if}
+          {#if current.prompt.goal !== `Invoke ${ref.provider}/${ref.capability}`}
+            <p class="detail"><span class="attribution">The app says:</span> {current.prompt.goal}</p>
+          {/if}
+          {#if facts?.file_write || binary.length > 0}
+            <details class="approval-details">
+              <summary>Exact input{current.prompt.input_summary_truncated ? " (first 4 KB)" : ""}</summary>
+              <pre>{current.prompt.input_summary}</pre>
+            </details>
+          {:else}
+            <section
+              class="approval-input"
+              aria-label={current.prompt.input_summary_truncated
+                ? "Action input preview"
                 : "Exact action input"}
-            </strong>
-            <pre>{current.prompt.input_summary}</pre>
-            {#if current.prompt.input_summary_truncated}
-              <p class="scope-warning">
-                This input is larger than the approval preview. Only its first 4 KB are shown.
-              </p>
-            {/if}
-          </section>
+            >
+              <strong>
+                {current.prompt.input_summary_truncated
+                  ? "Action input preview (first 4 KB)"
+                  : "Exact action input"}
+              </strong>
+              <pre>{current.prompt.input_summary}</pre>
+              {#if current.prompt.input_summary_truncated}
+                <p class="scope-warning">
+                  This input is larger than the approval preview. Only its first 4 KB are shown.
+                </p>
+              {/if}
+            </section>
+          {/if}
+          {@render exactIds([
+            ["App", holder.id],
+            ["Action", `${ref.provider}/${ref.capability}`],
+            ...(title || firstSentence(current.prompt.capability_description) === current.prompt.capability_description
+              ? []
+              : [["Full description", current.prompt.capability_description] as [string, string]]),
+            ...data.ids.map((id): [string, string] => ["Resource", id]),
+            ...mentioned
+              .filter((subject) => !data.ids.includes(subject.id))
+              .map((subject): [string, string] => [subject.name, subject.id]),
+          ])}
         {:else if current.kind === "install-approval"}
           <h2 id="chrome-title">Review requested permissions</h2>
           <p>
@@ -662,16 +800,22 @@
           <ul class="grant-checklist">
             {#each current.prompt.grants as grant, index (index)}
               {@const grantScope = scopeSummary(grant.scope)}
+              {@const holder = appSubject(grant.app_id, grant.app_display_name, directory)}
+              {@const provider = appSubject(grant.scope.provider, grant.scope.provider, directory)}
+              {@const title = grant.scope.kind === "exact-capability"
+                ? hostActionTitle({ provider: grant.scope.provider, capability: grant.scope.capability })
+                : null}
+              {@const data = scopeText(grant.data_scope, provider.id, directory)}
               <li class="grant-item" class:wildcard={grantScope.wildcard || dataScopeIsBroad(grant.data_scope)}>
                 <label>
                   <input type="checkbox" bind:checked={installSelections[index]} disabled={deciding} />
                   <span class="grant-body">
-                    <span class="grant-holder">For {grant.app_display_name}</span>
+                    <span class="grant-holder">For {holder.name}{holder.provenance ? ` · ${holder.provenance}` : ""}</span>
                     <span class="grant-headline">
-                      {grantScope.text}
+                      {title ?? grantScope.text}{provider.id === holder.id ? "" : ` · ${provider.name}`}
                       <code>{grantScope.code}</code>
                     </span>
-                    <span class="grant-datascope">Data scope: {dataScopeSummary(grant.data_scope)}</span>
+                    <span class="grant-datascope">Data scope: {data.summary}</span>
                     {#if grantScope.wildcard || dataScopeIsBroad(grant.data_scope)}
                       <span class="scope-warning">
                         {grantScope.wildcard
@@ -680,12 +824,19 @@
                       </span>
                     {/if}
                     <span class="grant-consequence">{conditionSummary(grant.condition)} · {durationSummary(grant.duration)}</span>
-                    <span class="detail">Why: {grant.reason}</span>
+                    <span class="detail">Reason given: {grant.reason}</span>
                   </span>
                 </label>
               </li>
             {/each}
           </ul>
+          {@render exactIds([
+            ["App", current.prompt.app_id],
+            ...current.prompt.grants.flatMap((grant): [string, string][] =>
+              grant.data_scope.kind === "resources"
+                ? grant.data_scope.resource_ids.map((id): [string, string] => ["Resource", id])
+                : []),
+          ])}
           {#if current.prompt.event}
             <p class="detail event-note">
               Installing also subscribes it to these host events (required to install):
@@ -749,15 +900,25 @@
       </div>
       <div id="routine-approval-body">
         <h2 id="routine-approval-title">Allow this routine action?</h2>
-        <p><strong>{currentRoutineApproval.routine_name}</strong> wants to run <code>{capabilityLabel(currentRoutineApproval.capability)}</code>.</p>
-        <p class="detail">Permission holder: <code>{currentRoutineApproval.holder}</code></p>
-        <p class="detail">{currentRoutineApproval.description}</p>
+        {#if currentRoutineApproval}
+        {@const holder = appSubject(currentRoutineApproval.holder, currentRoutineApproval.holder, directory)}
+        {@const ref = currentRoutineApproval.capability}
+        {@const provider = appSubject(ref.provider, ref.provider, directory)}
+        {@const title = hostActionTitle(ref)}
+        <p><strong>{currentRoutineApproval.routine_name}</strong> wants to {#if title}<strong>{title.toLowerCase()}</strong>{:else}run <code>{ref.capability}</code>{/if} with {provider.name}.</p>
+        {@render origin(provider)}
+        <p class="detail">Permission holder: {holder.name}</p>
+        {#if !title}
+          <p class="detail"><span class="attribution">The app describes this action as:</span> {firstSentence(currentRoutineApproval.description)}</p>
+        {/if}
         <p class="detail">Provider-declared effect: {capabilityEffectSummary(currentRoutineApproval.effect)}</p>
-        <p class="detail">Data scope: {dataScopeLabel(currentRoutineApproval.data_scope)}</p>
+        <p class="detail">Data scope: {scopeText(currentRoutineApproval.data_scope, provider.id, directory).summary}</p>
         <section class="approval-input" aria-label="Routine action input">
           <strong>Exact inputs</strong>
           <pre>{JSON.stringify(currentRoutineApproval.input, null, 2)}</pre>
         </section>
+        {@render exactIds([["Permission holder", holder.id], ["Action", `${ref.provider}/${ref.capability}`]])}
+        {/if}
         <p class="detail">Expires: <time datetime={currentRoutineApproval.expires_at}>{new Date(currentRoutineApproval.expires_at).toLocaleString()}</time></p>
         {#if routineApprovalError}<p class="decision-error" role="alert">{routineApprovalError}</p>{/if}
       </div>
@@ -1045,6 +1206,24 @@
   }
   .attribution {
     font-style: italic;
+  }
+  .approval-details summary {
+    cursor: pointer;
+    min-height: 1.5rem;
+  }
+  .approval-details pre,
+  .approval-details dd {
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+  }
+  .approval-details dl {
+    margin: 0.5em 0;
+  }
+  .approval-details dt {
+    font-weight: 600;
+  }
+  .approval-details dd {
+    margin: 0 0 0.5em;
   }
   .approval-input {
     margin: 0.75rem 0;

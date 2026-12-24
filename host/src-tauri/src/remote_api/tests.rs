@@ -227,6 +227,7 @@ fn remote_create_chat_thread_does_not_nest_async_runtimes() {
         TrustedNoticeStore::new(path.join("trusted-notices.json")).unwrap(),
     ));
     let chrome = Arc::new(RemoteChrome {
+        sources: Default::default(),
         pending: pending.clone(),
         notices: notices.clone(),
         events: events.clone(),
@@ -284,6 +285,7 @@ fn remote_compare_and_update_app_config_refuses_a_stale_write() {
         TrustedNoticeStore::new(path.join("trusted-notices.json")).unwrap(),
     ));
     let chrome = Arc::new(RemoteChrome {
+        sources: Default::default(),
         pending: pending.clone(),
         notices: notices.clone(),
         events: events.clone(),
@@ -357,6 +359,7 @@ fn remote_mcp_server_save_does_not_nest_async_runtimes_or_poison_config() {
         TrustedNoticeStore::new(path.join("trusted-notices.json")).unwrap(),
     ));
     let chrome = Arc::new(RemoteChrome {
+        sources: Default::default(),
         pending: pending.clone(),
         notices: notices.clone(),
         events: events.clone(),
@@ -573,6 +576,7 @@ fn remote_chrome_groups_one_apps_permissions_into_one_install_request() {
     let pending = Arc::new(PendingApprovals::default());
     let notice_path = std::env::temp_dir().join(format!("remote-notices-{}.json", Uuid::new_v4()));
     let chrome = Arc::new(RemoteChrome {
+        sources: Default::default(),
         pending: pending.clone(),
         notices: Arc::new(Mutex::new(
             TrustedNoticeStore::new(notice_path.clone()).unwrap(),
@@ -638,6 +642,7 @@ fn remote_chrome_replay_retains_only_a_capability_approval_wake_up_id() {
     let notice_path =
         std::env::temp_dir().join(format!("remote-capability-notices-{}.json", Uuid::new_v4()));
     let chrome = Arc::new(RemoteChrome {
+        sources: Default::default(),
         pending: pending.clone(),
         notices: Arc::new(Mutex::new(
             TrustedNoticeStore::new(notice_path.clone()).unwrap(),
@@ -660,6 +665,7 @@ fn remote_chrome_replay_retains_only_a_capability_approval_wake_up_id() {
         grant_id: GrantId::new("grant-1"),
         run_id: RunId::new("run-1"),
         goal: "Save a note".into(),
+        input: Default::default(),
     };
 
     let approval = std::thread::spawn(move || chrome.approve_capability(prompt));

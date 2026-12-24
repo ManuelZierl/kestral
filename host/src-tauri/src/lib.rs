@@ -19,6 +19,7 @@ mod agent_worker;
 mod agent_worker_protocol;
 mod app_data;
 pub mod app_manager;
+mod approval_facts;
 mod artifacts_app;
 mod atomic_json;
 pub mod chat_app;
@@ -4548,7 +4549,13 @@ fn setup_host(app: &tauri::App) -> Result<(), String> {
         TrustedNoticeStore::new(host_paths.notices_path().to_path_buf())
             .map_err(|error| error.to_string())?,
     ));
-    let shell_chrome = ShellChrome::new(app.handle().clone(), pending.clone(), notices.clone());
+    let sources = Arc::new(approval_facts::ApprovalSources::default());
+    let shell_chrome = ShellChrome::new(
+        app.handle().clone(),
+        pending.clone(),
+        notices.clone(),
+        sources.clone(),
+    );
     let host = build_host_with_lock(
         host_paths,
         profile_lock,
@@ -4557,6 +4564,7 @@ fn setup_host(app: &tauri::App) -> Result<(), String> {
         notices,
     )?;
     host.completed_reset.record(reset_applied);
+    sources.attach(host.file_resources.clone());
     let surface_server = surface_ui::RunningSurfaceServer::start(host.surface_ui.clone())?;
     *host
         .surface_server

@@ -603,6 +603,12 @@ Before approving, verify:
 - whether calls are silent, notified, or require approval;
 - the grant duration and stated reason.
 
+Dialogs use names and keep ids under **Ids and details**. Below the name of an
+app that does not ship with Kestral, the dialog says where it comes from and
+that the app chose the name itself. A file write shows the folder, the file
+name, whether it replaces a file and the new text; binary input is described by
+type and size. **Exact input** shows what is sent.
+
 Closing or timing out a request denies it. A permission request that nobody
 answered in time leaves a notice with **Open Permissions** until you dismiss it
 or Kestral restarts. Permissions can be changed later under **Settings →

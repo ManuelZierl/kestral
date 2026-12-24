@@ -61,6 +61,17 @@ authority. A sandboxed app surface does not sandbox its backend.
   carried only by the pending approval and is not copied into the ledger. In
   remote mode the replay feed stores only a wake-up ID; the full prompt comes
   from the authoritative current-pending endpoint.
+- **What the dialog states itself:** dialogs name apps, files, folders,
+  artifacts and identities from the host's own records and keep the ids
+  available. For each app the host says where it comes from (part of Kestral, a
+  connected tool server, unsigned, or how its package signature verified). A
+  third-party app's name, description and reasons are shown as the app's own
+  words, and an artifact title as written by the app that produced it. For a
+  brokered file write the host states the target folder and file, whether a file
+  is already there, and the new text; for binary input, its declared type and
+  size. These statements are derived by the host from the validated input and
+  are not copied into the ledger or the stored approval. Whether a file exists
+  is read when the question is asked and can change before the write.
 - **Conservative custom-surface confirmation:** an iframe message alone cannot
   prove a human gesture. The host frame requires a physical confirmation in
   host-owned UI before forwarding every own-provider `read-only`/`local-write`

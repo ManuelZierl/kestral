@@ -137,6 +137,7 @@ fn cancelling_one_app_prefix_denies_and_removes_its_pending_approval() {
     let request = ChromeRequest::CapabilityApproval {
         request_id: 7,
         expires_at: expiry(),
+        facts: Default::default(),
         prompt: CapabilityApprovalPrompt {
             app_id: AppId::new("mcp-export/profile-1"),
             app_display_name: "Remote profile".into(),
@@ -152,6 +153,7 @@ fn cancelling_one_app_prefix_denies_and_removes_its_pending_approval() {
             grant_id: GrantId::new("grant-1"),
             run_id: RunId::new("run-1"),
             goal: "Create a note".into(),
+            input: Default::default(),
         },
     };
     let waiter = {
@@ -189,6 +191,7 @@ fn an_answer_given_elsewhere_closes_the_request_and_is_named_to_later_answers() 
     let request = ChromeRequest::CapabilityApproval {
         request_id: 3,
         expires_at: expiry(),
+        facts: Default::default(),
         prompt: CapabilityApprovalPrompt {
             app_id: AppId::new("notes"),
             app_display_name: "Notes".into(),
@@ -204,6 +207,7 @@ fn an_answer_given_elsewhere_closes_the_request_and_is_named_to_later_answers() 
             grant_id: GrantId::new("grant-1"),
             run_id: RunId::new("run-1"),
             goal: "Write".into(),
+            input: Default::default(),
         },
     };
     let waiter = {

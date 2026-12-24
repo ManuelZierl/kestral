@@ -8,6 +8,7 @@
 //! Approval is never assumed: if the frontend is gone or the user does not
 //! answer within the timeout, the decision is Denied.
 
+use crate::approval_facts::{ApprovalFacts, ApprovalSources};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -581,6 +582,8 @@ pub(crate) enum ChromeRequest {
         request_id: u64,
         expires_at: DateTime<Utc>,
         prompt: CapabilityApprovalPrompt,
+        /// What the host knows about the input, stated next to it.
+        facts: Box<ApprovalFacts>,
     },
     EventSubscription {
         request_id: u64,
@@ -666,6 +669,7 @@ pub struct ShellChrome {
     notices: Arc<Mutex<TrustedNoticeStore>>,
     next_request_id: AtomicU64,
     approval_slots: ApprovalSlots,
+    sources: Arc<ApprovalSources>,
 }
 
 impl ShellChrome {
@@ -673,8 +677,10 @@ impl ShellChrome {
         app: AppHandle,
         pending: Arc<PendingApprovals>,
         notices: Arc<Mutex<TrustedNoticeStore>>,
+        sources: Arc<ApprovalSources>,
     ) -> Self {
         Self {
+            sources,
             app,
             pending,
             notices,
@@ -718,7 +724,9 @@ impl TrustedChrome for ShellChrome {
         )
     }
 
-    fn approve_capability(&self, prompt: CapabilityApprovalPrompt) -> ApprovalDecision {
+    fn approve_capability(&self, mut prompt: CapabilityApprovalPrompt) -> ApprovalDecision {
+        let input = std::mem::take(&mut prompt.input);
+        let facts = self.sources.describe(&prompt.capability, &input);
         let app_id = prompt.app_id.clone();
         if !self.approval_slots.claim(&app_id) {
             // Denying is the safe direction and matches the port's contract
@@ -733,6 +741,7 @@ impl TrustedChrome for ShellChrome {
                 request_id,
                 expires_at: expiry(),
                 prompt,
+                facts: Box::new(facts),
             },
             request_id,
         );

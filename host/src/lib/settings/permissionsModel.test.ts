@@ -97,8 +97,8 @@ describe("groupPermissions", () => {
     );
 
     expect(groups[0].entries.map((entry) => scopeKey(entry.scope, entry.dataScope))).toEqual([
-      "llm-provider/* :: Not tied to a registered resource",
-      "notes/create :: Not tied to a registered resource",
+      "llm-provider/* :: No specific files or items",
+      "notes/create :: No specific files or items",
     ]);
   });
 

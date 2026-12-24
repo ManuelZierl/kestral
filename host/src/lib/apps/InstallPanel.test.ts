@@ -87,7 +87,7 @@ function inspection(overrides: Partial<PackageInspection> = {}): PackageInspecti
     grant_requests: [
       {
         scope_label: "com.example.app/open",
-        data_scope_label: "all data",
+        data_scope_label: "No specific files or items",
         condition: "requires-approval",
         reason: "Needs approval",
         duration_label: "non-expiring",
@@ -300,7 +300,7 @@ describe("InstallPanel", () => {
           unchanged: [],
           added: [{
             scope_label: "com.example.app/open",
-            data_scope_label: "all data",
+            data_scope_label: "No specific files or items",
             condition: "requires-approval",
             reason: "Needs approval",
             duration_label: "non-expiring",

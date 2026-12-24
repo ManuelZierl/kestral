@@ -3029,7 +3029,7 @@ fn grant_duration_label(duration: &app_host_kernel::primitives::grant::GrantDura
 
 fn data_scope_label(data_scope: &DataScope) -> String {
     match data_scope {
-        DataScope::None => "all data".into(),
+        DataScope::None => "No specific files or items".into(),
         DataScope::AllResources => "all current and future resources".into(),
         DataScope::Resources { resource_ids } => format!(
             "resources: {}",

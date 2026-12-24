@@ -36,6 +36,7 @@ use serde::Serialize;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
+use crate::approval_facts::ApprovalSources;
 #[cfg(test)]
 use crate::build_host;
 use crate::chrome::{
@@ -222,6 +223,7 @@ fn publish_removal(events: &RemoteEventHub, request_id: u64, removal: Removal) {
 }
 
 struct RemoteChrome {
+    sources: Arc<ApprovalSources>,
     pending: Arc<PendingApprovals>,
     notices: Arc<Mutex<TrustedNoticeStore>>,
     events: Arc<RemoteEventHub>,
@@ -261,7 +263,9 @@ impl TrustedChrome for RemoteChrome {
         )
     }
 
-    fn approve_capability(&self, prompt: CapabilityApprovalPrompt) -> ApprovalDecision {
+    fn approve_capability(&self, mut prompt: CapabilityApprovalPrompt) -> ApprovalDecision {
+        let input = std::mem::take(&mut prompt.input);
+        let facts = self.sources.describe(&prompt.capability, &input);
         let request_id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
         self.ask(
             request_id,
@@ -269,6 +273,7 @@ impl TrustedChrome for RemoteChrome {
                 request_id,
                 expires_at: expiry(),
                 prompt,
+                facts: Box::new(facts),
             },
         )
     }
@@ -1740,7 +1745,9 @@ pub fn run_from_env() -> Result<(), String> {
             .map_err(|error| error.to_string())?,
     ));
     let events = Arc::new(RemoteEventHub::default());
+    let sources = Arc::new(ApprovalSources::default());
     let chrome = Arc::new(RemoteChrome {
+        sources: sources.clone(),
         pending: pending.clone(),
         notices: notices.clone(),
         events: events.clone(),
@@ -1748,6 +1755,7 @@ pub fn run_from_env() -> Result<(), String> {
     });
     let host = crate::build_host_with_lock(host_paths, profile_lock, chrome, pending, notices)?;
     host.completed_reset.record(reset_applied);
+    sources.attach(host.file_resources.clone());
     let oauth_events = events.clone();
     host.oauth.set_publisher(Arc::new(move |event| {
         // A finished sign-in must not come back when a page replays events.

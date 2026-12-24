@@ -392,6 +392,25 @@ impl FileResourceRegistryService {
             .find(|resource| &resource.resource_id == resource_id)
     }
 
+    /// Name of the registered resource a write would go to, and whether
+    /// something is already at that place (`None` if that cannot be told).
+    pub(crate) fn write_target(
+        &self,
+        resource_id: &str,
+        relative_path: &str,
+    ) -> Option<(String, Option<bool>)> {
+        let resource = self.resource(&ResourceId::new(resource_id))?;
+        let replaces = resolve_target(
+            Path::new(&resource.canonical_path),
+            resource.kind,
+            Some(relative_path),
+            true,
+        )
+        .ok()
+        .and_then(|target| target.try_exists().ok());
+        Some((resource.display_name.clone(), replaces))
+    }
+
     pub fn set_watch_enabled(
         &mut self,
         resource_id: &ResourceId,

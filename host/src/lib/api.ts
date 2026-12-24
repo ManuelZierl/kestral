@@ -990,6 +990,18 @@ export interface InstallApprovalPrompt {
   grants: GrantIssuancePrompt[];
 }
 
+export interface ApprovalFacts {
+  file_write?: {
+    resource_name: string;
+    relative_path: string;
+    replaces_existing: boolean | null;
+    bytes: number;
+    text: string | null;
+    text_truncated: boolean;
+  };
+  binary?: Array<{ field: string; media_type: string | null; bytes: number }>;
+}
+
 export type ChromeRequest =
   | { kind: "grant-issuance"; request_id: number; expires_at: string; prompt: GrantIssuancePrompt }
   | {
@@ -997,6 +1009,8 @@ export type ChromeRequest =
       request_id: number;
       expires_at: string;
       prompt: CapabilityApprovalPrompt;
+      /** What the host itself knows about the input. */
+      facts?: ApprovalFacts;
     }
   | {
       kind: "event-subscription";

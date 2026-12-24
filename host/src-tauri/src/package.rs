@@ -2479,7 +2479,7 @@ fn grant_summary(request: &GrantRequest) -> GrantRequestSummary {
         GrantScope::AllProviderCapabilities { provider } => format!("{provider}/* (all actions)"),
     };
     let data_scope_label = match &request.data_scope {
-        DataScope::None => "all data".to_string(),
+        DataScope::None => "No specific files or items".to_string(),
         DataScope::AllResources => "all current and future resources".to_string(),
         DataScope::Resources { resource_ids } => format!(
             "resources: {}",
