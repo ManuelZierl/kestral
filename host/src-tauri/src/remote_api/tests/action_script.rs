@@ -152,6 +152,7 @@ impl Fixture {
         });
         fixture.call("upsert_mcp_server", json!({"server": server}));
         fixture.connect();
+        fixture.allow_tools(APP);
         fixture.open();
         fixture
     }
@@ -188,16 +189,16 @@ impl Fixture {
         self.call("bootstrap_startup_apps", json!({}));
     }
 
-    /// Connects the MCP server and lets the app use its two tools, asking each
-    /// time: the only condition Kestral offers for them without a warning.
+    /// Connects the MCP server. Its tool permissions survive a restart.
     fn connect(&self) {
         self.call(
             "connect_mcp_server",
             json!({"serverId": "people", "allowUnsafeStdio": true}),
         );
-        self.allow_tools(APP);
     }
 
+    /// Lets `holder` use both tools, asking each time: the only condition
+    /// Kestral offers for them without a warning.
     fn allow_tools(&self, holder: &str) {
         for capability in ["lookup", "send"] {
             self.allow(holder, "mcp-people", capability, "requires-approval");
