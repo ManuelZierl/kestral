@@ -75,6 +75,13 @@ test("current surface layout retains the responsive and reduced-motion guards", 
   assert.match(css, /min-height:\s*2rem/);
 });
 
+test("the hand-drawn font is embedded and ships with its license", async () => {
+  const html = await readFile(new URL("ui/index.html", packageRoot), "utf8");
+  const notices = await readFile(new URL("ui/THIRD-PARTY-NOTICES.txt", packageRoot), "utf8");
+  assert.doesNotMatch(html, /\.\/fonts\/Excalifont\//);
+  assert.match(notices, /Excalifont\nCopyright \(c\) 2024 by Excalidraw[\s\S]*SIL OPEN FONT LICENSE Version 1\.1/);
+});
+
 async function manifestFile() {
   return JSON.parse(await readFile(new URL("app.json", packageRoot), "utf8"));
 }

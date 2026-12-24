@@ -108,7 +108,10 @@ npm run package:digest
 Node.js 22.19 is the supported build and test runtime. Kestral, not this app,
 runs the resulting package at runtime. `npm run build` regenerates dependency
 notices, builds the self-contained surface, copies the app license and notices
-into the package, and writes integrity hashes for every shipped asset. The
+into the package, and writes integrity hashes for every shipped asset. It embeds
+Excalifont, the default hand-drawn font, under the
+[SIL Open Font License 1.1](licenses/Excalifont-OFL.txt), because Kestral blocks
+fonts from the internet. Text in Excalidraw's other fonts uses a system font. The
 package contains only:
 
 ```text
