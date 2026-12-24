@@ -239,7 +239,11 @@ it itself.
 
 The **Tools** disclosure shows capabilities active for the current model
 profile. Which tools can appear depends on installed apps and active grants, not
-merely on what an app advertises. Chat can use those tools with its plain model
+merely on what an app advertises. It shows one row per tool with a short
+description and whether a use runs without asking, notifies you, or asks first;
+**Details** holds the identifier and the full description. Model generation and
+agent runs, which Chat starts itself, are not listed. **Tools** and **Model
+context** open one at a time, and Escape closes the open one. Chat can use those tools with its plain model
 path or through an installed Agent Engine. Tool status, MCP result cards, detailed
 run metadata, and provider thinking are hidden by default. **Settings → Chat →
 Conversation details → Show activity details** enables tool status, run details,

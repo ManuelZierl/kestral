@@ -1,6 +1,6 @@
 <script lang="ts">
   import { isKernelBusy } from "$lib/commandError";
-  import { onDestroy, onMount, tick } from "svelte";
+  import { onDestroy, onMount, tick, untrack } from "svelte";
   import { latestRead, latestRequest } from "./latestRead";
   import {
     getChatPromptPreview,
@@ -119,7 +119,6 @@
   let promptPreviewError = $state<string | null>(null);
   let promptPreviewStatus = $state<"idle" | "loading" | "error" | "ready">("idle");
   const promptPreviewRequest = latestRequest();
-  let promptPreviewThreadId: string | null | undefined = undefined;
   let availableProfiles = $state<import("$lib/api").ChatProfileView[]>([]);
   let availableModelProfiles = $state<import("$lib/api").ChatModelProfileView[]>([]);
   let availableAgentEngines = $state<import("$lib/api").ChatAgentEngineView[]>([]);
@@ -174,6 +173,8 @@
       }
     >();
     for (const tool of activeTools) {
+      // Chat calls these itself; they are never offered to the model as tools.
+      if (tool.capability === "llm.generate" || tool.capability === "agent.run") continue;
       const group = groups.get(tool.provider_app_id) ?? {
         id: tool.provider_app_id,
         name: tool.provider_display_name,
@@ -329,13 +330,20 @@
     }
   });
 
+  // The inputs of the prompt preview, compared by value: host polling publishes
+  // new but equal objects, which must not count as a change.
+  const promptInputs = $derived(JSON.stringify([
+    $activeChatThread?.id,
+    $activeChatThread?.revision,
+    $grantsRevision,
+    $hostConfig,
+  ]));
+
   $effect(() => {
-    $grantsRevision;
-    $hostConfig;
-    // Prompt context belongs to the selected thread; refresh it when the
-    // selection changes even if the host configuration is unchanged.
-    $activeChatThread?.id;
-    if (modelContextOpen) void loadPromptPreview();
+    promptInputs;
+    // Loading reads and writes its own state; only the inputs above may
+    // trigger it, or it would restart itself forever.
+    if (modelContextOpen) untrack(() => void loadPromptPreview());
   });
 
   async function loadChatConfiguration() {
@@ -387,8 +395,6 @@
 
   async function loadPromptPreview() {
     const threadId = $activeChatThread?.id;
-    if (promptPreviewThreadId === threadId && promptPreviewStatus === "loading") return;
-    promptPreviewThreadId = threadId;
     const current = promptPreviewRequest.begin();
     promptPreviewStatus = "loading";
     promptPreviewError = null;
@@ -448,13 +454,35 @@
     ($activeChatThread?.messages ?? []).findLastIndex((message) => message.role === "user"),
   );
 
+  // One panel at a time, so the conversation stays on screen.
   function toggleTools() {
     toolsOpen = !toolsOpen;
+    modelContextOpen = false;
     if (toolsOpen) void loadAvailableTools();
   }
 
   function toggleModelContext() {
     modelContextOpen = !modelContextOpen;
+    toolsOpen = false;
+  }
+
+  function closePanelOnEscape(event: KeyboardEvent) {
+    // A trusted prompt, the rename field and dictation handle their own Escape.
+    if (event.key !== "Escape" || event.defaultPrevented || $pendingChromeRequests > 0) return;
+    if (!toolsOpen && !modelContextOpen) return;
+    if (event.target instanceof HTMLInputElement) return;
+    const panel = toolsOpen ? "chat-tools-inspector" : "chat-model-context-inspector";
+    toolsOpen = modelContextOpen = false;
+    document.querySelector<HTMLButtonElement>(`[aria-controls="${panel}"]`)?.focus();
+  }
+
+  function firstSentence(text: string): string {
+    return text.trim().split(/(?<=\.)\s+/)[0];
+  }
+
+  function localTime(iso: string): string {
+    const time = new Date(iso);
+    return Number.isNaN(time.getTime()) ? iso : time.toLocaleString();
   }
 
   async function sendCurrentMessage() {
@@ -751,10 +779,10 @@
 
   function grantConditionLabel(condition: GrantCondition): string {
     return condition === "silent"
-      ? "Allowed"
+      ? "Runs without asking"
       : condition === "notify"
-        ? "Notify"
-        : "Approval";
+        ? "Runs and notifies you"
+        : "Asks you first";
   }
 
   function assistantMessageNumber(messages: ChatMessageView[], index: number): number {
@@ -795,6 +823,8 @@
     return new Date(iso).toLocaleDateString();
   }
 </script>
+
+<svelte:window onkeydown={closePanelOnEscape} />
 
 <section class="chat">
   <aside class="threads">
@@ -1001,23 +1031,27 @@
         {:else if toolGroups.length === 0}
           <p class="tools-empty">No tools available right now.</p>
         {:else}
-          {#each toolGroups as group}
+          {#each toolGroups as group (group.id)}
             <div class="tool-group">
-              <span class="tool-group-label">{group.name}</span>
-              <div class="tool-list">
-                {#each group.tools as tool}
-                  <span
-                    class="tool-chip"
-                    class:approval={tool.grantCondition === "requires-approval"}
-                    class:notify={tool.grantCondition === "notify"}
-                  >
-                    {tool.capability}
-                    <small>{grantConditionLabel(tool.grantCondition)}</small>
-                    <small>{tool.description}</small>
-                    <code>{group.id}/{tool.capability}</code>
-                  </span>
+              <h3 class="tool-group-label">{group.name}</h3>
+              <ul class="tool-rows">
+                {#each group.tools as tool (tool.capability)}
+                  <li class="tool-row">
+                    <strong>{tool.capability}</strong>
+                    <span
+                      class="tool-state"
+                      class:approval={tool.grantCondition === "requires-approval"}
+                      class:notify={tool.grantCondition === "notify"}
+                    >{grantConditionLabel(tool.grantCondition)}</span>
+                    <p>{firstSentence(tool.description)}</p>
+                    <details>
+                      <summary>Details</summary>
+                      <code>{group.id}/{tool.capability}</code>
+                      <p>{tool.description}</p>
+                    </details>
+                  </li>
                 {/each}
-              </div>
+              </ul>
             </div>
           {/each}
         {/if}
@@ -1044,7 +1078,7 @@
           <section class="tool-group">
             <h4 class="tool-group-label">Current authoritative prompt layers</h4>
             {#each promptPreview.layers as layer}
-              <div class="tool-chip inline-layer">
+              <div class="inline-layer">
                 <strong>{layer.title}</strong>
                 <small>{layer.kind}</small>
                 <small>{layer.included ? "included" : "excluded"}</small>
@@ -1056,7 +1090,7 @@
           <section class="tool-group">
             <h4 class="tool-group-label">Stored app context</h4>
             {#each $activeChatThread?.injected_contexts ?? [] as context}
-              <div class="tool-chip inline-layer">
+              <div class="inline-layer">
                 <strong>{context.source_app_id} · {context.source_app_version}</strong>
                 <small>{context.item_id} · revision {context.revision}</small>
                 <small>Source Run {context.source_run_id}</small>
@@ -1069,11 +1103,10 @@
           <section class="tool-group">
             <h4 class="tool-group-label">Tools</h4>
             {#each toolGroups as group}
-              <div class="tool-chip inline-layer">
+              <div class="inline-layer">
                 <strong>{group.name}</strong>
                 {#each group.tools as tool}
-                  <span>{tool.capability}: {tool.description} ({grantConditionLabel(tool.grantCondition)})</span>
-                  <code>{group.id}/{tool.capability}</code>
+                  <span>{tool.capability}: {firstSentence(tool.description)} ({grantConditionLabel(tool.grantCondition)})</span>
                 {/each}
               </div>
             {:else}
@@ -1138,7 +1171,11 @@
                             · {receipt.injected_context.exact_message === null ? "app metadata only" : "exact app text recorded"}
                           {/if}
                         </summary>
-                        <p class="receipt-meta">{receipt.created_at} · {receipt.system_prompt_digest}</p>
+                        <p class="receipt-meta"><time datetime={receipt.created_at}>{localTime(receipt.created_at)}</time></p>
+                        <details class="receipt-hash">
+                          <summary>Details</summary>
+                          <code>{receipt.system_prompt_digest}</code>
+                        </details>
                         {#if receiptLabel}
                           <pre>{receipt.system_prompt}</pre>
                           {#each receipt.layers as layer}
@@ -1146,7 +1183,6 @@
                               <strong>{layer.title}</strong>
                               <span>{layer.kind}</span>
                               <span>{layer.source ?? "No source"}</span>
-                              <pre>{layer.content}</pre>
                             </section>
                           {/each}
                         {/if}
@@ -1788,9 +1824,12 @@
   }
   .tool-group {
     display: flex;
-    align-items: center;
-    gap: 0.75rem;
-    flex-wrap: wrap;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.4rem;
+  }
+  .tool-group + .tool-group {
+    margin-top: 0.75rem;
   }
   .tool-group-label {
     color: var(--color-text-faint);
@@ -1798,49 +1837,53 @@
     font-weight: 600;
     margin: 0;
   }
-  .tool-list {
-    display: flex;
-    gap: 0.4rem;
-    flex-wrap: wrap;
+  .tool-rows {
+    list-style: none;
+    margin: 0;
+    padding: 0;
   }
-  .tool-chip {
-    border-radius: 999px;
-    background: var(--color-success-soft);
+  .tool-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.15rem 0.75rem;
+    padding: 0.4rem 0;
+    border-top: 1px solid var(--color-border-subtle);
+    font-size: 0.82rem;
+    overflow-wrap: anywhere;
+  }
+  .tool-row p,
+  .tool-row details {
+    grid-column: 1 / -1;
+    margin: 0;
+  }
+  .tool-row summary {
+    width: fit-content;
+    min-height: 1.5rem;
+    cursor: pointer;
+    color: var(--color-text-soft);
+  }
+  .tool-state {
+    justify-self: end;
     color: var(--color-success-text);
-    padding: 0.22rem 0.65rem;
-    font-size: 0.76rem;
-    display: inline-flex;
-    align-items: center;
-    gap: 0.35rem;
   }
-  .tool-chip.notify {
-    background: var(--color-accent-soft);
+  .tool-state.notify {
     color: var(--color-accent-text);
   }
-  .tool-chip.approval {
-    background: var(--color-warning-soft);
+  .tool-state.approval {
     color: var(--color-warning-text);
   }
-  .tool-chip small {
-    font-size: 0.68rem;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.02em;
-  }
-  .tool-chip code {
-    max-width: 100%;
-    color: currentColor;
-    font-size: 0.68rem;
-    overflow-wrap: anywhere;
-    white-space: normal;
-  }
-  .tool-chip.inline-layer {
-    width: 100%;
+  .inline-layer {
     min-width: 0;
-    border-radius: 0.75rem;
     display: grid;
-    align-items: start;
-    white-space: normal;
+    gap: 0.2rem;
+    padding: 0.5rem 0.65rem;
+    border: 1px solid var(--color-border-subtle);
+    border-radius: 0.65rem;
+    font-size: 0.8rem;
+    overflow-wrap: anywhere;
+  }
+  .receipt-hash code {
+    overflow-wrap: anywhere;
   }
   .inline-layer pre,
   .prompt-receipt pre,
@@ -1873,7 +1916,7 @@
   .prompt-receipt {
     width: min(100%, 48rem);
     min-width: 0;
-    margin: -0.45rem auto 0.7rem;
+    margin: 0 auto 0.7rem;
     padding-inline: 1rem;
     color: var(--color-text-muted);
     font-size: 0.78rem;

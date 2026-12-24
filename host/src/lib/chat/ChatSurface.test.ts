@@ -433,6 +433,42 @@ describe("ChatSurface prompt context", () => {
     expect(screen.getByText((content) => content.includes("current-model"))).toBeTruthy();
   });
 
+  it("requests the preview once per real change, also when the panel is reopened", async () => {
+    getChatPromptPreview.mockResolvedValue(promptPreview("model", "Layer"));
+    seedActiveThread();
+    render(ChatSurface);
+    const toggle = screen.getByRole("button", { name: "Model context" });
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+    await fireEvent.click(toggle);
+    await settle();
+    await fireEvent.click(toggle);
+    await fireEvent.click(toggle);
+    await settle();
+    expect(getChatPromptPreview).toHaveBeenCalledTimes(2);
+
+    // Polling publishes equal objects again; that is not a change.
+    activeChatThread.update((current) => current && { ...current });
+    hostConfig.update((current) => current && { ...current });
+    await settle();
+    expect(getChatPromptPreview).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps one panel open at a time and closes it with Escape", async () => {
+    seedActiveThread();
+    render(ChatSurface);
+    const tools = screen.getByRole("button", { name: "Tools" });
+    const context = screen.getByRole("button", { name: "Model context" });
+
+    await fireEvent.click(tools);
+    await fireEvent.click(context);
+    expect(tools.getAttribute("aria-expanded")).toBe("false");
+    expect(context.getAttribute("aria-expanded")).toBe("true");
+
+    await fireEvent.keyDown(window, { key: "Escape" });
+    expect(context.getAttribute("aria-expanded")).toBe("false");
+  });
+
   it("removes stale prompt details when the latest refresh fails", async () => {
     getChatPromptPreview
       .mockResolvedValueOnce(promptPreview("first-model", "Old layer"))
@@ -470,7 +506,8 @@ describe("ChatSurface prompt context", () => {
     expect(await screen.findByText("Current authoritative prompt layers")).toBeTruthy();
     expect(screen.getByRole("region", { name: "Model context" })).toBeTruthy();
     expect(screen.getByText(/Stored app context is revalidated against its original Run and grant/)).toBeTruthy();
-    expect(screen.getAllByText("exact prompt").length).toBeGreaterThan(1);
+    // The prompt text appears once in the receipt, not again per layer.
+    expect(screen.getAllByText("exact prompt")).toHaveLength(1);
     expect(screen.getByText((content) => content.includes("digest-1"))).toBeTruthy();
     expect(screen.getByText("System prompt used")).toBeTruthy();
   });
