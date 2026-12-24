@@ -46,8 +46,14 @@ def limit_windows():
 
 def watch_memory():
     """macOS enforces no memory limit, and its sandbox lets no other process
-    look at this one, so the parser watches its own peak."""
-    while resource.getrusage(resource.RUSAGE_SELF).ru_maxrss < MEMORY:
+    look at this one, so the parser watches itself: its peak resident size, and
+    its footprint, which also counts memory that macOS compressed."""
+    import ctypes
+    system = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+    task = ctypes.c_uint32.in_dll(system, "mach_task_self_")
+    info, size = (ctypes.c_uint64 * 19)(), ctypes.c_uint32(38)  # task_vm_info up to phys_footprint
+    while (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss < MEMORY
+           and system.task_info(task, 22, info, ctypes.byref(size)) == 0 and info[18] < MEMORY):
         time.sleep(0.05)
     os._exit(1)
 
