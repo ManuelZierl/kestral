@@ -1,10 +1,12 @@
 <script lang="ts">
   import type { PackageInspection } from "$lib/api";
   import {
+    permissionTitle,
     signatureStatusExplanation,
     signatureStatusLabel,
     signatureTrustNote,
   } from "$lib/apps/managedAppLifecycle";
+  import { apps } from "$lib/stores/apps";
 
   interface Props {
     inspection: PackageInspection;
@@ -20,6 +22,10 @@
     showPermissions = true,
     trustAction = null,
   }: Props = $props();
+
+  function appName(id: string): string {
+    return $apps.find((app) => app.manifest.app_id === id)?.manifest.display_name ?? id;
+  }
 
   const signatureKeyId = $derived(
     inspection.signature.kind === "valid-unknown-key" ||
@@ -106,6 +112,7 @@
         Trust this exact app id before install. This only records the key for
         <code>{inspection.id}</code> and does not skip the install permission review.
       </p>
+      <p>Compare this key ID with the one the publisher gives you: <code>{signatureKeyId}</code></p>
       <button type="button" onclick={trustAction.onClick} disabled={trustAction.disabled}>
         {trustAction.label}
       </button>
@@ -121,7 +128,7 @@
         <ul>
           {#each inspection.grant_requests as grant}
             <li>
-              <strong>{grant.scope_label}</strong>
+              <strong>{permissionTitle(grant, appName)}</strong>
               <span class="cond">{grant.condition}</span>
               <span class="muted">· {grant.duration_label}</span>
               <div class="muted">Data access: {grant.data_scope_label}</div>
@@ -129,7 +136,12 @@
             </li>
           {/each}
         </ul>
-        <p class="muted small">You can approve or deny each permission in the trusted install prompt.</p>
+        <p class="muted small">
+          Nothing is allowed yet. After you choose install, Kestral asks you in its own dialog:
+          first for this app's permissions{inspection.grant_requests.some((grant) => grant.holder)
+            ? ", then in one list for what other apps may do with it"
+            : ""}.
+        </p>
       {/if}
     </section>
   {/if}

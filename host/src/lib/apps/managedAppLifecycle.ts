@@ -68,11 +68,18 @@ export function plannedOperationForPackage(
   installedApp: InstalledApp | undefined,
 ): ManagedAppOperation {
   if (!installedApp) return "install";
-  if (installedApp.content_hash === inspection.package_digest) return "reinstall";
+  if (inspection.already_installed) return "reinstall";
   const relation = compareManagedVersions(installedApp.manifest.version, inspection.version);
   if (relation === "higher") return "update";
   if (relation === "lower") return "downgrade";
   return "version-conflict";
+}
+
+export function permissionTitle(
+  grant: { holder?: string; scope_label: string },
+  appName: (id: string) => string,
+): string {
+  return grant.holder ? `Let ${appName(grant.holder)} use ${grant.scope_label}` : grant.scope_label;
 }
 
 export function managedAppOperationLabel(operation: ManagedAppOperation): string {

@@ -100,7 +100,6 @@
     try {
       await refreshApps();
       await refreshGrants(true);
-      showInstaller = false;
     } catch (failure) {
       const message = String(failure);
       if (isKernelBusy(failure)) {

@@ -697,12 +697,22 @@ async fn activate_managed_app_checked(
     let activation_client = continuation.client.clone();
     let prepared_grants = {
         let manager = host.app_manager.clone();
-        let requests = continuation.consumer_grant_requests.clone();
+        // One checklist per app that would be allowed to use this one.
+        let mut by_holder = BTreeMap::<AppId, Vec<_>>::new();
+        for consumer in continuation.consumer_grant_requests.clone() {
+            by_holder
+                .entry(consumer.holder.clone())
+                .or_default()
+                .push(consumer);
+        }
         with_kernel_blocking(host.clone(), move |kernel| {
-            manager
+            let manager = manager
                 .lock()
-                .map_err(|_| "app manager lock poisoned".to_string())?
-                .prepare_consumer_grants(kernel, requests)
+                .map_err(|_| "app manager lock poisoned".to_string())?;
+            by_holder
+                .into_values()
+                .map(|requests| manager.prepare_consumer_grants(kernel, requests))
+                .collect::<Result<Vec<_>, _>>()
         })
         .await
     };
@@ -732,13 +742,16 @@ async fn activate_managed_app_checked(
         }
     };
     let grant_approvals = tauri::async_runtime::spawn_blocking(move || {
-        grant_plans
-            .into_iter()
-            .map(|grant| grant.await_approval())
-            .collect::<Vec<_>>()
+        let mut approvals = Vec::new();
+        for group in grant_plans {
+            approvals.extend(
+                PreparedGrant::await_grouped_approvals(group).map_err(|error| error.to_string())?,
+            );
+        }
+        Ok::<_, String>(approvals)
     })
     .await
-    .map_err(|error| format!("consumer grant approval task failed: {error}"))?;
+    .map_err(|error| format!("consumer grant approval task failed: {error}"))??;
 
     let surface_ui = host.surface_ui.clone();
     let manager = host.app_manager.clone();

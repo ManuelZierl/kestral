@@ -25,7 +25,7 @@
 
   let { onInstalled }: Props = $props();
 
-  let path = $state("");
+  let paths = $state({ folder: "", git: "" });
   let source = $state<"folder" | "git">("folder");
   let inspection = $state<PackageInspection | null>(null);
   let plan = $state<ManagedAppTransitionPlan | null>(null);
@@ -33,6 +33,7 @@
   let busy = $state(false);
   let status = $state<string | null>(null);
   let error = $state<string | null>(null);
+  let errorDetail = $state<string | null>(null);
   let downgradeAcknowledged = $state(false);
 
   const reviewLabel = $derived(
@@ -43,13 +44,37 @@
         : "Review app",
   );
 
-  async function browse() {
+  const path = $derived(paths[source]);
+  const installedVersion = $derived(
+    $installedApps.find((app) => app.manifest.app_id === inspection?.id)?.manifest.version,
+  );
+
+  function failed(summary: string, failure: unknown) {
+    error = summary;
+    errorDetail = String(failure);
+    status = null;
+  }
+
+  function clearError() {
     error = null;
+    errorDetail = null;
+  }
+
+  function chooseSource(next: "folder" | "git") {
+    source = next;
+    resetReview();
+    inspection = null;
+    status = null;
+    clearError();
+  }
+
+  async function browse() {
+    clearError();
     try {
       const { open } = await import("@tauri-apps/plugin-dialog");
       const selected = await open({ directory: true, multiple: false, title: "Choose an app package" });
       if (selected) {
-        path = selected;
+        paths.folder = selected;
         // The review on screen describes the previous folder. Leaving it up
         // beside the new path reads as though it already applies to the newly
         // chosen package — including its permission list.
@@ -58,7 +83,7 @@
         status = null;
       }
     } catch (failure) {
-      error = String(failure);
+      failed("The folder could not be chosen.", failure);
     }
   }
 
@@ -73,11 +98,12 @@
     if (!trimmed) {
       error = source === "git"
         ? "Enter a public HTTPS Git URL."
-        : "Enter the path to a package directory.";
+        : "Enter the folder of the app package on the Kestral host.";
+      errorDetail = null;
       return;
     }
     busy = true;
-    error = null;
+    clearError();
     status = source === "git" ? "Reviewing Git app…" : "Reviewing app…";
     inspection = null;
     resetReview();
@@ -91,8 +117,9 @@
       }
       await prepareReview();
     } catch (failure) {
-      error = String(failure);
-      status = null;
+      failed(source === "git"
+        ? "This app could not be read from that Git address."
+        : "This app could not be read from that folder.", failure);
     } finally {
       busy = false;
     }
@@ -121,7 +148,7 @@
       return;
     }
     busy = true;
-    error = null;
+    clearError();
     status = `Preparing ${managedAppOperationLabel(operation).toLowerCase()} review…`;
     try {
       plan = await planManagedAppTransition({
@@ -133,11 +160,12 @@
         acknowledge_downgrade: operation === "downgrade" ? downgradeAcknowledged : false,
         acknowledge_revert_data_caveat: false,
       });
-      status = `${managedAppOperationLabel(plan.operation)} review ready.`;
+      status = inspection?.already_installed
+        ? "This version is already installed. Reinstall it only if something is broken."
+        : `${managedAppOperationLabel(plan.operation)} review ready.`;
     } catch (failure) {
       plan = null;
-      error = String(failure);
-      status = null;
+      failed("The review could not be prepared.", failure);
     } finally {
       busy = false;
     }
@@ -146,7 +174,7 @@
   async function trustUnknownKey() {
     if (!inspection || inspection.signature.kind !== "valid-unknown-key" || !inspection.signature_public_key) return;
     busy = true;
-    error = null;
+    clearError();
     status = "Saving trusted key…";
     try {
       await trustPublisherKey({
@@ -156,31 +184,30 @@
       });
       status = "Trusted key saved. Refreshing inspection…";
       inspection = source === "git"
-        ? await inspectGitPackage(path.trim())
-        : await inspectPackage(path.trim());
+        ? await inspectGitPackage(paths.git.trim())
+        : await inspectPackage(paths.folder.trim());
       await prepareReview();
     } catch (failure) {
-      error = String(failure);
-      status = null;
+      failed("The publisher key could not be saved.", failure);
     } finally {
       busy = false;
     }
   }
 
   async function confirmTransition() {
-    if (!plan) return;
+    if (!plan || !inspection) return;
+    const done = `${inspection.display_name} ${inspection.version} is installed.`;
     busy = true;
-    error = null;
+    clearError();
     status = `${managedAppOperationLabel(plan.operation)} in progress…`;
     try {
       const apps = await applyManagedAppTransition(plan);
       await onInstalled(apps);
-      status = `${managedAppOperationLabel(plan.operation)} finished.`;
+      status = done;
       inspection = null;
       resetReview();
     } catch (failure) {
-      error = String(failure);
-      status = null;
+      failed(`${managedAppOperationLabel(plan.operation)} did not complete.`, failure);
     } finally {
       busy = false;
     }
@@ -190,24 +217,24 @@
 <section class="install">
   <h2>Install an app</h2>
   <p class="muted">
-    Choose a local folder or public Git repository. The host looks for <code>app.json</code> directly
+    Choose a folder on the Kestral host or a public Git repository. Kestral looks for <code>app.json</code> directly
     or under <code>dist</code>. Kestral checks it without running app code, then shows what the app
     needs before installation.
   </p>
   <div class="source-picker" role="group" aria-label="App source">
-    <button class:active={source === "folder"} aria-pressed={source === "folder"} type="button" onclick={() => { source = "folder"; resetReview(); inspection = null; status = null; error = null; }} disabled={busy}>
-      Local folder
+    <button class:active={source === "folder"} aria-pressed={source === "folder"} type="button" onclick={() => chooseSource("folder")} disabled={busy}>
+      Folder on the Kestral host
     </button>
-    <button class:active={source === "git"} aria-pressed={source === "git"} type="button" onclick={() => { source = "git"; resetReview(); inspection = null; status = null; error = null; }} disabled={busy}>
+    <button class:active={source === "git"} aria-pressed={source === "git"} type="button" onclick={() => chooseSource("git")} disabled={busy}>
       Public Git URL
     </button>
   </div>
   <div class="row">
     <input
       type={source === "git" ? "url" : "text"}
-      bind:value={path}
+      bind:value={paths[source]}
       placeholder={source === "git" ? "https://github.com/example/my-app.git" : "/path/to/my-app"}
-      aria-label={source === "git" ? "Public Git URL" : "Package directory path"}
+      aria-label={source === "git" ? "Public Git URL" : "App folder on the Kestral host"}
       disabled={busy}
       onkeydown={(event) => event.key === "Enter" && inspect()}
     />
@@ -216,14 +243,6 @@
     {/if}
     <button class="primary" onclick={inspect} disabled={busy}>Review app</button>
   </div>
-
-  {#if status}
-    <p class="status" role="status">{status}</p>
-  {/if}
-
-  {#if error}
-    <p class="error" role="alert">{error}</p>
-  {/if}
 
   {#if inspection}
     <PackageInspectionView
@@ -236,10 +255,14 @@
       }
     />
 
+    {#if inspection.retained_data}
+      <p class="status">Data kept from an earlier install of this app will be used again.</p>
+    {/if}
+
     {#if plan}
       <div class="review">
         {#if plan.operation !== "install"}
-          <ManagedAppDiffView {plan} />
+          <ManagedAppDiffView {plan} currentVersion={installedVersion} />
         {/if}
         <p class="review-note">Trusted chrome still reviews permissions before the kernel commits.</p>
         <div class="actions">
@@ -267,9 +290,28 @@
       </div>
     {/if}
   {/if}
+  {#if status}
+    <p class="status" role="status">{status}</p>
+  {/if}
+
+  {#if error}
+    <div class="error" role="alert">
+      <p>{error}</p>
+      {#if errorDetail}
+        <details>
+          <summary>Details</summary>
+          <p>{errorDetail}</p>
+        </details>
+      {/if}
+    </div>
+  {/if}
 </section>
 
 <style>
+  .error p {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
   .install {
     background: var(--color-surface);
     border: 1px solid var(--color-border);

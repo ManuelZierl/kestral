@@ -137,6 +137,29 @@ Optional `publisher`, SPDX `license`, and `icon` fields are host metadata, not
 authority. Publisher identity becomes meaningful only when a detached signature
 verifies against the local trust store.
 
+## Package signature
+
+`app.signature.json` holds four strings and no other fields:
+
+```json
+{
+  "algorithm": "ed25519",
+  "key_id": "ed25519:<sha256 of the 32 public key bytes, lowercase hex>",
+  "public_key": "<base64 of the 32 public key bytes>",
+  "signature": "<base64 of the 64 signature bytes>"
+}
+```
+
+The signed bytes are the UTF-8 text `kestral-signature-v1`, the app ID and the
+package digest, each followed by one line feed (`\n`).
+
+The package digest is `sha256-` followed by the lowercase hex SHA-256 over
+`app.json` and every path in `integrity.assets`, in byte order of the paths. For
+each file, hash in order: the path length in bytes as an unsigned 64-bit
+little-endian integer, the path, the file length in the same form, and the file
+bytes. The signature file itself is not part of the digest. The review shows
+the digest under **Technical package details**.
+
 ## App-owned data
 
 Every format-1 package declares whether it owns durable bytes. Host-owned app
