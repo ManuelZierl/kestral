@@ -1830,7 +1830,8 @@ fn run_installed_agent(authority_mode: &str) -> String {
             .unwrap();
         (record.id, prepared)
     };
-    tauri::async_runtime::block_on(activate_managed_app(host.clone(), id, prepared)).unwrap();
+    tauri::async_runtime::block_on(activate_managed_app(host.clone(), id, prepared, false))
+        .unwrap();
 
     let (run_id, prepared) = {
         let mut kernel = host.kernel.lock().unwrap();
