@@ -6,7 +6,8 @@ import { apps } from "$lib/stores/apps";
 import { grants } from "$lib/stores/grants";
 import { identities } from "$lib/stores/identities";
 
-const { listConnectorConfigs, createIdentity, deleteIdentity, listIdentities, updateIdentity, listChatThreads, listRoutines } = vi.hoisted(() => ({
+const { listConnectorConfigs, createIdentity, deleteIdentity, listIdentities, updateIdentity, listChatThreads, listRoutines, requestAppGrants } = vi.hoisted(() => ({
+  requestAppGrants: vi.fn(async () => {}),
   updateIdentity: vi.fn(),
   listChatThreads: vi.fn(),
   listRoutines: vi.fn(),
@@ -24,6 +25,7 @@ vi.mock("$lib/api", async (importOriginal) => ({
   listIdentities,
   updateIdentity,
   listChatThreads,
+  requestAppGrants,
   listApps: vi.fn(async () => [{ manifest: { app_id: "agent-app", display_name: "Agent App", agents: [], capabilities: [{ name: "agent.run" }] } }]),
   listGrants: vi.fn(async () => []),
 }));
@@ -162,5 +164,17 @@ describe("IdentitySettings", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Create identity" }));
     expect(screen.getByText("Enter a name for the identity.")).toBeTruthy();
     expect(createIdentity).not.toHaveBeenCalled();
+  });
+
+  it("asks for an identity's missing permissions in one request", async () => {
+    apps.set([agentApp(), { manifest: { app_id: "identity-1", display_name: "Researcher", capabilities: [], grant_requests: [{
+      scope: { kind: "exact-capability", provider: "agent-app", capability: "agent.run" },
+      data_scope: { kind: "none" }, condition: "silent", reason: "run", duration: { kind: "non-expiring" },
+    }] } } as never]);
+    grants.set([]);
+    render(IdentitySettings);
+    await fireEvent.click(await screen.findByRole("button", { name: "Grant permission…" }));
+    await waitFor(() => expect(requestAppGrants).toHaveBeenCalledWith("identity-1"));
+    expect(requestAppGrants).toHaveBeenCalledOnce();
   });
 });
