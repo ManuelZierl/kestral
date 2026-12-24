@@ -723,8 +723,9 @@ settings, trusted chrome, and shell behavior.
   lossy app inbox with status, drain and wake-ups (`services/router.rs`,
   `AppSurfaceFrame.svelte`); there is no headless wake-up.
 - Kernel declaration-only app upgrades preserve authority and history only when
-  version/top-level presentation metadata changed, new extension points were
-  only appended, and every other behavioral contract is identical
+  version/top-level presentation metadata changed, new extension points and
+  capabilities were only appended, and every other behavioral contract is
+  identical; provider-wide grants are pinned to the earlier capabilities
   (`manifest.rs`, `services/registry.rs`). Dormant apps take that upgrade
   through `prepare_install`, which also re-requests missing manifest grants. Managed package updates remain a
   separate journaled host-level transition (`app_manager.rs`,

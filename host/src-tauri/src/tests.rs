@@ -20,6 +20,7 @@ use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use uuid::Uuid;
 
+mod grounded_chat;
 mod provider_change;
 
 pub(super) struct StartupTestChrome;
@@ -301,6 +302,158 @@ fn existing_alpha_profile_upgrades_chat_when_a_presentation_point_is_added() {
     );
     drop(kernel);
     drop(reopened);
+    let _ = std::fs::remove_dir_all(path);
+}
+
+#[test]
+fn alpha_profile_gains_ranged_reads_without_losing_or_widening_file_grants() {
+    // A v0.1.0-alpha.1 profile on disk: the File Broker declaration that release
+    // pinned by hash, with per-operation grants and one provider-wide grant.
+    let path = startup_test_dir("alpha-file-broker-ranged-read");
+    let host = build_test_host(path.clone()).unwrap();
+    let note = path.join("note.txt");
+    std::fs::write(&note, "note").unwrap();
+    let mut released = file_broker_manifest();
+    released.version = "0.1.0".into();
+    released.capabilities.truncate(4);
+    let released = seal(released);
+    let released_hash = "e1b9eb4163898ef0ff66a7c00b77e9e3f3de0bd6f29bf54a13b4b5e82c1f19f8";
+    assert_eq!(released.content_hash, released_hash);
+    let mut handlers = file_broker_handlers(host.file_resources.clone());
+    handlers.retain(|name, _| {
+        released
+            .manifest
+            .capabilities
+            .iter()
+            .any(|capability| capability.name == *name)
+    });
+    tauri::async_runtime::block_on(async {
+        // First, so that the normal startup below keeps this declaration.
+        install_kernel_app_phased(host.clone(), released, handlers, GrantOrigin::SystemBundled)
+            .await
+            .unwrap();
+        install_kernel_app_phased(
+            host.clone(),
+            seal(permissions_app::permissions_manifest()),
+            permissions_app::permissions_handlers(),
+            GrantOrigin::SystemBundled,
+        )
+        .await
+        .unwrap();
+    });
+    let resource = host
+        .file_resources
+        .lock()
+        .unwrap()
+        .register_resource(&note)
+        .unwrap()
+        .resource
+        .resource_id;
+    let holder = permissions_app::permissions_manifest().app_id;
+    let broker = file_resources::file_broker_app_id();
+    let data = DataScope::resources(vec![resource.clone()]).unwrap();
+    let (kept, wide) = {
+        let mut kernel = host.kernel.lock().unwrap();
+        for operation in [
+            FileResourceGrantOperation::Read,
+            FileResourceGrantOperation::Delete,
+        ] {
+            let request = file_resource_grant_request(holder.clone(), resource.clone(), operation);
+            kernel.issue_grant(&holder, &request).unwrap();
+        }
+        let kept: Vec<_> = kernel.grants_for(&holder).into_iter().cloned().collect();
+        assert_eq!(kept.len(), 2);
+        let mut request = file_resource_grant_request(
+            holder.clone(),
+            resource.clone(),
+            FileResourceGrantOperation::Read,
+        );
+        request.scope = GrantScope::AllProviderCapabilities {
+            provider: broker.clone(),
+        };
+        let wide = match kernel.issue_grant(&holder, &request).unwrap() {
+            app_host_kernel::services::broker::IssueResult::Issued(grant) => grant,
+            other => panic!("{other:?}"),
+        };
+        (kept, wide)
+    };
+    drop(host);
+
+    let mut installed_at = None;
+    for restart in 0..2 {
+        let host = build_test_host(path.clone()).unwrap();
+        let before = {
+            let kernel = host.kernel.lock().unwrap();
+            let installed = kernel.installed_app(&broker).unwrap();
+            if restart == 0 {
+                assert_eq!(installed.content_hash, released_hash);
+                installed_at = Some(installed.installed_at);
+            }
+            kernel.grants_for(&holder).len()
+        };
+        tauri::async_runtime::block_on(install_bundled_apps_phased(
+            host.clone(),
+            host.config.clone(),
+            host.file_resources.clone(),
+        ))
+        .unwrap();
+
+        let kernel = host.kernel.lock().unwrap();
+        let installed = kernel.installed_app(&broker).unwrap();
+        assert_eq!(installed.manifest, file_broker_manifest());
+        assert_eq!(Some(installed.installed_at), installed_at);
+        let grants = kernel.grants_for(&holder);
+        for grant in &kept {
+            assert!(grants.contains(&grant), "lost {grant:?}");
+        }
+        // The wide grant became one exact grant per capability it covered.
+        assert_eq!(grants.len(), kept.len() + 4);
+        assert_eq!(before, if restart == 0 { 3 } else { grants.len() });
+        assert!(grants.iter().all(|grant| {
+            grant.data_scope == data
+                && grant.condition == GrantCondition::RequiresApproval
+                && matches!(&grant.scope, GrantScope::ExactCapability { capability, .. }
+                    if capability.as_str() != "file.read-range")
+        }));
+        assert!(!grants.iter().any(|grant| grant.grant_id == wide.grant_id));
+        drop(kernel);
+
+        for (capability, granted) in [("file.read", true), ("file.read-range", false)] {
+            let mut kernel = host.kernel.lock().unwrap();
+            let run = kernel
+                .start_run(
+                    Initiator::App {
+                        app_id: holder.clone(),
+                        reason: "test".into(),
+                    },
+                    "read",
+                )
+                .unwrap();
+            let input = serde_json::json!({"resource_id": resource, "offset_bytes": 0});
+            let mut input = input.as_object().unwrap().clone();
+            if granted {
+                input.remove("offset_bytes");
+            }
+            let prepared = kernel
+                .prepare_invocation(
+                    &run,
+                    &CapabilityRef {
+                        provider: broker.clone(),
+                        capability: CapabilityName::new(capability),
+                    },
+                    InvocationRequest {
+                        input,
+                        data_scope: data.clone(),
+                    },
+                )
+                .unwrap();
+            assert_eq!(
+                matches!(prepared, PrepareInvocation::Prepared(_)),
+                granted,
+                "{capability}"
+            );
+        }
+    }
     let _ = std::fs::remove_dir_all(path);
 }
 

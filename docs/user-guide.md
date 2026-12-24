@@ -466,16 +466,26 @@ workspace.
 
 The optional [Documents app](https://github.com/ManuelZierl/kestral/tree/main/apps/documents)
 indexes reviewed copies for one Chat principal. A text model can search them
-without receiving whole files. The parser runs in a disposable, offline
-Bubblewrap namespace. The Python server itself is **unsandboxed** and needs
-the unsafe native backend opt-in. Use a Linux host with `/usr/bin/python3`
-(3.12–3.14), venv support, SQLite FTS5, `/usr/bin/bwrap` with user namespaces
-enabled, and the standard merged `/usr` layout. There is no unsandboxed parser
-fallback.
+without receiving whole files. Documents are parsed offline inside an operating
+system sandbox on every platform. There is no unsandboxed parser fallback.
+
+- **Linux:** each parse runs in its own disposable Bubblewrap namespace. The
+  Python server itself is **unsandboxed** and needs the unsafe native backend
+  opt-in. Use a host with `/usr/bin/python3` (3.12–3.14), venv support, SQLite
+  FTS5, `/usr/bin/bwrap` with user namespaces enabled, and the standard merged
+  `/usr` layout.
+- **Windows and macOS 15 or later:** the whole backend, parser included, runs in
+  Kestral's [backend sandbox]({{ internal_link_prefix }}{% link trust-model.md %}#backend-sandbox)
+  and needs no opt-in. Without that sandbox it does not start. The parser is not
+  separated from the library server there. Build with Python 3.12–3.14; on macOS
+  from python.org or Homebrew.
 
 On that host, from `apps/documents`, build with a dedicated environment.
-Keep the environment and English OCR model at those paths after installation;
-rebuild on a different host. The builder checks the model's SHA-256 digest.
+On Linux, keep the environment and English OCR model at those paths after
+installation. On Windows and macOS the package contains the parser libraries,
+the OCR model and, on Windows, Python itself; on macOS keep the Python
+installation. Rebuild on a different host. The builder checks the model's
+SHA-256 digest.
 
 ```sh
 /usr/bin/python3 -m venv "$HOME/.kestral-documents"
@@ -485,20 +495,34 @@ curl -fL https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/874164186
 "$envdir/bin/python" build.py chat "$envdir/eng.traineddata"
 ```
 
+On macOS, start with your own `python3.13` instead of `/usr/bin/python3`. In
+PowerShell on Windows:
+
+```powershell
+$envdir = "$HOME\.kestral-documents"
+py -3.13 -m venv $envdir
+& "$envdir\Scripts\python.exe" -m pip install --only-binary=:all: -r requirements.txt
+curl.exe -fL https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416418657359cb625c412a48b6e1d6d41c29bd/eng.traineddata -o "$envdir\eng.traineddata"
+& "$envdir\Scripts\python.exe" build.py chat "$envdir\eng.traineddata"
+```
+
 1. Use `chat` for ordinary Chat threads or replace it with a named identity's
    exact `identity.…` app ID. Install `dist` from **Apps**. Keep the
    management permissions exclusive to Documents. Sending a file segment is
    `silent` because nothing becomes searchable, and listing is `silent` because
    it only reads this library's names; preview, indexing and removal keep
    per-use approval.
-2. Choose the source. For a file up to 512 KiB, register it or its folder in
-   **Settings → File resources**, grant **Documents** read access and enter
-   the **Resource ID**, plus the relative path for a folder. For a larger file,
-   use **Or choose a file on this device**; its copy uses resource ID `device`
+2. Choose the source. For a file on the host, register it or its folder in
+   **Settings → File resources**, allow **Documents** to **Read in parts** and
+   enter the **Resource ID**, plus the relative path for a folder. Or use **Or
+   choose a file on this device**; its copy uses resource ID `device`
    and the file name. Entering a Resource ID or path afterwards drops the
-   chosen file. Pick the format and select **Preview**. Documents sends
-   the file in 512 KiB parts. Kestral asks you to confirm each part, and the
-   progress bar and status line show which part or stage is running. Check the
+   chosen file. Pick the format and select **Preview**. Documents moves
+   the file in 512 KiB parts. Kestral asks you to confirm each part, and to
+   approve each read of a file resource. The
+   progress bar and status line show which part or stage is running. If a file
+   resource changes meanwhile, the preview stops and nothing is indexed; try
+   again once the file is no longer being written. Check the
    sample, the unread regions and the target principal, then **Index preview**
    within two minutes. **Cancel preview** stops sending parts and discards the
    selection; an active parser can finish locally but its result won't be
@@ -511,7 +535,9 @@ curl -fL https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/874164186
    can reach the selected model, including cloud providers. Treat embedded
    instructions as untrusted. Expand **Document excerpts** below the answer
    to check the retrieved text, location, extraction method and file SHA-256
-   against the original. The model can still misquote or misattribute evidence.
+   against the original. Documents gives the model a ready citation such as
+   `(report.pdf, page 2)` for every excerpt, but the model can still leave it
+   out, misquote or misattribute evidence.
 4. **Show indexed documents** lists the library, up to 200 entries, each with
    **Remove**. A failed step shows the reason, for example a damaged file, too
    many text parts or an expired preview.
@@ -527,7 +553,8 @@ characters, applied to the next preview) and excerpts per search (1–6, applied
 to searches after the next indexing, because the search runs without the
 settings screen). Other limits are fixed: 50 PDF pages (adjustable downward),
 8 megapixels per raster, 16 MiB expanded Office data, 8,192 chunks per file and
-65,536 per library. A parser has 30 CPU seconds and 40 seconds elapsed. The
+65,536 per library. A parser has 30 CPU seconds, 40 seconds elapsed and 768 MiB
+of memory. The
 library stages parts in an anonymous temporary file and streams parser output
 to disk, so it never holds a whole file or extraction in memory.
 
@@ -542,15 +569,14 @@ those images skip OCR), OCR-only pages and PNG/JPEG files (printed English text
 only; figures, charts, photos and handwriting are not interpreted), embedded
 DOCX images and objects, and XLSX charts, images or drawings. Vector drawings
 and table layout in PDFs are not detected. OCR can misread values. UTF-8 text
-and Markdown use line numbers, DOCX uses paragraph order, CSV and XLSX use rows
-and one-based column numbers. XLSX reads cached values only. Macros and
-formulas are never run.
+and Markdown use line numbers, DOCX uses paragraph order and table rows, CSV and
+XLSX use rows. When a table's first row holds only distinct texts, those name
+the cells of the rows below it, as in `Region=North`; otherwise cells carry
+one-based column numbers. Check the original when a table has no heading row.
+Reindex a file to apply this to a copy indexed before version 0.4.0. XLSX reads
+cached values only. Macros and formulas are never run.
 
-The parser requires Linux Bubblewrap. On Windows and macOS, `build.py` refuses
-to build the package, so Documents is unavailable there; there is no
-unsandboxed parser fallback. The plan is to run the same `extract.py` contract
-under Kestral's packaged-backend isolation, which now covers those platforms,
-instead of the app launching Bubblewrap itself. See
+See
 [Alpha limitations]({{ internal_link_prefix }}{% link honest-gaps.md %}#document-retrieval).
 
 ### Scoped memory

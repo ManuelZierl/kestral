@@ -278,9 +278,10 @@ Do not grant an app an arbitrary path. Instead:
    path on the server under **File or folder path on the Kestral host** and
    choose **Register host path**; `~` is not expanded.
 3. Under **App access**, choose the app after **Allow**.
-4. Check only what it needs: **List files**, **Read**, **Create or replace
-   files**, or **Delete files**. A checked box shows current access; unchecking
-   it revokes that access. The card also lists every app that has access.
+4. Check only what it needs: **List files**, **Read**, **Read in parts**,
+   **Create or replace files**, or **Delete files**. A checked box shows current
+   access; unchecking it revokes that access. The card also lists every app that
+   has access.
 5. Review the resulting entry under **Settings → Permissions**.
 
 A card marked **Missing** points at a file or folder that was moved or deleted.
@@ -303,7 +304,10 @@ relative path, never the location on the host. Different
 files and folders can be granted to different apps independently.
 One list call accepts at most 1,024 directory entries. Reads and create-or-replace
 writes accept at most 1 MiB per call; register a narrower folder or split larger
-work instead of sending an unbounded broker request.
+work instead of sending an unbounded broker request. **Read in parts** lets an
+app read a larger file in ranges. The first range returns a file version, and
+Kestral refuses every further range once the file has changed, so an app never
+joins parts of two versions. **Read** does not include it.
 The broker syncs a temporary file in the same directory and renames it over
 the target in one step. A failed rename leaves the original in place. If
 the write succeeds but directory sync fails, check the file before retrying:

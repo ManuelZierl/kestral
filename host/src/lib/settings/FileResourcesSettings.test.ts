@@ -110,6 +110,13 @@ it("sends backend operation names when granting file access", async () => {
     "resource-1",
     ["list"],
   ));
+
+  await fireEvent.click(await screen.findByRole("checkbox", { name: "Read in parts" }));
+  await waitFor(() => expect(api.grantFileResourceAccess).toHaveBeenLastCalledWith(
+    "chat",
+    "resource-1",
+    ["read-range"],
+  ));
 });
 
 const documents = {

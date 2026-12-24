@@ -69,8 +69,8 @@ hidden fallback behavior.
   staying confined.
 - In the Windows sandbox, a Node.js backend can start child processes only with
   inherited `stdio`. A piped call hangs, and the `NUL` device is unavailable.
-- Existing packages keep the mode they declare. Kestral Pi and the packages
-  under `examples/` still declare `unsandboxed`.
+- Existing packages keep the mode they declare. The packages under
+  `apps/` still declare `unsandboxed`, except Documents on Windows and macOS.
 - Configured stdio servers with relative script/asset paths require an explicit
   owner choice to run without isolation.
 - Release builds require a user-level opt-in before any unsandboxed native app
@@ -126,18 +126,22 @@ hidden fallback behavior.
 
 These limits apply to the optional Documents app (`apps/documents`).
 
-- The parser runs only under Linux Bubblewrap. On Windows and macOS the
-  package does not build, and there is no unsandboxed fallback. The planned
-  path is to run the same parser contract under Kestral's packaged-backend
-  isolation, which now covers those platforms. The Python library server
-  itself is an unsandboxed native backend.
-- File Broker sources are limited to 512 KiB because the broker returns at
-  most one bounded segment from the start of a file to a surface. Larger
-  files, up to the configured budget and an 8 MiB ceiling, come from the
-  surface's file chooser instead. In browser-host mode that file is on the
-  browser's machine. Each additional 512 KiB part is a separate confirmed
-  action under the custom-surface guard above, and staged parts expire five
-  minutes after the last one.
+- On Linux the Python library server is an unsandboxed native backend and only
+  its parser is confined, in a Bubblewrap namespace of its own. On Windows and
+  macOS both run in Kestral's backend sandbox, so a parser taken over by a
+  hostile document could also read or change that library's index, though not
+  other files or the network. macOS does not enforce a memory limit: the parser
+  checks its own use twenty times a second and stops above 768 MiB, which a
+  taken-over parser could disable.
+- Files are limited to the configured budget and an 8 MiB ceiling. Each
+  512 KiB part of a file resource needs one read approval and one confirmed
+  action under the custom-surface guard above; a file chosen on the device
+  needs only the latter. In browser-host mode that file is on the browser's
+  machine. Staged parts expire five minutes after the last one.
+- Ranged File Broker reads recognize a changed file by its identity, size and
+  timestamps, and refuse a file modified within the last two seconds. A program
+  that rewrites a file and restores all of these can go unnoticed. On Windows a
+  file that another program holds open for writing is refused.
 - Retrieval is keyword FTS5 search with English OCR. There is no semantic
   search, visual reasoning, or language detection. Documents reports image
   regions on PDF text pages, OCR-only pages and images, embedded DOCX images
@@ -148,11 +152,16 @@ These limits apply to the optional Documents app (`apps/documents`).
   Documents shows per-part and per-stage status. A parser that has started
   cannot be cancelled; it finishes within its limits and its result is not
   indexed.
-- The backend cannot read host-stored app settings. The excerpt-count budget
-  therefore takes effect after the next indexing.
-- Grounded Chat answers and citations on the representative fixtures have not
-  been qualified with a real model, including a text-only model. Kestral does
-  not verify that a model quotes or attributes an excerpt correctly.
+- Documents does not yet use the app settings that Kestral sends with each
+  call. The excerpt-count budget therefore takes effect after the next indexing.
+- Grounded Chat answers were qualified only with small local text models, nine
+  questions and five short synthetic documents. The facts they gave were right,
+  but they left the source out of some answers and one model never finished the
+  question about an unread picture; the
+  [recorded results](https://github.com/ManuelZierl/kestral/tree/main/apps/documents#answers-from-a-real-model)
+  list them. Larger libraries, real documents and other models are untested.
+  Kestral does not verify that a model quotes or attributes an excerpt
+  correctly.
 
 ## Protocols and remote access
 

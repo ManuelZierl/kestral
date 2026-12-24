@@ -48,11 +48,14 @@ const RUNTIME_DIRS: &[&str] = &[
 /// does not cover it, `sysctl-read` rules do not either, and it would let the
 /// backend read other processes' arguments and environment, API keys included.
 /// The rule names no target, because macOS ignored `(target others)` here.
+/// The one exception lets a process look up itself: the first use of macOS's
+/// unified log does, and aborts the process when it is refused.
 const BASE_PROFILE: &str = r#"(version 1)
 (deny default)
 (allow process-fork)
 (allow signal (target same-sandbox))
 (deny process-info*)
+(allow process-info-pidinfo (target self))
 (allow dynamic-code-generation)
 (allow file-read* (literal "/"))
 (allow file-read* (literal "/dev/random") (literal "/dev/urandom") (literal "/dev/zero"))

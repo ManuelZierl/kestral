@@ -27,14 +27,14 @@ use super::{
     constrain_tool_schema_to_grants, file_broker_app_id, file_broker_handlers,
     file_broker_manifest, file_resource_grant_request, file_resource_registry_path,
     name_tool_resources, refuse_accepted_call, FileResourceGrantOperation,
-    FileResourceRegistryService, FileResourceStatus,
+    FileResourceRangeRequest, FileResourceRegistryService, FileResourceStatus,
 };
 
 #[test]
 fn bundled_manifest_identity_is_pinned_for_durable_installs() {
     assert_eq!(
         seal(file_broker_manifest()).content_hash,
-        "e1b9eb4163898ef0ff66a7c00b77e9e3f3de0bd6f29bf54a13b4b5e82c1f19f8"
+        "29647acec09d0ea20c83e796824132c13a766504066fe3c4b87f9803ba9518e7"
     );
 }
 
@@ -632,6 +632,215 @@ fn file_broker_bounded_read_truncates_large_file() {
         read.sha256,
         format!("{:x}", Sha256::digest(&expected.as_bytes()[..16]))
     );
+}
+
+fn range(resource_id: &ResourceId, offset: u64, version: Option<&str>) -> FileResourceRangeRequest {
+    FileResourceRangeRequest {
+        resource_id: resource_id.clone(),
+        relative_path: None,
+        offset_bytes: offset,
+        limit_bytes: Some(400_000),
+        file_version: version.map(Into::into),
+    }
+}
+
+/// Range reads refuse a file whose timestamps are too fresh to prove a change.
+fn let_timestamps_settle() {
+    std::thread::sleep(super::TIMESTAMP_RESOLUTION + std::time::Duration::from_millis(100));
+}
+
+fn decode(content: &str) -> Vec<u8> {
+    base64::engine::general_purpose::STANDARD
+        .decode(content)
+        .unwrap()
+}
+
+#[test]
+fn file_broker_ranges_reassemble_one_unchanged_file() {
+    let temp = temp_dir("ranges");
+    let path = temp.path().join("large.bin");
+    let bytes = (0..1_000_000u32)
+        .map(|index| (index % 251) as u8)
+        .collect::<Vec<_>>();
+    fs::write(&path, &bytes).unwrap();
+    let mut service = registry_service(temp.path());
+    let id = service
+        .register_resource(&path)
+        .unwrap()
+        .resource
+        .resource_id;
+
+    let fresh = service.read_range(&range(&id, 0, None)).unwrap_err();
+    assert!(fresh.contains("less than 2 seconds ago"), "{fresh}");
+    let_timestamps_settle();
+
+    let mut received = Vec::new();
+    let mut version = None;
+    loop {
+        let part = service
+            .read_range(&range(&id, received.len() as u64, version.as_deref()))
+            .unwrap();
+        let content = decode(&part.content_base64);
+        assert_eq!(part.offset_bytes, received.len() as u64);
+        assert_eq!(part.bytes_read, content.len());
+        assert_eq!(part.total_bytes, bytes.len() as u64);
+        assert_eq!(part.sha256, format!("{:x}", Sha256::digest(&content)));
+        received.extend(content);
+        assert_eq!(part.end_of_file, received.len() == bytes.len());
+        if part.end_of_file {
+            break;
+        }
+        version = Some(part.file_version);
+    }
+    assert_eq!(received, bytes);
+
+    let version = version.unwrap();
+    let end = service
+        .read_range(&range(&id, bytes.len() as u64, Some(&version)))
+        .unwrap();
+    assert!(end.end_of_file && end.bytes_read == 0);
+    let error = service
+        .read_range(&range(&id, bytes.len() as u64 + 1, Some(&version)))
+        .unwrap_err();
+    assert!(error.contains("past the end"), "{error}");
+    let error = service.read_range(&range(&id, 1, None)).unwrap_err();
+    assert!(error.contains("requires its file_version"), "{error}");
+    let mut unbounded = range(&id, 0, None);
+    unbounded.limit_bytes = Some(u64::MAX);
+    assert_eq!(
+        service.read_range(&unbounded).unwrap().bytes_read,
+        bytes.len()
+    );
+}
+
+#[test]
+fn file_broker_ranges_refuse_a_file_that_changed_midway() {
+    let temp = temp_dir("range-change");
+    let folder = temp.path().join("folder");
+    fs::create_dir_all(&folder).unwrap();
+    let mut service = registry_service(temp.path());
+    let id = service
+        .register_resource(&folder)
+        .unwrap()
+        .resource
+        .resource_id;
+    let request = |name: &str, offset, version: Option<&str>| FileResourceRangeRequest {
+        relative_path: Some(name.into()),
+        ..range(&id, offset, version)
+    };
+    let content = vec![b'a'; 500_000];
+    let names = ["same-size", "touched-back", "replaced", "grown"];
+    for name in names {
+        fs::write(folder.join(name), &content).unwrap();
+    }
+    let_timestamps_settle();
+    let versions = names.map(|name| {
+        let first = service.read_range(&request(name, 0, None)).unwrap();
+        assert!(!first.end_of_file);
+        first.file_version
+    });
+    assert_ne!(versions[0], versions[1], "versions must identify one file");
+
+    let other = vec![b'b'; content.len()];
+    fs::write(folder.join("same-size"), &other).unwrap();
+    // A program can set the modification time back, as archivers do.
+    let touched = folder.join("touched-back");
+    let modified = fs::metadata(&touched).unwrap().modified().unwrap();
+    fs::write(&touched, &other).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&touched)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    // Editors commonly save by renaming a new file over the old one.
+    fs::write(folder.join("new"), &content).unwrap();
+    fs::rename(folder.join("new"), folder.join("replaced")).unwrap();
+    std::io::Write::write_all(
+        &mut fs::OpenOptions::new()
+            .append(true)
+            .open(folder.join("grown"))
+            .unwrap(),
+        b"more",
+    )
+    .unwrap();
+
+    for settle in [false, true] {
+        if settle {
+            let_timestamps_settle();
+        }
+        for (name, version) in names.iter().zip(&versions) {
+            let error = service
+                .read_range(&request(name, 400_000, Some(version)))
+                .unwrap_err();
+            assert!(
+                error.contains("changed while it was read"),
+                "{name}: {error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn file_broker_ranges_stay_inside_the_resource() {
+    let temp = temp_dir("range-escape");
+    let root = temp.path().join("folder");
+    fs::create_dir_all(&root).unwrap();
+    let secret = temp.path().join("secret.txt");
+    write_file(&secret, "secret");
+    write_file(&root.join("inside.txt"), "inside");
+    let mut service = registry_service(temp.path());
+    let id = service
+        .register_resource(&root)
+        .unwrap()
+        .resource
+        .resource_id;
+    let_timestamps_settle();
+    let read = |path: &str| {
+        service.read_range(&FileResourceRangeRequest {
+            relative_path: Some(path.into()),
+            ..range(&id, 0, None)
+        })
+    };
+    let inside = read("inside.txt").unwrap();
+    assert_eq!(decode(&inside.content_base64), b"inside");
+    let error = read("../secret.txt").unwrap_err();
+    assert!(error.contains("invalid relative path"), "{error}");
+    assert!(read("").is_err(), "a folder is not a file");
+    if create_symlink_file(&secret, &root.join("link.txt")).is_ok() {
+        let error = read("link.txt").unwrap_err();
+        assert!(error.contains("escapes resource root"), "{error}");
+        // Swap the file for a symlink between two parts.
+        fs::remove_file(root.join("inside.txt")).unwrap();
+        create_symlink_file(&secret, &root.join("inside.txt")).unwrap();
+        let error = service
+            .read_range(&FileResourceRangeRequest {
+                relative_path: Some("inside.txt".into()),
+                ..range(&id, 1, Some(&inside.file_version))
+            })
+            .unwrap_err();
+        assert!(error.contains("escapes resource root"), "{error}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn file_broker_ranges_refuse_a_file_that_is_open_for_writing() {
+    let temp = temp_dir("range-writer");
+    let path = temp.path().join("file.txt");
+    write_file(&path, "content");
+    let mut service = registry_service(temp.path());
+    let id = service
+        .register_resource(&path)
+        .unwrap()
+        .resource
+        .resource_id;
+    let_timestamps_settle();
+    let writer = fs::OpenOptions::new().append(true).open(&path).unwrap();
+    let error = service.read_range(&range(&id, 0, None)).unwrap_err();
+    assert!(error.contains("open file"), "{error}");
+    drop(writer);
+    service.read_range(&range(&id, 0, None)).unwrap();
 }
 
 #[test]

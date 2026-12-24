@@ -19,6 +19,7 @@
   const OPERATIONS: { operation: FileResourceGrantOperation; capability: string; label: string }[] = [
     { operation: "list", capability: "file.list", label: "List files" },
     { operation: "read", capability: "file.read", label: "Read" },
+    { operation: "read-range", capability: "file.read-range", label: "Read in parts" },
     { operation: "create-or-replace", capability: "file.create-or-replace", label: "Create or replace files" },
     { operation: "delete", capability: "file.delete", label: "Delete files" },
   ];
