@@ -583,6 +583,14 @@ desktop host restarts automatically to apply the reset before opening any store.
 In backend-only mode, stop and restart the backend after scheduling the reset;
 the remote console must pair again.
 
+While a reset is scheduled, every page shows **Reset pending** with a **Cancel
+reset** button, and **System → System reset** offers **Keep my data**. Either
+one withdraws the reset: nothing is deleted at the next start. After a reset has
+run, Kestral shows **System reset finished** until you choose **Dismiss** or the
+backend restarts again. Browser-side settings such as custom themes and the
+sidebar layout are removed when the console first sees that the reset finished,
+not when it is scheduled.
+
 The action is deliberately difficult to trigger by accident. Open the review,
 read the scope, and type the exact profile-specific phrase shown by Kestral
 before the destructive action becomes available. The backend independently

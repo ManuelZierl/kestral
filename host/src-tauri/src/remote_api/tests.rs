@@ -551,6 +551,17 @@ fn state_change_notifications_exclude_read_commands() {
         state_change_scopes("rotate_mcp_export_token"),
         Some(&["mcp-export"][..])
     );
+    for command in [
+        "request_system_reset",
+        "cancel_system_reset",
+        "dismiss_system_reset_notice",
+    ] {
+        assert_eq!(
+            state_change_scopes(command),
+            Some(&["system-reset"][..]),
+            "{command}"
+        );
+    }
     assert_eq!(
         state_change_scopes("create_kestral_profile"),
         Some(&["profiles"][..])

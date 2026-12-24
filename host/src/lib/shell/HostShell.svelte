@@ -6,6 +6,7 @@
   import TrustedChrome from "$lib/chrome/TrustedChrome.svelte";
   import AppSidebar from "$lib/shell/AppSidebar.svelte";
   import MainSurface from "$lib/shell/MainSurface.svelte";
+  import SystemResetBanner from "$lib/shell/SystemResetBanner.svelte";
   import TopBar from "$lib/shell/TopBar.svelte";
   import type { Tab } from "$lib/stores/hostState";
   import { activeAppId } from "$lib/stores/hostState";
@@ -29,6 +30,7 @@
   <AppSidebar current={tab} onSelect={onSelectTab} />
   <section class="workspace">
     <TopBar {tab} />
+    <SystemResetBanner />
     <MainSurface flush={tab === "apps" && $activeAppId !== null}>
       {#if error}
         <div class="error" role="alert">

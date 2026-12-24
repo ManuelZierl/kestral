@@ -182,6 +182,7 @@ pub(crate) struct Host {
     /// apps are not managed here.
     app_manager: Arc<Mutex<AppManager>>,
     managed_app_transition: tauri::async_runtime::Mutex<()>,
+    completed_reset: system_reset::CompletedReset,
     paths: HostPaths,
 }
 
@@ -1454,6 +1455,21 @@ fn request_system_reset<R: Runtime>(
     Ok(SystemResetRequestResult {
         restart_required: false,
     })
+}
+
+#[tauri::command]
+fn get_system_reset_status(host: HostState<'_>) -> Result<system_reset::SystemResetStatus, String> {
+    system_reset::status(&host.paths, &host.completed_reset)
+}
+
+#[tauri::command]
+fn cancel_system_reset(host: HostState<'_>) -> Result<(), String> {
+    system_reset::cancel(&host.paths)
+}
+
+#[tauri::command]
+fn dismiss_system_reset_notice(host: HostState<'_>) {
+    host.completed_reset.dismiss();
 }
 
 #[tauri::command]
@@ -4215,6 +4231,7 @@ fn build_host_with_lock(
         ))),
         app_manager: Arc::new(Mutex::new(app_manager)),
         managed_app_transition: tauri::async_runtime::Mutex::new(()),
+        completed_reset: Default::default(),
         paths,
         file_resource_transition: tauri::async_runtime::Mutex::new(()),
     }))
@@ -4239,7 +4256,7 @@ fn setup_host(app: &tauri::App) -> Result<(), String> {
     )?;
     portable::apply_pending(&host_paths)?;
     profile_migration::run(&host_paths)?;
-    system_reset::apply_pending(&host_paths)?;
+    let reset_applied = system_reset::apply_pending(&host_paths)?;
     let notices = Arc::new(Mutex::new(
         TrustedNoticeStore::new(host_paths.notices_path().to_path_buf())
             .map_err(|error| error.to_string())?,
@@ -4252,6 +4269,7 @@ fn setup_host(app: &tauri::App) -> Result<(), String> {
         pending,
         notices,
     )?;
+    host.completed_reset.record(reset_applied);
     let surface_server = surface_ui::RunningSurfaceServer::start(host.surface_ui.clone())?;
     *host
         .surface_server
@@ -4556,6 +4574,9 @@ pub fn run() {
             remove_chat_contribution,
             get_config_storage_info,
             get_active_kestral_profile,
+            get_system_reset_status,
+            cancel_system_reset,
+            dismiss_system_reset_notice,
             get_app_config,
             get_host_config,
             get_portable_recovery_status,

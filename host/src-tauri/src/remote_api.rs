@@ -581,6 +581,12 @@ async fn dispatch(
                 restart_required: true,
             }))
         }
+        "get_system_reset_status" => done!(crate::get_system_reset_status(state!())),
+        "cancel_system_reset" => done!(crate::cancel_system_reset(state!())),
+        "dismiss_system_reset_notice" => {
+            crate::dismiss_system_reset_notice(state!());
+            done!(Ok::<_, String>(()))
+        }
         "export_portable_profile" => done!(crate::portable::export(
             &host.paths,
             std::path::Path::new(&argument::<String>(&arguments, "destination")?)
@@ -1026,6 +1032,9 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         "create_kestral_profile" | "delete_kestral_profile" | "import_portable_profile" => {
             Some(&["profiles"])
         }
+        "request_system_reset" | "cancel_system_reset" | "dismiss_system_reset_notice" => {
+            Some(&["system-reset"])
+        }
         // Reads and operations with private state or their own event channel.
         // Command parity tests require an explicit choice for each addition.
         "app_surface_events"
@@ -1079,7 +1088,7 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "open_surface"
         | "plan_managed_app_transition"
         | "put_surface_state"
-        | "request_system_reset"
+        | "get_system_reset_status"
         | "resolve_approval"
         | "resolve_install_approval"
         | "resolve_llm_oauth_prompt"
@@ -1647,7 +1656,7 @@ pub fn run_from_env() -> Result<(), String> {
     )?;
     crate::portable::apply_pending(&host_paths)?;
     crate::profile_migration::run(&host_paths)?;
-    crate::system_reset::apply_pending(&host_paths)?;
+    let reset_applied = crate::system_reset::apply_pending(&host_paths)?;
     if std::env::var_os("KESTRAL_WORKER_RESOURCE_DIR").is_none() {
         if let Some(resource_dir) = std::env::var_os("HOST_RESOURCE_DIR") {
             std::env::set_var("KESTRAL_WORKER_RESOURCE_DIR", resource_dir);
@@ -1675,6 +1684,7 @@ pub fn run_from_env() -> Result<(), String> {
         next_request_id: AtomicU64::new(0),
     });
     let host = crate::build_host_with_lock(host_paths, profile_lock, chrome, pending, notices)?;
+    host.completed_reset.record(reset_applied);
     let oauth_events = events.clone();
     host.oauth.set_publisher(Arc::new(move |event| {
         oauth_events.publish(CHROME_OAUTH_EVENT, event)

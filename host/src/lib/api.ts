@@ -1684,6 +1684,17 @@ export const revokePublisherKey = (request: RevokeKeyRequest) =>
   invoke<TrustRecord[]>("revoke_publisher_key", { request });
 export const getHostConfig = () => invoke<HostConfig>("get_host_config");
 export const getConfigStorageInfo = () => invoke<ConfigStorageInfo>("get_config_storage_info");
+export interface SystemResetStatus {
+  pending_since: string | null;
+  completed_at: string | null;
+}
+
+export const getSystemResetStatus = () => invoke<SystemResetStatus>("get_system_reset_status");
+
+export const cancelSystemReset = () => invoke<void>("cancel_system_reset");
+
+export const dismissSystemResetNotice = () => invoke<void>("dismiss_system_reset_notice");
+
 export const requestSystemReset = (confirmation: string) =>
   invoke<SystemResetRequestResult>("request_system_reset", { confirmation });
 export const updateHostConfig = (patch: JsonObject) =>
