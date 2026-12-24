@@ -232,6 +232,14 @@
           { ...card, oauthStatus: "connected" },
           `${target.accountLabel} connected.`,
         ));
+      } else if (result.status === "cancelled") {
+        updateCard(target.cardKey, (card) => ({
+          ...card,
+          busy: false,
+          message: "Sign-in cancelled.",
+          messageKind: null,
+          oauthStatus: target.previousStatus,
+        }));
       } else {
         updateCard(target.cardKey, (card) => saveFailure(
           { ...card, oauthStatus: target.previousStatus },

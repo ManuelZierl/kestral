@@ -195,8 +195,9 @@ account. It does not use an OpenAI API key or OpenAI API billing.
    can list the worker's bundled Codex catalog before sign-in.
 3. Choose **Connect ChatGPT account**.
 4. In the verified host dialog, choose **Browser login** for a desktop host. In
-   split mode, choose **Device code login** because the provider worker and its
-   callback listener run on the Ubuntu backend.
+   browser access and split mode, **Device code login** is preselected because
+   the provider worker and its callback listener run on the host. **Cancel**
+   closes the dialog.
 5. Complete the OpenAI sign-in page. Return to Kestral and confirm that the
    account status says **Connected**.
 6. Select the profile under **Default for Chat** on the same page and accept the

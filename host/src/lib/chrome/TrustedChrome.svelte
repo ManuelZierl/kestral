@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
-  import { listenHostEvent, openExternalUrl } from "$lib/hostTransport";
+  import { get } from "svelte/store";
+  import { isRemoteTransport, listenHostEvent, openExternalUrl } from "$lib/hostTransport";
   import {
     dismissTimedOutRequest,
     listTimedOutRequests,
@@ -28,6 +29,7 @@
     recordOAuthSessionResult,
     setPendingChromeRequests,
     startedOAuthSessions,
+    oauthSessionResults,
   } from "$lib/stores/chromeState";
   import { appendTrustedNotice } from "$lib/stores/trustedNotices";
   import { openAppPermissions, openActivity, openPermission } from "$lib/stores/navigation";
@@ -126,6 +128,11 @@
   }
 
   const SETTLE_MS = 700;
+  const DEVICE_CODE = "device_code";
+
+  function optionLabel(label: string): string {
+    return isRemoteTransport() ? label.replace(/ \(default\)$/, "") : label;
+  }
   const APPROVAL_SECONDS = 300;
 
   function timeLeft(expiresAt: string): string {
@@ -211,6 +218,12 @@
     void loadTimedOut();
     const unlistenOAuth = listenHostEvent<LlmOAuthEvent>("trusted-chrome:oauth", (event) => {
       oauthQueue = applyOAuthEvent(oauthQueue, event);
+      if (event.kind === "cancelled") {
+        recordOAuthSessionResult({ sessionId: event.session_id, status: "cancelled", message: null });
+        forgetStartedOAuthSession(event.session_id);
+        advance();
+        return;
+      }
       if (event.kind === "completed" || event.kind === "failed") {
         recordOAuthSessionResult({
           sessionId: event.session_id,
@@ -218,8 +231,10 @@
           message: event.kind === "failed" ? event.message : null,
         });
       }
-      activeInteraction ??= "oauth";
-      deferred = false;
+      if (oauthQueue.length > 0) {
+        activeInteraction ??= "oauth";
+        deferred = false;
+      }
     });
     const unlistenDownload = listenHostEvent<HostDownloadEvent>("host-download:event", (event) => {
       const id = ++nextDownloadNoticeId;
@@ -262,7 +277,16 @@
     });
     const unsubscribeStarted = startedOAuthSessions.subscribe((sessions) => {
       for (const sessionId of sessions) {
+        if (oauthQueue.some((session) => session.sessionId === sessionId)) continue;
+        // A sign-in can end before its start call has returned here.
+        const ended = get(oauthSessionResults).find((result) => result.sessionId === sessionId);
+        if (ended?.status === "cancelled") continue;
         oauthQueue = registerOAuthSession(oauthQueue, sessionId);
+        if (ended) {
+          oauthQueue = applyOAuthEvent(oauthQueue, ended.status === "completed"
+            ? { kind: "completed", session_id: sessionId }
+            : { kind: "failed", session_id: sessionId, message: ended.message ?? "" });
+        }
         activeInteraction ??= "oauth";
       }
     });
@@ -414,8 +438,12 @@
   $effect(() => {
     if (!currentOAuth) return;
     currentOAuth.sessionId;
-    currentOAuth.prompt?.promptId;
-    oauthValue = "";
+    const prompt = currentOAuth.prompt?.value;
+    // A browser sign-in redirects to the host machine, which a remote browser is not on.
+    oauthValue = isRemoteTransport() && prompt?.type === "select"
+      && prompt.options.some((option) => option.id === DEVICE_CODE)
+      ? DEVICE_CODE
+      : "";
     oauthError = null;
     void tick().then(() => {
       const promptControl = oauthPrompt?.querySelector<HTMLInputElement>("input");
@@ -827,7 +855,7 @@
                       bind:group={oauthValue}
                       disabled={oauthBusy}
                     />
-                    <span><strong>{option.label}</strong>{#if option.description}<small>{option.description}</small>{/if}</span>
+                    <span><strong>{optionLabel(option.label)}</strong>{#if option.description}<small>{option.description}</small>{/if}</span>
                   </label>
                 {/each}
               </fieldset>

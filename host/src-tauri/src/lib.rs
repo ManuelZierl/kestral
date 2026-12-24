@@ -4210,10 +4210,18 @@ async fn start_llm_oauth(host: HostState<'_>, connector_id: String) -> Result<St
                 }
             }
             Err(error) => {
-                let _ = host.oauth.publish(OAuthPublicEvent::Failed {
-                    session_id: task_session_id.clone(),
-                    message: bounded_public_error(error.to_string()),
-                });
+                let _ = host
+                    .oauth
+                    .publish(if host.oauth.was_cancelled(&task_session_id) {
+                        OAuthPublicEvent::Cancelled {
+                            session_id: task_session_id.clone(),
+                        }
+                    } else {
+                        OAuthPublicEvent::Failed {
+                            session_id: task_session_id.clone(),
+                            message: bounded_public_error(error.to_string()),
+                        }
+                    });
             }
         }
         host.oauth.finish(&task_session_id);

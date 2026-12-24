@@ -70,6 +70,22 @@ pub enum OAuthPublicEvent {
         session_id: String,
         message: String,
     },
+    /// The person stopped it; nothing went wrong.
+    Cancelled {
+        session_id: String,
+    },
+}
+
+impl OAuthPublicEvent {
+    /// The session an event ends, if it ends one.
+    pub(crate) fn ends(&self) -> Option<&str> {
+        match self {
+            Self::Completed { session_id }
+            | Self::Failed { session_id, .. }
+            | Self::Cancelled { session_id } => Some(session_id),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -85,6 +101,7 @@ pub enum OAuthControl {
 struct OAuthSession {
     sender: mpsc::Sender<OAuthControl>,
     prompt_id: Option<String>,
+    cancelled: bool,
 }
 
 type OAuthPublisher = dyn Fn(&OAuthPublicEvent) -> Result<(), String> + Send + Sync;
@@ -134,6 +151,7 @@ impl PendingOAuthSessions {
             OAuthSession {
                 sender,
                 prompt_id: None,
+                cancelled: false,
             },
         );
         Ok(())
@@ -187,6 +205,7 @@ impl PendingOAuthSessions {
             ));
         }
         session.prompt_id = None;
+        session.cancelled |= cancelled;
         session
             .sender
             .send(OAuthControl::PromptResponse {
@@ -198,17 +217,26 @@ impl PendingOAuthSessions {
     }
 
     pub fn cancel(&self, session_id: &str) -> Result<(), String> {
-        let entries = self
+        let mut entries = self
             .entries
             .lock()
             .map_err(|_| "OAuth sessions lock poisoned".to_string())?;
         let session = entries
-            .get(session_id)
+            .get_mut(session_id)
             .ok_or_else(|| format!("no active OAuth session '{session_id}'"))?;
+        session.cancelled = true;
         session
             .sender
             .send(OAuthControl::Cancel)
             .map_err(|_| "OAuth session has already ended".to_string())
+    }
+
+    pub(crate) fn was_cancelled(&self, session_id: &str) -> bool {
+        self.entries.lock().is_ok_and(|entries| {
+            entries
+                .get(session_id)
+                .is_some_and(|session| session.cancelled)
+        })
     }
 
     pub fn finish(&self, session_id: &str) {

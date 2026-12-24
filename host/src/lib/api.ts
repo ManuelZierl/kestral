@@ -1036,7 +1036,8 @@ export type LlmOAuthEvent =
       prompt: LlmOAuthPrompt;
     }
   | { kind: "completed"; session_id: string }
-  | { kind: "failed"; session_id: string; message: string };
+  | { kind: "failed"; session_id: string; message: string }
+  | { kind: "cancelled"; session_id: string };
 
 export type ChromeNotice =
   | {

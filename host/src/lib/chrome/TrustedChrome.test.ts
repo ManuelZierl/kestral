@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   resolveApproval: vi.fn(),
   resolveInstallApproval: vi.fn(),
   listTimedOut: vi.fn(),
+  remote: { value: false },
   dismissTimedOut: vi.fn(),
 }));
 
@@ -29,6 +30,7 @@ vi.mock("$lib/hostTransport", () => ({
     return () => mocks.handlers.delete(event);
   }),
   openExternalUrl: mocks.openUrl,
+  isRemoteTransport: () => mocks.remote.value,
 }));
 
 vi.mock("$lib/api", async (importOriginal) => {
@@ -57,6 +59,7 @@ beforeEach(() => {
   mocks.resolveApproval.mockResolvedValue(undefined);
   mocks.resolveInstallApproval.mockResolvedValue(undefined);
   mocks.listTimedOut.mockResolvedValue([]);
+  mocks.remote.value = false;
   mocks.dismissTimedOut.mockResolvedValue(undefined);
   startedOAuthSessions.set([]);
   oauthSessionResults.set([]);
@@ -405,15 +408,63 @@ describe("TrustedChrome OAuth", () => {
   it("announces completion and keeps terminal failures closable", async () => {
     render(TrustedChrome, { onReady: vi.fn() });
     await waitFor(() => expect(mocks.handlers.has("trusted-chrome:oauth")).toBe(true));
+    emit({ kind: "progress", session_id: "complete-session", message: "Working" });
     emit({ kind: "completed", session_id: "complete-session" });
 
     const completion = await screen.findByText(/model account is connected/);
     expect(completion.getAttribute("aria-live")).toBe("assertive");
     await fireEvent.click(screen.getByRole("button", { name: "Close" }));
 
+    emit({ kind: "progress", session_id: "failed-session", message: "Working" });
     emit({ kind: "failed", session_id: "failed-session", message: "Provider rejected sign-in" });
     expect((await screen.findByRole("alert")).textContent).toContain("Provider rejected sign-in");
     expect(screen.getByRole("button", { name: "Close" })).toBeTruthy();
+  });
+
+  it("does not bring back a sign-in that already ended", async () => {
+    render(TrustedChrome, { onReady: vi.fn() });
+    await waitFor(() => expect(mocks.handlers.has("trusted-chrome:oauth")).toBe(true));
+
+    emit({ kind: "failed", session_id: "old-session", message: "request cancelled" });
+
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(get(pendingChromeRequests)).toBe(0);
+  });
+
+  it("closes quietly when a sign-in is cancelled", async () => {
+    render(TrustedChrome, { onReady: vi.fn() });
+    await waitFor(() => expect(mocks.handlers.has("trusted-chrome:oauth")).toBe(true));
+    emit({ kind: "progress", session_id: "session", message: "Working" });
+    await screen.findByRole("alertdialog");
+
+    emit({ kind: "cancelled", session_id: "session" });
+
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(screen.queryByText(/Sign-in failed/)).toBeNull();
+  });
+
+  it("preselects the device code on a remote host", async () => {
+    mocks.remote.value = true;
+    render(TrustedChrome, { onReady: vi.fn() });
+    await waitFor(() => expect(mocks.handlers.has("trusted-chrome:oauth")).toBe(true));
+
+    emit({
+      kind: "prompt",
+      session_id: "session",
+      prompt_id: "method",
+      prompt: {
+        type: "select",
+        message: "Choose how to sign in",
+        options: [
+          { id: "browser", label: "Browser login (default)", description: null },
+          { id: "device_code", label: "Device code login (headless)", description: null },
+        ],
+      },
+    });
+
+    const device = await screen.findByRole("radio", { name: "Device code login (headless)" });
+    await waitFor(() => expect((device as HTMLInputElement).checked).toBe(true));
+    expect(screen.getByRole("radio", { name: "Browser login" })).toBeTruthy();
   });
 });
 

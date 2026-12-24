@@ -130,6 +130,17 @@ impl RemoteEventHub {
         Ok(())
     }
 
+    fn forget_oauth_session(&self, session_id: &str) -> Result<(), String> {
+        self.events
+            .lock()
+            .map_err(|_| "remote event queue lock poisoned".to_string())?
+            .retain(|record| {
+                record.event != CHROME_OAUTH_EVENT
+                    || record.payload.get("session_id").and_then(Value::as_str) != Some(session_id)
+            });
+        Ok(())
+    }
+
     fn since(&self, sequence: u64) -> Result<RemoteEventBatch, String> {
         self.events
             .lock()
@@ -1724,6 +1735,10 @@ pub fn run_from_env() -> Result<(), String> {
     host.completed_reset.record(reset_applied);
     let oauth_events = events.clone();
     host.oauth.set_publisher(Arc::new(move |event| {
+        // A finished sign-in must not come back when a page replays events.
+        if let Some(session_id) = event.ends() {
+            oauth_events.forget_oauth_session(session_id)?;
+        }
         oauth_events.publish(CHROME_OAUTH_EVENT, event)
     }))?;
     let state = Arc::new(ServerState {
