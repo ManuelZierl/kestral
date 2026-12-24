@@ -1519,7 +1519,7 @@
         {/if}
       </div>
       {#if unavailableEngine}
-        <p class="profile-help" role="status">
+        <p class="engine-notice" role="status">
           {#if $activeChatThread?.identity_id}
             This chat's identity uses {unavailableEngine.name}, which is not available. {unavailableEngine.reason}
           {:else}
@@ -1528,7 +1528,7 @@
           <button type="button" class="mini-btn ghost" onclick={() => currentTab.set("apps")}>Open Apps</button>
         </p>
       {:else if $activeChatThread?.chat_agent_engine_state?.status}
-        <p class="profile-help" role="status">
+        <p class="engine-notice" role="status">
           <strong>{$activeChatThread.chat_agent_engine_state.status === "fallback" ? "Using Plain LLM." : $activeChatThread.chat_agent_engine_state.status}</strong>
           {#if $activeChatThread.chat_agent_engine_state.fallback_reason}
             {$activeChatThread.chat_agent_engine_state.fallback_reason}
@@ -2297,6 +2297,16 @@
     justify-content: center;
     gap: 0.75rem;
     flex-wrap: wrap;
+  }
+  .engine-notice {
+    width: min(100%, 46rem);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.25rem 0.5rem;
+    margin: 0;
+    color: var(--color-text-muted);
+    font-size: 0.8rem;
   }
   .model-profile-help {
     flex: 1 1 18rem;
