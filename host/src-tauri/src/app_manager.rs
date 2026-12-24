@@ -28,7 +28,6 @@ use app_host_kernel::invocation::CapabilityHandler;
 use app_host_kernel::kernel::{GrantApproval, Kernel, PreparedGrant, PreparedInstall};
 use app_host_kernel::manifest::{AppManifest, ExtensionContribution, GrantRequest};
 use app_host_kernel::primitives::grant::GrantScope;
-use mcp_adapter::stdio::{app_container_moniker, delete_app_container_profile};
 use mcp_adapter::McpClient;
 
 use crate::agent_worker::KernelInvokerClient;
@@ -964,15 +963,6 @@ impl AppManager {
             let owner = AppId::new(id);
             for name in &record.purge_secret_names {
                 config.clear_secret_persisted(&owner, name)?;
-            }
-        }
-        let payload_dir = PathBuf::from(&self.active_revision(&record)?.payload_dir);
-        if let Ok(document) = package::read_document(&payload_dir) {
-            if matches!(
-                document.backend,
-                Backend::McpStdio { .. } | Backend::Executable { .. } | Backend::AgentWorker { .. }
-            ) {
-                let _ = delete_app_container_profile(&app_container_moniker(id));
             }
         }
         if record.purge_data {

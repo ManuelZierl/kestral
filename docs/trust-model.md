@@ -26,7 +26,7 @@ authority. A sandboxed app surface does not sandbox its backend.
 | Host trusted chrome | Approval prompts, permission dialogs, app identity badges, dangerous-action confirmations, secret entry, data-access indicators, and warnings | Acting on behalf of an app without kernel mediation |
 | Remote owner console | Complete authenticated host administration and trusted approval presentation for the paired owner | Tenant isolation, capability-scoped integration, or ordinary app UI |
 | App surface | Displaying app content, emitting declared intents, and requesting user-owned downloads | Trusted prompts, direct execution, secrets, Tauri, direct filesystem or path access, kernel access, choosing a native download path, or imitating/overlaying trusted chrome |
-| App backend | Implementing declared capabilities | Conferring its own grants or provenance; native code is still OS-powerful in the 0.1 series |
+| App backend | Implementing declared capabilities | Conferring its own grants or provenance; unsandboxed native code keeps the OS account's authority |
 | Remote MCP client/server | Protocol messages and advertised metadata | Authority claims; grants remain authoritative |
 
 ## Enforced properties
@@ -411,31 +411,74 @@ isolation run as the backend operating-system account. Kernel grants constrain
 actions sent through the host, not direct OS filesystem or network access by
 that process. Sandboxed app UI does not make its backend sandboxed.
 
-On supported Linux x86-64 and ARM64 hosts, a packaged `mcp-stdio` or
-`executable` backend with `authority_mode: "sandboxed"` uses Bubblewrap. It has
-a separate process, mount, IPC, and network view, cannot create network sockets
-or connect to host Unix sockets, cannot use the kernel keyring API, and
-receives no ambient environment or file descriptors. It can read
-its package payload and the host's system binary and library directories, write
-its own app-data directory, and use private scratch space and basic virtual
-devices. This trusts the host kernel, administrator-managed runtime, and the
-filesystem supplied by the host. It does not enforce resource quotas or
-reverse-isolate app data from other unsandboxed processes on the host. If the
-required isolation cannot be established, Kestral refuses to run the backend;
-it does not retry without the sandbox.
+### Backend sandbox
 
-Configured stdio tool servers use the same Linux Bubblewrap policy by default.
-Because they are not packaged with a declared payload, the launcher mounts only
-the command's explicitly referenced absolute executable/script/asset files
-read-only and gives the process a private writable data directory inside the
-profile, never a shared temporary path. Relative
-script and asset paths cannot be resolved in this mode. If Bubblewrap is
-unavailable, the command needs that unsupported layout, or the isolated server
-fails before it connects, Kestral refuses the normal connection and shows an
-explicit **Connect without isolation** choice beside the reason and the server's
-last error output. A command that does not exist gets no such choice. The choice is an owner confirmation of residual filesystem and network
-authority; it is never an automatic fallback. Windows and other unsupported
-platforms do not claim OS isolation for configured stdio servers.
+A packaged `mcp-stdio`, `executable`, or `agent-worker` backend with
+`authority_mode: "sandboxed"`, its app-data migration command, and every
+normally connected stdio tool server run inside the operating system's own
+sandbox:
+
+| | Linux x86-64 and ARM64 | Windows | macOS |
+|---|---|---|---|
+| Mechanism | Bubblewrap namespaces and a syscall filter | AppContainer without capabilities, in a Job Object | Seatbelt profile applied by `sandbox-exec` |
+| Readable | The package payload or the files a tool server names, plus the system binary and library directories | The same, plus whatever Windows opens to all app packages, such as the Windows and Program Files directories | The same, plus system frameworks, the command-line developer tools, `/Library/Frameworks`, and Homebrew program directories |
+| Writable | App data and private scratch space | App data and private scratch space | App data and private scratch space |
+| Network | No socket can be created | Denied by Windows, loopback included | Denied, Unix sockets included |
+| Other processes | Separate process view | Not openable; the Job Object ends all descendants | No signals or inspection; the process group is ended |
+
+An agent worker has no app data of its own. It gets the payload, the exact
+Node.js executable that the host selected, and scratch space that is discarded
+when it ends; all model and tool access goes through mediated callbacks.
+
+A sandboxed process receives no ambient environment, credentials, or file
+handles. Kestral reports sandbox support only after a real process has been
+started under the policy. On Windows and macOS that check also tries to read a
+file outside the sandbox and to connect to a listener on the host, and must fail
+at both. Windows repeats it before a launch when the last success is older than
+five minutes, because Windows services enforce the network rule and can be
+turned off. If the required isolation cannot be established, Kestral refuses to
+run the backend and states the reason. It never retries without the sandbox, and
+the unsafe-backend opt-in does not override the refusal.
+
+The sandbox trusts the operating system, its administrators, and the host
+filesystem. It does not:
+
+- limit CPU, memory, or disk use;
+- protect app data from other unsandboxed processes of the same account;
+- cover files on Windows volumes without access control lists (FAT, exFAT), or
+  files whose Windows permissions already admit all app packages;
+- separate a Windows process from the clipboard and other shared state of the
+  signed-in desktop session;
+- guarantee on macOS that a hostile process which leaves its process group ends
+  with the host. It stays confined, but can keep running.
+
+Apple has deprecated `sandbox-exec` and does not document its profile language.
+No supported replacement confines an arbitrary child process. If a macOS release
+removes or changes it, the check fails and sandboxed launches are refused.
+
+On Windows, Kestral adds a permission entry for the backend's own package
+identity to the payload, the app data, and each named file. That identity is
+derived from exactly those paths, so the entry gives no other app, and no other
+data revision of the same app, any access. Entries on named files are removed
+when the last process using them ends; a host crash can leave one behind.
+
+### Tool servers and residual unsandboxed code
+
+Because a configured stdio tool server has no declared payload, the launcher
+opens only the command and the absolute script and asset files that its
+configuration names, read-only, and gives the process a private writable data
+directory inside the profile, never a shared temporary path. Relative script and
+asset paths cannot be resolved in this mode. If the sandbox is unavailable, the
+command needs an unsupported layout, or the isolated server fails before it
+connects, Kestral refuses the normal connection and shows an explicit **Connect
+without isolation** choice beside the reason and the server's last error output.
+A command that does not exist gets no such choice. The choice is an owner
+confirmation of residual filesystem and network authority; it is never an
+automatic fallback.
+
+A package that declares `"unsandboxed"` activates in release builds only after
+the host-wide unsafe-backend opt-in, and every install and update review repeats
+the warning.
 
 Package-declared app-data migration commands are native backend code with the
 same authority mode as their app backend. They are not kernel capabilities and
@@ -547,8 +590,8 @@ not OS isolation from some other unsandboxed process running as the same account
 
 The host uses bounded process handling, strips ambient credentials from worker
 protocols, verifies packaged payloads, and surfaces the authority mode. Those
-controls contain failures and reduce accidental authority; they are not an OS
-sandbox.
+controls contain failures and reduce accidental authority; they are not the
+[backend sandbox](#backend-sandbox).
 
 Host-owned JSON files are owner-only on Unix. This prevents other local OS
 accounts from reading profile metadata through permissive default umasks, but

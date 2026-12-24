@@ -1317,25 +1317,48 @@ See [using memory]({{ internal_link_prefix }}{% link user-guide.md %}#scoped-mem
 See [Agent workers]({{ internal_link_prefix }}{% link agent-workers.md %}) for the complete version 1
 message contract, limits, callback mediation, progress, and cancellation rules.
 
-Native backend kinds declare `authority_mode`. On Linux x86-64 and ARM64,
-`"sandboxed"` is available for packaged `mcp-stdio` and `executable` backends
-and their app-data migration commands. The host requires the distribution's
-Bubblewrap 0.8 or newer at `/usr/bin/bwrap`, Linux 5.11 or newer, and a system
-policy that permits the required user namespaces and syscall filtering. Commands
-and their interpreters must be in the payload or available under `/usr/bin` or
-`/bin`; bring any runtime assets not
-present in the standard system binary/library directories in the payload. Use
-`APP_HOST_PAYLOAD_DIR` and `APP_HOST_DATA_DIR` for the read-only payload and
-writable app data (the working directory). `/tmp` is private scratch space.
-Do not rely on the host home directory, ambient credentials, or direct sockets,
-even for localhost. Missing sandbox support refuses activation, with no fallback.
-Production packages using `"unsandboxed"` still require the host's explicit
-unsafe-backend opt-in. Configured standalone stdio servers use the same Linux
-Bubblewrap policy by default; their command and script/asset paths must be
-absolute in sandboxed mode. An owner may explicitly choose the visible
-**Connect without isolation** action when that policy cannot run. Windows and
-other unsupported platforms do not claim OS isolation. Agent workers do not use
-the Linux sandbox in this release.
+Native backend kinds declare `authority_mode`. `"sandboxed"` is available for
+`mcp-stdio`, `executable`, and `agent-worker` backends and for app-data migration
+commands. The contract is the same on every platform:
+
+- The payload is readable at `APP_HOST_PAYLOAD_DIR`; nothing in it is writable.
+- App data is writable at `APP_HOST_DATA_DIR`, which is also the working
+  directory. An `agent-worker` has no app data: that variable is absent and the
+  process starts in its scratch space.
+- Scratch space is private and temporary. Use the platform's temporary
+  directory (`TMPDIR`, or `TEMP` on Windows; `os.tmpdir()` in Node.js).
+- There is no network, not even localhost, and no ambient environment, home
+  directory, or credentials. Child processes run inside the same sandbox.
+- Paths may be remapped. Use the variables above, not host paths.
+
+Runtime files that the payload does not contain must come from the locations a
+platform allows:
+
+| Platform | Requirements | Commands and runtimes outside the payload |
+|---|---|---|
+| Linux x86-64, ARM64 | Bubblewrap 0.8 or newer at `/usr/bin/bwrap`, Linux 5.11 or newer, and a policy that permits its user namespaces and syscall filter | Under `/usr/bin` or `/bin` |
+| Windows | An NTFS or ReFS volume and the running Windows Firewall services | The resolved command itself, plus files that Windows opens to all app packages, such as Program Files |
+| macOS | `/usr/bin/sandbox-exec` | The resolved command itself, `/usr/bin`, `/bin`, the command-line developer tools, `/Library/Frameworks`, and Homebrew's program directories |
+
+On Windows, parent directories of the payload cannot be inspected, so code that
+resolves its own real path fails. Kestral sets `NODE_PRESERVE_SYMLINKS` and
+`NODE_PRESERVE_SYMLINKS_MAIN` for Node.js. The `NUL` device is unavailable
+there, and Node.js cannot create the pipes that `child_process` uses by default:
+start child processes with `stdio: "inherit"`, because a piped call does not
+return and an ignored stream prevents the start. A payload or app-data directory
+that contains a symbolic link or junction is refused there.
+
+Kestral supplies the Node.js runtime for a sandboxed `agent-worker`. Bundle the
+worker's dependencies in the payload.
+
+If the sandbox is not available, activation or launch is refused with the
+reason; there is no fallback. Production packages using `"unsandboxed"` still
+require the host's explicit unsafe-backend opt-in. Configured standalone stdio
+servers use the same sandbox by default; their script and asset paths must be
+absolute. An owner may explicitly choose the visible **Connect without
+isolation** action when that policy cannot run. See
+[Backend sandbox]({{ internal_link_prefix }}{% link trust-model.md %}#backend-sandbox)
+for the exact boundary and its limits.
 
 At activation, MCP-backed packages must advertise tools matching their static
 capability declarations. A mismatch blocks activation.

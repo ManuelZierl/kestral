@@ -478,7 +478,8 @@ fn isolated_stdio(
             .unwrap_or("not supported on this platform");
         return Err(format!("{SANDBOX_UNAVAILABLE}: {reason}"));
     }
-    if !command.contains(std::path::MAIN_SEPARATOR)
+    if cfg!(target_os = "linux")
+        && !command.contains(std::path::MAIN_SEPARATOR)
         && !["/usr/bin", "/bin"]
             .iter()
             .any(|dir| Path::new(dir).join(command).is_file())

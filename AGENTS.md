@@ -21,8 +21,8 @@ provenance. Apps live in userland.
 Users choose which apps to install. Installation is not blanket mediated
 authority: the host enforces manifests, grants, trusted chrome, sandboxed
 intent-only surfaces, Runs, and provenance for actions routed through Kestral.
-Native backends remain OS-powerful until process, filesystem, and network
-isolation exists, so their direct behavior lies outside that grant boundary.
+Unsandboxed native backends remain OS-powerful, so their direct behavior lies
+outside that grant boundary; the OS backend sandbox is separate from grants.
 
 The self-contained product and architecture documentation lives under `docs/`.
 Read `docs/architecture.md` and `docs/trust-model.md` before changing system
@@ -198,11 +198,12 @@ kernel/
 │   │   ├── protocol.rs     # versions, tool defs (input+output schemas), result extraction
 │   │   ├── transport.rs    # McpTransport trait: request/notify/shutdown, timeout+cancel
 │   │   ├── stdio.rs        # child-process stdio transport (newline JSON-RPC)
+│   │   ├── stdio/          # process launch + one OS sandbox launcher per platform
 │   │   ├── http.rs         # MCP Streamable HTTP: sessions, version headers, JSON+SSE
 │   │   ├── client.rs       # session: initialize handshake, paginated tools/list, calls
 │   │   ├── bridge.rs       # degraded-mode bridge: tools → sealed manifest + handlers
 │   │   └── errors.rs       # McpError; all remote failures contained as invocation failures
-│   └── tests/              # bridge tests (criterion 5) + stdio/HTTP conformance suites
+│   └── tests/              # bridge tests (criterion 5), stdio/HTTP conformance, adversarial sandbox suites
 │
 ├── host/                   # Tauri 2 + SvelteKit shell
 │   ├── package.json        # npm scripts: dev, build, check, test (vitest)

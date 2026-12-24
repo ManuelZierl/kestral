@@ -94,11 +94,13 @@ package can activate.
 The per-user, non-administrator procedure and its broad security effect are
 documented under [Agent Engine opt-in]({{ internal_link_prefix }}{% link getting-started.md %}#agent-engine-opt-in).
 
-Packaged stdio and executable backends marked **sandboxed** can run on Linux
-x86-64 and ARM64 when the distribution's Bubblewrap is installed at
-`/usr/bin/bwrap` and the host permits the required isolation. Kestral refuses
-activation visibly if the sandbox is unavailable. The unsafe-backend opt-in
-does not override this refusal.
+Backends marked **sandboxed**, agent workers included, run in the operating
+system's sandbox: Bubblewrap at `/usr/bin/bwrap` on Linux x86-64 and ARM64,
+AppContainer on Windows, and `sandbox-exec` on macOS. They reach their package,
+their own app data, and system runtime files, but not your other files or the
+network. Kestral refuses activation visibly if the sandbox is unavailable. The
+unsafe-backend opt-in does not override this refusal. See
+[Backend sandbox]({{ internal_link_prefix }}{% link trust-model.md %}#backend-sandbox).
 
 Ubuntu 24.04 and later restrict unprivileged user namespaces through AppArmor
 (`kernel.apparmor_restrict_unprivileged_userns=1`), so the refusal names that

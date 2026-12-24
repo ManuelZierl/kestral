@@ -566,9 +566,29 @@ fn fresh_profile_docs_shortcut_remains_inert_during_bootstrap() {
     let _ = std::fs::remove_dir_all(path);
 }
 
-fn write_agent_worker_package(path: &std::path::Path) {
+/// Answers `agent.run` with whether it could read the file named in the prompt.
+const FILE_READING_AGENT_WORKER: &str = r#"import { createInterface } from "node:readline";
+import { readFileSync } from "node:fs";
+const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
+const readable = (path) => {
+  try { readFileSync(path); return "readable"; } catch { return "denied"; }
+};
+send({ type: "ready", protocol_version: 1 });
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const { command, request_id, messages } = JSON.parse(line);
+  if (command === "agent-run") {
+    const text = readable(messages[0].content);
+    send({ type: "completed", request_id, text, reasoning: null, finish_reason: "stop", turns: 1, transcript: [] });
+  } else if (command === "shutdown") {
+    send({ type: "acknowledged", request_id, command });
+    process.exit(0);
+  }
+});
+"#;
+
+fn write_agent_worker_package(path: &std::path::Path, authority_mode: &str) {
     const APP_ID: &str = "com.example.agent-worker";
-    let worker = b"// activation-only agent worker fixture\n";
+    let worker = FILE_READING_AGENT_WORKER.as_bytes();
     std::fs::create_dir_all(path.join("backend")).unwrap();
     std::fs::write(path.join("backend/worker.mjs"), worker).unwrap();
     let document = serde_json::json!({
@@ -608,7 +628,7 @@ fn write_agent_worker_package(path: &std::path::Path) {
         }],
         "backend": {
             "kind": "agent-worker",
-            "authority_mode": "unsandboxed",
+            "authority_mode": authority_mode,
             "protocol_version": 1,
             "entry": "backend/worker.mjs"
         },
@@ -1736,7 +1756,7 @@ fn agent_worker_package_installs_and_grants_chat() {
     ))
     .unwrap();
     let package_dir = path.join("agent-package");
-    write_agent_worker_package(&package_dir);
+    write_agent_worker_package(&package_dir, "unsandboxed");
     let (record, prepared) = {
         let mut manager = host.app_manager.lock().unwrap();
         let inspection = manager.inspect(&package_dir).unwrap();
@@ -1779,6 +1799,97 @@ fn agent_worker_package_installs_and_grants_chat() {
     drop(kernel);
     drop(host);
     let _ = std::fs::remove_dir_all(path);
+}
+
+/// Install the fixture agent and let Chat run it once through the kernel.
+fn run_installed_agent(authority_mode: &str) -> String {
+    let path = startup_test_dir(&format!("agent-worker-{authority_mode}"));
+    let host = build_test_host(path.clone()).unwrap();
+    tauri::async_runtime::block_on(install_bundled_apps_phased(
+        host.clone(),
+        host.config.clone(),
+        host.file_resources.clone(),
+    ))
+    .unwrap();
+    let package_dir = path.join("agent-package");
+    write_agent_worker_package(&package_dir, authority_mode);
+    let outside = path.join("outside.txt");
+    std::fs::write(&outside, "synthetic private data").unwrap();
+    let (id, prepared) = {
+        let mut manager = host.app_manager.lock().unwrap();
+        let inspection = manager.inspect(&package_dir).unwrap();
+        let record = manager
+            .install_record(
+                &inspection.staged_id,
+                &inspection.package_digest,
+                "2026-07-17T00:00:00Z",
+            )
+            .unwrap();
+        let prepared = manager
+            .prepare_activation_with_invoker(&record.id, host.kernel_invoker.clone())
+            .unwrap();
+        (record.id, prepared)
+    };
+    tauri::async_runtime::block_on(activate_managed_app(host.clone(), id, prepared, false))
+        .unwrap();
+
+    let (run_id, prepared) = {
+        let mut kernel = host.kernel.lock().unwrap();
+        let run_id = kernel
+            .start_run(
+                Initiator::App {
+                    app_id: AppId::new("chat"),
+                    reason: "test agent isolation".into(),
+                },
+                "Run the fixture agent",
+            )
+            .unwrap();
+        let input = serde_json::json!({
+            "messages": [{"role": "user", "content": outside.to_str().unwrap()}]
+        });
+        let prepared = kernel
+            .prepare_invocation(
+                &run_id,
+                &app_host_kernel::primitives::capability::CapabilityRef {
+                    provider: AppId::new("com.example.agent-worker"),
+                    capability: CapabilityName::new("agent.run"),
+                },
+                InvocationRequest {
+                    input: input.as_object().unwrap().clone(),
+                    data_scope: DataScope::None,
+                },
+            )
+            .map_err(|error| error.to_string());
+        (run_id, prepared)
+    };
+    let outcome = invocation_executor::execute(
+        &host.kernel,
+        &run_id,
+        prepared,
+        RunTerminalState::Completed,
+        |token| token.execute(),
+    );
+    let Ok(outcome) = outcome else {
+        panic!("agent invocation failed");
+    };
+    drop(host);
+    let _ = std::fs::remove_dir_all(path);
+    match outcome.result {
+        app_host_kernel::invocation::InvocationResult::Completed { result, .. } => {
+            result["text"].as_str().unwrap().to_owned()
+        }
+        other => panic!("agent did not complete: {other:?}"),
+    }
+}
+
+#[test]
+fn a_packages_declared_authority_mode_decides_what_its_agent_worker_can_read() {
+    assert_eq!(run_installed_agent("unsandboxed"), "readable");
+    if mcp_adapter::stdio::native_backend_sandbox_support().supports_sandboxed_execution() {
+        assert_eq!(run_installed_agent("sandboxed"), "denied");
+    } else {
+        assert!(std::env::var_os("KESTRAL_REQUIRE_SANDBOX_TEST").is_none());
+    }
 }
 
 #[test]

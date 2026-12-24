@@ -5,6 +5,8 @@ parent: Using Kestral
 nav_order: 3
 ---
 
+{% assign internal_link_prefix = "" %}{% assign jekyll_major = jekyll.version | split: "." | first %}{% if jekyll_major == "3" %}{% assign internal_link_prefix = site.baseurl %}{% endif %}
+
 # Connecting MCP tool servers
 {: .no_toc }
 
@@ -165,20 +167,21 @@ not silently forward an existing secret to a changed destination.
 
 ## Security guidance
 
-- A configured stdio command is sandboxed by Bubblewrap on supported Linux
-  x86-64 and ARM64 hosts: network and host Unix sockets are denied, and only
-  the command's explicitly referenced absolute files are mounted read-only.
-  Kestral refuses the normal connection when that isolation is unavailable.
+- A configured stdio command runs in the operating system's sandbox on Linux
+  x86-64 and ARM64 (Bubblewrap), Windows (AppContainer), and macOS
+  (`sandbox-exec`): the network is denied, and only the command and the absolute
+  files it names are readable besides system runtime directories. Kestral
+  refuses the normal connection when that isolation is unavailable.
   Relative script or asset paths are not available in sandboxed mode; use
-  absolute paths or explicitly choose **Connect without isolation**.
+  absolute paths or explicitly choose **Connect without isolation**. See
+  [Backend sandbox]({{ internal_link_prefix }}{% link trust-model.md %}#backend-sandbox).
 - Each configured stdio server gets a private writable data directory inside
   the Kestral profile (`mcp-stdio-data`). It starts in that directory.
 - **Connect without isolation** is an explicit owner decision. It runs the
   command as the operating-system account, so the process can read files and
   use the network directly. Kestral still passes only `PATH` (and the Windows
   system-root variables) from its own environment, so a server that needs other
-  variables or a relative path must be configured with absolute paths. Kestral does not claim stdio isolation on Windows
-  or other unsupported platforms.
+  variables or a relative path must be configured with absolute paths.
 - Use HTTPS for remote servers outside the local machine.
 - Kestral refuses authenticated plain HTTP except for loopback endpoints,
   rejects endpoint URLs containing user credentials, query parameters, or
