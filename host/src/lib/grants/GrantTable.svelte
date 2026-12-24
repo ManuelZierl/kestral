@@ -5,6 +5,7 @@
   // immutable record stays inspectable.
   import { grants, grantsLoaded } from "$lib/stores/grants";
   import { apps } from "$lib/stores/apps";
+  import { conditionLabel } from "$lib/settings/permissionsModel";
   import { dataScopeLabel } from "$lib/system/dataScopeLabel";
   import { scopeLabel } from "$lib/system/scopeLabel";
   import LoadingIndicator from "$lib/shell/LoadingIndicator.svelte";
@@ -50,7 +51,7 @@
           <code>{scopeLabel(grant.scope)}</code>
         </td>
         <td>{dataScopeLabel(grant.data_scope)}</td>
-        <td>{grant.condition}</td>
+        <td>{conditionLabel(grant.condition)}</td>
         <td>{grant.origin.replaceAll("-", " ")}</td>
         <td>
           <span class={`status ${statusClass(grant.status)}`}>{grant.status}</span>

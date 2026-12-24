@@ -8,8 +8,8 @@ for (const path of ["backend/server.mjs", "backend/migrate.mjs"]) {
   assets[path] = `sha256-${createHash("sha256").update(bytes).digest("hex")}`;
 }
 const app = {
-  format_version: 1, id: "com.ma-zierl.scoped-memory", version: "0.1.0", display_name: "Scoped Memory",
-  description: "Local full-text recall of approved artifact copies by namespace.",
+  format_version: 1, id: "com.ma-zierl.scoped-memory", version: "0.1.1", display_name: "Scoped Memory",
+  description: "Local full-text recall of approved artifact copies by namespace. Next step: open Artifacts and choose Add to memory.",
   license: "MIT", min_host_version: "0.1.0-alpha.1",
   manifest: {
     capabilities: tools.map(({ name, description, inputSchema }) => ({

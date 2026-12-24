@@ -59,3 +59,8 @@ test("the committed package matches the default build", () => {
     ["backend/server.mjs", "--endpoint", "http://127.0.0.1:9000/inference"]);
   assert.throws(() => packageManifest(digest, ["--endpoint", "http://speech.example/"]), /endpoint/i);
 });
+
+test("a server that is not running is named in a plain sentence", async () => {
+  await assert.rejects(transcribe(input, signal, () => Promise.reject(new TypeError("fetch failed"))),
+    /No speech server answers at http:\/\/127\.0\.0\.1:8080/);
+});

@@ -40,7 +40,7 @@ export function createHindsightClient(baseUrl, { fetchImpl = fetch, timeoutMs = 
       });
     } catch (error) {
       const reason = error?.name === "TimeoutError" ? `timed out after ${timeout} ms` : error?.cause?.code ?? error?.cause?.message ?? error?.message ?? String(error);
-      throw new HindsightError(`Hindsight server at ${root} is unreachable (${reason}).`, { outage: true });
+      throw new HindsightError(`Hindsight server at ${root} is unreachable (${reason}). Check that it runs, and check its address in the app.`, { outage: true });
     }
     const raw = await response.text();
     let parsed = null;

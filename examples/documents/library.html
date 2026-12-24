@@ -1,16 +1,24 @@
 <!doctype html>
 <html lang="en"><meta charset="utf-8"><title>Documents</title>
 <style>
-body { font: 1rem/1.5 system-ui; margin: 1rem auto; padding: 0 1rem; max-width: 46rem; color-scheme: light dark }
+body { font: 1rem/1.5 system-ui; margin: 1rem auto; padding: 0 1rem; max-width: 46rem; color-scheme: light dark;
+  color: var(--color-text, CanvasText); background: var(--color-bg, transparent) }
 label { display: block; margin-block: .75rem }
-input, select, button { font: inherit; max-width: 100%; padding: .35rem; box-sizing: border-box }
+fieldset { border: 1px solid var(--color-border, GrayText); border-radius: 12px; margin: 0 0 .75rem; min-width: 0 }
+input, select, button { font: inherit; max-width: 100%; box-sizing: border-box; padding: .4rem .7rem;
+  border: 1px solid var(--color-border-strong, GrayText); border-radius: 8px;
+  color: var(--color-text, CanvasText); background: var(--color-surface, Canvas) }
 input { display: block; width: 100% }
-button { margin-bottom: .5rem }
-progress { display: block; width: 100% }
+button { margin-bottom: .5rem; cursor: pointer }
+button:disabled { opacity: .5; cursor: default }
+progress:not([hidden]) { display: block; width: 100% }
 pre { white-space: pre-wrap; overflow-wrap: anywhere }
+ul { padding: 0; list-style: none }
+li { display: flex; flex-wrap: wrap; gap: .5rem; align-items: baseline; justify-content: space-between }
+li span { overflow-wrap: anywhere; min-width: 0 }
 </style>
 <h1>Documents</h1>
-<p>Preview a registered file or a file on this device locally. Indexing replaces the copy for this resource and path. Previews and search results also persist as artifacts. Budgets are in this app's settings.</p>
+<p>Preview a registered file or a file on this device locally. A preview is kept for 2 minutes; index it in that time. Indexing replaces the copy for this resource and path. Previews and search results also persist as artifacts. Budgets are in this app's settings.</p>
 <form>
 <fieldset><legend>Source</legend>
 <label>Resource ID<input id="resource" maxlength="256"></label>
@@ -25,6 +33,9 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere }
 </form>
 <progress hidden></progress>
 <p role="status"></p><pre id="sample"></pre><pre id="gaps"></pre>
+<h2>Indexed documents</h2>
+<button type="button" id="list">Show indexed documents</button>
+<ul id="documents"></ul>
 <script>
 const SEGMENT = 524288;
 const DEFAULTS = { max_file_kib: 2048, chunk_chars: 1200, excerpts: 6 };
@@ -48,10 +59,17 @@ function reset() {
   $("#sample").textContent = $("#gaps").textContent = "";
   $("#index").disabled = $("#cancel").disabled = true;
 }
+const REFUSALS = {
+  "approval-denied": "You did not approve this action.",
+  "cancelled": "The action was cancelled or took too long.",
+  "data-egress-blocked": "Kestral blocked this data from leaving this device.",
+};
 function result(response) {
   const outcome = response.result;
-  if (outcome?.kind !== "completed") throw Error(outcome?.message || "Action refused or failed. Check permissions and Run details.");
-  return outcome.result;
+  if (outcome?.kind === "completed") return outcome.result;
+  if (outcome?.kind === "refused") throw Error(REFUSALS[outcome.reason]
+    || "Documents does not have permission for this. Check Settings → Permissions.");
+  throw Error(outcome?.error?.replace(/^.*?MCP tool failed: /, "") || "The action failed. See System for details.");
 }
 async function own(capability, input) {
   return result(await window.appHost.invoke({ provider: window.appHost.appId, capability }, input, `Documents: ${capability}`));
@@ -101,8 +119,8 @@ $("form").onsubmit = async event => {
     let preview;
     for (let offset = 0; offset < total; offset += SEGMENT) {
       const number = offset / SEGMENT + 1, last = number === parts;
-      show(offset, total);
-      statusText(last ? "Extracting text locally…" : `Sending part ${number} of ${parts}. Confirm each part in Kestral…`);
+      if (parts > 1) show(offset, total);
+      statusText(last ? "Confirm in Kestral. Text is extracted on this device after that…" : `Sending part ${number} of ${parts}. Confirm each part in Kestral…`);
       const input = { ...ref, upload, offset, total_bytes: total, content_base64: await part(offset) };
       if (generation !== current) return;
       if (last) preview = await own("preview", { ...input, format: $("#format").value, pages: $("#pages").valueAsNumber, chunk_chars: budget.chunk_chars });
@@ -113,7 +131,7 @@ $("form").onsubmit = async event => {
     token = preview.token;
     $("#index").disabled = false;
     const missed = preview.gaps.length ? `; ${preview.gaps.length} unread region(s)` : "";
-    statusText(`${preview.count} chunks of ${label(ref)} for ${preview.owner}${missed}. Review the sample before indexing.`);
+    statusText(`${preview.count} chunks of ${label(ref)} for ${preview.owner}${missed}. Review the sample and index it within 2 minutes.`);
     $("#sample").textContent = preview.preview.map(([where,method,start,text])=>`${where} · ${method} · ${start}\n${text}`).join("\n\n");
     if (preview.gaps.length) $("#gaps").textContent = "Not read (needs vision):\n" + preview.gaps.map(([where, why]) => `${where} · ${why}`).join("\n");
   } catch (error) { if (generation === current) { show(); statusText(error.message); } }
@@ -121,9 +139,12 @@ $("form").onsubmit = async event => {
 async function change(action, input, ref) {
   reset();
   $("fieldset").disabled = true;
+  statusText("Waiting for your confirmation in Kestral…");
   try {
     const receipt = await own(action, input);
     statusText(`${label(ref)}: indexed ${receipt.indexed} chunks; removed ${receipt.removed}.`);
+    // A shown list would be out of date; listing again is the person's choice.
+    $("#documents").replaceChildren?.();
   } catch (error) { statusText(error.message); }
   finally { $("fieldset").disabled = false; }
 }
@@ -138,4 +159,35 @@ $("#remove").onclick = () => {
   if (!ref.resource_id) return statusText("Enter a Resource ID or choose a file.");
   return change("remove", ref, ref);
 };
+$("#list").onclick = async () => {
+  statusText("Waiting for your confirmation in Kestral…");
+  try {
+    const { documents, omitted } = await own("list", {});
+    $("#documents").replaceChildren(...documents.map(entry => {
+      const item = document.createElement("li"), name = document.createElement("span"), button = document.createElement("button");
+      const ref = { resource_id: entry.resource_id, path: entry.path };
+      name.textContent = `${label(ref)} (${entry.chunks} chunks)`;
+      button.type = "button";
+      button.textContent = "Remove";
+      button.setAttribute("aria-label", `Remove ${label(ref)}`);
+      button.onclick = () => change("remove", ref, ref);
+      item.append(name, button);
+      return item;
+    }));
+    if (!documents.length || omitted) {
+      const note = document.createElement("li");
+      note.textContent = omitted ? `${omitted} more documents are not listed.` : "No documents are indexed.";
+      $("#documents").append(note);
+    }
+    statusText("");
+  } catch (error) {
+    // Say it where the list would have been.
+    const note = document.createElement("li");
+    note.textContent = error.message;
+    $("#documents").replaceChildren(note);
+    statusText("");
+  }
+};
+// The host shows the surface only after this handshake; without it the frame is stopped.
+window.appHost.ready();
 </script></html>

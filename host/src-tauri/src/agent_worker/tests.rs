@@ -434,6 +434,7 @@ fn agent_tools_never_include_or_dispatch_speech_transcription() {
     handle_request(
         &weak,
         None,
+        None,
         InvokerRequest::Available {
             app_id: AppId::new("caller"),
             reply,

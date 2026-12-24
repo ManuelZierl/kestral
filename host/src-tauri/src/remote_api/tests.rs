@@ -227,6 +227,7 @@ fn remote_create_chat_thread_does_not_nest_async_runtimes() {
         TrustedNoticeStore::new(path.join("trusted-notices.json")).unwrap(),
     ));
     let chrome = Arc::new(RemoteChrome {
+        sources: Default::default(),
         pending: pending.clone(),
         notices: notices.clone(),
         events: events.clone(),
@@ -284,6 +285,7 @@ fn remote_compare_and_update_app_config_refuses_a_stale_write() {
         TrustedNoticeStore::new(path.join("trusted-notices.json")).unwrap(),
     ));
     let chrome = Arc::new(RemoteChrome {
+        sources: Default::default(),
         pending: pending.clone(),
         notices: notices.clone(),
         events: events.clone(),
@@ -357,6 +359,7 @@ fn remote_mcp_server_save_does_not_nest_async_runtimes_or_poison_config() {
         TrustedNoticeStore::new(path.join("trusted-notices.json")).unwrap(),
     ));
     let chrome = Arc::new(RemoteChrome {
+        sources: Default::default(),
         pending: pending.clone(),
         notices: notices.clone(),
         events: events.clone(),
@@ -519,7 +522,7 @@ fn state_change_notifications_exclude_read_commands() {
     assert_eq!(state_change_scopes("list_artifacts"), None);
     assert_eq!(
         state_change_scopes("send_chat_message"),
-        Some(&["artifacts", "chat", "records"][..])
+        Some(&["artifacts", "chat", "grants", "records"][..])
     );
     assert!(state_change_scopes("update_host_config")
         .unwrap()
@@ -551,6 +554,17 @@ fn state_change_notifications_exclude_read_commands() {
         state_change_scopes("rotate_mcp_export_token"),
         Some(&["mcp-export"][..])
     );
+    for command in [
+        "request_system_reset",
+        "cancel_system_reset",
+        "dismiss_system_reset_notice",
+    ] {
+        assert_eq!(
+            state_change_scopes(command),
+            Some(&["system-reset"][..]),
+            "{command}"
+        );
+    }
     assert_eq!(
         state_change_scopes("create_kestral_profile"),
         Some(&["profiles"][..])
@@ -562,6 +576,7 @@ fn remote_chrome_groups_one_apps_permissions_into_one_install_request() {
     let pending = Arc::new(PendingApprovals::default());
     let notice_path = std::env::temp_dir().join(format!("remote-notices-{}.json", Uuid::new_v4()));
     let chrome = Arc::new(RemoteChrome {
+        sources: Default::default(),
         pending: pending.clone(),
         notices: Arc::new(Mutex::new(
             TrustedNoticeStore::new(notice_path.clone()).unwrap(),
@@ -598,7 +613,9 @@ fn remote_chrome_groups_one_apps_permissions_into_one_install_request() {
             request
         })
         .map(|request| match request {
-            ChromeRequest::InstallApproval { request_id, prompt } => {
+            ChromeRequest::InstallApproval {
+                request_id, prompt, ..
+            } => {
                 assert_eq!(prompt.app_id, AppId::new("notes"));
                 assert_eq!(prompt.grants.len(), 2);
                 request_id
@@ -625,6 +642,7 @@ fn remote_chrome_replay_retains_only_a_capability_approval_wake_up_id() {
     let notice_path =
         std::env::temp_dir().join(format!("remote-capability-notices-{}.json", Uuid::new_v4()));
     let chrome = Arc::new(RemoteChrome {
+        sources: Default::default(),
         pending: pending.clone(),
         notices: Arc::new(Mutex::new(
             TrustedNoticeStore::new(notice_path.clone()).unwrap(),
@@ -647,6 +665,7 @@ fn remote_chrome_replay_retains_only_a_capability_approval_wake_up_id() {
         grant_id: GrantId::new("grant-1"),
         run_id: RunId::new("run-1"),
         goal: "Save a note".into(),
+        input: Default::default(),
     };
 
     let approval = std::thread::spawn(move || chrome.approve_capability(prompt));
@@ -692,4 +711,23 @@ fn remote_chrome_replay_retains_only_a_capability_approval_wake_up_id() {
     pending.resolve(request_id, false).unwrap();
     assert_eq!(approval.join().unwrap(), ApprovalDecision::Denied);
     let _ = std::fs::remove_file(notice_path);
+}
+
+#[test]
+fn a_finished_sign_in_is_not_replayed() {
+    let events = RemoteEventHub::default();
+    for (session, kind) in [("one", "progress"), ("two", "progress")] {
+        events
+            .publish(
+                CHROME_OAUTH_EVENT,
+                &json!({ "kind": kind, "session_id": session }),
+            )
+            .unwrap();
+    }
+
+    events.forget_oauth_session("one").unwrap();
+
+    let replay = events.since(0).unwrap().events;
+    assert_eq!(replay.len(), 1);
+    assert_eq!(replay[0].payload["session_id"], "two");
 }

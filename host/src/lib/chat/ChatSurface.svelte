@@ -1,6 +1,7 @@
 <script lang="ts">
+  import { hostUnreachable } from "$lib/hostTransport";
   import { isKernelBusy } from "$lib/commandError";
-  import { onDestroy, onMount, tick } from "svelte";
+  import { onDestroy, onMount, tick, untrack } from "svelte";
   import { latestRead, latestRequest } from "./latestRead";
   import {
     getChatPromptPreview,
@@ -16,6 +17,7 @@
   import { mostInteractiveCondition } from "$lib/apps/capabilityAccess";
   import ChatMessage from "$lib/chat/ChatMessage.svelte";
   import Dictation from "$lib/chat/Dictation.svelte";
+  import { newChatEngine, setNewChatEngine } from "$lib/stores/newChatEngine";
   import {
     attachChatReadingObserver,
     createReadingOpportunityTracker,
@@ -27,6 +29,8 @@
     getChatContentVersion,
     isNearBottomPosition,
   } from "$lib/chat/chatScroll";
+  import { incompleteReplyNote, isCutOffNote, isIncompleteReplyNote } from "$lib/chat/partialReply";
+  import { currentTab, records } from "$lib/stores/hostState";
   import { describeChatActionError } from "$lib/chat/chatThreadsModel";
   import ChatExtensionSlot from "$lib/chat/ChatExtensionSlot.svelte";
   import KestralMark from "$lib/shell/KestralMark.svelte";
@@ -46,6 +50,8 @@
     cancelMessageForActiveThread,
     createNewChatThread,
     clearChatDraft,
+    cancelAndDeleteChatThread,
+    chatSendStartedAt,
     deleteExistingChatThread,
     renameExistingChatThread,
     removeChatContributionFromThread,
@@ -55,6 +61,7 @@
     selectChatThread,
     setChatDraft,
     setChatDraftText,
+    sendMessageAgain,
     sendMessageToActiveThread,
     sendingChatThreadIds,
     streamingChatReplies,
@@ -118,10 +125,10 @@
   let promptPreviewError = $state<string | null>(null);
   let promptPreviewStatus = $state<"idle" | "loading" | "error" | "ready">("idle");
   const promptPreviewRequest = latestRequest();
-  let promptPreviewThreadId: string | null | undefined = undefined;
   let availableProfiles = $state<import("$lib/api").ChatProfileView[]>([]);
   let availableModelProfiles = $state<import("$lib/api").ChatModelProfileView[]>([]);
   let availableAgentEngines = $state<import("$lib/api").ChatAgentEngineView[]>([]);
+  let agentEnginesLoaded = $state(false);
   let chatChoicesError = $state<string | null>(null);
   const choices = latestRead(readChoices);
   const tools = latestRead(readTools);
@@ -144,6 +151,36 @@
   const usableProfiles = $derived(availableProfiles.filter((profile) => profile.availability === "available"));
   const usableModelProfiles = $derived(availableModelProfiles.filter((profile) => profile.available));
   const usableAgentEngines = $derived(availableAgentEngines.filter((engine) => engine.available));
+  // A selected engine that cannot run: say so before the send, not after it.
+  const unavailableEngine = $derived.by(() => {
+    const ref = $activeChatThread?.chat_agent_engine_ref;
+    if (!ref || !agentEnginesLoaded || usableAgentEngines.some((engine) => engine.app_id === ref)) return null;
+    const known = availableAgentEngines.find((engine) => engine.app_id === ref);
+    return { name: known?.display_name ?? ref, reason: known?.availability_reason ?? "It is disabled or no longer installed." };
+  });
+  let defaultEngine = $state<string | null>(null);
+  const threadEngine = $derived($activeChatThread?.chat_agent_engine_ref ?? null);
+  $effect(() => {
+    if (usableAgentEngines.length > 0) defaultEngine = newChatEngine();
+  });
+
+  function handleDefaultEngineChange(event: Event) {
+    const checked = (event.currentTarget as HTMLInputElement).checked;
+    defaultEngine = checked ? threadEngine : null;
+    setNewChatEngine(defaultEngine);
+  }
+
+  // Name the engine that was sent the message, from the receipt the host stored with it.
+  function replyAuthor(messages: ChatMessageView[], index: number): string | null {
+    if (messages[index]?.role !== "assistant") return null;
+    for (let previous = index - 1; previous >= 0; previous -= 1) {
+      if (messages[previous].role !== "user") continue;
+      const appId = receiptFor(messages[previous])?.agent_engine_ref?.split("/")[0];
+      if (!appId) return null;
+      return $apps.find((app) => app.manifest.app_id === appId)?.manifest.display_name ?? appId;
+    }
+    return null;
+  }
   const selectedModelProfile = $derived.by(() => {
     const receipt = $activeChatThread?.model_profile_receipt;
     if (!receipt) return null;
@@ -173,6 +210,8 @@
       }
     >();
     for (const tool of activeTools) {
+      // Chat calls these itself; they are never offered to the model as tools.
+      if (tool.capability === "llm.generate" || tool.capability === "agent.run") continue;
       const group = groups.get(tool.provider_app_id) ?? {
         id: tool.provider_app_id,
         name: tool.provider_display_name,
@@ -208,15 +247,68 @@
   const activeThreadWorking = $derived(
     $activeChatThread !== null && $sendingChatThreadIds.has($activeChatThread.id),
   );
+  // Tell assistive technology when a reply has arrived; the conversation
+  // itself is not live, or every streamed word would be read out.
+  let replyAnnouncement = $state("");
+  let workingThreadId: string | null = null;
+  $effect(() => {
+    const thread = $activeChatThread;
+    const working = activeThreadWorking;
+    if (working) {
+      workingThreadId = thread?.id ?? null;
+      replyAnnouncement = "";
+    } else if (workingThreadId !== null) {
+      const last = thread?.id === workingThreadId ? thread.messages.at(-1) : undefined;
+      workingThreadId = null;
+      if (last?.role === "assistant" && (last.status ?? "completed") === "completed") {
+        replyAnnouncement = `Reply finished. ${last.text.slice(0, 300)}`;
+      }
+    }
+  });
+
+  // One indicator for a running reply: what it is waiting for and how long.
+  let now = $state(Date.now());
+  $effect(() => {
+    if (!activeThreadWorking) return;
+    now = Date.now();
+    const timer = setInterval(() => (now = Date.now()), 1000);
+    return () => clearInterval(timer);
+  });
+  const elapsed = $derived.by(() => {
+    const started = $activeChatThread ? chatSendStartedAt.get($activeChatThread.id) : undefined;
+    if (!activeThreadWorking || started === undefined) return "";
+    const seconds = Math.max(0, Math.floor((now - started) / 1000));
+    return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+  });
   const isEmpty = $derived(!$activeChatThread || $activeChatThread.messages.length === 0);
   const streamingReply = $derived(
     $activeChatThread ? ($streamingChatReplies.get($activeChatThread.id) ?? null) : null,
   );
+  const replyPhase = $derived(
+    waitingForApproval
+      ? "Waiting for approval"
+      : streamingReply?.text
+        ? "Writing the reply"
+        : streamingReply?.reasoning
+          ? "Thinking"
+          : "Waiting for the reply",
+  );
+  // Text typed before there is a chat to hold it, for example while the
+  // startup permission question is still open.
+  let unboundText = $state("");
   const activeDraft = $derived(
     $activeChatThread
       ? ($chatDrafts.get($activeChatThread.id) ?? { text: "", contributions: [] })
-      : { text: "", contributions: [] },
+      : { text: unboundText, contributions: [] },
   );
+  $effect(() => {
+    const threadId = $activeChatThread?.id;
+    if (!threadId) return;
+    const typed = untrack(() => unboundText);
+    if (typed === "") return;
+    unboundText = "";
+    untrack(() => setChatDraftText(threadId, typed));
+  });
 
   // Chat is only mounted while it is the active destination, so the component's
   // own lifetime is the "is the user in Chat" gate. Leaving the tab tears this
@@ -290,6 +382,25 @@
     }
   });
 
+  // A reply's actions (remedies, "View activity in System") depend on the
+  // ledger and appear after the reply itself. A reader who was at the end stays
+  // there; one who scrolled up is left alone.
+  $effect(() => {
+    $records;
+    if (untrack(() => userPinnedToBottom)) void scrollToBottom();
+  });
+
+  // What failed while the host was away is loaded again once it answers. The
+  // connection status says why meanwhile.
+  $effect(() => {
+    if (!$hostUnreachable) return;
+    return () => {
+      identityError = null;
+      void refreshIdentities().catch((failure) => (identityError = String(failure)));
+      void loadChatConfiguration();
+    };
+  });
+
   $effect(() => {
     renamingThreadId;
     renameInput?.focus();
@@ -322,19 +433,27 @@
       availableProfiles = [];
       availableModelProfiles = [];
       availableAgentEngines = [];
+      agentEnginesLoaded = false;
       toolsError = null;
       chatChoicesError = null;
       invalidateConfiguration();
     }
   });
 
+  // The inputs of the prompt preview, compared by value: host polling publishes
+  // new but equal objects, which must not count as a change.
+  const promptInputs = $derived(JSON.stringify([
+    $activeChatThread?.id,
+    $activeChatThread?.revision,
+    $grantsRevision,
+    $hostConfig,
+  ]));
+
   $effect(() => {
-    $grantsRevision;
-    $hostConfig;
-    // Prompt context belongs to the selected thread; refresh it when the
-    // selection changes even if the host configuration is unchanged.
-    $activeChatThread?.id;
-    if (modelContextOpen) void loadPromptPreview();
+    promptInputs;
+    // Loading reads and writes its own state; only the inputs above may
+    // trigger it, or it would restart itself forever.
+    if (modelContextOpen) untrack(() => void loadPromptPreview());
   });
 
   async function loadChatConfiguration() {
@@ -386,8 +505,6 @@
 
   async function loadPromptPreview() {
     const threadId = $activeChatThread?.id;
-    if (promptPreviewThreadId === threadId && promptPreviewStatus === "loading") return;
-    promptPreviewThreadId = threadId;
     const current = promptPreviewRequest.begin();
     promptPreviewStatus = "loading";
     promptPreviewError = null;
@@ -416,7 +533,10 @@
     if (!current()) return;
     if (profiles.status === "fulfilled") availableProfiles = profiles.value;
     if (modelProfiles.status === "fulfilled") availableModelProfiles = modelProfiles.value;
-    if (engines.status === "fulfilled") availableAgentEngines = engines.value;
+    if (engines.status === "fulfilled") {
+      availableAgentEngines = engines.value;
+      agentEnginesLoaded = true;
+    }
     const failures = [profiles, modelProfiles, engines]
       .filter((result): result is PromiseRejectedResult => result.status === "rejected");
     for (const failure of failures) console.error(failure.reason);
@@ -443,13 +563,39 @@
     }
   }
 
+  const lastUserMessageIndex = $derived(
+    ($activeChatThread?.messages ?? []).findLastIndex((message) => message.role === "user"),
+  );
+
+  // One panel at a time, so the conversation stays on screen.
   function toggleTools() {
     toolsOpen = !toolsOpen;
+    modelContextOpen = false;
     if (toolsOpen) void loadAvailableTools();
   }
 
   function toggleModelContext() {
     modelContextOpen = !modelContextOpen;
+    toolsOpen = false;
+  }
+
+  function closePanelOnEscape(event: KeyboardEvent) {
+    // A trusted prompt, the rename field and dictation handle their own Escape.
+    if (event.key !== "Escape" || event.defaultPrevented || $pendingChromeRequests > 0) return;
+    if (!toolsOpen && !modelContextOpen) return;
+    if (event.target instanceof HTMLInputElement) return;
+    const panel = toolsOpen ? "chat-tools-inspector" : "chat-model-context-inspector";
+    toolsOpen = modelContextOpen = false;
+    document.querySelector<HTMLButtonElement>(`[aria-controls="${panel}"]`)?.focus();
+  }
+
+  function firstSentence(text: string): string {
+    return text.trim().split(/(?<=\.)\s+/)[0];
+  }
+
+  function localTime(iso: string): string {
+    const time = new Date(iso);
+    return Number.isNaN(time.getTime()) ? iso : time.toLocaleString();
   }
 
   async function sendCurrentMessage() {
@@ -481,6 +627,60 @@
     } finally {
       if (session === workspaceSession()) await refreshHost();
     }
+  }
+
+  async function sendAgain(text: string) {
+    const threadId = $activeChatThread?.id;
+    if (!threadId || $sendingChatThreadIds.has(threadId) || !chatInstalled) return;
+    forceScrollToBottom = true;
+    sendError = null;
+    const session = workspaceSession();
+    try {
+      await sendMessageAgain(text);
+    } catch (error) {
+      if (session !== workspaceSession()) return;
+      sendError = describeChatActionError("send", error);
+      console.error(error);
+    } finally {
+      if (session === workspaceSession()) await refreshHost();
+    }
+  }
+
+  function editLastMessage() {
+    const thread = $activeChatThread;
+    const message = thread?.messages[lastUserMessageIndex];
+    if (!thread || !message) return;
+    // What is already typed stays, after the message being edited.
+    updateDraftText([message.text, activeDraft.text].filter((text) => text !== "").join("\n\n"));
+    composer?.focus();
+  }
+
+  function retryLastMessage() {
+    const message = $activeChatThread?.messages[lastUserMessageIndex];
+    if (message) void sendAgain(message.text);
+  }
+
+  /** Whether the reply at `index` ends the conversation by failing or being cancelled. */
+  function isUnfinishedReply(messages: ChatMessageView[], index: number, hasNote: boolean): boolean {
+    const message = messages[index];
+    return message.role === "assistant"
+      && (message.status === "failed" || message.status === "cancelled")
+      && index + (hasNote ? 1 : 0) === messages.length - 1
+      && lastUserMessageIndex >= 0;
+  }
+
+  async function retryWithPlainLlm() {
+    const thread = $activeChatThread;
+    const message = thread?.messages[lastUserMessageIndex];
+    if (!thread || !message) return;
+    try {
+      await selectChatAgentEngine(thread.id, null);
+    } catch (error) {
+      sendError = describeChatActionError("engine", error);
+      console.error(error);
+      return;
+    }
+    await sendAgain(message.text);
   }
 
   async function send(event: SubmitEvent) {
@@ -547,6 +747,14 @@
   function updateDraftText(text: string) {
     const threadId = $activeChatThread?.id;
     if (threadId) setChatDraftText(threadId, text);
+    else unboundText = text;
+  }
+
+  /** A starter idea fills an empty box and never replaces what was typed. */
+  function useStarter(text: string) {
+    if (activeDraft.text.trim() === "") updateDraftText(text);
+    composer?.focus();
+    void tick().then(resizeComposer);
   }
 
   async function removeContribution(contribution: import("$lib/api").ChatContribution) {
@@ -658,10 +866,7 @@
 
   async function commitRename(threadId: string) {
     const title = renameDraft.trim();
-    if (title === "") {
-      renamingThreadId = null;
-      return;
-    }
+    if (title === "") return;
     try {
       await renameExistingChatThread(threadId, title);
       // Success closes the editor; failure keeps it open so the typed
@@ -674,7 +879,22 @@
   }
 
   function cancelRename() {
+    const threadId = renamingThreadId;
     renamingThreadId = null;
+    void restoreFocus(threadId, ".thread-button");
+  }
+
+  /** Returns the keyboard to where a small editor or question was opened. */
+  async function restoreFocus(threadId: string | null, control: string) {
+    await tick();
+    [...document.querySelectorAll<HTMLElement>("[data-thread]")]
+      .find((row) => row.dataset.thread === threadId)
+      ?.querySelector<HTMLElement>(control)
+      ?.focus();
+  }
+
+  function focusOnMount(node: HTMLElement) {
+    node.focus();
   }
 
   function handleRenameKeydown(event: KeyboardEvent, threadId: string) {
@@ -695,22 +915,32 @@
   }
 
   function cancelDelete() {
+    const threadId = deleteConfirmThreadId;
     deleteConfirmThreadId = null;
+    void restoreFocus(threadId, ".delete-chat");
   }
 
+  let deletingThreadId = $state<string | null>(null);
+
   async function handleDelete(threadId: string) {
+    deletingThreadId = threadId;
     try {
-      await deleteExistingChatThread(threadId);
+      if ($sendingChatThreadIds.has(threadId)) await cancelAndDeleteChatThread(threadId);
+      else await deleteExistingChatThread(threadId);
       // Success closes the confirmation; failure keeps it open for a retry.
       deleteConfirmThreadId = null;
       threadActionError = null;
     } catch (error) {
       threadActionError = describeChatActionError("delete", error);
       return;
+    } finally {
+      deletingThreadId = null;
     }
     if (!$activeChatThread) {
       await handleNewChat();
     }
+    await tick();
+    document.querySelector<HTMLElement>(".new-chat")?.focus();
   }
 
   async function cancelActiveMessage() {
@@ -722,6 +952,23 @@
     }
   }
 
+  let threadQuery = $state("");
+  const listedThreads = $derived(
+    $chatThreads
+      .filter((thread) => thread.title.toLocaleLowerCase().includes(threadQuery.trim().toLocaleLowerCase()))
+      .toSorted((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at)),
+  );
+
+  function dateGroup(iso: string): string {
+    const today = new Date();
+    const startOfDay = (daysAgo: number) =>
+      new Date(today.getFullYear(), today.getMonth(), today.getDate() - daysAgo).getTime();
+    const time = Date.parse(iso);
+    if (time >= startOfDay(0)) return "Today";
+    if (time >= startOfDay(1)) return "Yesterday";
+    return time >= startOfDay(7) ? "Previous 7 days" : "Older";
+  }
+
   function threadMeta(thread: ChatThreadSummary): string {
     const countLabel = thread.message_count === 1 ? "1 message" : `${thread.message_count} messages`;
     return `${relativeTime(thread.updated_at)} · ${countLabel}`;
@@ -729,10 +976,10 @@
 
   function grantConditionLabel(condition: GrantCondition): string {
     return condition === "silent"
-      ? "Allowed"
+      ? "Runs without asking"
       : condition === "notify"
-        ? "Notify"
-        : "Approval";
+        ? "Runs and notifies you"
+        : "Asks you first";
   }
 
   function assistantMessageNumber(messages: ChatMessageView[], index: number): number {
@@ -774,6 +1021,8 @@
   }
 </script>
 
+<svelte:window onkeydown={closePanelOnEscape} />
+
 <section class="chat">
   <aside class="threads">
     <div class="threads-header">
@@ -800,8 +1049,16 @@
       </div>
     {/if}
     <div id="chat-thread-list" class="thread-list" class:mobile-open={threadListOpen}>
-      {#each $chatThreads as thread (thread.id)}
-        <div class="thread-item" class:active={$activeChatThread?.id === thread.id}>
+      {#if $chatThreads.length > 5 || threadQuery !== ""}
+        <input class="thread-search" type="search" bind:value={threadQuery} placeholder="Search chats" aria-label="Search chats" />
+        {#if listedThreads.length === 0}<p class="no-match">No chat title matches.</p>{/if}
+      {/if}
+      {#each listedThreads as thread, threadIndex (thread.id)}
+        {@const group = dateGroup(thread.updated_at)}
+        {#if threadIndex === 0 || dateGroup(listedThreads[threadIndex - 1].updated_at) !== group}
+          <h3 class="thread-group">{group}</h3>
+        {/if}
+        <div class="thread-item" data-thread={thread.id} class:active={$activeChatThread?.id === thread.id}>
           {#if renamingThreadId === thread.id}
             <div class="thread-rename">
               <input
@@ -810,8 +1067,9 @@
                 onkeydown={(event) => handleRenameKeydown(event, thread.id)}
                 aria-label="rename chat"
               />
+              {#if renameDraft.trim() === ""}<span class="rename-hint">A chat needs a name.</span>{/if}
               <div class="thread-rename-actions">
-                <button type="button" class="mini-btn" onclick={() => void commitRename(thread.id)}>Save</button>
+                <button type="button" class="mini-btn" disabled={renameDraft.trim() === ""} onclick={() => void commitRename(thread.id)}>Save</button>
                 <button type="button" class="mini-btn ghost" onclick={cancelRename}>Cancel</button>
               </div>
             </div>
@@ -819,7 +1077,7 @@
             <button type="button" class="thread-button" onclick={() => void handleSelectThread(thread.id)}>
               <span class="thread-title">
                 {thread.title}
-                {#if $sendingChatThreadIds.has(thread.id)}
+                {#if $sendingChatThreadIds.has(thread.id) && thread.id !== $activeChatThread?.id}
                   <span class="thread-working" aria-hidden="true" title="Working on a reply"></span>
                   <span class="sr-only">Working on a reply</span>
                 {/if}
@@ -827,11 +1085,27 @@
               <span class="thread-time">{threadMeta(thread)}</span>
             </button>
             {#if deleteConfirmThreadId === thread.id}
-              <div class="thread-confirm-delete">
-                <span>Delete this chat?</span>
+              <!-- svelte-ignore a11y_no_static_element_interactions -->
+              <div class="thread-confirm-delete" onkeydown={(event) => {
+                if (event.key !== "Escape") return;
+                event.preventDefault();
+                cancelDelete();
+              }}>
+                {#if $sendingChatThreadIds.has(thread.id)}
+                  <span>This chat is still replying. Deleting it stops the reply first.</span>
+                {:else}
+                  <span>Delete this chat permanently? This cannot be undone.</span>
+                {/if}
                 <div class="thread-confirm-actions">
-                  <button type="button" class="mini-btn danger" onclick={() => void handleDelete(thread.id)}>Delete</button>
-                  <button type="button" class="mini-btn ghost" onclick={cancelDelete}>Cancel</button>
+                  <button
+                    type="button"
+                    class="mini-btn danger"
+                    disabled={deletingThreadId === thread.id}
+                    onclick={() => void handleDelete(thread.id)}
+                  >
+                    {$sendingChatThreadIds.has(thread.id) ? "Cancel and delete" : "Delete"}
+                  </button>
+                  <button type="button" class="mini-btn ghost" use:focusOnMount onclick={cancelDelete}>Cancel</button>
                 </div>
               </div>
             {:else}
@@ -854,7 +1128,7 @@
                 </button>
                 <button
                   type="button"
-                  class="icon-btn danger"
+                  class="icon-btn danger delete-chat"
                   aria-label="delete chat"
                   onclick={() => requestDelete(thread.id)}
                 >
@@ -881,21 +1155,17 @@
     <header class="conversation-header">
       <div class="conversation-title">
         <h2>{$activeChatThread?.title ?? "New chat"}</h2>
-        <span class="identity-zone" title="Host-owned active thread identity">
-          {#if activeIdentity}
-            {activeIdentity.display_name} · {activeIdentity.zone}
-          {:else}
-            No identity
-          {/if}
-        </span>
-      </div>
-      <div class="header-right">
-        {#if activeThreadWorking || waitingForApproval}
-          <span class="running {waitingForApproval ? 'waiting' : ''}">
-            <span class="dots"><i></i><i></i><i></i></span>
-            {waitingForApproval ? "Waiting for approval" : "Working"}
+        {#if activeIdentity || $identities.length > 0}
+          <span class="identity-zone" title="Host-owned active thread identity">
+            {#if activeIdentity}
+              {activeIdentity.display_name} · {activeIdentity.zone}
+            {:else}
+              No identity
+            {/if}
           </span>
         {/if}
+      </div>
+      <div class="header-right">
         <button
           type="button"
           class="tools-toggle"
@@ -923,7 +1193,7 @@
       </div>
     </header>
 
-    {#if $activeChatThread && $activeChatThread.messages.length === 0}
+    {#if $activeChatThread && $activeChatThread.messages.length === 0 && ($identities.length > 0 || $activeChatThread.identity_id)}
       <div class="identity-binding" aria-label="Bind an identity to this empty thread">
         <label for="active-identity">Identity</label>
         <select
@@ -941,15 +1211,16 @@
         <span class="binding-note">Identity binding is available only before the first message.</span>
       </div>
     {/if}
-    {#if identityError}<p class="identity-error" role="alert">{identityError}</p>{/if}
+    {#if identityError && !$hostUnreachable}<p class="identity-error" role="alert">{identityError}</p>{/if}
 
     {#if activeThreadWorking || waitingForApproval}
       <div class="activity-banner" class:waiting={waitingForApproval} role="status" aria-live="polite">
-        <strong>{waitingForApproval ? "Waiting for approval" : "Working"}</strong>
+        <strong>{replyPhase}</strong>
         <span>
-          {waitingForApproval
-            ? "Respond to the approval prompt to continue."
-            : "Working on your request…"}
+          {#if waitingForApproval}
+            Respond to the approval prompt to continue.
+          {/if}
+          <span class="elapsed" aria-hidden="true">{elapsed}</span>
         </span>
         <button type="button" class="cancel-run" onclick={() => void cancelActiveMessage()}>Cancel</button>
       </div>
@@ -960,8 +1231,6 @@
         <!-- Extension contexts are init-only. Remount on thread or revision
              changes so inline apps never retain stale conversation context. -->
         <section class="chat-extensions" aria-label="Conversation app actions">
-          <ChatExtensionSlot pointName="thread-actions" context={{ thread_id: $activeChatThread.id, resource_id: $activeChatThread.resource_id, revision: $activeChatThread.revision }} />
-          <ChatExtensionSlot pointName="composer-context" context={{ thread_id: $activeChatThread.id, selection: "", request_id: `${$activeChatThread.id}:${$activeChatThread.revision}`.slice(0, 128) }} />
           <ChatExtensionSlot pointName="composer-actions" context={{ thread_id: $activeChatThread.id, draft_id: $activeChatThread.id, action: "review" }} />
         </section>
       {/key}
@@ -979,23 +1248,27 @@
         {:else if toolGroups.length === 0}
           <p class="tools-empty">No tools available right now.</p>
         {:else}
-          {#each toolGroups as group}
+          {#each toolGroups as group (group.id)}
             <div class="tool-group">
-              <span class="tool-group-label">{group.name}</span>
-              <div class="tool-list">
-                {#each group.tools as tool}
-                  <span
-                    class="tool-chip"
-                    class:approval={tool.grantCondition === "requires-approval"}
-                    class:notify={tool.grantCondition === "notify"}
-                  >
-                    {tool.capability}
-                    <small>{grantConditionLabel(tool.grantCondition)}</small>
-                    <small>{tool.description}</small>
-                    <code>{group.id}/{tool.capability}</code>
-                  </span>
+              <h3 class="tool-group-label">{group.name}</h3>
+              <ul class="tool-rows">
+                {#each group.tools as tool (tool.capability)}
+                  <li class="tool-row">
+                    <strong>{tool.capability}</strong>
+                    <span
+                      class="tool-state"
+                      class:approval={tool.grantCondition === "requires-approval"}
+                      class:notify={tool.grantCondition === "notify"}
+                    >{grantConditionLabel(tool.grantCondition)}</span>
+                    <p>{firstSentence(tool.description)}</p>
+                    <details>
+                      <summary>Details</summary>
+                      <code>{group.id}/{tool.capability}</code>
+                      <p>{tool.description}</p>
+                    </details>
+                  </li>
                 {/each}
-              </div>
+              </ul>
             </div>
           {/each}
         {/if}
@@ -1022,7 +1295,7 @@
           <section class="tool-group">
             <h4 class="tool-group-label">Current authoritative prompt layers</h4>
             {#each promptPreview.layers as layer}
-              <div class="tool-chip inline-layer">
+              <div class="inline-layer">
                 <strong>{layer.title}</strong>
                 <small>{layer.kind}</small>
                 <small>{layer.included ? "included" : "excluded"}</small>
@@ -1034,7 +1307,7 @@
           <section class="tool-group">
             <h4 class="tool-group-label">Stored app context</h4>
             {#each $activeChatThread?.injected_contexts ?? [] as context}
-              <div class="tool-chip inline-layer">
+              <div class="inline-layer">
                 <strong>{context.source_app_id} · {context.source_app_version}</strong>
                 <small>{context.item_id} · revision {context.revision}</small>
                 <small>Source Run {context.source_run_id}</small>
@@ -1047,11 +1320,10 @@
           <section class="tool-group">
             <h4 class="tool-group-label">Tools</h4>
             {#each toolGroups as group}
-              <div class="tool-chip inline-layer">
+              <div class="inline-layer">
                 <strong>{group.name}</strong>
                 {#each group.tools as tool}
-                  <span>{tool.capability}: {tool.description} ({grantConditionLabel(tool.grantCondition)})</span>
-                  <code>{group.id}/{tool.capability}</code>
+                  <span>{tool.capability}: {firstSentence(tool.description)} ({grantConditionLabel(tool.grantCondition)})</span>
                 {/each}
               </div>
             {:else}
@@ -1074,33 +1346,57 @@
               <p>…or start with one of these ideas.</p>
             </div>
             <div class="suggestions">
-              <button type="button" class="suggestion" onclick={() => updateDraftText("Draft a friendly message to reschedule lunch.")}>
+              <button type="button" class="suggestion" onclick={() => useStarter("Draft a friendly message to reschedule lunch.")}>
                 <span class="suggestion-title">Draft a message</span>
                 <span class="suggestion-sub">Find the right words</span>
               </button>
-              <button type="button" class="suggestion" onclick={() => updateDraftText("Explain why the sky changes color at sunset.")}>
+              <button type="button" class="suggestion" onclick={() => useStarter("Explain why the sky changes color at sunset.")}>
                 <span class="suggestion-title">Explain a topic</span>
                 <span class="suggestion-sub">Make something clearer</span>
               </button>
-              <button type="button" class="suggestion" onclick={() => updateDraftText("Brainstorm five simple weekend project ideas.")}>
+              <button type="button" class="suggestion" onclick={() => useStarter("Brainstorm five simple weekend project ideas.")}>
                 <span class="suggestion-title">Brainstorm ideas</span>
                 <span class="suggestion-sub">Explore a few directions</span>
               </button>
             </div>
           </section>
         {:else}
+          <div class="sr-only" role="status">{replyAnnouncement}</div>
           <div class="messages">
             {#each ($activeChatThread?.messages ?? []) as message, messageIndex (message.id)}
-              {#if showMetadata || message.role !== "tool-status"}
+              {#if (showMetadata || message.role !== "tool-status") && !isIncompleteReplyNote($activeChatThread?.messages ?? [], messageIndex)}
+                {@const note = incompleteReplyNote($activeChatThread?.messages ?? [], messageIndex)}
+                {@const unfinished = !activeThreadWorking && chatInstalled
+                  && isUnfinishedReply($activeChatThread?.messages ?? [], messageIndex, note !== null)}
                 <div class="message-stack">
                   <ChatMessage
                     message={message}
+                    authorName={replyAuthor($activeChatThread?.messages ?? [], messageIndex)}
                     threadId={$activeChatThread?.id ?? ""}
                     threadResourceId={$activeChatThread?.resource_id ?? ""}
                     assistantMessageNumber={assistantMessageNumber($activeChatThread?.messages ?? [], messageIndex)}
                     {showMetadata}
                     {showThinking}
                     {readingObservation}
+                    incompleteNote={note}
+                    onSendAgain={!activeThreadWorking && chatInstalled && messageIndex === lastUserMessageIndex
+                      ? sendAgain
+                      : undefined}
+                    onRetryPlain={!activeThreadWorking
+                      && !$activeChatThread?.identity_id
+                      && messageIndex + (note === null ? 0 : 1) === ($activeChatThread?.messages.length ?? 0) - 1
+                      && lastUserMessageIndex >= 0
+                      ? retryWithPlainLlm
+                      : undefined}
+                    onRetry={unfinished ? retryLastMessage : undefined}
+                    onEdit={unfinished
+                      || (!activeThreadWorking && message.status === "interrupted" && messageIndex === lastUserMessageIndex)
+                      ? editLastMessage
+                      : undefined}
+                    onContinue={!activeThreadWorking && chatInstalled && isCutOffNote(message)
+                      && messageIndex === ($activeChatThread?.messages.length ?? 0) - 1
+                      ? () => void sendAgain("Continue from where you stopped.")
+                      : undefined}
                   />
                   {#if message.role === "user"}
                     {@const receipt = receiptFor(message)}
@@ -1113,7 +1409,11 @@
                             · {receipt.injected_context.exact_message === null ? "app metadata only" : "exact app text recorded"}
                           {/if}
                         </summary>
-                        <p class="receipt-meta">{receipt.created_at} · {receipt.system_prompt_digest}</p>
+                        <p class="receipt-meta"><time datetime={receipt.created_at}>{localTime(receipt.created_at)}</time></p>
+                        <details class="receipt-hash">
+                          <summary>Details</summary>
+                          <code>{receipt.system_prompt_digest}</code>
+                        </details>
                         {#if receiptLabel}
                           <pre>{receipt.system_prompt}</pre>
                           {#each receipt.layers as layer}
@@ -1121,7 +1421,6 @@
                               <strong>{layer.title}</strong>
                               <span>{layer.kind}</span>
                               <span>{layer.source ?? "No source"}</span>
-                              <pre>{layer.content}</pre>
                             </section>
                           {/each}
                         {/if}
@@ -1150,7 +1449,7 @@
                 </div>
               {/if}
             {/each}
-            {#if activeThreadWorking}
+            {#if activeThreadWorking && (streamingReply?.text || (showThinking && streamingReply?.reasoning))}
               <ChatMessage
                 message={{
                   id: "active-assistant-work",
@@ -1225,7 +1524,7 @@
           {/each}
         </div>
       {/if}
-      {#if chatChoicesError}
+      {#if chatChoicesError && !$hostUnreachable}
         <p class="send-error" role="alert">
           {chatChoicesError}
           <button type="button" class="mini-btn" onclick={() => void loadChatChoices()}>Retry</button>
@@ -1304,29 +1603,59 @@
           </div>
         </section>
       {/if}
-      {#if usableAgentEngines.length > 0 || $activeChatThread?.chat_agent_engine_ref}
-        <label class="profile-select">
-          <span>Agent engine</span>
-          <select value={$activeChatThread?.chat_agent_engine_ref ?? "plain-llm"} onchange={handleAgentEngineChange}>
-            <option value="plain-llm">Plain LLM</option>
-            {#each usableAgentEngines as engine}
-              <option value={engine.app_id}>{engine.display_name} / {engine.version}</option>
-            {/each}
-          </select>
-        </label>
-        {#if $activeChatThread?.chat_agent_engine_state?.status}
-          <p class="profile-help" role="status">
-            <strong>{$activeChatThread.chat_agent_engine_state.status === "fallback" ? "Using Plain LLM." : $activeChatThread.chat_agent_engine_state.status}</strong>
-            {#if $activeChatThread.chat_agent_engine_state.fallback_reason}
-              {$activeChatThread.chat_agent_engine_state.fallback_reason}
-            {/if}
-          </p>
+      <div class="composer-tools">
+        {#if usableAgentEngines.length > 0 || $activeChatThread?.chat_agent_engine_ref}
+          <label class="engine-select">
+            <span>Agent engine</span>
+            <select value={unavailableEngine ? "plain-llm" : (threadEngine ?? "plain-llm")} onchange={handleAgentEngineChange}>
+              <option value="plain-llm">Plain LLM</option>
+              {#each usableAgentEngines as engine}
+                <option value={engine.app_id}>{engine.display_name} / {engine.version}</option>
+              {/each}
+            </select>
+          </label>
+          {#if !unavailableEngine && (threadEngine !== null || defaultEngine !== null)}
+            <label class="engine-default">
+              <input
+                type="checkbox"
+                checked={threadEngine === defaultEngine}
+                onchange={handleDefaultEngineChange}
+              />
+              Use for new chats
+            </label>
+          {/if}
         {/if}
-      {/if}
-      {#if $activeChatThread && speechProviders.length}
-        {#key JSON.stringify([$activeChatThread.id, speechProviders.map(item => item.provider_app_id)])}
-          <Dictation providers={speechProviders} insert={insertTranscript} />
-        {/key}
+        {#if $activeChatThread && speechProviders.length}
+          {#key JSON.stringify([$activeChatThread.id, speechProviders.map(item => item.provider_app_id)])}
+            <Dictation providers={speechProviders} insert={insertTranscript} />
+          {/key}
+        {/if}
+        {#if $activeChatThread}
+          {#key `${$activeChatThread.resource_id}:${$activeChatThread.revision}`}
+            <!-- Extension contexts are init-only, as for the other chat slots. -->
+            <div class="composer-context">
+              <ChatExtensionSlot pointName="thread-actions" context={{ thread_id: $activeChatThread.id, resource_id: $activeChatThread.resource_id, revision: $activeChatThread.revision }} />
+              <ChatExtensionSlot pointName="composer-context" context={{ thread_id: $activeChatThread.id, selection: "", request_id: `${$activeChatThread.id}:${$activeChatThread.revision}`.slice(0, 128) }} />
+            </div>
+          {/key}
+        {/if}
+      </div>
+      {#if unavailableEngine}
+        <p class="engine-notice" role="status">
+          {#if $activeChatThread?.identity_id}
+            This chat's identity uses {unavailableEngine.name}, which is not available. {unavailableEngine.reason}
+          {:else}
+            <strong>Using Plain LLM.</strong> {unavailableEngine.name} is not available. {unavailableEngine.reason}
+          {/if}
+          <button type="button" class="mini-btn ghost" onclick={() => currentTab.set("apps")}>Open Apps</button>
+        </p>
+      {:else if $activeChatThread?.chat_agent_engine_state?.status}
+        <p class="engine-notice" role="status">
+          <strong>{$activeChatThread.chat_agent_engine_state.status === "fallback" ? "Using Plain LLM." : $activeChatThread.chat_agent_engine_state.status}</strong>
+          {#if $activeChatThread.chat_agent_engine_state.fallback_reason}
+            {$activeChatThread.chat_agent_engine_state.fallback_reason}
+          {/if}
+        </p>
       {/if}
       <div class="composer-box">
         <textarea
@@ -1359,7 +1688,7 @@
         <label class="draft-recovery">
           <input type="checkbox" checked={$keepTabDrafts}
             onchange={(event) => configureTabDrafts(event.currentTarget.checked, $chatDrafts)} />
-          Keep unsent text in this tab across reloads
+          Keep unsent text in this tab across reloads (Sign out erases it)
         </label>
         {#if $tabDraftError}
           <p role="alert" class="send-error">Tab storage unavailable. Copy important drafts before reloading.</p>
@@ -1492,6 +1821,37 @@
     overflow: hidden;
     clip-path: inset(50%);
     white-space: nowrap;
+  }
+  .thread-item.active .thread-time {
+    color: var(--color-text-muted);
+  }
+  .thread-search {
+    width: 100%;
+    min-height: 2rem;
+    border: 1px solid var(--color-border-strong);
+    border-radius: 8px;
+    padding: 0.3rem 0.6rem;
+    background: var(--color-surface-raised);
+    color: var(--color-text);
+  }
+  .thread-group {
+    margin: 0.5rem 0.6rem 0.15rem;
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: var(--color-text-muted);
+  }
+  .no-match,
+  .rename-hint {
+    margin: 0.25rem 0.6rem;
+    font-size: 0.78rem;
+    color: var(--color-text-muted);
+  }
+  .conversation-title {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .header-right {
+    flex-shrink: 0;
   }
   .thread-time {
     color: var(--color-text-faint);
@@ -1662,52 +2022,17 @@
     flex-wrap: wrap;
     justify-content: flex-end;
   }
-  .running {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.45rem;
-    border-radius: 999px;
-    padding: 0.3rem 0.7rem;
-    background: var(--color-accent-soft);
-    color: var(--color-accent-text);
-    font-size: 0.78rem;
-    font-weight: 500;
-    white-space: nowrap;
-  }
-  .running.waiting {
-    background: var(--color-warning-soft);
-    color: var(--color-warning-text);
-  }
-  .dots {
-    display: inline-flex;
-    gap: 0.18rem;
-  }
-  .dots i {
-    width: 0.32rem;
-    height: 0.32rem;
-    border-radius: 50%;
-    background: currentColor;
-    display: inline-block;
-    animation: blink 1.2s infinite ease-in-out;
-  }
-  .dots i:nth-child(2) {
-    animation-delay: 0.2s;
-  }
-  .dots i:nth-child(3) {
-    animation-delay: 0.4s;
-  }
-  @keyframes blink {
-    0%, 60%, 100% { opacity: 0.25; }
-    30% { opacity: 1; }
+  .elapsed {
+    font-variant-numeric: tabular-nums;
   }
   .tools-toggle {
     display: inline-flex;
     align-items: center;
     gap: 0.3rem;
-    border: 1px solid var(--color-border-subtle);
+    border: 1px solid var(--color-border-strong);
     border-radius: 999px;
     background: var(--color-surface-raised);
-    color: var(--color-text-soft);
+    color: var(--color-text);
     padding: 0.35rem 0.7rem;
     font-size: 0.8rem;
     cursor: pointer;
@@ -1763,9 +2088,12 @@
   }
   .tool-group {
     display: flex;
-    align-items: center;
-    gap: 0.75rem;
-    flex-wrap: wrap;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.4rem;
+  }
+  .tool-group + .tool-group {
+    margin-top: 0.75rem;
   }
   .tool-group-label {
     color: var(--color-text-faint);
@@ -1773,49 +2101,53 @@
     font-weight: 600;
     margin: 0;
   }
-  .tool-list {
-    display: flex;
-    gap: 0.4rem;
-    flex-wrap: wrap;
+  .tool-rows {
+    list-style: none;
+    margin: 0;
+    padding: 0;
   }
-  .tool-chip {
-    border-radius: 999px;
-    background: var(--color-success-soft);
+  .tool-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.15rem 0.75rem;
+    padding: 0.4rem 0;
+    border-top: 1px solid var(--color-border-subtle);
+    font-size: 0.82rem;
+    overflow-wrap: anywhere;
+  }
+  .tool-row p,
+  .tool-row details {
+    grid-column: 1 / -1;
+    margin: 0;
+  }
+  .tool-row summary {
+    width: fit-content;
+    min-height: 1.5rem;
+    cursor: pointer;
+    color: var(--color-text-soft);
+  }
+  .tool-state {
+    justify-self: end;
     color: var(--color-success-text);
-    padding: 0.22rem 0.65rem;
-    font-size: 0.76rem;
-    display: inline-flex;
-    align-items: center;
-    gap: 0.35rem;
   }
-  .tool-chip.notify {
-    background: var(--color-accent-soft);
+  .tool-state.notify {
     color: var(--color-accent-text);
   }
-  .tool-chip.approval {
-    background: var(--color-warning-soft);
+  .tool-state.approval {
     color: var(--color-warning-text);
   }
-  .tool-chip small {
-    font-size: 0.68rem;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.02em;
-  }
-  .tool-chip code {
-    max-width: 100%;
-    color: currentColor;
-    font-size: 0.68rem;
-    overflow-wrap: anywhere;
-    white-space: normal;
-  }
-  .tool-chip.inline-layer {
-    width: 100%;
+  .inline-layer {
     min-width: 0;
-    border-radius: 0.75rem;
     display: grid;
-    align-items: start;
-    white-space: normal;
+    gap: 0.2rem;
+    padding: 0.5rem 0.65rem;
+    border: 1px solid var(--color-border-subtle);
+    border-radius: 0.65rem;
+    font-size: 0.8rem;
+    overflow-wrap: anywhere;
+  }
+  .receipt-hash code {
+    overflow-wrap: anywhere;
   }
   .inline-layer pre,
   .prompt-receipt pre,
@@ -1848,7 +2180,7 @@
   .prompt-receipt {
     width: min(100%, 48rem);
     min-width: 0;
-    margin: -0.45rem auto 0.7rem;
+    margin: 0 auto 0.7rem;
     padding-inline: 1rem;
     color: var(--color-text-muted);
     font-size: 0.78rem;
@@ -2068,6 +2400,49 @@
     color: var(--color-text);
     padding: 0.45rem 0.65rem;
   }
+  .composer-tools {
+    width: min(100%, 46rem);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem 0.75rem;
+  }
+  .composer-tools:empty {
+    display: none;
+  }
+  .engine-select,
+  .engine-default {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    min-width: 0;
+    color: var(--color-text-faint);
+    font-size: 0.72rem;
+    font-weight: 600;
+  }
+  .engine-default input {
+    width: auto;
+    margin: 0;
+  }
+  .engine-select select {
+    min-width: 0;
+    max-width: 14rem;
+    border: 1px solid var(--color-border-hover);
+    border-radius: 12px;
+    background: var(--color-surface-raised);
+    color: var(--color-text);
+    padding: 0.3rem 0.5rem;
+  }
+  .composer-context {
+    flex: 1 1 20rem;
+    min-width: 0;
+  }
+  .composer-context:empty {
+    display: none;
+  }
+  .composer-context :global(.extension-slot) {
+    margin-top: 0;
+  }
   .model-profile-choice {
     width: min(100%, 46rem);
     display: flex;
@@ -2075,6 +2450,16 @@
     justify-content: center;
     gap: 0.75rem;
     flex-wrap: wrap;
+  }
+  .engine-notice {
+    width: min(100%, 46rem);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.25rem 0.5rem;
+    margin: 0;
+    color: var(--color-text-muted);
+    font-size: 0.8rem;
   }
   .model-profile-help {
     flex: 1 1 18rem;
@@ -2282,9 +2667,6 @@
     }
     .composer-box .send-btn {
       order: 2;
-    }
-    .running {
-      display: none;
     }
   }
 </style>

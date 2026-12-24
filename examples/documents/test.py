@@ -71,6 +71,15 @@ class Documents(unittest.TestCase):
         self.assertEqual((scan["location"], scan["method"]), ("page 2", "ocr-eng"))
         self.assertEqual(scan["sha256"], hashlib.sha256(pdf.getvalue()).hexdigest())
 
+    def test_lists_indexed_documents_and_explains_an_expired_preview(self):
+        self.index(self.preview("txt", b"alpha beta"))
+        self.assertEqual(self.library.call("list", {}), {
+            "documents": [{"resource_id": "folder", "path": "report.txt", "chunks": 1}], "omitted": 0})
+        preview = self.preview("txt", b"gamma")
+        self.library.pending["deadline"] = 0
+        with self.assertRaisesRegex(ValueError, "kept for 2 minutes"):
+            self.index(preview)
+
     def test_tables_and_docx(self):
         book = Workbook()
         book.active.title = "Sales"

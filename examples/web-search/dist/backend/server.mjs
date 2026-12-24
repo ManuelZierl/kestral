@@ -30,8 +30,8 @@ function range(key) {
 export const settingsSchema = {
   type: "object", additionalProperties: false, required: Object.keys(defaults),
   properties: {
-    backend: { type: "string", title: "Search service", minLength: 1, maxLength: 16,
-      description: "wikipedia, stackoverflow or searxng. Chat and the model cannot change it." },
+    backend: { type: "string", title: "Search service", enum: [...BACKENDS],
+      description: "Where searches are sent. searxng also needs the address below. Chat and the model cannot change it." },
     searxng_url: { type: "string", title: "SearXNG address", maxLength: 2048,
       description: "Your SearXNG instance with JSON output enabled, used by the searxng service. Use https://, or http:// only for localhost." },
     max_results: { type: "integer", title: "Results per search", ...range("max_results") },
@@ -217,7 +217,32 @@ function searchSources(backend, data, limit) {
 
 function parseJson(body) {
   try { return JSON.parse(body.toString()); }
-  catch { throw new Error("Invalid search response"); }
+  catch { throw new Error("Invalid search response. For SearXNG, check that the address is its start page and json output is enabled"); }
+}
+
+/** Say what the owner can do about a search the service did not answer. */
+function refusedSearch(backend, { status }) {
+  if (backend === "searxng") {
+    if (status === 403) return "SearXNG refused the request (HTTP 403). Add json under search: formats in its settings.yml, then restart it";
+    if (status === 404) return "SearXNG has no search page at this address (HTTP 404). Check the SearXNG address in Web Search settings";
+    if (status >= 300 && status < 400) return `SearXNG redirected the request (HTTP ${status}) and redirects are disabled. Enter its final address in Web Search settings`;
+  }
+  if (status === 429) return "The search service is limiting requests (HTTP 429). Wait a minute, then search again";
+  if (status >= 500) return `The search service has a problem (HTTP ${status}). Try again later`;
+  return `Search returned HTTP ${status}; redirects are disabled. Choose another search service in Web Search settings`;
+}
+
+/** Network and time limit failures with the step that fixes them. */
+function explain(error, config, signal) {
+  if (signal.reason?.name === "TimeoutError") {
+    return `No answer within ${config.timeout_seconds} seconds. Try again, or raise the time limit in Web Search settings`;
+  }
+  if (["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ECONNRESET", "ENETUNREACH", "EHOSTUNREACH", "ETIMEDOUT"].includes(error.code)) {
+    const where = config.backend === "searxng" ? "Check that SearXNG runs and check its address in Web Search settings" : "Check this computer's network connection";
+    return `Could not connect (${error.code}). ${where}`;
+  }
+  if (/^Response exceeded/.test(error.message)) return `${error.message}. Raise the response size limit in Web Search settings`;
+  return error.message;
 }
 
 export async function search(input, { signal, config = settings(), fetch = get, seen = new Set() }) {
@@ -232,7 +257,7 @@ export async function search(input, { signal, config = settings(), fetch = get, 
   const response = await fetch(url, { signal, maxBytes: config.max_response_kib * 1024,
     ownerDestination: config.backend === "searxng" });
   signal.throwIfAborted();
-  if (response.status !== 200) throw new Error(`Search returned HTTP ${response.status}; redirects are disabled`);
+  if (response.status !== 200) throw new Error(refusedSearch(config.backend, response));
   const sources = searchSources(config.backend, parseJson(response.body), count);
   for (const { url } of sources) remember(seen, url);
   return { backend: config.backend, sources };
@@ -308,22 +333,23 @@ export function serve(input = process.stdin, output = process.stdout) {
     const { id, method, params } = message;
     if (method === "notifications/cancelled") calls.get(params?.requestId)?.abort();
     if (id == null) return;
-    if (method === "initialize") return send(id, { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "web-search", version: "0.2.0" } });
+    if (method === "initialize") return send(id, { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "web-search", version: "0.2.1" } });
     if (method === "tools/list") return send(id, { tools });
     if (method === "ping") return send(id, {});
     const controller = new AbortController();
     const action = params?.name === "web.fetch" ? "Page read" : "Search";
+    let config, signal;
     try {
       const handler = method === "tools/call" ? handlers[params?.name] : undefined;
       if (!handler) throw new Error("Unknown search tool");
       if (calls.size) throw new Error("A search is already in progress");
       calls.set(id, controller);
-      const config = settings(params._meta?.[CONFIG_META_KEY]);
-      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(config.timeout_seconds * 1000)]);
+      config = settings(params._meta?.[CONFIG_META_KEY]);
+      signal = AbortSignal.any([controller.signal, AbortSignal.timeout(config.timeout_seconds * 1000)]);
       const result = await handler(params.arguments ?? {}, { signal, config, seen });
       send(id, { structuredContent: result, content: [{ type: "text", text: JSON.stringify(result) }] });
     } catch (error) {
-      send(id, { isError: true, content: [{ type: "text", text: `${action} failed: ${error.message}` }] });
+      send(id, { isError: true, content: [{ type: "text", text: `${action} failed: ${signal ? explain(error, config, signal) : error.message}` }] });
     } finally {
       if (calls.get(id) === controller) calls.delete(id);
     }

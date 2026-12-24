@@ -122,9 +122,11 @@ fn validate_identity(host: &Host, request: &RoutineSpec) -> Result<(), String> {
     Ok(())
 }
 
-pub async fn create(host: Arc<Host>, request: RoutineSpec) -> Result<(), String> {
+/// Validate a definition against the installed target, and give an event
+/// trigger its host feed.
+async fn prepare_definition(host: &Arc<Host>, request: &RoutineSpec) -> Result<(), String> {
     request.validate()?;
-    validate_identity(&host, &request)?;
+    validate_identity(host, request)?;
     let target = request.clone();
     crate::with_kernel_blocking(host.clone(), move |kernel| {
         kernel
@@ -151,8 +153,64 @@ pub async fn create(host: Arc<Host>, request: RoutineSpec) -> Result<(), String>
         )
         .await?;
     }
+    Ok(())
+}
+
+pub async fn create(host: Arc<Host>, request: RoutineSpec) -> Result<(), String> {
+    prepare_definition(&host, &request).await?;
     let routine = Routine::new(request)?;
     blocking(move || store(&host)?.add(routine)).await
+}
+
+/// Replace a definition. It grants nothing, and it keeps history, the pause
+/// state and the runs already charged to the budget.
+pub async fn update(host: Arc<Host>, id: String, request: RoutineSpec) -> Result<(), String> {
+    prepare_definition(&host, &request).await?;
+    blocking(move || store(&host)?.update(&id, |r| r.redefine(request))).await
+}
+
+/// Cancel whatever the routine still has open, then forget it.
+pub fn delete(host: &Host, id: &str) -> Result<(), String> {
+    set_paused(host, id, true, "Deleted by owner")?;
+    store(host)?.remove(id)
+}
+
+#[derive(Serialize)]
+pub(crate) struct Preview {
+    /// The resources a run with these inputs asks for, as the action path
+    /// derives them. `None` leaves the choice to the definition.
+    data_scope: Option<DataScope>,
+    next_at: Option<DateTime<Utc>>,
+}
+
+/// What an unsaved definition would ask for and when it would first run.
+pub async fn preview(host: Arc<Host>, request: RoutineSpec) -> Result<Preview, String> {
+    let next_at = request.trigger.next(Utc::now())?;
+    let data_scope = crate::with_kernel_blocking(host, move |kernel| {
+        let scope = if request.capability.provider == crate::llm_provider::llm_provider_app_id() {
+            request
+                .input
+                .get("profile")
+                .and_then(|value| value.as_str())
+                .map(|profile| DataScope::Resources {
+                    resource_ids: vec![crate::llm_provider::llm_profile_resource_id(profile)],
+                })
+        } else {
+            Some(crate::tool_mapping::invocation_data_scope(
+                kernel,
+                &request.holder(),
+                &request.capability,
+                &request.input,
+            ))
+            .filter(|scope| *scope != DataScope::None)
+        };
+        Ok(scope)
+    })
+    .await?;
+    Ok(Preview {
+        data_scope,
+        next_at,
+    })
 }
 
 pub async fn blocking<T: Send + 'static>(
@@ -174,11 +232,38 @@ fn notify(host: &Host, name: String, run_id: Option<RunId>, message: String) -> 
 }
 
 pub fn pause(host: &Host, id: &str, paused: bool) -> Result<(), String> {
+    if !paused {
+        let spec = store(host)?.get(id)?.spec.clone();
+        validate_identity(host, &spec)?;
+    }
+    set_paused(host, id, paused, "Paused by owner")
+}
+
+/// Stop the routines that act as an identity which no longer exists.
+pub(crate) fn pause_for_identity(host: &Host, identity: &str, reason: &str) -> Result<(), String> {
+    let affected = store(host)?
+        .all()
+        .iter()
+        .filter(|r| {
+            r.spec
+                .identity_id
+                .as_ref()
+                .is_some_and(|id| id.as_str() == identity)
+        })
+        .map(|r| r.id.clone())
+        .collect::<Vec<_>>();
+    for id in affected {
+        set_paused(host, &id, true, reason)?;
+    }
+    Ok(())
+}
+
+fn set_paused(host: &Host, id: &str, paused: bool, reason: &str) -> Result<(), String> {
     let active = {
         let mut state = store(host)?;
         state.update(id, |r| {
             if paused {
-                r.pause("Paused by owner");
+                r.pause(reason);
                 Ok(())
             } else {
                 r.resume()
@@ -277,6 +362,12 @@ fn finish(
     run_id: RunId,
     outcome: Result<Dispatch, String>,
 ) -> Result<(), String> {
+    let target = store(host)?.get(id)?.spec.capability.clone();
+    let target = format!(
+        "{}/{}",
+        target.provider.as_str(),
+        target.capability.as_str()
+    );
     let (success, message) = match &outcome {
         Ok(Dispatch::Waiting) => {
             return store(host)?.update(id, |r| {
@@ -286,16 +377,21 @@ fn finish(
                 Ok(())
             });
         }
-        Ok(Dispatch::Done(InvocationResult::Completed { artifacts, .. })) => {
-            (true, format!("Completed · {} artifacts", artifacts.len()))
+        Ok(Dispatch::Done(InvocationResult::Completed { result, artifacts })) => {
+            let count = match artifacts.len() {
+                0 => String::new(),
+                1 => " · 1 artifact".into(),
+                n => format!(" · {n} artifacts"),
+            };
+            (true, format!("Completed{count} · {}", preview_of(result)))
         }
         Ok(Dispatch::Done(InvocationResult::Refused { reason })) => {
-            (false, format!("Refused: {reason:?}"))
+            (false, refusal_message(reason, &target))
         }
-        Ok(Dispatch::Done(InvocationResult::Failed { .. })) => {
-            (false, "Provider failed; see Run history".into())
+        Ok(Dispatch::Done(InvocationResult::Failed { error })) => {
+            (false, format!("Failed: {}", clipped(error)))
         }
-        Err(_) => (false, "Run failed; check the target and permissions".into()),
+        Err(error) => (false, format!("Could not run: {}", clipped(error))),
     };
     let child_limit = {
         let mut kernel = kernel(host)?;
@@ -325,8 +421,42 @@ fn finish(
         let r = state.get(id)?;
         (r.spec.name.clone(), r.pause_reason.clone())
     };
-    notify(host, name, Some(run_id), reason.unwrap_or(message))?;
+    // A run that worked needs no interruption; history keeps its result.
+    if !success || reason.is_some() {
+        notify(host, name, Some(run_id), reason.unwrap_or(message))?;
+    }
     outcome.map(|_| ())
+}
+
+/// History keeps a short excerpt of a result, never the whole of it.
+const PREVIEW_CHARS: usize = 400;
+
+fn clipped(text: &str) -> String {
+    let mut clipped: String = text.chars().take(PREVIEW_CHARS).collect();
+    if clipped.len() < text.len() {
+        clipped.push('…');
+    }
+    clipped
+}
+
+fn preview_of(result: &serde_json::Value) -> String {
+    let text = result
+        .pointer("/message/content")
+        .and_then(|content| content.as_str())
+        .map_or_else(|| result.to_string(), str::to_string);
+    clipped(&text)
+}
+
+fn refusal_message(reason: &app_host_kernel::invocation::RefusalReason, target: &str) -> String {
+    use app_host_kernel::invocation::RefusalReason as Reason;
+    match reason {
+        Reason::NoGrant => format!("Not allowed: no permission to use {target}"),
+        Reason::GrantRevoked => format!("Not allowed: the permission to use {target} was revoked"),
+        Reason::GrantExpired => format!("Not allowed: the permission to use {target} has expired"),
+        Reason::ApprovalDenied => "You did not allow this run".into(),
+        Reason::Cancelled => "Cancelled, or the approval request expired".into(),
+        other => format!("Refused: {other:?}"),
+    }
 }
 
 #[derive(Serialize)]
@@ -553,6 +683,14 @@ pub fn fire(host: &Host, id: &str, manual: bool) -> Result<(), String> {
     let result = state.update(id, |r| {
         if !r.reserve(now, manual)? {
             skipped = true;
+            // Once per stretch, so a fast schedule does not fill the history.
+            const SKIPPED: &str = "Skipped: the previous run is still open";
+            if r.history
+                .first()
+                .is_none_or(|entry| entry.message != SKIPPED)
+            {
+                r.record(None, SKIPPED);
+            }
             return Ok(());
         }
         if r.paused {

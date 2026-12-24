@@ -32,18 +32,26 @@ the 0.1 series.
 ## Review and install
 
 1. Open **Apps → Install an app**.
-2. Select **Local folder** or **Public Git URL** and enter the source.
+2. Select **Folder on the Kestral host** or **Public Git URL** and enter the
+   source. A folder is a path on the computer that runs Kestral.
 3. Choose **Review app**. Kestral parses declarations, verifies checksums and an
    optional publisher signature, and stages immutable bytes. It does not load
    app UI or run backend code.
 4. Start with the decision summary: publisher trust, how the app runs, and every
    requested permission. Data retention, features, setup, schemas, and package
    internals remain available in collapsed disclosures.
-5. If a valid signature uses an unknown key, compare the key through a trusted
-   channel before choosing **Trust key**. Trust is scoped to that app identity.
+5. If a valid signature uses an unknown key, compare the shown key ID with the
+   publisher's through a trusted channel before choosing **Trust key**. Trust is scoped to that app identity.
 6. Choose **Install app** to continue. A fresh install does not repeat the same
-   declarations in a second diff. Trusted chrome groups the app's full permission
-   request into one checklist before the kernel commits the app.
+   declarations in a second diff. Trusted chrome shows the app's own permissions
+   as one checklist before the kernel commits the app. What other apps such as
+   Chat may do with it follows as one checklist per app; the review lists those
+   as **Let Chat use …**. The outcome appears below the buttons, with technical
+   details of a failure under **Details**.
+
+Reviewing exactly the installed files says **This version is already
+installed**. If data of an earlier install was kept, the review says that it
+will be used again.
 
 Unsigned packages are visibly marked but may be installed. Invalid or revoked
 signatures are rejected.
@@ -105,7 +113,9 @@ versions require explicit acknowledgement and are refused when current data
 would require an undeclared reverse migration. A same-version package with
 different bytes is rejected as a version conflict.
 
-Prior code revisions are retained for an explicit revert. A transition is
+Prior code revisions are retained for an explicit revert. The card lists them
+under **Versions kept**, marks the installed one and offers **Review revert to**
+for the others. A version whose update failed is not kept in that list. A transition is
 journaled so startup can complete or roll it back after interruption. For a
 declared data-format change, Kestral migrates a staged copy, validates it with
 the target backend, retains the source as a recoverable backup, and then changes
@@ -127,6 +137,22 @@ revision's full requested grant set again; only grants approved in that new
 review are issued. Kestral stores no separate approved subset. Prior denials and
 revocations therefore cannot become silent grants, while unchanged requests are
 still shown again. Removed capabilities lose their grants.
+
+## App status
+
+**Apps** lists **Your apps** first; the apps that ship with Kestral are under
+**Bundled with Kestral**, collapsed. Each card shows one of three states:
+
+| Status | Meaning |
+|---|---|
+| **Active** | The app is running. Permissions you have not granted are counted on the card; actions that need them are refused. **Review permissions** opens them. |
+| **Disabled** | You switched the app off. |
+| **Failed to start** | The app is installed but its backend did not start. The card gives the reason and **Retry**, which starts the same inspected version again and asks only for permissions that are still missing. |
+
+An **Unsandboxed** badge stays on an app whose native code runs with the full
+access of your user account, including a tool server you connected without
+isolation. An app's own screen says when Kestral refused one of its actions for
+lack of a permission and offers to ask for it through trusted chrome.
 
 ## Disable, enable, and uninstall
 

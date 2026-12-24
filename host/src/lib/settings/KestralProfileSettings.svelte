@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { reveal, revealForm } from "$lib/a11y/reveal";
   import { onMount } from "svelte";
   import { listenHostStateScope } from "$lib/hostTransport";
   import {
@@ -8,6 +9,8 @@
     listKestralProfiles,
     type KestralProfileView,
   } from "$lib/api";
+  import { isRemoteTransport } from "$lib/hostTransport";
+  import { serverStartSteps } from "$lib/settings/profileCommands";
   import ActionIcon from "$lib/settings/ActionIcon.svelte";
 
   let profiles = $state<KestralProfileView[]>([]);
@@ -22,6 +25,9 @@
   let displayName = $state("");
   let slug = $state("");
   let slugEdited = $state(false);
+  let slugError = $state<string | null>(null);
+  let createdSlug = $state<string | null>(null);
+  const remote = isRemoteTransport();
 
   onMount(() => {
     void load();
@@ -51,17 +57,30 @@
     displayName = "";
     slug = "";
     slugEdited = false;
+    slugError = null;
   }
 
   function cancelCreate() {
     createOpen = false;
   }
 
+  function slugProblem(value: string): string | null {
+    if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(value)) {
+      return "Use lowercase letters, digits and hyphens, not starting or ending with a hyphen.";
+    }
+    return profiles.some((profile) => profile.slug === value)
+      ? "Another profile already has this short name."
+      : null;
+  }
+
   async function saveCreate() {
+    slugError = slugProblem(slug.trim());
+    if (slugError) return;
     busy = true;
     try {
       const created = await createKestralProfile({ display_name: displayName.trim(), slug: slug.trim() });
       restartInstructions = created.restart_instructions;
+      createdSlug = slug.trim();
       createOpen = false;
       await load();
     } catch (failure) {
@@ -108,7 +127,10 @@
 
   function updateDisplayName(value: string) {
     displayName = value;
-    if (!slugEdited) slug = suggestedSlug(value);
+    if (!slugEdited) {
+      slug = suggestedSlug(value);
+      slugError = null;
+    }
   }
 
   function deleteUnavailableReason(profile: KestralProfileView): string {
@@ -156,7 +178,13 @@
   {#if restartInstructions}
     <section class="notice" aria-live="polite">
       <strong>Restart required</strong>
-      <p>{restartInstructions}</p>
+      {#if remote && createdSlug}
+        {@const steps = serverStartSteps(createdSlug)}
+        <p>Stop host-server, then start it with the same environment and <code>{steps.start}</code>.</p>
+        <p>The new profile has no passkey yet: run <code>{steps.pair}</code> and pair this browser again.</p>
+      {:else}
+        <p>{restartInstructions}</p>
+      {/if}
     </section>
   {/if}
 
@@ -172,7 +200,7 @@
             {#if profile.current_runtime}
               <span class="badge active">Current</span>
             {/if}
-            {#if profile.selected_for_next_launch}
+            {#if profile.selected_for_next_launch && !remote}
               <span class="badge">Next launch</span>
             {/if}
           </div>
@@ -182,7 +210,7 @@
           <dl class="meta">
             <div><dt>Profile ID</dt><dd><code>{profile.profile_id}</code></dd></div>
             <div><dt>Data location</dt><dd><code>{profile.root}</code></dd></div>
-            <div><dt>Start command</dt><dd><code>{profile.restart_instructions}</code></dd></div>
+            <div><dt>Start command</dt><dd><code>{remote ? serverStartSteps(profile.slug).start : profile.restart_instructions}</code></dd></div>
           </dl>
         </details>
         <div class="actions">
@@ -198,6 +226,8 @@
         {#if confirmDelete === profile.profile_id}
           <div class="delete-confirm">
             <label>
+              This permanently removes the profile's chats, artifacts, apps and their data,
+              settings and permissions.
               Type <strong>{profile.display_name}</strong> to confirm
               <input bind:value={confirmText} placeholder={profile.display_name} />
             </label>
@@ -205,6 +235,7 @@
               <button type="button" class="danger" disabled={busy} onclick={() => void remove(profile)}>Delete profile</button>
               <button type="button" disabled={busy} onclick={() => (confirmDelete = null)}>Cancel</button>
             </div>
+            {#if error}<p class="error" role="alert" use:reveal>{error}</p>{/if}
           </div>
         {/if}
       </section>
@@ -212,7 +243,7 @@
   </div>
 
   {#if createOpen}
-    <form class="card create-form" onsubmit={(event) => { event.preventDefault(); void saveCreate(); }}>
+    <form class="card create-form" use:revealForm onsubmit={(event) => { event.preventDefault(); void saveCreate(); }}>
       <h3>Create profile</h3>
       <div class="form-grid">
         <label>
@@ -221,7 +252,15 @@
         </label>
         <label>
           Short name
-          <input bind:value={slug} oninput={() => (slugEdited = true)} placeholder="work" pattern="[a-z0-9][a-z0-9-]*" required />
+          <input
+            bind:value={slug}
+            oninput={() => { slugEdited = true; slugError = null; }}
+            placeholder="work"
+            aria-invalid={slugError ? "true" : undefined}
+            aria-describedby={slugError ? "profile-slug-error" : undefined}
+            required
+          />
+          {#if slugError}<span id="profile-slug-error" class="error" role="alert">{slugError}</span>{/if}
         </label>
       </div>
       <p class="hint">The new profile opens after you restart Kestral.</p>
@@ -232,8 +271,8 @@
     </form>
   {/if}
 
-  {#if error}
-    <p class="error" role="alert">{error}</p>
+  {#if error && confirmDelete === null}
+    <p class="error" role="alert" use:reveal>{error}</p>
   {/if}
 </div>
 
@@ -342,6 +381,7 @@
   }
   .form-grid {
     display: grid;
+    align-items: start;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
     gap: 0.75rem;
   }

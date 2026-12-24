@@ -103,6 +103,19 @@ pub(super) fn validate_cloud_llm_activation_change(
     ))
 }
 
+/// Refuse an address no provider request could use. Applied when a profile is
+/// saved, not at load, so an already stored profile never blocks startup.
+pub(super) fn validate_base_url(connector: &ConnectorConfigView) -> Result<(), String> {
+    let usable = Url::parse(connector.base_url.trim())
+        .ok()
+        .is_some_and(|url| matches!(url.scheme(), "http" | "https") && url.has_host());
+    if usable {
+        Ok(())
+    } else {
+        Err("Enter a full web address for the base URL, starting with http:// or https://.".into())
+    }
+}
+
 pub(super) fn validate_connector_view(connector: &ConnectorConfigView) -> Result<(), String> {
     if !connector.kind.defaults().oauth_credential_required
         && connector.secret_refs.contains_key("oauth")

@@ -20,6 +20,17 @@ to change identities after sending messages. Unbound threads use Chat's own
 permissions. The zone identifies the pinned model endpoint; it does not
 isolate a native worker's operating-system access.
 
+Names are unique and have at most 40 characters. **Edit** changes the name,
+instructions and skills without touching permissions. Changing the agent app or
+model removes every permission of the identity after you confirm, then asks for
+the two it needs to run; grant files and tools again. A local identity cannot
+move to a cloud model, because its chats would be sent there.
+
+An identity whose permission or agent app is missing says **Cannot run**.
+Turning an agent app off lists the identities that use it, and turning it on
+again asks for their permissions. **Delete identity** lists its chats, which
+stay readable but cannot send, and its routines, which are paused.
+
 Use **Settings → Permissions** to grant files, artifacts and tools to each
 identity separately. For example, give Finance Local access to a statement
 artifact and a local model. To ask from another identity, grant the caller
@@ -33,38 +44,45 @@ does not give the caller a read grant for the source.
 
 ## Routines
 
-Open **Routines** and choose **Create routine**. Select the dedicated Routines
-app or a named identity. Supply an installed capability's provider, name, JSON
-input, and exact resource IDs if needed. The selected holder needs its own
-grants. A test is a real invocation and counts toward the budget.
+Open **Routines** and choose **Create routine**. Choose who the routine runs as,
+the app and its action, and fill in the inputs. A file or folder is chosen by
+name. **Edit inputs as JSON** shows the raw input. The holder needs its own
+grant: the form says when it is missing and offers **Grant permission…**, which
+asks you in Trusted Chrome for exactly that action and those resources.
 
-Choose **Interval** in seconds, **UTC cron** (five fields, for example
-`0 9 * * 1-5` for weekday mornings), or **Event**. An event **Topic** is a Run
-ledger event kind, such as `run-ended`, or `app-data-changed`. Run events from
-the routine's own holder never trigger it. For a watched directory, use
-`app-data-changed` and filter by the registered folder's resource ID.
-Each scan reports new files as `created` and removed files as `deleted`.
-Edits, renames and mixed changes in one scan are `updated`. With no
-**Change kinds** selected, every change triggers the routine, including a
-deletion. Select `created` to react only to new exports. Approve the topic
-subscription. The event triggers the configured input; it does not read or
-insert file contents. Events are bounded, may coalesce,
-and are lost on restart. Missed schedule ticks are not replayed individually.
+Under **Repeat**, choose an interval, **Every day** at your local time, **New
+files in a folder**, or, for advanced use, a five-field UTC cron schedule (such
+as `0 9 * * 1-5` for weekday mornings) or an event. A daily time is stored in
+UTC, so it moves by one hour when your zone changes to or from summer time.
 
-Set limits for starts per rolling window, simultaneous Runs, child Runs and
-consecutive failures. Each limit applies to one routine. The child Run limit
-counts every nested and delegated child below one routine Run. Reaching the
-start, child Run or failure limit pauses the routine and records a trusted
-notice with the reason. Across routines, one holder, the Routines app or a
-named identity, has at most eight active routine Runs. Further starts are
-skipped, and **Test now** is refused. There is no shared start, child Run or
-failure budget per identity. **Pause** cancels active work cooperatively.
-**Resume** resets the failure counter, not the rolling charges. Review routine
-history and trusted notices before resuming after a budget stop or interrupted
-Run.
+An event **Topic** is a Run ledger event kind, such as `run-ended`, or
+`app-data-changed`. Run events from the routine's own holder never trigger it.
+Folder events need a watched folder. Each scan reports new files as `created`
+and removed files as `deleted`. Edits, renames and mixed changes in one scan are
+`updated`. With no **Change kinds** selected, every change triggers the routine,
+including a deletion. The event triggers the configured input; it does not read
+or insert file contents. Events are bounded, may coalesce, and are lost on
+restart. Missed schedule ticks are not replayed individually.
 
-An action requiring approval waits in the **Routine approval inbox** until
-you approve, deny or the deadline passes. **Review later** defers the decision.
+A card shows the schedule, the next run, the last result with **View run** and
+links to its artifacts, and the history. History keeps a short excerpt of each
+result, at most 400 characters, in the routines file of your Kestral profile.
+**Edit** keeps the history and the runs already counted. **Delete** cancels an
+open run and removes the routine and its history. **Test now** is a real
+invocation and counts toward the limit. Successful runs raise no notice.
+
+Under **Limits**, set runs per period, runs at the same time, tool and model
+calls per run, and failures in a row. Each limit applies to one routine. Calls
+count every nested and delegated child below one routine Run. Reaching the run,
+call or failure limit pauses the routine and records a trusted notice with the
+reason; the card says when a run slot is free again. Across routines, one holder
+has at most eight active routine Runs. Further starts are skipped, and **Test
+now** is refused. **Pause** cancels active work cooperatively. **Resume** resets
+the failure counter, not the counted runs.
+
+A run that needs approval does not interrupt you. It appears under **Waiting
+for your approval** on the Routines page and in the pending approvals banner,
+and waits until you choose **Review…** and answer, or the wait time passes.
 The host must be running to trigger work. A running backend-only server can
 continue with the desktop closed; quitting the only host stops scheduling.
 Nested interactive actions still need a connected owner for live prompts.
@@ -208,27 +226,54 @@ selected artifacts or explicitly change to **All current and future artifacts**.
 The **Add permission** form requires that broad artifact choice; use the
 Artifacts page for a narrower selection.
 
+## Find and purge artifacts
+
+**Artifacts** lists the newest first, with the time, 20 to a page. Every model
+call leaves a record of its answer; these stay out of the list until you select
+**Show model replies**. **Made by** names the producing app, and **View run**
+opens the run in **System**.
+
+**Purge content** removes one artifact's title and content after a second
+confirmation. Chat cannot read a purged artifact and is told so without asking
+you to approve the attempt.
+
+Under **Retention**, choose a type and the number of days to keep it. The page
+shows how many artifacts will be purged as soon as you apply it. Later ones are
+purged when Kestral starts after they reach that age. A blank number turns
+automatic purge off.
+
 ## Share a file or folder
 
 Do not grant an app an arbitrary path. Instead:
 
 1. Open **Settings → File resources**.
 2. Choose **Add file** or **Add folder** and select the resource in the trusted
-   file picker.
-3. Select an installed app.
-4. Grant only the operation it needs: list, read, create or replace, or delete.
+   file picker. In the browser against a backend-only server, enter the full
+   path on the server under **File or folder path on the Kestral host** and
+   choose **Register host path**; `~` is not expanded.
+3. Under **App access**, choose the app after **Allow**.
+4. Check only what it needs: **List files**, **Read**, **Create or replace
+   files**, or **Delete files**. A checked box shows current access; unchecking
+   it revokes that access. The card also lists every app that has access.
 5. Review the resulting entry under **Settings → Permissions**.
 
-For a registered folder, **Start watching** is an explicit opt-in. Kestral
-polls opted-in folders in the host background (whether the desktop surface is
-open or not) with a bounded metadata-only scan. New or modified regular files
-publish an `app-data-changed` event from File Broker using the exact folder
-resource ID; file names, contents, and paths are not included. Watching does
-not grant an app any additional read or write access, and it can be stopped
-from the same resource card.
+A card marked **Missing** points at a file or folder that was moved or deleted.
+Chat is told it is missing, and a call for it is refused before you are asked
+to approve anything.
+
+For a registered folder, **Watch for file changes** is an explicit opt-in.
+Kestral polls opted-in folders in the host background (whether the desktop
+surface is open or not) with a bounded metadata-only scan. Added, changed and
+deleted regular files publish an `app-data-changed` event from File Broker using
+the exact folder resource ID; file names, contents, and paths are not included.
+Watching does not grant an app any additional read or write access, and the
+same switch turns it off.
 
 The File Broker keeps the canonical path in host-owned settings. Apps receive a
-bounded resource view and must call the broker with the resource ID. Different
+bounded resource view and must call the broker with the resource ID. When Chat
+may use a resource, the model receives that ID together with the file or folder
+name, so that it can tell resources apart. File errors name the resource and the
+relative path, never the location on the host. Different
 files and folders can be granted to different apps independently.
 One list call accepts at most 1,024 directory entries. Reads and create-or-replace
 writes accept at most 1 MiB per call; register a narrower folder or split larger

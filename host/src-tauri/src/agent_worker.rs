@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::thread;
 use std::time::Duration;
 
@@ -212,6 +212,7 @@ pub(crate) struct KernelInvokerClient {
     sender: SyncSender<QueuedInvokerRequest>,
     capacity: Arc<InvokerCapacity>,
     chat_threads: Arc<Mutex<HashMap<RunId, String>>>,
+    file_resources: Arc<OnceLock<crate::file_resources::SharedFileResources>>,
 }
 
 pub(crate) struct ChatThreadBinding {
@@ -295,6 +296,15 @@ struct ChildInvocation {
 }
 
 impl KernelInvokerClient {
+    /// Lets child calls name file resources to the model and refuse missing
+    /// ones before approval.
+    pub(crate) fn use_file_resources(
+        &self,
+        file_resources: crate::file_resources::SharedFileResources,
+    ) {
+        let _ = self.file_resources.set(file_resources);
+    }
+
     /// Start the invoker workers. `host_config` lets child `llm-provider`
     /// invocations resolve their target profile and egress zone so they can
     /// request the matching scoped grant; tests without host config pass
@@ -307,10 +317,12 @@ impl KernelInvokerClient {
         let kernel = Arc::downgrade(&kernel);
         let host_config = host_config.map(|config| Arc::downgrade(&config));
         let receiver = Arc::new(Mutex::new(receiver));
+        let file_resources = Arc::new(OnceLock::new());
         for worker in 0..INVOKER_WORKERS {
             let kernel = kernel.clone();
             let host_config = host_config.clone();
             let receiver = receiver.clone();
+            let file_resources = file_resources.clone();
             thread::Builder::new()
                 .name(format!("agent-invoker-{worker}"))
                 .spawn(move || loop {
@@ -321,13 +333,19 @@ impl KernelInvokerClient {
                     let Ok(queued) = queued else {
                         return;
                     };
-                    handle_request(&kernel, host_config.as_ref(), queued.request);
+                    handle_request(
+                        &kernel,
+                        host_config.as_ref(),
+                        file_resources.get(),
+                        queued.request,
+                    );
                 })
                 .expect("spawn agent kernel invoker worker");
         }
         Self {
             sender,
             capacity: Arc::new(InvokerCapacity::default()),
+            file_resources,
             chat_threads: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -435,6 +453,7 @@ fn reject_composer_only(capability: &CapabilityRef) -> Result<(), String> {
 fn handle_request(
     kernel: &Weak<Mutex<Kernel>>,
     host_config: Option<&Weak<Mutex<crate::config::HostConfigService>>>,
+    file_resources: Option<&crate::file_resources::SharedFileResources>,
     request: InvokerRequest,
 ) {
     match request {
@@ -455,13 +474,15 @@ fn handle_request(
                 });
                 crate::permissions_app::contextualize_tools(&guard, &app_id, &mut available)?;
                 crate::artifacts_app::contextualize_tools(&guard, &mut available);
+                crate::file_resources::name_tool_resources(file_resources, &mut available);
                 Ok(available)
             });
             let _ = reply.send(result);
         }
         InvokerRequest::Invoke { request, reply } => {
-            let result = upgrade_kernel(kernel)
-                .and_then(|kernel| dispatch_invocation(&kernel, host_config, request));
+            let result = upgrade_kernel(kernel).and_then(|kernel| {
+                dispatch_invocation(&kernel, host_config, file_resources, request)
+            });
             let _ = reply.send(result);
         }
     }
@@ -470,6 +491,7 @@ fn handle_request(
 fn dispatch_invocation(
     kernel: &Arc<Mutex<Kernel>>,
     host_config: Option<&Weak<Mutex<crate::config::HostConfigService>>>,
+    file_resources: Option<&crate::file_resources::SharedFileResources>,
     request: ChildInvocation,
 ) -> Result<InvocationResult, String> {
     let ChildInvocation {
@@ -550,14 +572,26 @@ fn dispatch_invocation(
             } else {
                 crate::tool_mapping::invocation_data_scope(&kernel, &app_id, &capability, &input)
             };
-            kernel
+            let prepared = kernel
                 .prepare_invocation_with_timeout(
                     &child_run_id,
                     &capability,
-                    app_host_kernel::invocation::InvocationRequest { data_scope, input },
+                    app_host_kernel::invocation::InvocationRequest {
+                        data_scope,
+                        input: input.clone(),
+                    },
                     timeout,
                 )
-                .map_err(|error| error.to_string())
+                .map_err(|error| error.to_string())?;
+            crate::artifacts_app::refuse_accepted_call(&kernel, &capability, &input, prepared)
+                .and_then(|prepared| {
+                    crate::file_resources::refuse_accepted_call(
+                        file_resources,
+                        &capability,
+                        &input,
+                        prepared,
+                    )
+                })
         }
     })();
     crate::invocation_executor::execute(

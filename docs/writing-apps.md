@@ -137,6 +137,29 @@ Optional `publisher`, SPDX `license`, and `icon` fields are host metadata, not
 authority. Publisher identity becomes meaningful only when a detached signature
 verifies against the local trust store.
 
+## Package signature
+
+`app.signature.json` holds four strings and no other fields:
+
+```json
+{
+  "algorithm": "ed25519",
+  "key_id": "ed25519:<sha256 of the 32 public key bytes, lowercase hex>",
+  "public_key": "<base64 of the 32 public key bytes>",
+  "signature": "<base64 of the 64 signature bytes>"
+}
+```
+
+The signed bytes are the UTF-8 text `kestral-signature-v1`, the app ID and the
+package digest, each followed by one line feed (`\n`).
+
+The package digest is `sha256-` followed by the lowercase hex SHA-256 over
+`app.json` and every path in `integrity.assets`, in byte order of the paths. For
+each file, hash in order: the path length in bytes as an unsigned 64-bit
+little-endian integer, the path, the file length in the same form, and the file
+bytes. The signature file itself is not part of the digest. The review shows
+the digest under **Technical package details**.
+
 ## App-owned data
 
 Every format-1 package declares whether it owns durable bytes. Host-owned app
@@ -674,7 +697,7 @@ The `manifest` can declare:
 | `artifacts.query` / `artifacts.read` | Read-only artifact access exposed by the bundled artifact browser app. Query returns metadata and provenance only; read returns bounded content for an exact authorized artifact ID. |
 | `extension_points` | Versioned contextual presentation seams exposed to other apps. |
 | `extension_contributions` | A declared surface contributed to another app's extension point without creating direct app RPC. |
-| `config_declarations` | One host-stored config section in the 0.1 series. The generic host editor supports scalar fields; apps with structured values edit them through a standalone dashboard. Packaged MCP backends receive the current value with each call (see [Backend kinds](#backend-kinds)). |
+| `config_declarations` | One host-stored config section in the 0.1 series. The generic host editor supports scalar fields, and shows a string `enum` as a menu; apps with structured values edit them through a standalone dashboard. Packaged MCP backends receive the current value with each call (see [Backend kinds](#backend-kinds)). |
 | `grant_requests` | Permissions the app needs; requests confer no authority. |
 | `event_subscriptions` | Limited minimized host event topics, not cross-app RPC. |
 
@@ -755,7 +778,8 @@ contributed surface kinds are treated as inline-only unless the app declares a
 separate, non-contributed standalone surface.
 
 Chat's `thread-actions` v1 extension point is for small actions on the visible
-conversation. Its context is `{ thread_id, resource_id, revision }`. The host
+conversation. Chat shows them beside the message box, in one row with the
+agent engine and dictation controls. Its context is `{ thread_id, resource_id, revision }`. The host
 remounts contributed surfaces when the active resource or observed revision
 changes, so the init context cannot silently refer to a previous conversation
 snapshot. A thread resource ID identifies the scope to request; it does not

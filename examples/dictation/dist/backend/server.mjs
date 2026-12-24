@@ -32,6 +32,9 @@ export const tool = {
   },
 };
 
+/** A failure whose message is written for the owner and holds no audio. */
+class SpeechError extends Error {}
+
 export async function transcribe(input, signal, request = fetch, endpoint = DEFAULT_ENDPOINT) {
   const { audio_base64, mime_type, language } = input;
   if (!tool.inputSchema.properties.mime_type.enum.includes(mime_type) ||
@@ -43,12 +46,17 @@ export async function transcribe(input, signal, request = fetch, endpoint = DEFA
   body.append("model", "whisper-1");
   if (language !== "auto") body.append("language", language);
   body.append("file", new Blob([bytes], { type: mime_type }), `recording.${mime_type.split("/")[1]}`);
-  const response = await request(endpoint, {
-    method: "POST", redirect: "error", body, signal,
-  });
+  let response;
+  try {
+    response = await request(endpoint, { method: "POST", redirect: "error", body, signal });
+  } catch (error) {
+    throw new SpeechError(signal?.aborted
+      ? `The speech server at ${endpoint} did not answer in time.`
+      : `No speech server answers at ${endpoint}. Start it, or rebuild the app with its address.`, { cause: error });
+  }
   if (!response.ok) {
     await response.body?.cancel();
-    throw new Error(`Local speech server returned HTTP ${response.status}`);
+    throw new SpeechError(`The speech server at ${endpoint} returned HTTP ${response.status}. Check its address and log.`);
   }
   const chunks = [];
   let length = 0;
@@ -78,7 +86,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const { id, method, params } = message;
     if (method === "notifications/cancelled" && active?.id === params?.requestId) active?.controller.abort();
     if (id == null) return;
-    if (method === "initialize") return send(id, { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "dictation", version: "0.1.0" } });
+    if (method === "initialize") return send(id, { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "dictation", version: "0.1.1" } });
     if (method === "tools/list") return send(id, { tools: [tool] });
     if (method === "ping") return send(id, {});
     if (active || method !== "tools/call" || params?.name !== tool.name) {
@@ -89,8 +97,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     try {
       const data = await transcribe(params.arguments, AbortSignal.any([controller.signal, AbortSignal.timeout(60000)]), fetch, endpoint);
       send(id, { structuredContent: data, content: [{ type: "text", text: data.text }] });
-    } catch {
-      send(id, { isError: true, content: [{ type: "text", text: "Local transcription failed. Check the speech server and audio format." }] });
+    } catch (error) {
+      send(id, { isError: true, content: [{ type: "text", text: error instanceof SpeechError ? error.message
+        : "Local transcription failed. Check the speech server and audio format." }] });
     } finally { active = undefined; }
   });
 }
