@@ -42,7 +42,7 @@ neither policy field can add authority.
 
 ## Optional Antigravity ACP example
 
-The [Antigravity example](https://github.com/ManuelZierl/kestral/tree/develop/examples/antigravity)
+The [Antigravity app](https://github.com/ManuelZierl/kestral/tree/main/apps/antigravity)
 delegates a task to the official CLI using
 [Google's ACP interface](https://antigravity.google/docs/ide/extensions/acp/).
 It is an external agent. The Google AI connector remains a separately
@@ -55,7 +55,7 @@ entitlement for direct Google AI Ultra inference.
    overages and paid provider overrides if you require plan-only usage.
    [Google's plans](https://antigravity.google/docs/plans/) govern quota,
    model availability and any overages.
-2. From `examples/antigravity` run `node build.mjs /absolute/path/to/agy`
+2. From `apps/antigravity` run `node build.mjs /absolute/path/to/agy`
    using Node.js 22+. On Windows use the absolute path to the executable.
    Inspect the generated `dist` package. It pins the path, not the CLI bytes.
 3. Use **Apps → Install an app** with that directory. The unsigned

@@ -66,7 +66,7 @@
     <code>{proposal.provider}/{proposal.capability}</code>.
   </p>
   <p class="reason">{proposal.reason}</p>
-  <p class="policy">By default, Kestral will ask before every use of this capability.</p>
+  <p class="policy">By default: Ask me every time.</p>
 
   {#if lessInteractive}
     <p class="warning" role="alert">

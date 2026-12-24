@@ -586,6 +586,14 @@ fn chat_agent_engine_discovery_and_selection_require_a_live_grant() {
 
     assert!(list_chat_agent_engines(&kernel).unwrap()[0].available);
     assert!(resolve_chat_agent_engine_selection(&kernel, TEST_AGENT_APP_ID).is_ok());
+
+    // Being the only installed engine does not make it the choice for a new chat.
+    assert!(new_chat_engine(&kernel, None).is_none());
+    assert!(new_chat_engine(&kernel, Some("not-installed")).is_none());
+    assert_eq!(
+        new_chat_engine(&kernel, Some(TEST_AGENT_APP_ID)).unwrap().0,
+        TEST_AGENT_APP_ID
+    );
 }
 
 #[test]
@@ -989,6 +997,43 @@ fn unconfigured_real_provider_fails_without_starting_a_backend() {
             && capability.capability == CapabilityName::new("llm.generate")
             && error == crate::llm_provider::NO_PROVIDER_CONFIGURED_ERROR
     )));
+}
+
+#[test]
+fn a_tool_call_with_wrong_arguments_goes_back_to_the_model() {
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    let (mut kernel, _) = make_kernel();
+    let tool_name = crate::tool_mapping::cap_ref_to_tool_name(&CapabilityRef {
+        provider: AppId::new(TEST_PROVIDER_APP_ID),
+        capability: CapabilityName::new("list"),
+    });
+    crate::llm_provider::install_fake_llm_provider_recording(
+        &mut kernel,
+        llm_tool_call(
+            &tool_name,
+            serde_json::json!({"unexpected": true}),
+            "Corrected.",
+        ),
+        Some(recorded.clone()),
+    )
+    .unwrap();
+    install_test_app(&mut kernel, Arc::new(Mutex::new(TestAppStore::default()))).unwrap();
+    install_chat_app(&mut kernel).unwrap();
+    issue_test_provider_grants_to_chat(&mut kernel);
+
+    let reply = handle_message(&mut kernel, "list my notes").unwrap();
+
+    assert_eq!(reply.text, "Corrected.");
+    let inputs = recorded.lock().unwrap();
+    assert_eq!(inputs.len(), 2);
+    assert!(inputs[1]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|message| message["role"] == "tool"
+            && message["content"]
+                .as_str()
+                .is_some_and(|content| content.contains("rejected invalid arguments"))));
 }
 
 #[test]
@@ -1685,7 +1730,10 @@ fn conversation_history_filters_ui_records_and_caps_length() {
         "[tool error] notes / write failed: disk full"
     );
     assert_eq!(history[2].role, "assistant");
-    assert_eq!(history[2].content, "Sorry, something went wrong");
+    assert_eq!(
+        history[2].content,
+        "[host status, not a model reply] Sorry, something went wrong"
+    );
     assert_eq!(history[3].role, "assistant");
     assert_eq!(history[3].content, "hello!");
 
@@ -1701,6 +1749,25 @@ fn conversation_history_filters_ui_records_and_caps_length() {
     assert_eq!(
         capped.last().unwrap().content,
         format!("turn {}", MAX_HISTORY_MESSAGES * 2 - 1)
+    );
+
+    let stopped = vec![
+        message(
+            ChatMessageRole::Assistant,
+            ChatMessageStatus::Cancelled,
+            "tok0 tok1",
+        ),
+        message(
+            ChatMessageRole::Assistant,
+            ChatMessageStatus::Cancelled,
+            "The reply above is incomplete. Request cancelled.",
+        ),
+    ];
+    let replayed = conversation_history(&stopped);
+    assert_eq!(replayed[0].content, "tok0 tok1");
+    assert_eq!(
+        replayed[1].content,
+        "[host status, not a model reply] The reply above is incomplete. Request cancelled."
     );
 
     let oversized = vec![message(
@@ -1905,6 +1972,83 @@ fn agent_run_calls_a_granted_provider_and_returns_artifacts() {
     assert_eq!(
         inputs[0]["max_turns"].as_u64(),
         Some(DEFAULT_MAX_LLM_ITERATIONS as u64)
+    );
+}
+
+struct SignedOutEngine;
+
+impl crate::agent_worker::AgentEngine for SignedOutEngine {
+    fn run(
+        &self,
+        _job: AgentJob,
+        _bridge: &dyn AgentHostBridge,
+        _progress: &ProgressReporter,
+        _cancellation: &app_host_kernel::invocation::CancellationHandle,
+    ) -> Result<AgentResult, String> {
+        Err("Sign in on the host first".into())
+    }
+}
+
+#[test]
+fn an_agent_engine_failure_shows_the_engines_own_message() {
+    let (kernel, _) = make_kernel();
+    let kernel = Arc::new(Mutex::new(kernel));
+    install_fake_agent_engine(kernel.clone(), Arc::new(SignedOutEngine));
+    {
+        let mut kernel = kernel.lock().unwrap();
+        install_test_app(&mut kernel, Arc::new(Mutex::new(TestAppStore::default()))).unwrap();
+        install_chat_app(&mut kernel).unwrap();
+        issue_test_agent_grant_to_chat(&mut kernel);
+        issue_test_provider_grants_to_chat(&mut kernel);
+    }
+
+    let reply =
+        drive_agent_chat_message(&kernel, "create a fixture item", DEFAULT_MAX_LLM_ITERATIONS)
+            .unwrap();
+
+    assert!(
+        reply
+            .text
+            .contains("could not complete this request. It reported: ")
+            && reply.text.contains("Sign in on the host first"),
+        "got: {}",
+        reply.text
+    );
+}
+
+#[test]
+fn a_refused_agent_run_is_reported_as_the_persons_decision() {
+    let (kernel, chrome) = make_kernel();
+    let kernel = Arc::new(Mutex::new(kernel));
+    install_fake_agent_engine(kernel.clone(), Arc::new(SignedOutEngine));
+    {
+        let mut kernel = kernel.lock().unwrap();
+        install_chat_app(&mut kernel).unwrap();
+        kernel
+            .issue_grant(
+                &chat_app_id(),
+                &GrantRequest {
+                    scope: GrantScope::ExactCapability {
+                        provider: AppId::new(TEST_AGENT_APP_ID),
+                        capability: CapabilityName::new(AGENT_RUN),
+                    },
+                    data_scope: DataScope::None,
+                    condition: GrantCondition::RequiresApproval,
+                    reason: "Ask before every agent run".into(),
+                    duration: GrantDuration::NonExpiring,
+                },
+            )
+            .unwrap();
+    }
+    chrome.set_capability_decision(ApprovalDecision::Denied);
+
+    let reply =
+        drive_agent_chat_message(&kernel, "do something", DEFAULT_MAX_LLM_ITERATIONS).unwrap();
+
+    assert!(
+        reply.text.starts_with("You did not allow this run, so "),
+        "got: {}",
+        reply.text
     );
 }
 

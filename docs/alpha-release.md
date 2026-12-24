@@ -39,13 +39,12 @@ The release candidate contains exactly these end-user artifacts:
 
 `THIRD-PARTY-NOTICES.txt`, `BUILD-PROVENANCE.txt`, `PROMOTED-APPS.json`,
 `RELEASE-EVIDENCE.md`, `RELEASE-NOTES.md`, and `SHA256SUMS.txt` accompany that
-matrix. External apps remain independently built and distributed; they are not
-Kestral release artifacts.
+matrix. Apps are not part of these release files.
 
 The alpha curation and compatibility-evidence roster contains Chat Export,
 Kestral Pi (installed as **Agent Engine (pi)**), Excalidraw (installed as
 **Whiteboard**), Model Profiles, and Goal Chat. The promoted-app record pins each
-independent repository commit, package digest, exact tested host version, and
+repository commit, package digest, exact tested host version, and
 extension contracts. Publication is blocked until every entry also pins an
 immutable evidence document covering package inspection, permission denial,
 activation, one representative action, restart, update with data preservation,
@@ -66,9 +65,12 @@ This alpha makes no claim of:
 
 Custom app UI does run in constrained opaque-origin frames. That browser boundary
 does not sandbox a native backend, which runs with the backend operating-system
-account's authority after explicit unsafe-backend opt-in. Resource, startup, and
-time-to-first-result baselines remain release evidence to collect, not results
-that follow from the architecture.
+account's authority after explicit unsafe-backend opt-in. Desktop startup and
+idle resource baselines were measured after publication on hosted virtual
+machines; see
+[desktop performance]({{ internal_link_prefix }}{% link contributing.md %}#desktop-performance-qualification).
+App startup and time-to-first-result baselines remain release evidence to
+collect, not results that follow from the architecture.
 
 ## Unsigned artifacts
 
@@ -107,10 +109,28 @@ the current-user installer or portable archive needs no administrator rights.
 Download only from `ManuelZierl/kestral`, verify `SHA256SUMS.txt`, or build from
 source.
 
+The published installer and portable archive were qualified after publication
+under a newly created standard account on hosted Windows Server 2022, Windows
+Server 2025 and Windows 11 on Arm (x86_64 emulation) machines. Silent
+installation, first launch, provider setup with Windows Credential Manager,
+restart, silent removal and portable use passed without elevation. That does not
+change the warnings above: the files are unsigned, the interactive SmartScreen
+prompt was not observed, and no managed device was tested. The records under
+`release/qualification/v0.1.0-alpha.1/` list the exact Windows builds, artifact
+hashes, workflow run and untested cases.
+
 On Linux, the AppImage normally runs from a user's home directory after
 `chmod +x`; the `.deb` normally needs root or `sudo` for system installation.
 Desktop tools can warn about packages outside trusted repositories, and managed
 systems can add execution policy. Verify checksums and the release CI provenance.
+
+The published `.deb` was qualified after publication on clean Ubuntu 22.04,
+24.04 and 26.04 images. An ordinary user needed `sudo` only for the
+`apt install`, `apt remove` and `apt purge` commands. First launch, provider
+setup, restart, reinstall and removal passed, and the profile stayed unchanged
+until the user deleted it. The records under
+`release/qualification/v0.1.0-alpha.1/` name the workflow run, the package's
+SHA-256 and what was not tested, such as a physical desktop session.
 
 ## Deployment choices
 
@@ -167,11 +187,11 @@ normally remain for provenance. Never use irreplaceable data or production
 credentials for pre-publication QA.
 
 Every promoted app owns its package tests, and every stateful app also owns
-immutable data fixtures and migration tests in its independent repository. The
-release report pins that repository's exact clean source commit, installable
-package digest, exact tested host commit and version, external workflow, and
-observed lifecycle results. Kestral core validates the pinned evidence record;
-it does not vendor, check out, or build the external app source or package.
+immutable data fixtures and migration tests. The release report pins the exact
+clean source commit, installable
+package digest, exact tested host commit and version, evidence workflow, and
+observed lifecycle results. Kestral checks the pinned evidence record. For this
+release the apps were built in separate repositories.
 
 ## Optional agent engine
 

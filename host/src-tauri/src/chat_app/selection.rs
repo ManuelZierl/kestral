@@ -91,6 +91,18 @@ pub fn resolve_chat_agent_engine_selection(
     resolve_engine_for(kernel, app_id, &chat_app_id())
 }
 
+/// The engine a new chat starts with: only the one the person asked for, and
+/// only while Chat may still use it. Anything else starts as Plain LLM, so an
+/// installed engine never receives text nobody chose to send it.
+pub fn new_chat_engine(
+    kernel: &Kernel,
+    requested: Option<&str>,
+) -> Option<(String, crate::chat_store::ChatAgentEngineReceipt)> {
+    let app_id = requested?;
+    let receipt = resolve_chat_agent_engine_selection(kernel, app_id).ok()?;
+    Some((app_id.to_string(), receipt))
+}
+
 pub(crate) fn resolve_engine_for(
     kernel: &Kernel,
     app_id: &str,

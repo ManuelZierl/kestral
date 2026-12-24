@@ -1,3 +1,4 @@
+import { observeProvider, providerFailureCode, type ProviderObservation } from "./runtime.ts";
 import { randomUUID } from "node:crypto";
 import { type AssistantMessage, type AuthEvent, type AuthPrompt, type OAuthAuth, type OAuthCredential } from "@earendil-works/pi-ai";
 import { toHostResponse, toPiContext } from "./conversion.ts";
@@ -299,12 +300,14 @@ export class WorkerService {
       return false;
     }
     let scope: ProviderScope | undefined;
+    const seen: ProviderObservation = {};
     try {
       scope = this.#providerScope(command.provider, command.model);
       if (!scope.model) throw new Error(`unknown model ${command.model}`);
       const context = toPiContext(command.messages, command.tools, scope.model);
       const startedAt = performance.now();
-      const stream = scope.models.streamSimple(scope.model, context, {
+      const { models, model } = scope;
+      const stream = observeProvider(seen, () => models.streamSimple(model, context, {
         signal: controller.signal,
         apiKey: command.provider.api_key,
         env: command.provider.env,
@@ -315,7 +318,7 @@ export class WorkerService {
         timeoutMs: command.timeout_ms,
         maxRetries: 0,
         onPayload: (payload, model) => providerPayload(command.response_format, command.text_verbosity, payload, model.api),
-      });
+      }));
       let final: AssistantMessage | undefined;
       let firstTokenAt: number | undefined;
       for await (const event of stream) {
@@ -343,7 +346,7 @@ export class WorkerService {
     } catch (error) {
       const cancelled = controller.signal.aborted || errorCode(error) === "cancelled";
       const credential = await scope?.updatedCredential();
-      emit({ type: "failed", request_id: command.request_id, code: cancelled ? "cancelled" : errorCode(error), message: cancelled ? "request cancelled" : redactedError(error, [...providerSecrets(command.provider), ...credentialStrings(credential)]), ...(credential ? { credential } : {}) });
+      emit({ type: "failed", request_id: command.request_id, code: cancelled ? "cancelled" : providerFailureCode(seen), message: cancelled ? "request cancelled" : redactedError(error, [...providerSecrets(command.provider), ...credentialStrings(credential)]), ...(credential ? { credential } : {}) });
     } finally {
       await cleanupRequestResources(command.request_id);
       this.#active.delete(command.request_id);

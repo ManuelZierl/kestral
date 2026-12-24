@@ -9,7 +9,7 @@ export interface RemoteEventBatch {
 }
 export interface RemoteApprovalBatch {
   instance_id: string;
-  requests: Array<{ request_id: number; kind: ChromeRequest["kind"]; prompt: Record<string, unknown> }>;
+  requests: Array<{ request_id: number; expires_at: string; kind: ChromeRequest["kind"]; prompt: Record<string, unknown>; facts?: Record<string, unknown> }>;
 }
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -47,12 +47,13 @@ export function approvalBatch(value: unknown): RemoteApprovalBatch {
   }
   const requests: RemoteApprovalBatch["requests"] = [];
   for (const row of value.requests) {
-    if (!object(row) || !sequence(row.request_id) || !object(row.prompt) ||
+    if (!object(row) || !sequence(row.request_id) || !object(row.prompt) || typeof row.expires_at !== "string" ||
         (row.kind !== "grant-issuance" && row.kind !== "capability-approval" &&
          row.kind !== "event-subscription" && row.kind !== "install-approval")) {
       throw new Error("Invalid remote approval envelope");
     }
-    requests.push({ request_id: row.request_id, kind: row.kind, prompt: row.prompt });
+    requests.push({ request_id: row.request_id, expires_at: row.expires_at, kind: row.kind, prompt: row.prompt,
+      ...(object(row.facts) ? { facts: row.facts } : {}) });
   }
   return { instance_id: value.instance_id, requests };
 }

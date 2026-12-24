@@ -16,6 +16,10 @@ export function bindWorkspaceStorage(host: string, profileId: string) {
   storageScope = JSON.stringify([host, profileId]);
 }
 
+export function isWorkspaceBound() {
+  return storageScope !== null;
+}
+
 export function workspaceKey(key: string) {
   if (!storageScope) throw new Error("Workspace identity is not available");
   return `${key}:${storageScope}`;

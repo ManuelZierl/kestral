@@ -46,11 +46,13 @@ function renderInline(escaped: string): string {
     return `${SENTINEL}${codes.length - 1}${SENTINEL}`;
   });
 
-  text = text.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (match, label: string, url: string) => {
+  // Images are never loaded; one is offered as a link, without its "!".
+  text = text.replace(/(!?)\[([^\]]*)\]\(([^)\s]+)\)/g, (match, image: string, label: string, url: string) => {
+    if (!image && !label) return match;
     // The url is HTML-escaped; unescape only for the scheme check.
     const scheme = url.replace(/&amp;/g, "&");
     if (!SAFE_SCHEME.test(scheme)) return match; // leave as literal, inert text
-    return `<a href="${url}" target="_blank" rel="noreferrer noopener">${label}</a>`;
+    return `<a href="${url}" target="_blank" rel="noreferrer noopener">${label || "image"}</a>`;
   });
 
   text = text.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
@@ -125,7 +127,9 @@ export function renderMarkdown(source: string): string {
   const lines = escapeHtml(input).split("\n");
   const out: string[] = [];
   let paragraph: string[] = [];
-  let listType: "ul" | "ol" | null = null;
+  // Open lists, outermost first. The last item of each stays open so that a
+  // nested list can go inside it.
+  const lists: { type: "ul" | "ol"; indent: number }[] = [];
   let index = 0;
 
   const flushParagraph = () => {
@@ -134,11 +138,12 @@ export function renderMarkdown(source: string): string {
       paragraph = [];
     }
   };
+  const closeInnermost = () => {
+    const list = lists.pop();
+    if (list) out.push(`</li></${list.type}>`);
+  };
   const closeList = () => {
-    if (listType) {
-      out.push(`</${listType}>`);
-      listType = null;
-    }
+    while (lists.length > 0) closeInnermost();
   };
 
   while (index < lines.length) {
@@ -154,7 +159,10 @@ export function renderMarkdown(source: string): string {
         index += 1;
       }
       index += 1; // consume the closing fence (if present)
-      out.push(`<pre><code>${body.join("\n")}</code></pre>`);
+      // The copy button has no text of its own, so reading offsets are unchanged.
+      out.push(
+        `<pre><button type="button" class="copy-code" aria-label="Copy code"></button><code>${body.join("\n")}</code></pre>`,
+      );
       continue;
     }
 
@@ -220,12 +228,22 @@ export function renderMarkdown(source: string): string {
       continue;
     }
 
-    const item = matchListItem(line);
+    const indent = line.length - line.trimStart().length;
+    // Deeper indentation means a list item only inside a list.
+    const item = matchListItem(lists.length > 0 ? line.trimStart() : line);
     if (item) {
       flushParagraph();
       const wanted = item.ordered ? "ol" : "ul";
-      if (listType !== wanted) {
-        closeList();
+      while (lists.length > 1 && indent < lists[lists.length - 1].indent) closeInnermost();
+      let current = lists.at(-1);
+      const nested = current !== undefined && indent >= current.indent + 2;
+      if (current && !nested && current.type !== wanted) {
+        closeInnermost();
+        current = undefined;
+      }
+      if (current && !nested) {
+        out.push("</li>");
+      } else {
         // Honor the first item's number so a list that begins mid-sequence
         // (e.g. a single item split out of a longer list) still numbers
         // correctly. Omit `start` at 1 so ordinary lists render unchanged.
@@ -234,9 +252,9 @@ export function renderMarkdown(source: string): string {
             ? `<ol start="${item.start}">`
             : `<${wanted}>`,
         );
-        listType = wanted;
+        lists.push({ type: wanted, indent });
       }
-      out.push(`<li>${renderInline(item.content)}</li>`);
+      out.push(`<li>${renderInline(item.content)}`);
       index += 1;
       continue;
     }

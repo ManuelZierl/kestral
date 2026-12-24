@@ -5,6 +5,8 @@
   import ArtifactInlineCard from "$lib/chat/ArtifactInlineCard.svelte";
   import PermissionProposalCard from "$lib/chat/PermissionProposalCard.svelte";
   import { renderMarkdown } from "$lib/chat/markdown";
+  import { chatRemedy } from "$lib/chat/chatRemedy";
+  import { openAppPermissions, openAppSettings } from "$lib/stores/navigation";
   import { documentSources, linkSources, searchSources } from "$lib/chat/searchSources";
   import ChatExtensionSlot from "$lib/chat/ChatExtensionSlot.svelte";
   import {
@@ -47,7 +49,7 @@
     isRunAvailable,
   } from "$lib/provenance/sessionReferences";
   import { artifacts, artifactsLoaded } from "$lib/stores/artifacts";
-  import { openArtifact } from "$lib/stores/navigation";
+  import { openActivity, openArtifact } from "$lib/stores/navigation";
   import { currentTab, records, recordsLoaded } from "$lib/stores/hostState";
 
   interface Props {
@@ -57,6 +59,15 @@
     assistantMessageNumber?: number;
     showMetadata?: boolean;
     showThinking?: boolean;
+    /// Offered only for the latest turn when it was interrupted. Sending it
+    /// again is the owner's explicit choice; nothing is replayed by itself.
+    onSendAgain?: (text: string) => void;
+    /// Offered on the latest reply an agent engine failed to produce.
+    onRetryPlain?: () => void;
+    /// Each offered only where it applies to the latest turn.
+    onRetry?: () => void;
+    onEdit?: () => void;
+    onContinue?: () => void;
     /// Chat's single observation controller. A message registers its rendered
     /// body and forwards the aggregates it receives to the asking extension;
     /// it never observes anything itself.
@@ -69,15 +80,26 @@
       unregister: (messageId: string) => void;
       setRequested: (messageId: string, requested: boolean) => void;
     };
+    /// The agent engine that produced an assistant reply, when one did.
+    authorName?: string | null;
+    /** Why this reply stopped part-way; shown as part of it. */
+    incompleteNote?: string | null;
   }
 
   let {
     message,
+    authorName = null,
     threadId = "",
     threadResourceId = "",
     assistantMessageNumber = 1,
     showMetadata = false,
     showThinking = false,
+    onSendAgain,
+    onRetryPlain,
+    onRetry,
+    onEdit,
+    onContinue,
+    incompleteNote = null,
     readingObservation,
   }: Props = $props();
 
@@ -89,6 +111,36 @@
   const permissionProposals = $derived(
     chatPermissionProposals(message, $artifactsLoaded, $artifacts),
   );
+  const copyable = $derived(
+    (message.role === "user" || message.role === "assistant")
+      && message.status !== "pending"
+      && message.text.trim() !== "",
+  );
+  let copyState = $state<"idle" | "copied" | "failed">("idle");
+
+  async function copyText(text: string): Promise<boolean> {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function copyMessage() {
+    copyState = (await copyText(message.text)) ? "copied" : "failed";
+    setTimeout(() => (copyState = "idle"), 2000);
+  }
+
+  /** The renderer puts a copy button in every code block. */
+  async function copyCode(event: MouseEvent) {
+    const button = event.target instanceof Element ? event.target.closest<HTMLElement>(".copy-code") : null;
+    const code = button?.nextElementSibling?.textContent;
+    if (!button || code === null || code === undefined) return;
+    button.dataset.state = (await copyText(code)) ? "copied" : "failed";
+    setTimeout(() => delete button.dataset.state, 2000);
+  }
+
   const runAvailable = $derived(isRunAvailable($recordsLoaded, $records, message.run_id));
 
   const parts = $derived(message.role === "assistant" ? splitMessageParts(message.text) : []);
@@ -414,7 +466,7 @@
     message.role === "user"
       ? "You"
       : message.role === "assistant"
-        ? "Assistant"
+        ? (authorName ?? "Assistant")
         : message.role === "tool-status"
           ? "Tool"
           : "System",
@@ -431,6 +483,12 @@
           : message.role === "tool-status"
             ? "Tool used"
             : null,
+  );
+
+  const remedy = $derived(
+    message.role === "assistant" && message.status === "failed" && message.run_id
+      ? chatRemedy($records, message.run_id)
+      : null,
   );
 
   function openRun() {
@@ -454,8 +512,9 @@
       <span class="author">{roleLabel}</span>
     {/if}
 
-    <div class="bubble">
-      {#if message.status === "pending" && message.role !== "user"}
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+    <div class="bubble" onclick={(event) => void copyCode(event)}>
+      {#if message.status === "pending" && message.role !== "user" && !message.text && !message.reasoning}
         <div class="status status-pending" role="status" aria-live="polite">Thinking</div>
       {:else if message.status === "failed" || message.status === "interrupted" || message.status === "cancelled"}
         <div class="status status-{message.status}" role="status" aria-live="polite">
@@ -636,6 +695,21 @@
         </dialog>
       {/if}
 
+      {#if incompleteNote}
+        <p class="incomplete-note">{incompleteNote}</p>
+      {/if}
+
+      {#if message.role === "user" && message.status === "interrupted"}
+        <p class="interrupted-note">
+          Kestral stopped before a reply was saved. This was not sent again, because it may already
+          have had effects.
+        </p>
+        {#if onSendAgain}
+          <button type="button" class="send-again" onclick={() => onSendAgain(message.text)}>
+            Send again
+          </button>
+        {/if}
+      {/if}
       {#if showThinking && message.role === "assistant" && message.reasoning}
         <details class="reasoning">
           <summary>Thinking</summary>
@@ -684,6 +758,39 @@
         <PermissionProposalCard {proposal} />
       {/each}
 
+      {#if remedy === "providers"}
+        <button type="button" class="artifact-link" onclick={() => openAppSettings("llm-provider", "LLM Provider")}>
+          Open Model providers
+        </button>
+      {:else if remedy === "permissions"}
+        <button type="button" class="artifact-link" onclick={() => openAppPermissions("chat")}>Open Permissions</button>
+      {:else if remedy === "engine" && onRetryPlain}
+        <button type="button" class="artifact-link" onclick={onRetryPlain}>Retry with Plain LLM</button>
+      {/if}
+      {#if !showMetadata && message.status === "failed" && message.run_id && runAvailable}
+        {@const runId = message.run_id}
+        <button type="button" class="artifact-link" onclick={() => openActivity(runId)}>View activity in System</button>
+      {/if}
+
+      {#if copyable || onRetry || onEdit || onContinue}
+        <div class="message-actions">
+          {#if onRetry}
+            <button type="button" title="Sends your message again. Actions the earlier attempt already ran are not undone." onclick={onRetry}>Retry</button>
+          {/if}
+          {#if onEdit}
+            <button type="button" title="Puts your message back in the message box" onclick={onEdit}>Edit</button>
+          {/if}
+          {#if onContinue}
+            <button type="button" onclick={onContinue}>Continue</button>
+          {/if}
+          {#if copyable}
+            <button type="button" aria-label="Copy message" onclick={() => void copyMessage()}>
+              {copyState === "copied" ? "Copied" : copyState === "failed" ? "Copy failed" : "Copy"}
+            </button>
+          {/if}
+        </div>
+      {/if}
+
       {#if showMetadata && message.run_id}
         {#if runAvailable === true}
           <details class="run-details">
@@ -693,8 +800,6 @@
               <button type="button" class="artifact-link" onclick={openRun}>View activity in System</button>
             </div>
           </details>
-        {:else if runAvailable === false}
-          <p class="metadata-unavailable">Activity details are unavailable for this message.</p>
         {/if}
       {/if}
     </div>
@@ -755,6 +860,7 @@
   }
   .bubble {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 0.7rem;
     word-break: break-word;
   }
@@ -1051,6 +1157,26 @@
     background: var(--color-warning-soft);
     color: var(--color-warning-text);
   }
+  .status-interrupted {
+    background: var(--color-warning-soft);
+    color: var(--color-warning-text);
+  }
+  .incomplete-note,
+  .interrupted-note {
+    margin: 0.35rem 0;
+    font-size: 0.85rem;
+  }
+  .send-again {
+    align-self: flex-start;
+    width: fit-content;
+    border: 1px solid var(--color-border-strong);
+    border-radius: 0.375rem;
+    background: var(--color-surface);
+    color: var(--color-text);
+    padding: 0.3rem 0.7rem;
+    font: inherit;
+    font-size: 0.85rem;
+  }
   .status-cancelled {
     background: var(--color-warning-soft);
     color: var(--color-warning-text);
@@ -1105,11 +1231,6 @@
     padding: 0.7rem 0.85rem;
     font-size: 0.85rem;
     line-height: 1.45;
-  }
-  .metadata-unavailable {
-    margin: 0;
-    color: var(--color-text-faint);
-    font-size: 0.8rem;
   }
   .run-details {
     font-size: 0.82rem;
@@ -1170,5 +1291,44 @@
   .source-toggle:focus-visible {
     outline: 2px solid var(--color-focus-ring);
     outline-offset: 3px;
+  }
+  .message-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    margin-top: 0.35rem;
+  }
+  .message-actions button {
+    min-height: 1.5rem;
+    border: 1px solid var(--color-border-subtle);
+    border-radius: 6px;
+    padding: 0.15rem 0.55rem;
+    background: transparent;
+    color: var(--color-text-muted);
+    font-size: 0.75rem;
+  }
+  .markdown :global(pre) {
+    position: relative;
+  }
+  .markdown :global(.copy-code) {
+    position: absolute;
+    top: 0.3rem;
+    right: 0.3rem;
+    min-height: 1.5rem;
+    border: 1px solid var(--color-border-strong);
+    border-radius: 6px;
+    padding: 0.1rem 0.5rem;
+    background: var(--color-surface-raised);
+    color: var(--color-text);
+    font-size: 0.75rem;
+  }
+  .markdown :global(.copy-code::after) {
+    content: "Copy";
+  }
+  .markdown :global(.copy-code[data-state="copied"]::after) {
+    content: "Copied";
+  }
+  .markdown :global(.copy-code[data-state="failed"]::after) {
+    content: "Copy failed";
   }
 </style>
