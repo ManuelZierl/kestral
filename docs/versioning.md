@@ -98,7 +98,7 @@ there is no time-based deprecation window in `0.1`.
 
 ## Release evidence contracts
 
-`release/promoted-apps.json` format 1 is the core-owned roster for external app
+`release/promoted-apps.json` format 1 is the core-owned roster for app
 compatibility claims. `schemas/external-app-release-evidence.schema.json` format
 1 is the app-owned result contract. Both are release metadata, not user data and
 not an app package format.
@@ -113,8 +113,8 @@ fields, missing checks, non-exact host or extension versions, dirty-source
 evidence, unreachable commits, changed evidence bytes, and any result other than
 `passed` fail release validation.
 
-Core CI does not import the external source or package to validate this record.
-The app repository owns its build and tests; the evidence producer owns the
+Validating this record does not build the app. The app owns its build and tests;
+the evidence producer owns the
 claim that the recorded package bytes completed the lifecycle run. Kestral's
 release workflow verifies the immutable pins and contract consistency rather
 than silently substituting another build.

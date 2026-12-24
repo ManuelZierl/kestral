@@ -83,11 +83,30 @@ node scripts/check-doc-links.mjs docs/_site /kestral
 
 Before a release-bound change, also run workspace formatting, Clippy with
 warnings denied, all features, frontend build, dependency audits, and the core
-isolation gate used by `.github/workflows/ci.yml`. External app repositories
-run their own package builds, tests, audits, and reproducibility checks.
-Core-owned authoring examples under `examples/` and the template bundled in
-`packages/create-kestral-app` are separate qualification inputs. They are tested
-and inspected by CI but never become production runtime or bundle dependencies.
+isolation gate used by `.github/workflows/ci.yml`.
+
+### Apps in this repository
+
+Each folder in `apps/` is a complete app with its own `package.json`, license,
+README, dependencies, tests, and version. Check one or all of them the way CI
+does:
+
+```sh
+node scripts/check-app.mjs chat-export   # one app
+node scripts/check-app.mjs               # every app
+node scripts/check-app-isolation.mjs     # Kestral must not depend on an app
+```
+
+`check-app.mjs` copies the app out of the repository, installs its own
+dependencies, runs its audit, `check`, `test`, `test:package-schema`, and
+`test:reproducible` scripts where it has them, and requires the build to
+reproduce the committed `dist/`. When a package changes, raise the version in
+`package.json` and commit the new `dist/`: Kestral refuses two different packages
+with the same version. Never change an app ID, because installed apps and their
+data are bound to it.
+
+`examples/action-script` is a prototype, not an installable app. The template in
+`packages/create-kestral-app` is tested on its own.
 
 Architecture-boundary changes must preserve focused evidence for these failure
 and recovery cases:
@@ -107,7 +126,7 @@ and recovery cases:
 `main` is the release branch. Feature and fix pull requests target `develop`,
 the staging branch that is promoted to `main` when it is ready for release. The
 combined `v-main` candidate uses the same CI matrix. Pull requests to any of
-these branches and pushes to them run Linux and Windows tests, packed creator/example qualification, native Windows
+these branches and pushes to them run Linux and Windows tests, app and app-creator checks, native Windows
 credential integration, and package builds with artifact-size budgets.
 A `v*` tag contained in `main` runs the release workflow,
 verifies the tag against every product version, reruns the release gates on
@@ -124,16 +143,18 @@ tag push enables the publish job and its repository write permission. The tag
 workflow rebuilds and retests the tagged commit; it publishes the assembled
 artifact downloaded within that same run, not the earlier manual-run bytes.
 
-### Promoted external app gate
+### Promoted app gate
 
-`release/promoted-apps.json` is the release roster for external compatibility
+`release/promoted-apps.json` is the release roster for app compatibility
 claims. Each entry names an HTTPS repository, full source commit, package
 version, host-canonical package SHA-256, exact host version, extension
 contributions, and a SHA-256-pinned external evidence URL. The release workflow
 verifies that each source commit exists in its declared GitHub repository,
 downloads only the evidence document, and checks it against
-`schemas/external-app-release-evidence.schema.json`. It never checks out or
-builds external app source and never downloads an external package.
+`schemas/external-app-release-evidence.schema.json`. The roster of
+`v0.1.0-alpha.1` names the separate repositories in which these apps lived at the
+time, so those repositories and their releases must stay online. For later
+releases, apps from `apps/` name the Kestral repository.
 
 Run the local contract tests with:
 
@@ -195,8 +216,10 @@ and limits but cannot attest how a desktop was measured.
 
 ### Promoted app lifecycle evidence
 
-Create one evidence document per promoted app from the exact clean external
-commit and package digest. Retain the workflow log and record a concrete
+Create one evidence document per promoted app from the exact clean source
+commit and package digest. For an app in `apps/`, print the digest with
+`node scripts/app-release-evidence.mjs <app>` and run the **App release evidence**
+workflow with the recorded observations; it publishes the document. Retain the workflow log and record a concrete
 observation for every required result:
 
 1. Inspect the real package and confirm no package code executes during review.
@@ -215,9 +238,8 @@ observation for every required result:
    app data, app config, and app secrets are absent while Runs and artifacts
    retain their normal provenance.
 
-For the first alpha evidence pass, use these clean predecessor packages for the
-update step. They are external package inputs to the app-owned evidence run, not
-dependencies fetched by Kestral core CI.
+The first alpha evidence pass used these predecessor packages for the update
+step. They come from the separate repositories of that time.
 
 | App | Predecessor tag | Source commit | Package digest |
 |---|---|---|---|
@@ -253,7 +275,7 @@ this acceptance pass from an elevated terminal.
 5. Add and remove a disposable provider credential and confirm Windows
    Credential Manager is used without elevation. Do not use a real production
    credential for release QA.
-6. If testing an independently distributed Kestral Pi package, use the
+6. If testing the Kestral Pi app, use the
    documented user-level unsafe-backend opt-in, send one agent message, then
    remove the app and clear the opt-in.
 7. Uninstall Kestral from the current user's Installed apps page. Uninstallation

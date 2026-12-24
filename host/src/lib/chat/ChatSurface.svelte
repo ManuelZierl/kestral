@@ -67,6 +67,7 @@
     streamingChatReplies,
   } from "$lib/stores/chatThreads";
 
+  let optionsOpen = $state(false);
   let log = $state<HTMLElement | null>(null);
   let composer = $state<HTMLTextAreaElement | null>(null);
   let renamingThreadId = $state<string | null>(null);
@@ -1530,115 +1531,126 @@
           <button type="button" class="mini-btn" onclick={() => void loadChatChoices()}>Retry</button>
         </p>
       {/if}
-      {#if usableProfiles.length > 1}
-        <label class="profile-select">
-          <span>Assistant profile</span>
-          <select value={selectedAssistantProfile} onchange={handleProfileChange} aria-describedby="profile-help">
-            {#each usableProfiles as profile}
-              <option value={`${profile.app_id}/${profile.profile_name}`}>
-                {profile.app_display_name} / {profile.title}
-              </option>
-            {/each}
-          </select>
-        </label>
-        <div id="profile-help" class="profile-help">
-          {#each usableProfiles as profile}
-            <p>
-              <strong>{profile.app_display_name} / {profile.title}</strong>
-              <span>{profile.description}</span>
-            </p>
-          {/each}
-          {#each availableProfiles.filter((profile) => profile.availability !== "available") as profile}
-            <p class="profile-unavailable">
-              <strong>{profile.app_display_name} / {profile.title}</strong>
-              <span>{profile.availability_reason ?? "Unavailable"}</span>
-              <span>{profile.suggested_capability_refs.length} suggested capabilities; {profile.suggested_agent_engine_contract ?? "no engine"}</span>
-            </p>
-          {/each}
-        </div>
-      {/if}
-      {#if availableModelProfiles.length > 0 || $activeChatThread?.model_profile_receipt}
-        <section class="model-profile-choice" aria-labelledby="model-profile-label">
+      <button
+        type="button"
+        class="mini-btn options-toggle"
+        aria-expanded={optionsOpen}
+        aria-controls="composer-options"
+        onclick={() => (optionsOpen = !optionsOpen)}
+      >
+        Options
+      </button>
+      <div id="composer-options" class="composer-options" class:open={optionsOpen}>
+        {#if usableProfiles.length > 1}
           <label class="profile-select">
-            <span id="model-profile-label">Model profile</span>
-            <select
-              value={$activeChatThread?.model_profile_receipt
-                ? `${$activeChatThread.model_profile_receipt.source_app_id}/${$activeChatThread.model_profile_receipt.profile_id}`
-                : "chat-default"}
-              onchange={handleModelProfileChange}
-              aria-describedby="model-profile-help"
-            >
-              <option value="chat-default">Chat default</option>
-              {#each usableModelProfiles as profile}
-                <option value={`${profile.source_app_id}/${profile.profile_id}`}>
-                  {profile.source_app_name} · {profile.title} · {profile.model}
+            <span>Assistant profile</span>
+            <select value={selectedAssistantProfile} onchange={handleProfileChange} aria-describedby="profile-help">
+              {#each usableProfiles as profile}
+                <option value={`${profile.app_id}/${profile.profile_name}`}>
+                  {profile.app_display_name} / {profile.title}
                 </option>
               {/each}
             </select>
           </label>
-          <div id="model-profile-help" class="model-profile-help">
-            {#if $activeChatThread?.model_profile_receipt && !selectedModelProfileIsCurrent}
-              <p role="status">
-                This profile changed or is unavailable. Chat will use its default until you review it.
-                {#if selectedModelProfile?.available}
-                  <button type="button" class="mini-btn" onclick={() => void acceptUpdatedModelProfile()}>
-                    Use updated profile
-                  </button>
-                {/if}
-              </p>
-            {:else if selectedModelProfile}
+          <div id="profile-help" class="profile-help">
+            {#each usableProfiles as profile}
               <p>
-                <strong>{selectedModelProfile.model}</strong>
-                via {selectedModelProfile.connector_id}. {selectedModelProfile.effective_tool_refs.length}
-                of {selectedModelProfile.tool_refs.length} profile tools available.
+                <strong>{profile.app_display_name} / {profile.title}</strong>
+                <span>{profile.description}</span>
               </p>
-              {#if selectedModelProfile.unavailable_tool_refs.length > 0}
-                <p class="profile-warning" role="status">
-                  Not granted to Chat and excluded: {selectedModelProfile.unavailable_tool_refs.join(", ")}.
-                </p>
-              {/if}
-            {:else}
-              <p>Uses the default provider and every tool currently granted to Chat.</p>
-            {/if}
+            {/each}
+            {#each availableProfiles.filter((profile) => profile.availability !== "available") as profile}
+              <p class="profile-unavailable">
+                <strong>{profile.app_display_name} / {profile.title}</strong>
+                <span>{profile.availability_reason ?? "Unavailable"}</span>
+                <span>{profile.suggested_capability_refs.length} suggested capabilities; {profile.suggested_agent_engine_contract ?? "no engine"}</span>
+              </p>
+            {/each}
           </div>
-        </section>
-      {/if}
-      <div class="composer-tools">
-        {#if usableAgentEngines.length > 0 || $activeChatThread?.chat_agent_engine_ref}
-          <label class="engine-select">
-            <span>Agent engine</span>
-            <select value={unavailableEngine ? "plain-llm" : (threadEngine ?? "plain-llm")} onchange={handleAgentEngineChange}>
-              <option value="plain-llm">Plain LLM</option>
-              {#each usableAgentEngines as engine}
-                <option value={engine.app_id}>{engine.display_name} / {engine.version}</option>
-              {/each}
-            </select>
-          </label>
-          {#if !unavailableEngine && (threadEngine !== null || defaultEngine !== null)}
-            <label class="engine-default">
-              <input
-                type="checkbox"
-                checked={threadEngine === defaultEngine}
-                onchange={handleDefaultEngineChange}
-              />
-              Use for new chats
+        {/if}
+        {#if availableModelProfiles.length > 0 || $activeChatThread?.model_profile_receipt}
+          <section class="model-profile-choice" aria-labelledby="model-profile-label">
+            <label class="profile-select">
+              <span id="model-profile-label">Model profile</span>
+              <select
+                value={$activeChatThread?.model_profile_receipt
+                  ? `${$activeChatThread.model_profile_receipt.source_app_id}/${$activeChatThread.model_profile_receipt.profile_id}`
+                  : "chat-default"}
+                onchange={handleModelProfileChange}
+                aria-describedby="model-profile-help"
+              >
+                <option value="chat-default">Chat default</option>
+                {#each usableModelProfiles as profile}
+                  <option value={`${profile.source_app_id}/${profile.profile_id}`}>
+                    {profile.source_app_name} · {profile.title} · {profile.model}
+                  </option>
+                {/each}
+              </select>
             </label>
-          {/if}
-        {/if}
-        {#if $activeChatThread && speechProviders.length}
-          {#key JSON.stringify([$activeChatThread.id, speechProviders.map(item => item.provider_app_id)])}
-            <Dictation providers={speechProviders} insert={insertTranscript} />
-          {/key}
-        {/if}
-        {#if $activeChatThread}
-          {#key `${$activeChatThread.resource_id}:${$activeChatThread.revision}`}
-            <!-- Extension contexts are init-only, as for the other chat slots. -->
-            <div class="composer-context">
-              <ChatExtensionSlot pointName="thread-actions" context={{ thread_id: $activeChatThread.id, resource_id: $activeChatThread.resource_id, revision: $activeChatThread.revision }} />
-              <ChatExtensionSlot pointName="composer-context" context={{ thread_id: $activeChatThread.id, selection: "", request_id: `${$activeChatThread.id}:${$activeChatThread.revision}`.slice(0, 128) }} />
+            <div id="model-profile-help" class="model-profile-help">
+              {#if $activeChatThread?.model_profile_receipt && !selectedModelProfileIsCurrent}
+                <p role="status">
+                  This profile changed or is unavailable. Chat will use its default until you review it.
+                  {#if selectedModelProfile?.available}
+                    <button type="button" class="mini-btn" onclick={() => void acceptUpdatedModelProfile()}>
+                      Use updated profile
+                    </button>
+                  {/if}
+                </p>
+              {:else if selectedModelProfile}
+                <p>
+                  <strong>{selectedModelProfile.model}</strong>
+                  via {selectedModelProfile.connector_id}. {selectedModelProfile.effective_tool_refs.length}
+                  of {selectedModelProfile.tool_refs.length} profile tools available.
+                </p>
+                {#if selectedModelProfile.unavailable_tool_refs.length > 0}
+                  <p class="profile-warning" role="status">
+                    Not granted to Chat and excluded: {selectedModelProfile.unavailable_tool_refs.join(", ")}.
+                  </p>
+                {/if}
+              {:else}
+                <p>Uses the default provider and every tool currently granted to Chat.</p>
+              {/if}
             </div>
-          {/key}
+          </section>
         {/if}
+        <div class="composer-tools">
+          {#if usableAgentEngines.length > 0 || $activeChatThread?.chat_agent_engine_ref}
+            <label class="engine-select">
+              <span>Agent engine</span>
+              <select value={unavailableEngine ? "plain-llm" : (threadEngine ?? "plain-llm")} onchange={handleAgentEngineChange}>
+                <option value="plain-llm">Plain LLM</option>
+                {#each usableAgentEngines as engine}
+                  <option value={engine.app_id}>{engine.display_name} / {engine.version}</option>
+                {/each}
+              </select>
+            </label>
+            {#if !unavailableEngine && (threadEngine !== null || defaultEngine !== null)}
+              <label class="engine-default">
+                <input
+                  type="checkbox"
+                  checked={threadEngine === defaultEngine}
+                  onchange={handleDefaultEngineChange}
+                />
+                Use for new chats
+              </label>
+            {/if}
+          {/if}
+          {#if $activeChatThread && speechProviders.length}
+            {#key JSON.stringify([$activeChatThread.id, speechProviders.map(item => item.provider_app_id)])}
+              <Dictation providers={speechProviders} insert={insertTranscript} />
+            {/key}
+          {/if}
+          {#if $activeChatThread}
+            {#key `${$activeChatThread.resource_id}:${$activeChatThread.revision}`}
+              <!-- Extension contexts are init-only, as for the other chat slots. -->
+              <div class="composer-context">
+                <ChatExtensionSlot pointName="thread-actions" context={{ thread_id: $activeChatThread.id, resource_id: $activeChatThread.resource_id, revision: $activeChatThread.revision }} />
+                <ChatExtensionSlot pointName="composer-context" context={{ thread_id: $activeChatThread.id, selection: "", request_id: `${$activeChatThread.id}:${$activeChatThread.revision}`.slice(0, 128) }} />
+              </div>
+            {/key}
+          {/if}
+        </div>
       </div>
       {#if unavailableEngine}
         <p class="engine-notice" role="status">
@@ -2400,6 +2412,31 @@
     color: var(--color-text);
     padding: 0.45rem 0.65rem;
   }
+  .composer-options {
+    width: 100%;
+    min-width: 0;
+    display: grid;
+    justify-items: center;
+    gap: 0.4rem;
+  }
+  .options-toggle {
+    display: none;
+  }
+  /* In a small window these controls would leave no room for the messages. */
+  @media (max-width: 40em), (max-height: 34em) {
+    .composer:has(.composer-options :global(:is(select, button, iframe))) .options-toggle {
+      display: inline-flex;
+      align-items: center;
+      justify-self: start;
+    }
+    .composer:has(.composer-options :global(:is(select, button, iframe))) .composer-options:not(.open) {
+      display: none;
+    }
+    .composer-options.open {
+      max-height: 40vh;
+      overflow-y: auto;
+    }
+  }
   .composer-tools {
     width: min(100%, 46rem);
     display: flex;
@@ -2433,9 +2470,14 @@
     color: var(--color-text);
     padding: 0.3rem 0.5rem;
   }
+  /* App cards get their own row, side by side where the width allows it. */
   .composer-context {
-    flex: 1 1 20rem;
+    flex: 1 1 100%;
     min-width: 0;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+    align-items: start;
+    gap: 0.4rem 0.75rem;
   }
   .composer-context:empty {
     display: none;

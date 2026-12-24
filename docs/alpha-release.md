@@ -39,13 +39,12 @@ The release candidate contains exactly these end-user artifacts:
 
 `THIRD-PARTY-NOTICES.txt`, `BUILD-PROVENANCE.txt`, `PROMOTED-APPS.json`,
 `RELEASE-EVIDENCE.md`, `RELEASE-NOTES.md`, and `SHA256SUMS.txt` accompany that
-matrix. External apps remain independently built and distributed; they are not
-Kestral release artifacts.
+matrix. Apps are not part of these release files.
 
 The alpha curation and compatibility-evidence roster contains Chat Export,
 Kestral Pi (installed as **Agent Engine (pi)**), Excalidraw (installed as
 **Whiteboard**), Model Profiles, and Goal Chat. The promoted-app record pins each
-independent repository commit, package digest, exact tested host version, and
+repository commit, package digest, exact tested host version, and
 extension contracts. Publication is blocked until every entry also pins an
 immutable evidence document covering package inspection, permission denial,
 activation, one representative action, restart, update with data preservation,
@@ -160,11 +159,11 @@ normally remain for provenance. Never use irreplaceable data or production
 credentials for pre-publication QA.
 
 Every promoted app owns its package tests, and every stateful app also owns
-immutable data fixtures and migration tests in its independent repository. The
-release report pins that repository's exact clean source commit, installable
-package digest, exact tested host commit and version, external workflow, and
-observed lifecycle results. Kestral core validates the pinned evidence record;
-it does not vendor, check out, or build the external app source or package.
+immutable data fixtures and migration tests. The release report pins the exact
+clean source commit, installable
+package digest, exact tested host commit and version, evidence workflow, and
+observed lifecycle results. Kestral checks the pinned evidence record. For this
+release the apps were built in separate repositories.
 
 ## Optional agent engine
 

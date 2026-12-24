@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { ManagedAppTransitionPlan } from "$lib/api";
+  import type { GrantRequestSummary, ManagedAppTransitionPlan } from "$lib/api";
   import { managedAppOperationLabel, permissionTitle } from "$lib/apps/managedAppLifecycle";
   import { apps } from "$lib/stores/apps";
   import UnsandboxedBackendWarning from "$lib/apps/UnsandboxedBackendWarning.svelte";
@@ -30,6 +30,16 @@
       ].some((names) => names.length > 0),
   );
 </script>
+
+{#snippet permission(item: GrantRequestSummary)}
+  <li>
+    <strong>{permissionTitle(item, appName)}</strong>
+    <span>{item.condition}</span>
+    <span class="muted">· {item.duration_label}</span>
+    <div class="muted">Data access: {item.data_scope_label}</div>
+    <p>{item.reason}</p>
+  </li>
+{/snippet}
 
 <section class="diff" aria-label="Managed app review">
   <header class="head">
@@ -152,12 +162,7 @@
         {:else}
           <ul>
             {#each plan.diff.permissions.added as item}
-              <li>
-                <strong>{permissionTitle(item, appName)}</strong>
-                <span>{item.condition}</span>
-                <span class="muted">· {item.duration_label}</span>
-                <p>{item.reason}</p>
-              </li>
+              {@render permission(item)}
             {/each}
           </ul>
         {/if}
@@ -169,12 +174,7 @@
         {:else}
           <ul>
             {#each plan.diff.permissions.removed as item}
-              <li>
-                <strong>{permissionTitle(item, appName)}</strong>
-                <span>{item.condition}</span>
-                <span class="muted">· {item.duration_label}</span>
-                <p>{item.reason}</p>
-              </li>
+              {@render permission(item)}
             {/each}
           </ul>
         {/if}
@@ -184,12 +184,7 @@
           <h6>Unchanged</h6>
           <ul>
             {#each plan.diff.permissions.unchanged as item}
-              <li>
-                <strong>{permissionTitle(item, appName)}</strong>
-                <span>{item.condition}</span>
-                <span class="muted">· {item.duration_label}</span>
-                <p>{item.reason}</p>
-              </li>
+              {@render permission(item)}
             {/each}
           </ul>
         </div>
@@ -199,12 +194,7 @@
           <h6>Unchanged, for other apps</h6>
           <ul>
             {#each plan.diff.consumer_permissions.unchanged as item}
-              <li>
-                <strong>{permissionTitle(item, appName)}</strong>
-                <span>{item.condition}</span>
-                <span class="muted">· {item.duration_label}</span>
-                <p>{item.reason}</p>
-              </li>
+              {@render permission(item)}
             {/each}
           </ul>
         </div>
@@ -218,12 +208,7 @@
           {:else}
             <ul>
               {#each plan.diff.consumer_permissions.added as item}
-                <li>
-                  <strong>{permissionTitle(item, appName)}</strong>
-                  <span>{item.condition}</span>
-                  <span class="muted">· {item.duration_label}</span>
-                  <p>{item.reason}</p>
-                </li>
+                {@render permission(item)}
               {/each}
             </ul>
           {/if}
@@ -235,12 +220,7 @@
           {:else}
             <ul>
               {#each plan.diff.consumer_permissions.removed as item}
-                <li>
-                  <strong>{permissionTitle(item, appName)}</strong>
-                  <span>{item.condition}</span>
-                  <span class="muted">· {item.duration_label}</span>
-                  <p>{item.reason}</p>
-                </li>
+                {@render permission(item)}
               {/each}
             </ul>
           {/if}

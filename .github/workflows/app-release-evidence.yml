@@ -1,0 +1,72 @@
+name: App release evidence
+
+# Publishes what a person observed while testing one app from apps/ in a real
+# Kestral run. It checks the app, its package bytes and the recorded result; it
+# does not run Kestral. docs/contributing.md describes the required test.
+
+on:
+  workflow_dispatch:
+    inputs:
+      app:
+        description: Folder name in apps/, for example chat-export
+        required: true
+        type: string
+      expected_package_digest:
+        description: Digest printed by "node scripts/app-release-evidence.mjs <app>" for the tested package
+        required: true
+        type: string
+      host_version:
+        description: Kestral version used for the test
+        required: true
+        type: string
+      host_commit:
+        description: Full Kestral commit used for the test
+        required: true
+        type: string
+      desktop_tested:
+        description: I tested this exact package in the desktop app of that exact commit
+        required: true
+        type: boolean
+      observations:
+        description: JSON object with tested_at, platforms and lifecycle
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    env:
+      APP: ${{ inputs.app }}
+    steps:
+      - name: Require a test in the desktop app
+        env:
+          DESKTOP_TESTED: ${{ inputs.desktop_tested }}
+        run: test "$DESKTOP_TESTED" = true
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Build and test the app outside the repository
+        run: node scripts/check-app.mjs "$APP"
+      - name: Write the evidence
+        env:
+          EXPECTED_PACKAGE_DIGEST: ${{ inputs.expected_package_digest }}
+          HOST_VERSION: ${{ inputs.host_version }}
+          HOST_COMMIT: ${{ inputs.host_commit }}
+          OBSERVATIONS_JSON: ${{ inputs.observations }}
+        run: node scripts/app-release-evidence.mjs "$APP" "$RUNNER_TEMP/RELEASE-EVIDENCE.json"
+      # The tag starts with "app-", so it can never start a Kestral release.
+      - name: Publish a new release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(node -p 'require(`./apps/${process.env.APP}/package.json`).version')"
+          tag="app-${APP}-v${version}-evidence-${GITHUB_SHA::12}"
+          gh release create "$tag" "$RUNNER_TEMP/RELEASE-EVIDENCE.json" \
+            --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "Test evidence for $APP $version" \
+            --notes "Result of a manual test of this app in Kestral. Not a Kestral release."

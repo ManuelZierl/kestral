@@ -236,6 +236,7 @@
       bind:value={paths[source]}
       placeholder={source === "git" ? "https://github.com/example/my-app.git" : "/path/to/my-app"}
       aria-label={source === "git" ? "Public Git URL" : "App folder on the Kestral host"}
+      aria-describedby={source === "git" ? "git-address-help" : undefined}
       disabled={busy}
       onkeydown={(event) => event.key === "Enter" && inspect()}
     />
@@ -244,6 +245,12 @@
     {/if}
     <button class="primary" onclick={inspect} disabled={busy}>Review app</button>
   </div>
+  {#if source === "git"}
+    <p class="muted" id="git-address-help">
+      Is the app in a folder of a larger repository? Open that folder in the browser and paste its address, for example
+      <code>https://github.com/owner/repository/tree/main/apps/my-app</code>.
+    </p>
+  {/if}
 
   {#if inspection}
     <PackageInspectionView

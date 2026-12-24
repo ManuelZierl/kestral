@@ -23,10 +23,14 @@ host. Bundled and third-party apps use the same capability authority model.
 Kestral 0.1 installs app packages from:
 
 - a local package directory; or
-- a public HTTPS Git repository.
+- a public HTTPS Git repository; or
+- one folder of such a repository.
 
 The selected folder or repository may contain `app.json` at its root or under
-`dist/`. `.ahpkg` archives and private Git authentication are not supported in
+`dist/`. For an app in a folder of a larger repository, open that folder in the
+browser and use its address, for example
+`https://github.com/ManuelZierl/kestral/tree/main/apps/chat-export`. The part
+after `tree` is the branch or tag; its name cannot contain a slash. `.ahpkg` archives and private Git authentication are not supported in
 the 0.1 series.
 
 ## Review and install
