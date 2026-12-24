@@ -659,6 +659,17 @@ describe("ChatSurface assistant profile selector", () => {
 });
 
 describe("ChatSurface agent engine selector", () => {
+  it("says before sending that an unavailable engine falls back to Plain LLM", async () => {
+    vi.spyOn(api, "listChatAgentEngines").mockResolvedValueOnce([]);
+    seedActiveThread(thread({ chat_agent_engine_ref: "com.example.agent" }));
+    render(ChatSurface);
+
+    expect(await screen.findByText("Using Plain LLM.")).toBeTruthy();
+    const selector = screen.getByRole("combobox", { name: "Agent engine" }) as HTMLSelectElement;
+    expect(selector.value).toBe("plain-llm");
+    expect(screen.getByRole("button", { name: "Open Apps" })).toBeTruthy();
+  });
+
   it("shows Plain LLM alongside one granted engine", async () => {
     vi.spyOn(api, "listChatAgentEngines").mockResolvedValueOnce([{
       app_id: "com.example.agent",
