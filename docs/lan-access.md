@@ -306,7 +306,7 @@ From a **different device on the intended LAN**:
    result/progress all work from this browser.
 6. Restart the backend with `sudo systemctl restart kestral`. The open page
    returns to sign-in. Existing passkeys should still work, but old sessions
-   must not. Kestral asks again for optional permissions you declined earlier.
+   must not. Kestral remembers the optional permissions you declined.
    Verify port `4310` is not remotely reachable and that neither
    the router nor any public DNS/router rule exposes TCP 443 to the WAN.
 
