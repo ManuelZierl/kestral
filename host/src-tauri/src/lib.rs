@@ -3096,8 +3096,13 @@ async fn connect_mcp_server_for_host(
         .map_err(|error| format!("MCP approval task failed: {error}"))?;
     // Once dispatched the blocking job owns both the install and publication;
     // dropping the caller can no longer strand a handler without its client.
+    let unisolated = allow_unsafe_stdio
+        && matches!(
+            server_config.transport,
+            config::McpTransportConfig::Stdio { .. }
+        );
     with_kernel_blocking(host, move |kernel| {
-        reservation.install(kernel, approval, client)
+        reservation.install(kernel, approval, client, unisolated)
     })
     .await
 }
@@ -3177,7 +3182,14 @@ fn app_status_views_now(host: &Arc<Host>) -> Result<Vec<AppStatusView>, CommandE
         .surface_ui
         .lock()
         .map_err(|_| "surface UI registry lock poisoned".to_string())?;
-    with_kernel_now(host, |kernel| Ok(manager.status_views(kernel, &surface_ui)))
+    let unisolated = host.mcp_connections.unisolated_app_ids()?;
+    with_kernel_now(host, |kernel| {
+        let mut views = manager.status_views(kernel, &surface_ui);
+        for view in &mut views {
+            view.unsandboxed |= unisolated.iter().any(|app| app.as_str() == view.id);
+        }
+        Ok(views)
+    })
 }
 
 /// The full manager list: bundled apps (read-only) plus every managed app.
@@ -3283,8 +3295,10 @@ async fn set_app_enabled(
             .map_err(|_| "app manager lock poisoned".to_string())?
             .set_enabled_state(&app_id, true)?;
         let installed_app_id = AppId::new(&app_id);
+        // A registered app whose backend did not start is not live; enabling
+        // it again is the retry, and keeps the permissions already granted.
         if with_kernel_blocking(host.inner().clone(), move |kernel| {
-            Ok(kernel.installed_app(&installed_app_id).is_ok())
+            Ok(kernel.is_app_live(&installed_app_id))
         })
         .await?
         {

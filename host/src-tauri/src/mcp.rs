@@ -11,7 +11,7 @@
 //! requires-approval grants). Disconnect = `Kernel::uninstall` + transport
 //! shutdown.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
@@ -44,6 +44,8 @@ enum Slot {
 struct ConnectionState {
     clients: BTreeMap<String, Slot>,
     next_generation: u64,
+    /// Servers connected as local processes without OS isolation.
+    unisolated: BTreeSet<String>,
 }
 
 #[derive(Default)]
@@ -79,6 +81,7 @@ impl Reservation {
         kernel: &mut Kernel,
         approval: app_host_kernel::kernel::InstallApproval,
         client: Arc<McpClient>,
+        unisolated: bool,
     ) -> Result<(), String> {
         let mut state = self
             .connections
@@ -92,6 +95,9 @@ impl Reservation {
             .ok_or("MCP connection reservation is missing")?;
         kernel.commit_install(approval).map_err(|e| e.to_string())?;
         *slot = Slot::Ready(client);
+        if unisolated {
+            state.unisolated.insert(self.server_id.clone());
+        }
         self.published = true;
         Ok(())
     }
@@ -111,6 +117,20 @@ impl McpConnections {
         self.state
             .lock()
             .map(|state| state.clients.contains_key(server_id))
+            .map_err(|_| "MCP state poisoned".to_string())
+    }
+
+    /// App ids of connected servers that run without OS isolation.
+    pub fn unisolated_app_ids(&self) -> Result<Vec<AppId>, String> {
+        self.state
+            .lock()
+            .map(|state| {
+                state
+                    .unisolated
+                    .iter()
+                    .map(|id| app_id_for_server(id))
+                    .collect()
+            })
             .map_err(|_| "MCP state poisoned".to_string())
     }
 
@@ -219,6 +239,7 @@ impl McpConnections {
         else {
             unreachable!("validated above");
         };
+        state.unisolated.remove(&transition.server_id);
         Ok(client)
     }
 

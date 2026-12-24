@@ -58,6 +58,7 @@ function status(overrides: Partial<AppStatusView> = {}): AppStatusView {
     bundled: false,
     enabled: true,
     status: "active",
+    unsandboxed: false,
     status_detail: null,
     backend_kind: "none",
     signature: "unsigned",

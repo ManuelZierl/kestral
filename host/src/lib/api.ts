@@ -1081,7 +1081,9 @@ export interface AppStatusView {
   description: string;
   bundled: boolean;
   enabled: boolean;
-  status: "active" | "disabled" | "failed" | "needs-permissions";
+  status: "active" | "disabled" | "failed";
+  /** The app's native code runs with the full access of the user account. */
+  unsandboxed: boolean;
   status_detail: string | null;
   backend_kind: string;
   signature: "bundled" | "unsigned" | "valid-unknown-key" | "trusted" | "invalid" | "revoked";

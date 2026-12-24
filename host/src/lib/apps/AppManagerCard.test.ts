@@ -61,9 +61,9 @@ vi.mock("$lib/api", async (importOriginal) => {
   };
 });
 
-import * as api from "$lib/api";
 import AppManagerCard from "$lib/apps/AppManagerCard.svelte";
 
+const api = await import("$lib/api");
 const listManagedAppRevisions = vi.mocked(api.listManagedAppRevisions);
 const planManagedAppTransition = vi.mocked(api.planManagedAppTransition);
 const applyManagedAppTransition = vi.mocked(api.applyManagedAppTransition);
@@ -109,6 +109,7 @@ const app: AppStatusView = {
   bundled: false,
   enabled: true,
   status: "active",
+  unsandboxed: false,
   status_detail: null,
   backend_kind: "none",
   signature: "trusted",
@@ -224,4 +225,31 @@ it("disconnects an MCP tool-server app while preserving its configuration", asyn
   expect(listInstalledApps).toHaveBeenCalledOnce();
   expect(onChanged).toHaveBeenCalledWith([]);
   expect(screen.getByText(/keeps its configuration in Settings/)).toBeTruthy();
+});
+
+it("retries a failed app by enabling it, without disabling it first", async () => {
+  const setAppEnabled = vi.mocked(api.setAppEnabled);
+  render(AppManagerCard, {
+    props: {
+      app: { ...app, status: "failed", status_detail: "backend exited", unsandboxed: true },
+      onChanged: vi.fn(async (): Promise<void> => undefined),
+    },
+  });
+
+  expect(screen.getByText("Failed to start: backend exited")).toBeTruthy();
+  expect(screen.getByText("Unsandboxed")).toBeTruthy();
+  await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+  await waitFor(() => expect(setAppEnabled).toHaveBeenCalledWith("com.example.app", true));
+  expect(setAppEnabled).toHaveBeenCalledOnce();
+});
+
+it("shows a running app with a missing permission as active, not failed", () => {
+  render(AppManagerCard, {
+    props: { app: { ...app, missing_permissions: 1 }, onChanged: vi.fn(async (): Promise<void> => undefined) },
+  });
+
+  expect(screen.getByText("Active")).toBeTruthy();
+  expect(screen.getByText(/1 permission not granted\. The app is running/)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Review permissions for Example App" })).toBeTruthy();
 });

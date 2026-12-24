@@ -36,7 +36,7 @@ use crate::atomic_json::{
     load_json_document, persist_json_document, standard_writer, AtomicJsonError,
 };
 use crate::config::HostConfigService;
-use crate::package::{self, Backend};
+use crate::package::{self, Backend, BackendAuthorityMode};
 use crate::publisher_trust::{
     PackageSignatureDocument, PublisherTrustStore, SignatureState, TrustRecord, TrustScope,
 };
@@ -217,8 +217,11 @@ pub struct AppStatusView {
     pub description: String,
     pub bundled: bool,
     pub enabled: bool,
-    /// active | disabled | failed | needs-permissions
+    /// active | disabled | failed. An active app may still have
+    /// `missing_permissions`; that does not stop it from running.
     pub status: String,
+    /// The app's native code runs with the full access of the user account.
+    pub unsandboxed: bool,
     pub status_detail: Option<String>,
     pub backend_kind: String,
     /// bundled | unsigned | valid-unknown-key | trusted | invalid | revoked
@@ -1050,6 +1053,7 @@ impl AppManager {
                     bundled: true,
                     enabled: true,
                     status: "active".into(),
+                    unsandboxed: false,
                     status_detail: Some("Bundled app".into()),
                     backend_kind: "bundled".into(),
                     signature: "bundled".into(),
@@ -1084,6 +1088,9 @@ impl AppManager {
                 })
                 .map(|contributions| extension_contribution_views(contributions, &target_contracts))
                 .unwrap_or_default();
+            // An app restored from durable state whose backend did not start is
+            // still registered, but has no handlers: it is not running.
+            let running = active.filter(|_| kernel.is_app_live(&app_id));
             let (status, detail, missing, surfaces) = if !record.enabled {
                 (
                     "disabled".to_string(),
@@ -1091,21 +1098,15 @@ impl AppManager {
                     0,
                     self.record_surfaces(record, surface_ui),
                 )
-            } else if let Some(app) = active {
+            } else if let Some(app) = running {
                 let incoming_missing = active_revision
                     .and(retained_document.as_ref())
                     .map(|document| missing_consumer_permissions(kernel, document))
                     .unwrap_or(0);
-                let missing = missing_permissions(kernel, &app_id, app) + incoming_missing;
-                let status = if missing > 0 {
-                    "needs-permissions"
-                } else {
-                    "active"
-                };
                 (
-                    status.to_string(),
+                    "active".to_string(),
                     None,
-                    missing,
+                    missing_permissions(kernel, &app_id, app) + incoming_missing,
                     surface_infos(surface_ui, &app.manifest),
                 )
             } else {
@@ -1121,6 +1122,9 @@ impl AppManager {
                     self.record_surfaces(record, surface_ui),
                 )
             };
+            let unsandboxed = retained_document.as_ref().is_some_and(|document| {
+                document.backend.authority_mode() == Some(BackendAuthorityMode::Unsandboxed)
+            });
 
             views.insert(
                 record.id.clone(),
@@ -1138,6 +1142,7 @@ impl AppManager {
                     bundled: false,
                     enabled: record.enabled,
                     status,
+                    unsandboxed,
                     status_detail: detail,
                     backend_kind: active_revision
                         .map(|revision| revision.backend_kind.clone())
