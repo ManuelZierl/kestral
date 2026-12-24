@@ -81,7 +81,7 @@
     try {
       exportResult = await exportPortableProfile(exportPath, replaceExisting);
     } catch (failure) {
-      error = String(failure);
+      error = failure instanceof Error ? failure.message : String(failure);
       occupied = error.includes("a file already exists");
     } finally {
       busy = false;
