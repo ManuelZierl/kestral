@@ -2308,3 +2308,44 @@ fn a_revoked_permission_is_not_asked_for_again_after_a_restart() {
     drop(reopened);
     let _ = std::fs::remove_dir_all(path);
 }
+
+#[test]
+fn an_app_is_asked_only_for_what_no_active_grant_covers() {
+    let provider = AppId::new("notes");
+    let holder = AppId::new("identity.9f8b6c2e-1d4a-4c3b-8a2e-5f6d7c8b9a01");
+    let exact = |provider: &AppId, capability: &str| GrantScope::ExactCapability {
+        provider: provider.clone(),
+        capability: CapabilityName::new(capability),
+    };
+    let request = |scope| GrantRequest {
+        scope,
+        data_scope: DataScope::None,
+        condition: GrantCondition::RequiresApproval,
+        duration: GrantDuration::NonExpiring,
+        reason: "test".into(),
+    };
+    let held = |status| GrantStatusView {
+        grant: Grant {
+            grant_id: app_host_kernel::ids::GrantId::new("g"),
+            holder: holder.clone(),
+            scope: exact(&provider, "read"),
+            data_scope: DataScope::None,
+            condition: GrantCondition::Silent,
+            origin: GrantOrigin::UserAdded,
+            issued_at: Utc::now(),
+            expires_at: None,
+        },
+        status,
+    };
+    let requests = [
+        request(exact(&provider, "read")),
+        request(exact(&provider, "write")),
+        // Releasing its own summaries is not needed to run.
+        request(exact(&holder, "release")),
+    ];
+
+    let asked = uncovered_grant_requests(&holder, &requests, &[held(GrantStatus::Active)]);
+    assert_eq!(asked, [requests[1].clone()]);
+    let asked = uncovered_grant_requests(&holder, &requests, &[held(GrantStatus::Revoked)]);
+    assert_eq!(asked, requests[..2]);
+}

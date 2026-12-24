@@ -424,4 +424,7 @@ it("says an identical package is already installed", async () => {
   expect(plannedOperationForPackage({ version: "1.0.0", already_installed: true } as never, installed))
     .toBe("reinstall");
   expect(plannedOperationForPackage({ version: "1.0.0" } as never, installed)).toBe("version-conflict");
+  // A disabled app is not registered; the manager's version decides.
+  expect(plannedOperationForPackage({ version: "1.1.0", installed_version: "1.0.0" } as never, undefined))
+    .toBe("update");
 });

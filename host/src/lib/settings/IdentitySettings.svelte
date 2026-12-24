@@ -10,7 +10,7 @@
     type Identity,
   } from "$lib/api";
   import { apps, refreshApps } from "$lib/stores/apps";
-  import { grants, refreshGrants, requestManifestGrantAndRefresh } from "$lib/stores/grants";
+  import { grants, refreshGrants, requestAppGrantsAndRefresh } from "$lib/stores/grants";
   import { currentTab } from "$lib/stores/hostState";
   import { dataScopeCovers, scopeCovers } from "$lib/apps/appMetadata";
   import { listRoutines } from "$lib/routinesApi";
@@ -159,10 +159,8 @@
     granting = identity.id;
     error = null;
     try {
-      // Trusted chrome asks about each one.
-      for (const request of missingRequests(identity)) {
-        await requestManifestGrantAndRefresh(identity.id, request);
-      }
+      // One checklist for everything still missing.
+      await requestAppGrantsAndRefresh(identity.id);
     } catch (failure) {
       error = String(failure);
     } finally {

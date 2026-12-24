@@ -46,7 +46,8 @@
 
   const path = $derived(paths[source]);
   const installedVersion = $derived(
-    $installedApps.find((app) => app.manifest.app_id === inspection?.id)?.manifest.version,
+    inspection?.installed_version
+      ?? $installedApps.find((app) => app.manifest.app_id === inspection?.id)?.manifest.version,
   );
 
   function failed(summary: string, failure: unknown) {

@@ -978,25 +978,17 @@ async fn recover_managed_app_transition_phased(host: &Arc<Host>) -> Result<(), S
     }
 }
 
-async fn issue_grant_phased(
-    host: Arc<Host>,
-    holder: AppId,
-    request: GrantRequest,
+/// Named identities keep their pinned model profile, and a handoff to one is
+/// always an exact capability approved on each use.
+fn require_identity_grant_limits(
+    host: &Arc<Host>,
+    holder: &AppId,
+    request: &GrantRequest,
 ) -> Result<(), String> {
-    issue_grant_phased_result(host, holder, request)
-        .await
-        .map(|_| ())
-}
-
-async fn issue_grant_phased_result(
-    host: Arc<Host>,
-    holder: AppId,
-    request: GrantRequest,
-) -> Result<IssueResult, String> {
     if identities::valid_id(holder.as_str())
         && request.scope.provider() == &llm_provider::llm_provider_app_id()
     {
-        let identity = identities::get(&host, holder.as_str())?;
+        let identity = identities::get(host, holder.as_str())?;
         let pinned = DataScope::Resources {
             resource_ids: vec![llm_provider::llm_profile_resource_id(
                 &identity.spec.profile_id,
@@ -1014,6 +1006,25 @@ async fn issue_grant_phased_result(
             "Identity handoffs require an exact capability and approval on each use".into(),
         );
     }
+    Ok(())
+}
+
+async fn issue_grant_phased(
+    host: Arc<Host>,
+    holder: AppId,
+    request: GrantRequest,
+) -> Result<(), String> {
+    issue_grant_phased_result(host, holder, request)
+        .await
+        .map(|_| ())
+}
+
+async fn issue_grant_phased_result(
+    host: Arc<Host>,
+    holder: AppId,
+    request: GrantRequest,
+) -> Result<IssueResult, String> {
+    require_identity_grant_limits(&host, &holder, &request)?;
     let prepared = with_kernel_blocking(host.clone(), move |kernel| {
         kernel
             .prepare_grant(&holder, request)
@@ -2967,25 +2978,79 @@ fn get_surface_ui(
     Ok(Some(surface_ui::surface_ui_view(route, document_url)))
 }
 
+/// Ask once, in one checklist, for the permissions an app's manifest requests
+/// and no active grant covers yet.
 #[tauri::command]
 async fn request_app_grants(host: HostState<'_>, app_id: AppId) -> Result<(), String> {
-    let lookup_app_id = app_id.clone();
+    let holder = app_id.clone();
     let requests = with_kernel_blocking(host.inner().clone(), move |kernel| {
-        let manifest = kernel
-            .installed_app(&lookup_app_id)
+        let manifest = &kernel
+            .installed_app(&holder)
             .map_err(|error| error.to_string())?
-            .manifest
-            .clone();
-        Ok(manifest.grant_requests)
+            .manifest;
+        Ok(uncovered_grant_requests(
+            &holder,
+            &manifest.grant_requests,
+            &kernel.grant_statuses_for(&holder),
+        ))
     })
     .await?;
-    for request in requests {
-        if startup_grants::names_no_model(&request.scope, &request.data_scope) {
-            continue;
-        }
-        issue_grant_phased(host.inner().clone(), app_id.clone(), request).await?;
+    for request in &requests {
+        require_identity_grant_limits(host.inner(), &app_id, request)?;
     }
-    Ok(())
+    // One request that cannot be asked for (its provider is gone) must not
+    // hide the others.
+    let (prepared, failed) = with_kernel_blocking(host.inner().clone(), move |kernel| {
+        let mut prepared = Vec::new();
+        let mut failed = None;
+        for request in requests {
+            match kernel.prepare_grant(&app_id, request) {
+                Ok(grant) => prepared.push(grant),
+                Err(error) => failed = Some(error.to_string()),
+            }
+        }
+        Ok((prepared, failed))
+    })
+    .await?;
+    if !prepared.is_empty() {
+        approve_grant_group(host.inner().clone(), prepared).await?;
+    }
+    failed.map_or(Ok(()), Err)
+}
+
+/// The manifest requests worth asking `holder` for. A named identity's
+/// permission to release its own summaries is not one: it runs without it.
+fn uncovered_grant_requests(
+    holder: &AppId,
+    requests: &[GrantRequest],
+    grants: &[GrantStatusView],
+) -> Vec<GrantRequest> {
+    requests
+        .iter()
+        .filter(|request| {
+            !startup_grants::names_no_model(&request.scope, &request.data_scope)
+                && !(identities::valid_id(holder.as_str()) && request.scope.provider() == holder)
+                && !grants.iter().any(|view| {
+                    view.status == GrantStatus::Active
+                        && grant_scope_covers(&view.grant.scope, &request.scope)
+                        && view.grant.data_scope.covers(&request.data_scope)
+                })
+        })
+        .cloned()
+        .collect()
+}
+
+fn grant_scope_covers(granted: &GrantScope, requested: &GrantScope) -> bool {
+    match requested {
+        GrantScope::ExactCapability {
+            provider,
+            capability,
+        } => granted.covers(&app_host_kernel::primitives::capability::CapabilityRef {
+            provider: provider.clone(),
+            capability: capability.clone(),
+        }),
+        GrantScope::AllProviderCapabilities { .. } => granted == requested,
+    }
 }
 
 #[tauri::command]

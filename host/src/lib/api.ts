@@ -1321,6 +1321,8 @@ export interface PackageInspection {
   blocking_error: string | null;
   /** Exactly these files are the installed version. */
   already_installed?: boolean;
+  /** The version the app manager holds, also while the app is disabled. */
+  installed_version?: string;
   /** Data of an earlier install is still here. */
   retained_data?: boolean;
 }
