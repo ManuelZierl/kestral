@@ -17,6 +17,7 @@ use crate::file_resources::FileResourceRegistryService;
 
 /// Most text of a file that a dialog shows.
 const MAX_PREVIEW_CHARS: usize = 4_000;
+const MAX_MESSAGE_CHARS: usize = 500;
 /// Shorter strings are read as ordinary text even if they look like base64.
 const MIN_UNLABELLED_BASE64: usize = 512;
 
@@ -26,6 +27,19 @@ pub(crate) struct ApprovalFacts {
     pub(crate) file_write: Option<FileWriteFacts>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) binary: Vec<BinaryFacts>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) model_request: Option<ModelRequestFacts>,
+}
+
+/// The parts of a model or agent request a person can check.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct ModelRequestFacts {
+    /// The newest user message, shortened.
+    pub(crate) message: Option<String>,
+    pub(crate) message_truncated: bool,
+    pub(crate) earlier_messages: usize,
+    /// Characters of standing instructions sent along.
+    pub(crate) instruction_chars: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -67,15 +81,19 @@ impl ApprovalSources {
             if let Some(file_write) = self.describe_write(input) {
                 return ApprovalFacts {
                     file_write: Some(file_write),
-                    binary: vec![],
+                    ..ApprovalFacts::default()
                 };
             }
         }
         let mut binary = vec![];
         collect_binary(input, &mut binary);
+        let model_request = matches!(capability.capability.as_str(), "agent.run" | "llm.generate")
+            .then(|| describe_model_request(input))
+            .flatten();
         ApprovalFacts {
             file_write: None,
             binary,
+            model_request,
         }
     }
 
@@ -107,6 +125,44 @@ impl ApprovalSources {
             text_truncated,
         })
     }
+}
+
+fn describe_model_request(input: &JsonObject) -> Option<ModelRequestFacts> {
+    let messages = input.get("messages")?.as_array()?;
+    let field = |message: &Value, name: &str| {
+        message
+            .get(name)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    let separate = input
+        .get("system_prompt")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let instructions = separate.unwrap_or_else(|| {
+        messages
+            .iter()
+            .filter(|message| field(message, "role") == "system")
+            .map(|message| field(message, "content"))
+            .collect()
+    });
+    let turns: Vec<&Value> = messages
+        .iter()
+        .filter(|message| field(message, "role") != "system")
+        .collect();
+    let newest = turns
+        .iter()
+        .rposition(|message| field(message, "role") == "user");
+    let content = newest.map(|index| field(turns[index], "content"));
+    Some(ModelRequestFacts {
+        message_truncated: content
+            .as_ref()
+            .is_some_and(|text| text.chars().count() > MAX_MESSAGE_CHARS),
+        message: content.map(|text| text.chars().take(MAX_MESSAGE_CHARS).collect()),
+        earlier_messages: turns.len() - usize::from(newest.is_some()),
+        instruction_chars: instructions.chars().count(),
+    })
 }
 
 fn collect_binary(input: &JsonObject, found: &mut Vec<BinaryFacts>) {

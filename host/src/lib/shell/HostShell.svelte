@@ -24,6 +24,7 @@
   let { tab, error, onRetry, onSelectTab, onReady, children }: Props = $props();
 </script>
 
+<div class="frame">
 <TrustedChrome {onReady} />
 
 <div class="shell">
@@ -43,6 +44,7 @@
       {@render children()}
     </MainSurface>
   </section>
+</div>
 </div>
 
 <style>
@@ -89,11 +91,17 @@
       transition: none !important;
     }
   }
-  .shell {
+  .frame {
     height: 100vh;
     /* dvh tracks the real visible height when browser UI overlays shrink
        the viewport; the vh line above is the fallback for older engines. */
     height: 100dvh;
+    display: flex;
+    flex-direction: column;
+  }
+  .shell {
+    flex: 1;
+    min-height: 0;
     padding: env(safe-area-inset-top, 0) env(safe-area-inset-right, 0)
       env(safe-area-inset-bottom, 0) env(safe-area-inset-left, 0);
     display: flex;

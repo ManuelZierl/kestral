@@ -44,11 +44,11 @@ export function scopeKey(scope: GrantScope, dataScope: DataScope): string {
 export function conditionLabel(condition: GrantCondition): string {
   switch (condition) {
     case "silent":
-      return "Runs silently";
+      return "Don’t ask";
     case "notify":
-      return "Notifies on delegated use";
+      return "Tell me";
     case "requires-approval":
-      return "Approval for delegated/high-impact use";
+      return "Ask me every time";
   }
 }
 

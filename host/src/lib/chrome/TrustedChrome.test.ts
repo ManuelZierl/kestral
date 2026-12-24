@@ -197,6 +197,32 @@ describe("TrustedChrome install checklist", () => {
     expect(mocks.resolveInstallApproval).toHaveBeenCalledWith(7, null, [false, false]);
   });
 
+  it("does not offer to grant an empty selection, and says why", async () => {
+    render(TrustedChrome, { onReady: vi.fn() });
+    await waitFor(() => expect(mocks.handlers.has("trusted-chrome:request")).toBe(true));
+    emitInstall();
+
+    for (const checkbox of await screen.findAllByRole("checkbox")) await fireEvent.click(checkbox);
+
+    expect((screen.getByRole("button", { name: "Grant selected" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(/Tick a permission to grant it/)).toBeTruthy();
+  });
+
+  it("sets a request aside on Escape without answering it, and returns focus", async () => {
+    const composer = document.body.appendChild(document.createElement("textarea"));
+    composer.focus();
+    render(TrustedChrome, { onReady: vi.fn() });
+    await waitFor(() => expect(mocks.handlers.has("trusted-chrome:request")).toBe(true));
+    emitInstall();
+
+    await fireEvent.keyDown(await screen.findByRole("alertdialog"), { key: "Escape" });
+
+    expect(mocks.resolveInstallApproval).not.toHaveBeenCalled();
+    expect(await screen.findByRole("button", { name: "Review pending approvals" })).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(composer));
+    composer.remove();
+  });
+
   it("requires an explicit selection for all current and future resources", async () => {
     render(TrustedChrome, { onReady: vi.fn() });
     await waitFor(() => expect(mocks.handlers.has("trusted-chrome:request")).toBe(true));
@@ -510,5 +536,43 @@ describe("requests settled elsewhere", () => {
     await fireEvent.click(await screen.findByRole("button", { name: "Don't allow" }));
 
     expect(await screen.findByText("Already allowed in another window.")).toBeTruthy();
+  });
+});
+
+describe("TrustedChrome model requests", () => {
+  it("shows the message being sent and keeps the JSON under details", async () => {
+    render(TrustedChrome, { onReady: vi.fn() });
+    await waitFor(() => expect(mocks.handlers.has("trusted-chrome:request")).toBe(true));
+    mocks.handlers.get("trusted-chrome:request")?.({
+      kind: "capability-approval",
+      request_id: 21,
+      expires_at: "2099-01-01T00:00:00Z",
+      prompt: {
+        app_id: "chat",
+        app_display_name: "Chat",
+        capability: { provider: "engine", capability: "agent.run" },
+        capability_description: "Run the agent.",
+        effect: "external-write",
+        input_summary: '{"system_prompt": "You are',
+        input_summary_truncated: true,
+        data_scope: { kind: "none" },
+        grant_id: "grant-1",
+        run_id: "run-1",
+        goal: "Invoke engine/agent.run",
+      },
+      facts: {
+        model_request: {
+          message: "What is due today?",
+          message_truncated: false,
+          earlier_messages: 2,
+          instruction_chars: 4200,
+        },
+      },
+    });
+
+    expect(await screen.findByText("What is due today?")).toBeTruthy();
+    expect(screen.getByText(/2 earlier messages/).textContent).toContain("4,200 characters");
+    expect(screen.getByText("Exact input as JSON (first 4 KB only)").closest("details")?.open).toBe(false);
+    expect(screen.queryByText(/The app says:/)).toBeNull();
   });
 });

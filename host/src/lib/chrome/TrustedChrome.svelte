@@ -222,6 +222,27 @@
     advance();
   }
 
+  // Where the keyboard was before a dialog opened, to hand it back afterwards.
+  let focusBefore: HTMLElement | null = null;
+  const dialogOpen = $derived(Boolean(current || currentOAuth || currentRoutineApproval));
+  $effect.pre(() => {
+    if (dialogOpen) {
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && active !== document.body && !active.closest(".chrome-backdrop")) {
+        focusBefore = active;
+      }
+      return;
+    }
+    const target = focusBefore;
+    focusBefore = null;
+    // A request set aside has a next place to go even when nothing had focus.
+    if (!target && !untrack(() => deferred)) return;
+    void tick().then(() => {
+      if (target?.isConnected && !target.matches(":disabled")) target.focus();
+      else document.querySelector<HTMLElement>(".pending-inbox button")?.focus();
+    });
+  });
+
   // Keep the safe choice focused without scrolling the question out of view.
   async function focusSafeChoice() {
     await tick();
@@ -448,6 +469,13 @@
     await answer(requestId, () => resolveInstallApproval(requestId, eventApproved, grantApprovals));
   }
 
+  // Granting an empty selection would do nothing and say nothing.
+  const nothingSelected = $derived(
+    current?.kind === "install-approval" &&
+      !current.prompt.event &&
+      !installSelections.some(Boolean),
+  );
+
   // A fresh request clears any stale error and moves focus to Deny (the safe
   // default), so keyboard users land inside the dialog on the non-committing
   // choice.
@@ -569,18 +597,13 @@
 
   function handleKeydown(event: KeyboardEvent) {
     if (event.key === "Escape") {
-      // Escape is an explicit, safe dismissal: it denies rather than leaving
-      // the request unresolved.
+      // Escape never answers: it sets the request aside, like "Review later",
+      // and the pending notice says that it is still waiting.
       event.preventDefault();
-      if (current) {
-        // Deny through the same path the buttons use: an install checklist
-        // answers on its own channel, so a plain decide(false) would hit the
-        // wrong backend receiver and leave the request wedged.
-        void (current.kind === "install-approval" ? decideInstall(false) : decide(false));
+      if (current || currentRoutineApproval) {
+        deferCurrent();
       } else if (currentOAuth?.status === "completed" || currentOAuth?.status === "failed") {
         closeOAuth(currentOAuth.sessionId);
-      } else if (currentRoutineApproval) {
-        void decideRoutine(false);
       } else {
         void cancelOAuth();
       }
@@ -740,6 +763,19 @@
               (<code>{item.field}</code>).
             </p>
           {/each}
+          {#if facts?.model_request}
+            {@const request = facts.model_request}
+            <section class="approval-input" aria-label="Request summary">
+              {#if request.message !== null}
+                <strong>Message being sent</strong>
+                <pre>{request.message}{request.message_truncated ? "…" : ""}</pre>
+              {/if}
+              <p class="detail">
+                With {request.earlier_messages} earlier message{request.earlier_messages === 1 ? "" : "s"}
+                and {request.instruction_chars.toLocaleString("en-US")} characters of instructions.
+              </p>
+            </section>
+          {/if}
           {#each mentioned.filter((subject) => !data.ids.includes(subject.id)) as subject (subject.id)}
             <p class="detail">The input refers to: {subject.name}</p>
           {/each}
@@ -756,9 +792,9 @@
           {#if current.prompt.goal !== `Invoke ${ref.provider}/${ref.capability}`}
             <p class="detail"><span class="attribution">The app says:</span> {current.prompt.goal}</p>
           {/if}
-          {#if facts?.file_write || binary.length > 0}
+          {#if facts?.file_write || facts?.model_request || binary.length > 0}
             <details class="approval-details">
-              <summary>Exact input{current.prompt.input_summary_truncated ? " (first 4 KB)" : ""}</summary>
+              <summary>Exact input as JSON{current.prompt.input_summary_truncated ? " (first 4 KB only)" : ""}</summary>
               <pre>{current.prompt.input_summary}</pre>
             </details>
           {:else}
@@ -856,6 +892,12 @@
         </p>
       {/if}
 
+      {#if nothingSelected}
+        <p class="detail" id="chrome-nothing-selected">
+          Tick a permission to grant it, or choose “{denyLabel()}”.
+        </p>
+      {/if}
+
       <p class="timeout-note">Left unanswered, this is denied automatically in {timeLeft(current.expires_at)}.</p>
 
       <div class="chrome-actions">
@@ -873,7 +915,8 @@
         <button
           class="approve"
           onclick={() => (current?.kind === "install-approval" ? decideInstall(true) : decide(true))}
-          disabled={deciding}
+          disabled={deciding || nothingSelected}
+          aria-describedby={nothingSelected ? "chrome-nothing-selected" : undefined}
         >
           {deciding ? "Working…" : approveLabel(current.kind)}
         </button>
@@ -1333,6 +1376,15 @@
     gap: 0.75rem;
     margin-top: 1rem;
   }
+  /* The answers stay in view however far the question scrolls. */
+  .chrome-dialog > .chrome-actions {
+    position: sticky;
+    bottom: -1.25rem;
+    margin-bottom: -1.25rem;
+    padding: 0.75rem 0 1.25rem;
+    border-top: 1px solid var(--color-chrome-panel-border);
+    background: var(--color-chrome-bg);
+  }
   button {
     padding: 0.45rem 1rem;
     border-radius: 8px;
@@ -1359,19 +1411,16 @@
     flex-basis: 100%;
     font-size: 0.78rem;
   }
+  /* In the page flow, above the shell, so it never covers the message box. */
   .pending-inbox {
-    position: fixed;
-    right: 1rem;
-    bottom: 1rem;
-    z-index: 910;
+    flex-shrink: 0;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
+    justify-content: center;
     gap: 0.75rem;
-    max-width: min(30rem, calc(100vw - 2rem));
-    padding: 0.75rem 1rem;
-    border: 1px solid var(--color-chrome-panel-border);
-    border-radius: 8px;
+    padding: 0.5rem 1rem;
+    border-bottom: 1px solid var(--color-chrome-panel-border);
     background: var(--color-chrome-panel-bg);
     color: var(--color-chrome-text);
   }
@@ -1379,13 +1428,14 @@
     outline: 2px solid var(--color-chrome-text);
     outline-offset: 2px;
   }
+  /* Short-lived, at the top: the message box is at the bottom. */
   .notices {
     position: fixed;
     right: 1rem;
-    bottom: 1rem;
+    top: 1rem;
     max-width: calc(100vw - 2rem);
-    max-height: calc(100vh - 2rem);
-    max-height: calc(100dvh - 2rem);
+    max-height: 40vh;
+    max-height: 40dvh;
     display: flex;
     flex-direction: column;
     gap: 0.5rem;

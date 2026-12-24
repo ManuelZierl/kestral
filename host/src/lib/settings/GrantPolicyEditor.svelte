@@ -449,7 +449,7 @@
               </div>
               <div class="how">
                 {#if active}
-                  <span class="badge condition">{conditionLabel(entry.current.condition)}</span>
+                  <span class="badge condition condition-{entry.current.condition}">{conditionLabel(entry.current.condition)}</span>
                 {:else}
                   <span class="badge off">{entry.current.status === "expired" ? "Expired" : "Revoked"}</span>
                 {/if}
@@ -550,9 +550,9 @@
                 <label>
                   Approval
                   <select bind:value={editCondition} disabled={busyKeys.has(key)} use:focusOnMount>
-                    <option value="silent">Runs silently</option>
-                    <option value="notify">Notifies on delegated use</option>
-                    <option value="requires-approval">Approval for delegated/high-impact use</option>
+                    <option value="silent">{conditionLabel("silent")}</option>
+                    <option value="notify">{conditionLabel("notify")}</option>
+                    <option value="requires-approval">{conditionLabel("requires-approval")}</option>
                   </select>
                 </label>
                 {#if entry.scope.provider.startsWith("mcp-") && editCondition !== "requires-approval"}
@@ -706,9 +706,9 @@
         {/if}
         <label>Approval
           <select bind:value={customCondition} disabled={customBusy}>
-            <option value="silent">Runs silently</option>
-            <option value="notify">Notifies on delegated use</option>
-            <option value="requires-approval">Approval for delegated/high-impact use</option>
+            <option value="silent">{conditionLabel("silent")}</option>
+            <option value="notify">{conditionLabel("notify")}</option>
+            <option value="requires-approval">{conditionLabel("requires-approval")}</option>
           </select>
         </label>
         {#if customProvider.startsWith("mcp-") && customCondition !== "requires-approval"}
@@ -920,13 +920,22 @@
     font-weight: 700;
     white-space: nowrap;
   }
-  .badge.condition {
+  /* By how much happens without the owner: not asking stands out. */
+  .condition-requires-approval {
     background: var(--color-success-soft);
     color: var(--color-success-text);
   }
-  .badge.off {
+  .condition-notify {
+    background: var(--color-accent-soft);
+    color: var(--color-text);
+  }
+  .condition-silent {
     background: var(--color-warning-soft);
     color: var(--color-warning-text);
+  }
+  .badge.off {
+    border: 1px solid var(--color-border);
+    color: var(--color-text-muted);
   }
   .badge.small {
     font-size: 0.7rem;

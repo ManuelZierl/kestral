@@ -67,3 +67,28 @@ fn binary_input_is_stated_by_type_and_size() {
     );
     assert_eq!(text, ApprovalFacts::default());
 }
+
+#[test]
+fn a_model_request_is_summarised_instead_of_its_instructions() {
+    let facts = ApprovalSources::default().describe(
+        &capability("com.example.engine", "agent.run"),
+        &input(json!({
+            "system_prompt": "x".repeat(900),
+            "messages": [
+                {"role": "user", "content": "Earlier"},
+                {"role": "assistant", "content": "Reply"},
+                {"role": "user", "content": "What is due today?"},
+            ],
+        })),
+    );
+
+    assert_eq!(
+        facts.model_request,
+        Some(ModelRequestFacts {
+            message: Some("What is due today?".into()),
+            message_truncated: false,
+            earlier_messages: 2,
+            instruction_chars: 900,
+        })
+    );
+}

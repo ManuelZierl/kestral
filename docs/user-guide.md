@@ -607,9 +607,12 @@ Dialogs use names and keep ids under **Ids and details**. Below the name of an
 app that does not ship with Kestral, the dialog says where it comes from and
 that the app chose the name itself. A file write shows the folder, the file
 name, whether it replaces a file and the new text; binary input is described by
-type and size. **Exact input** shows what is sent.
+type and size. A request to a model or agent shows the message being sent, with
+the JSON under **Exact input as JSON**. **Exact input** shows what is sent.
+**Grant selected** stays unavailable until something is ticked.
 
-Closing or timing out a request denies it. A permission request that nobody
+**Escape** or **Review later** sets a request aside without answering it; the
+bar at the top brings it back. Timing out denies it. A permission request that nobody
 answered in time leaves a notice with **Open Permissions** until you dismiss it
 or Kestral restarts. Permissions can be changed later under **Settings →
 Permissions**.

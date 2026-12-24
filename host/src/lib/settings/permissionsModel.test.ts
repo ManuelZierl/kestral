@@ -220,10 +220,10 @@ describe("groupPermissions", () => {
 
 describe("conditionLabel", () => {
   it("humanizes every condition", () => {
-    expect(conditionLabel("silent")).toBe("Runs silently");
-    expect(conditionLabel("notify")).toBe("Notifies on delegated use");
+    expect(conditionLabel("silent")).toBe("Don’t ask");
+    expect(conditionLabel("notify")).toBe("Tell me");
     expect(conditionLabel("requires-approval")).toBe(
-      "Approval for delegated/high-impact use",
+      "Ask me every time",
     );
   });
 });

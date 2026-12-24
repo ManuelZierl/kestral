@@ -1000,6 +1000,12 @@ export interface ApprovalFacts {
     text_truncated: boolean;
   };
   binary?: Array<{ field: string; media_type: string | null; bytes: number }>;
+  model_request?: {
+    message: string | null;
+    message_truncated: boolean;
+    earlier_messages: number;
+    instruction_chars: number;
+  };
 }
 
 export type ChromeRequest =

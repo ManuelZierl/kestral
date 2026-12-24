@@ -95,7 +95,7 @@ describe("GrantPolicyEditor", () => {
 
     const group = within(screen.getByRole("group", { name: "Permissions held by Notes" }));
     expect(group.getAllByText("Notes: create")).toHaveLength(1);
-    expect(group.getByText("Runs silently")).toBeTruthy();
+    expect(group.getByText("Don’t ask")).toBeTruthy();
     expect(group.getByText("1 earlier audit record")).toBeTruthy();
     expect(group.getByText("1 active")).toBeTruthy();
   });
