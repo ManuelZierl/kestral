@@ -338,6 +338,18 @@ describe("Apps manager", () => {
     expect(get(permissionTarget)).toMatchObject({ kind: "app", appId: "com.example.thing" });
   });
 
+  it("offers one pair of buttons, in the first-app card or above", async () => {
+    listInstalledApps.mockResolvedValue([]);
+    render(AppsPage);
+
+    await screen.findByRole("heading", { name: "Make Kestral useful for one real job" });
+    expect(screen.getAllByRole("button", { name: "Build your own" })).toHaveLength(1);
+    await userEvent.setup().click(screen.getByRole("button", { name: "Install an app" }));
+    expect(screen.queryByRole("heading", { name: "Make Kestral useful for one real job" })).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Build your own" })).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Close installer" })).toBeTruthy();
+  });
+
   it("renders only standalone surfaces in an app workspace", async () => {
     const withSurfaces = installedApp();
     withSurfaces.manifest.surfaces = [

@@ -39,7 +39,8 @@
   const ownApps = $derived(managedApps.filter((app) => !app.bundled));
   const bundledApps = $derived(managedApps.filter((app) => app.bundled));
   const failedApps = $derived(managedApps.filter((app) => !app.bundled && app.status === "failed"));
-  const needsFocusedApp = $derived(!hasUsableFocusedApp(managedApps));
+  // The first-app card brings the page's buttons itself.
+  const showFirstApp = $derived(loaded && !showInstaller && !hasUsableFocusedApp(managedApps));
 
   function scheduleBusyRetry() {
     if (!mounted || retryTimer !== null) return;
@@ -189,12 +190,14 @@
         <h2>Apps</h2>
         <p class="intro">Install focused AI apps for the work you actually do. Each app keeps its own interface and only gets the permissions you approve.</p>
       </div>
-      <div class="header-actions">
-        <button type="button" onclick={() => { showInstaller = !showInstaller; }} aria-expanded={showInstaller}>
-          {showInstaller ? "Close installer" : "Add app"}
-        </button>
-        <button class="secondary" type="button" onclick={() => void openExternal(developerGuideUrl)}>Build your own</button>
-      </div>
+      {#if !showFirstApp}
+        <div class="header-actions">
+          <button type="button" onclick={() => { showInstaller = !showInstaller; }} aria-expanded={showInstaller}>
+            {showInstaller ? "Close installer" : "Install an app"}
+          </button>
+          <button class="secondary" type="button" onclick={() => void openExternal(developerGuideUrl)}>Build your own</button>
+        </div>
+      {/if}
     </header>
 
     {#if showInstaller}
@@ -222,7 +225,7 @@
       </section>
     {/if}
 
-    {#if loaded && needsFocusedApp}
+    {#if showFirstApp}
       <section class="first-app" aria-labelledby="first-app-title">
         <div>
           <p class="eyebrow">Start here</p>
@@ -233,7 +236,7 @@
         </div>
         <div class="first-app-actions">
           <button class="primary" type="button" onclick={() => { showInstaller = true; }}>Install an app</button>
-          <button type="button" onclick={() => void openExternal(developerGuideUrl)}>Create a focused app</button>
+          <button type="button" onclick={() => void openExternal(developerGuideUrl)}>Build your own</button>
         </div>
         <p class="trust-note">Before installation, Kestral inspects the package without running it and shows the permissions it requests.</p>
       </section>
