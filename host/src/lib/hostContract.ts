@@ -187,6 +187,10 @@ export interface HostCommands {
     args: { appId: string };
     result: JsonObject;
   };
+  get_app_data_entry: {
+    args: { resourceId: string };
+    result: StoredEntry;
+  };
   get_approval_input: {
     args: { requestId: number };
     result: string | null;
@@ -2175,6 +2179,17 @@ export interface SkillDeclaration {
   name: string;
   description: string;
   instructions: string;
+}
+
+export type StoredEntry =
+  | { state: "found"; fields: StoredField[]; omitted: number; content_bytes: number | null }
+  | { state: "missing" }
+  | { state: "unavailable" };
+
+export interface StoredField {
+  name: string;
+  value: string;
+  truncated: boolean;
 }
 
 export interface StreamedReply {

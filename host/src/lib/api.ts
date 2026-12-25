@@ -1823,10 +1823,22 @@ export const listTrustedNotices = () => invoke<TrustedNoticeRecord[]>("list_trus
 export type ApprovalResolution = "recorded" | "already-allowed" | "already-refused" | "expired";
 export const resolveApproval = (requestId: number, approved: boolean) =>
   invoke<ApprovalResolution>("resolve_approval", { requestId, approved });
-/** Permission requests denied because nobody answered in time. */
 /** The complete input of an action awaiting approval; `null` once it is settled. */
 export const getApprovalInput = (requestId: number) =>
   invoke<string | null>("get_approval_input", { requestId });
+/** What an app's stored entry contains now, read by the host for the owner. */
+export type StoredEntry =
+  | {
+      state: "found";
+      fields: { name: string; value: string; truncated: boolean }[];
+      omitted: number;
+      content_bytes: number | null;
+    }
+  | { state: "missing" }
+  | { state: "unavailable" };
+export const getAppDataEntry = (resourceId: string) =>
+  invoke<StoredEntry>("get_app_data_entry", { resourceId });
+/** Permission requests denied because nobody answered in time. */
 export const listTimedOutRequests = () => invoke<ChromeRequest[]>("list_timed_out_requests");
 export const dismissTimedOutRequest = (requestId: number) =>
   invoke<void>("dismiss_timed_out_request", { requestId });

@@ -2126,6 +2126,26 @@ fn get_approval_input(host: HostState<'_>, request_id: u64) -> Option<String> {
         .map(|input| approval_facts::pretty(&input))
 }
 
+/// What an app's stored entry contains now, for a dialog that decides about
+/// access to it. For the owner only: no app command, Run or event carries it.
+#[tauri::command]
+async fn get_app_data_entry(
+    host: HostState<'_>,
+    resource_id: String,
+) -> Result<managed_data::StoredEntry, String> {
+    let store = host.managed_data.clone();
+    tokio::task::spawn_blocking(move || {
+        // An approval must not wait for an app's own data operation.
+        store
+            .try_lock()
+            .map_or(managed_data::StoredEntry::Unavailable, |store| {
+                store.describe_entry(&resource_id)
+            })
+    })
+    .await
+    .map_err(|error| format!("app data worker failed: {error}"))
+}
+
 #[tauri::command]
 fn dismiss_timed_out_request(host: HostState<'_>, request_id: u64) {
     host.pending.dismiss_timed_out(request_id);
@@ -2655,6 +2675,7 @@ pub fn run() {
             resolve_approval,
             list_timed_out_requests,
             get_approval_input,
+            get_app_data_entry,
             dismiss_timed_out_request,
             resolve_install_approval,
             resolve_llm_oauth_prompt,

@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
   resolveInstallApproval: vi.fn(),
   listTimedOut: vi.fn(),
   getApprovalInput: vi.fn(),
+  getAppDataEntry: vi.fn(),
   listInstalledApps: vi.fn(),
   remote: { value: false },
   dismissTimedOut: vi.fn(),
@@ -44,6 +45,7 @@ vi.mock("$lib/api", async (importOriginal) => {
     ...actual,
     resolveApproval: mocks.resolveApproval,
     getApprovalInput: mocks.getApprovalInput,
+    getAppDataEntry: mocks.getAppDataEntry,
     listInstalledApps: mocks.listInstalledApps,
     listArtifacts: async () => [],
     listTrustedFileResources: async () => [],
@@ -699,6 +701,62 @@ describe("TrustedChrome action input", () => {
     expect(dialog.textContent).not.toContain("Uncheck");
     await fireEvent.click(screen.getByRole("button", { name: "Allow subscription" }));
     expect(mocks.resolveInstallApproval).toHaveBeenCalledWith(33, true, []);
+  });
+});
+
+describe("TrustedChrome stored app data", () => {
+  const id = "app-data:com.example.review:tasks:record:5f0c3a52";
+  const data_scope = { kind: "resources", resource_ids: [id] };
+  const scope = { kind: "exact-capability", provider: "com.example.review", capability: "propose_task_title" };
+  const grant = {
+    app_id: "chat", app_display_name: "Chat", scope, data_scope,
+    condition: "requires-approval", duration: { kind: "non-expiring" }, reason: "Rename it",
+  };
+
+  beforeEach(() => mocks.getAppDataEntry.mockImplementation(async (asked: string) => ({
+    state: "found",
+    fields: [{ name: "title", value: asked === id ? "Buy milk" : "Another entry", truncated: false }],
+    omitted: 0,
+    content_bytes: null,
+  })));
+
+  it.each([
+    ["a use", {
+      kind: "capability-approval",
+      facts: {},
+      prompt: {
+        app_id: "chat", app_display_name: "Chat",
+        capability: { provider: scope.provider, capability: scope.capability },
+        capability_description: "Propose a title", effect: "local-write",
+        input_summary: "{}", input_summary_truncated: false, data_scope,
+        grant_id: "grant-1", run_id: "run-1", goal: "Rename",
+      },
+    }],
+    ["a permission", { kind: "grant-issuance", prompt: grant }],
+    ["a checklist", {
+      kind: "install-approval",
+      prompt: { app_id: "chat", app_display_name: "Chat", event: null, grants: [grant] },
+    }],
+  ])("quotes the one entry that %s is about, with its id under details", async (_, request) => {
+    render(TrustedChrome, { onReady: vi.fn() });
+    await waitFor(() => expect(mocks.handlers.has("trusted-chrome:request")).toBe(true));
+    mocks.handlers.get("trusted-chrome:request")?.({
+      request_id: 51, expires_at: "2099-01-01T00:00:00Z", ...request,
+    });
+
+    expect(await screen.findByText("Buy milk")).toBeTruthy();
+    expect(screen.getByText(id).closest("details")?.open).toBe(false);
+  });
+
+  it("quotes the entry that a routine step is about", async () => {
+    mocks.listRoutineApprovals.mockResolvedValue([{
+      run_id: "run-1", routine_name: "Morning", capability: { provider: scope.provider, capability: scope.capability },
+      input: {}, data_scope, expires_at: "2099-01-01T00:00:00Z", holder: "routines", effect: "local-write",
+      description: "Propose a title", origin: "routine",
+    }]);
+    render(TrustedChrome, { onReady: vi.fn() });
+    await fireEvent.click(await screen.findByRole("button", { name: "Review pending approvals" }));
+    expect(await screen.findByText("Buy milk")).toBeTruthy();
   });
 });
 

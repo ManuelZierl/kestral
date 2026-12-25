@@ -32,11 +32,12 @@
   import { parseExpiry, secondsToExpiry, type ExpiryUnit } from "$lib/settings/grantExpiry";
   import { permissionTarget } from "$lib/stores/navigation";
   import { scrollTargetIntoView } from "$lib/a11y/scroll";
-  import { EMPTY_DIRECTORY, hostActionTitle, namedResource } from "$lib/chrome/approvalSubjects";
+  import { appDataName, EMPTY_DIRECTORY, hostActionTitle, namedResource } from "$lib/chrome/approvalSubjects";
   import { humanName } from "$lib/apps/humanName";
   import { scopeLabel } from "$lib/system/scopeLabel";
   import ActionIcon from "$lib/settings/ActionIcon.svelte";
   import ResourcePicker from "$lib/settings/ResourcePicker.svelte";
+  import StoredEntries from "$lib/chrome/StoredEntries.svelte";
   import { artifacts, artifactsLoaded } from "$lib/stores/artifacts";
   import { fileResources, fileResourcesLoaded, refreshFileResources } from "$lib/stores/fileResources";
   import { hostConfig } from "$lib/stores/config";
@@ -215,7 +216,7 @@
       if (scope.kind !== "resources") return dataScopeLabel(scope);
       const directory = { ...EMPTY_DIRECTORY, resources: $fileResources, artifacts: $artifacts };
       return scope.resource_ids
-        .map((id) => namedResource(id, directory)?.name ?? dataScopeLabel({ kind: "resources", resource_ids: [id] }))
+        .map((id) => appDataName(id, appName) ?? namedResource(id, directory)?.name ?? dataScopeLabel({ kind: "resources", resource_ids: [id] }))
         .join(", ");
     }
     if (scope.kind === "none") return "No artifact access";
@@ -638,6 +639,9 @@
               </div>
             </div>
 
+            {#if entry.current.data_scope.kind === "resources"}
+              <StoredEntries ids={entry.current.data_scope.resource_ids} {appName} />
+            {/if}
             {#if editingKey === key}
               <form
                 class="inline-editor"

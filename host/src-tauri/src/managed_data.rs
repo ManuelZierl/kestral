@@ -16,7 +16,10 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 mod blob;
+mod entry;
 mod stage;
+
+pub(crate) use entry::StoredEntry;
 
 use crate::atomic_json::{
     load_json_document, persist_json_document, standard_writer, AtomicFileWriter, AtomicJsonError,

@@ -129,6 +129,11 @@ export function appDataName(id: string, appName: (appId: string) => string | und
   return data[3] ? `One entry in ${collection}` : collection;
 }
 
+/** Whether an id names one stored entry of an app, whose content the host can quote. */
+export function isStoredEntry(id: string): boolean {
+  return /^app-data:[^:]+:[^:]+:(?:record|document):[^:]+$/.test(id);
+}
+
 /** A registered file or folder, an artifact, app data, an identity or a model. */
 export function namedResource(id: string, directory: ApprovalDirectory): Named | null {
   const resource = directory.resources.find((entry) => entry.resource_id === id);

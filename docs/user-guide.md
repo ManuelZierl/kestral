@@ -676,6 +676,8 @@ next to the other fields. A request to a model or agent shows the message being
 sent and names the other fields of the input. The JSON itself is under **Exact
 action input** or **Exact input as JSON**. A large one starts as a preview of
 its first 4 KB; **Show complete input** loads the rest.
+When a request is about one entry that Kestral stores for an app, such as a
+task, the dialog quotes the entry's fields as the app stored them.
 **Grant selected** stays unavailable until something is ticked.
 
 **Escape** or **Review later** sets a request aside without answering it; the

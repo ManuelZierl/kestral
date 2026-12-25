@@ -66,6 +66,7 @@
   import { grantUseLabel, holderLabel } from "$lib/system/actionLabel";
   import ExactInput from "$lib/chrome/ExactInput.svelte";
   import InputFacts from "$lib/chrome/InputFacts.svelte";
+  import StoredEntries from "$lib/chrome/StoredEntries.svelte";
 
   interface Props {
     onReady: () => void;
@@ -132,6 +133,7 @@
   );
   // The host's records, used to name what a request is about.
   let directory = $state<ApprovalDirectory>({ ...EMPTY_DIRECTORY, incomplete: true });
+  const installedName = (appId: string) => directory.apps.find((app) => app.id === appId)?.display_name;
   const DIRECTORY_RETRY_MS = 1000;
 
   /** Reads the lists again. One that cannot be read just now keeps what is already known. */
@@ -758,6 +760,9 @@
             {#if !title}<code>{scope.code}</code>{/if}
           </p>
           <p class="detail">Data scope: {data.summary}</p>
+          {#key current.request_id}
+            <StoredEntries ids={data.ids} appName={installedName} />
+          {/key}
           {#if scope.wildcard || dataScopeIsBroad(current.prompt.data_scope)}
             <p class="scope-warning">
               {scope.wildcard
@@ -805,6 +810,9 @@
             Provider-declared effect: {capabilityEffectSummary(current.prompt.effect)}
           </p>
           <p class="detail">Data scope: {data.summary}</p>
+          {#key current.request_id}
+            <StoredEntries ids={[...data.ids, ...mentioned.map((subject) => subject.id)]} appName={installedName} />
+          {/key}
           {#if !title}
             <p class="detail">
               <span class="attribution">The app describes this action as:</span>
@@ -880,6 +888,9 @@
                     <span class="detail">Reason given: {grant.reason}</span>
                   </span>
                 </label>
+                {#key current.request_id}
+                  <StoredEntries ids={data.ids} appName={installedName} />
+                {/key}
               </li>
             {/each}
           </ul>
@@ -990,6 +1001,9 @@
         {#each mentioned as subject (subject.id)}
           <p class="detail">The input refers to: {subject.name}</p>
         {/each}
+        {#key currentRoutineApproval.run_id}
+          <StoredEntries ids={[...data.ids, ...mentioned.map((subject) => subject.id)]} appName={installedName} />
+        {/key}
         <InputFacts facts={currentRoutineApproval.facts} providerName={provider.name} />
         <ExactInput
           text={JSON.stringify(currentRoutineApproval.input, null, 2)}

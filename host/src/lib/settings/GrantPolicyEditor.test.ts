@@ -12,6 +12,7 @@ vi.mock("$lib/api", async (importOriginal) => {
     revokeGrant: vi.fn(async () => undefined),
     listPackagePermissionRequests: vi.fn(async () => []),
     requestPackagePermission: vi.fn(async () => undefined),
+    getAppDataEntry: vi.fn(async () => ({ state: "missing" as const })),
   };
 });
 
@@ -126,6 +127,22 @@ describe("GrantPolicyEditor", () => {
         data_scope: { kind: "resources", resource_ids: ["llm-zone:cloud"] },
       }),
     ));
+  });
+
+  it("quotes the one stored entry a permission covers", async () => {
+    const id = "app-data:notes:pages:record:5f0c3a52";
+    vi.mocked(api.getAppDataEntry).mockResolvedValueOnce({
+      state: "found",
+      fields: [{ name: "title", value: "Shopping", truncated: false }],
+      omitted: 0,
+      content_bytes: null,
+    });
+    grants.set([fact({ data_scope: { kind: "resources", resource_ids: [id] } })]);
+    render(GrantPolicyEditor);
+
+    expect(await screen.findByText("Shopping")).toBeTruthy();
+    expect(screen.getAllByText(/One entry in pages saved by Notes/).length).toBeGreaterThan(0);
+    expect(api.getAppDataEntry).toHaveBeenCalledExactlyOnceWith(id);
   });
 
   it("scrolls to, focuses, and briefly highlights a targeted permission", async () => {
