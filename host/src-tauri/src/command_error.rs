@@ -6,6 +6,8 @@ use serde::Serialize;
 #[serde(rename_all = "snake_case")]
 pub enum CommandErrorCode {
     CommandFailed,
+    /// An export would replace a file, which needs the person's consent.
+    ExportFileExists,
     KernelBusy,
     McpAuthenticationFailed,
     /// The command could not start, or stopped, inside OS isolation.

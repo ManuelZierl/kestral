@@ -591,7 +591,7 @@ async fn export_portable_profile(
     host: HostState<'_>,
     destination: String,
     replace_existing: Option<bool>,
-) -> Result<portable::PortableExportResult, String> {
+) -> Result<portable::PortableExportResult, CommandError> {
     let paths = host.paths.clone();
     let replace = replace_existing.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {

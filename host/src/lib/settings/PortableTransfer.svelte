@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { credentialName, serverStartSteps } from "$lib/settings/profileCommands";
+  import { hasErrorCode } from "$lib/commandError";
+  import { credentialName, serverStartSteps, shortNameProblem } from "$lib/settings/profileCommands";
   import { apps } from "$lib/stores/apps";
   import { isRemoteTransport } from "$lib/hostTransport";
   import {
@@ -25,6 +26,7 @@
   let target = $state<"fresh" | "overwrite-current">("fresh");
   let displayName = $state("Imported workspace");
   let slug = $state("imported-workspace");
+  let slugError = $state<string | null>(null);
   let confirmation = $state("");
   let busy = $state(false);
   let error = $state<string | null>(null);
@@ -82,7 +84,7 @@
       exportResult = await exportPortableProfile(exportPath, replaceExisting);
     } catch (failure) {
       error = failure instanceof Error ? failure.message : String(failure);
-      occupied = error.includes("a file already exists");
+      occupied = hasErrorCode(failure, "export_file_exists");
     } finally {
       busy = false;
     }
@@ -105,6 +107,8 @@
 
   async function runImport() {
     if (!preview) return;
+    slugError = target === "fresh" ? shortNameProblem(slug.trim()) : null;
+    if (slugError) return;
     busy = true;
     error = null;
     try {
@@ -206,7 +210,17 @@
       {#if target === "fresh"}
         <div class="fields">
           <label>Profile name <input bind:value={displayName} required /></label>
-          <label>Short name <input bind:value={slug} pattern={"[a-z0-9]([a-z0-9\\-]*[a-z0-9])?"} required /></label>
+          <label>
+            Short name
+            <input
+              bind:value={slug}
+              oninput={() => { slugError = null; }}
+              aria-invalid={slugError ? "true" : undefined}
+              aria-describedby={slugError ? "import-slug-error" : undefined}
+              required
+            />
+            {#if slugError}<span id="import-slug-error" class="error" role="alert">{slugError}</span>{/if}
+          </label>
         </div>
       {:else}
         <div class="danger-review">
