@@ -15,6 +15,7 @@ use zip::write::SimpleFileOptions;
 use crate::atomic_json::{
     load_json_document, persist_json_document, standard_writer, AtomicJsonError,
 };
+use crate::command_error::{CommandError, CommandErrorCode};
 use crate::host_paths::HostPaths;
 use crate::profiles::{
     ProfileIdentity, ProfileRecord, ProfileRegistryService, ProfileSource, ProfileView,
@@ -174,22 +175,28 @@ pub(crate) fn export(
     paths: &HostPaths,
     destination: &Path,
     replace_existing: bool,
-) -> Result<PortableExportResult, String> {
+) -> Result<PortableExportResult, CommandError> {
     // Everything that can be refused is refused before anything is written.
     if !destination.is_absolute() {
         return Err(
             "enter the full path on the host, such as /home/you/workspace.zip; nothing was written"
+                .to_string()
                 .into(),
         );
     }
     if !replace_existing && destination.symlink_metadata().is_ok() {
-        return Err(format!(
-            "a file already exists at {}; nothing was written",
-            destination.display()
+        return Err(CommandError::new(
+            CommandErrorCode::ExportFileExists,
+            format!(
+                "a file already exists at {}; nothing was written",
+                destination.display()
+            ),
         ));
     }
     if destination.extension().and_then(|value| value.to_str()) != Some("zip") {
-        return Err("portable export destination must end in .zip".into());
+        return Err("portable export destination must end in .zip"
+            .to_string()
+            .into());
     }
     let entries = collect_export_entries(paths.root())?;
     let source_digest = digest_entries(&entries);
@@ -232,7 +239,9 @@ pub(crate) fn export(
     let current_entries = collect_export_entries(paths.root())?;
     if digest_entries(&current_entries) != source_digest {
         let _ = fs::remove_file(&temp);
-        return Err("profile changed during export; no archive was committed".into());
+        return Err("profile changed during export; no archive was committed"
+            .to_string()
+            .into());
     }
     fs::rename(&temp, destination)
         .map_err(|error| format!("commit portable archive failed: {error}"))?;

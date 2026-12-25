@@ -66,7 +66,8 @@ fn oauth_sessions_correlate_prompts_and_cancel_independently() {
         OAuthControl::Cancel
     ));
     sessions.finish("session-2");
-    assert!(sessions.cancel("session-2").is_err());
+    sessions.cancel("session-2").unwrap();
+    assert!(second_receiver.try_recv().is_err());
 }
 
 #[test]

@@ -6,6 +6,8 @@ use serde::Serialize;
 #[serde(rename_all = "snake_case")]
 pub enum CommandErrorCode {
     CommandFailed,
+    /// An export would replace a file, which needs the person's consent.
+    ExportFileExists,
     KernelBusy,
     McpAuthenticationFailed,
     /// The command could not start, or stopped, inside OS isolation.
@@ -33,11 +35,14 @@ impl CommandError {
         }
     }
 
+    /// A busy lock. Only for a command that has not changed anything yet: the
+    /// frontend silently repeats the whole command. After an action, pass on
+    /// the message alone, which makes it a plain failure.
     pub fn lock<T>(error: std::sync::TryLockError<T>) -> Self {
         match error {
             std::sync::TryLockError::WouldBlock => Self {
                 code: CommandErrorCode::KernelBusy,
-                message: "Another host operation owns the kernel.".into(),
+                message: "Kestral is busy with another change. Try again in a moment.".into(),
                 retryable: true,
             },
             std::sync::TryLockError::Poisoned(_) => "kernel lock poisoned".to_owned().into(),

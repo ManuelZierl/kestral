@@ -28,11 +28,11 @@ mod probe;
 mod provider_credentials;
 mod secret_store;
 
-pub(crate) use endpoint::runtime_base_url;
 use endpoint::{
-    active_llm_connector_id, cloud_profile_acknowledged, connector_is_cloud, validate_base_url,
+    active_llm_connector_id, cloud_profile_acknowledged, connector_is_cloud,
     validate_cloud_llm_activation_change, validate_connector_view,
 };
+pub(crate) use endpoint::{runtime_base_url, validate_base_url};
 use mcp::{
     mcp_http_auth_owner, validate_mcp_export_profile, validate_mcp_gateway_settings,
     validate_mcp_server_view,
@@ -568,7 +568,7 @@ impl HostConfigService {
         acknowledge_data_egress: bool,
     ) -> Result<ConnectorConfigView, String> {
         validate_connector_view(&connector)?;
-        validate_base_url(&connector)?;
+        validate_base_url(&connector.base_url)?;
         // A secret ref is addressed by (owner, local_name); two connectors
         // sharing one would make rotating or clearing one silently change the
         // other. Reject creating that collision at upsert time. (Existing state
@@ -785,9 +785,16 @@ impl HostConfigService {
         self.secrets.clear(&ref_)
     }
 
-    /// Whether protected credentials can be stored on this computer at all.
-    pub(crate) fn probe_secret_storage(&self) -> Result<(), String> {
-        self.secrets.probe()
+    /// Fail with a plain explanation when credentials cannot be stored on this
+    /// computer at all. The platform error goes to the log only.
+    pub(crate) fn require_credential_store(&self) -> Result<(), String> {
+        self.secrets.probe().map_err(|error| {
+            eprintln!("credential store unavailable: {error}");
+            "This computer has no usable credential store, so Kestral cannot keep a key or a \
+             sign-in. On Linux, install and unlock a Secret Service provider such as GNOME \
+             Keyring or KWallet, then restart Kestral."
+                .to_string()
+        })
     }
 
     pub fn has_secret(&self, owner: &AppId, local_name: &str) -> Result<bool, String> {

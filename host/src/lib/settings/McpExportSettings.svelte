@@ -174,6 +174,12 @@
   }
 
   async function save() {
+    // A profile is stored by its id, so a taken one would replace that profile
+    // and hand the new selection to whoever holds its credential.
+    if (editingId === "" && profiles.some((profile) => profile.id === draft.id.trim())) {
+      error = `A sharing profile with the ID “${draft.id.trim()}” already exists. Choose another ID, or edit that profile.`;
+      return;
+    }
     busy = true;
     error = null;
     try {
@@ -229,7 +235,7 @@
     try {
       await revokeMcpExportToken(profileId);
       tokenStatus[profileId] = false;
-      revealed = null;
+      if (revealed?.profileId === profileId) revealed = null;
     } catch (failure) {
       error = String(failure);
     }
@@ -241,6 +247,7 @@
     try {
       await deleteMcpExportProfile(profileId);
       if (editingId === profileId) editingId = null;
+      if (revealed?.profileId === profileId) revealed = null;
       await load();
     } catch (failure) {
       error = String(failure);
@@ -397,7 +404,7 @@
     {:else}
       <ul class="activity-list">
         {#each activity as entry, index (index)}
-          <li class:failed={entry.outcome === "failed" || entry.event === "auth-failed"}>
+          <li class:failed={entry.outcome === "failed" || entry.event.endsWith("-failed")}>
             <span class="activity-time">{activityTime(entry.at)}</span>
             <span class="activity-detail">{activitySummary(entry)}</span>
           </li>
