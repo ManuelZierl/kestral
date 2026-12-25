@@ -270,11 +270,12 @@ describe("ChatSurface tool discovery", () => {
   it("folds the chat controls behind an Options button that announces its state", async () => {
     render(ChatSurface);
     const toggle = document.querySelector<HTMLButtonElement>(".options-toggle")!;
-    const options = document.getElementById(toggle.getAttribute("aria-controls")!)!;
+    const options = toggle.getAttribute("aria-controls")!.split(" ").map(id => document.getElementById(id)!);
+    expect(options).toHaveLength(2);
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     await fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    expect(options.classList.contains("open")).toBe(true);
+    expect(options.every(part => part.classList.contains("open"))).toBe(true);
   });
 
   it("keeps the draft on network failure and discards a late transcript after cancelling a retry", async () => {

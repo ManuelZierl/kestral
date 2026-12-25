@@ -778,8 +778,19 @@ contributed surface kinds are treated as inline-only unless the app declares a
 separate, non-contributed standalone surface.
 
 Chat's `thread-actions` v1 extension point is for small actions on the visible
-conversation. Chat shows them beside the message box, in one row with the
-agent engine and dictation controls. Its context is `{ thread_id, resource_id, revision }`. The host
+conversation. In the message box, in one row with the agent engine and
+dictation controls, Chat shows a button with the app's name and a short text.
+The button opens the card below the row. `composer-context` cards work the same
+way. A closed card stays loaded and keeps running. Without a text from the app,
+the button shows the surface's `title`. To show a state there, such as **On**,
+publish it, and publish it again with every later state:
+
+```js
+window.appHost.publishExtensionState({ surface_summary: "On" });
+```
+
+Chat shows at most 24 characters of it as plain text. Earlier Kestral versions
+ignore it. The `thread-actions` context is `{ thread_id, resource_id, revision }`. The host
 remounts contributed surfaces when the active resource or observed revision
 changes, so the init context cannot silently refer to a previous conversation
 snapshot. A thread resource ID identifies the scope to request; it does not

@@ -62,15 +62,17 @@ async function launch(file, host) {
     createElement: (tag) => new Element(tag),
   };
   let init = null;
+  const published = [];
   const appHost = {
     appId: APP,
     ...host,
     onInit(callback) { init = callback; },
     ready() {},
+    publishExtensionState: (payload) => published.push(payload.surface_summary),
   };
   const context = vm.createContext({ document, window: { appHost }, crypto: { randomUUID }, console, JSON, Math, Number, String, Object, Array, Promise, Error, Date, Map, Set });
   vm.runInContext(script, context);
-  return { elements, radios, init: () => init?.({ extensionContext: host.extensionContext ?? {} }), $: (selector) => elements.get(selector) };
+  return { elements, radios, published, init: () => init?.({ extensionContext: host.extensionContext ?? {} }), $: (selector) => elements.get(selector) };
 }
 
 function chatHost({ config, messages, syncResult, state = new Map(), calls = [], pageSize = 2, putState, status }) {
@@ -125,6 +127,7 @@ test("the conversation card stays idle while automatic memory is off", async () 
   await flush();
   assert.deepEqual(host.calls, [], "no Run is created while both switches are off");
   assert.match(ui.$("#summary").textContent, /Automatic memory is off/);
+  assert.equal(ui.published.at(-1), "Off");
 });
 
 test("the card syncs completed messages, injects recall, and does not loop on its own context update", async () => {
@@ -141,6 +144,7 @@ test("the card syncs completed messages, injects recall, and does not loop on it
   const inject = host.calls.find((call) => call.capability === "chat.inject_user_context");
   assert.deepEqual(inject.input.operations, [{ kind: "upsert", item_id: "hindsight-memory-recall", revision: 4, content: "Long-term memory: vegetarian" }]);
   assert.match(ui.$("#summary").textContent, /2 related memories/);
+  assert.equal(ui.published.at(-1), "On");
 
   // Injection bumps the thread revision and remounts the card.
   const remountCalls = [];
