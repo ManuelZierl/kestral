@@ -1,8 +1,8 @@
 import { Channel, invoke as tauriInvoke } from "@tauri-apps/api/core";
-import { CommandError, HostUnreachableError, decodeCommandError, isKernelBusy } from "./commandError";
+import { CommandError, HostUnreachableError, decodeCommandError, hasErrorCode, isKernelBusy } from "./commandError";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import type { HostCall, HostEventName, HostProgressArgs } from "./hostCall";
-import type { HostStateScope } from "./hostContract";
+import type { HostCommands, HostStateScope } from "./hostContract";
 import { openUrl as tauriOpenUrl } from "@tauri-apps/plugin-opener";
 import { createPasskey, getPasskey } from "$lib/remotePasskeys";
 import { writable } from "svelte/store";
@@ -48,9 +48,25 @@ export const remoteConnectionAuthenticated = writable(false);
 export const hostUnreachable = writable(false);
 /** A signed-in session ended without the owner signing out. */
 export const remoteSessionEnded = writable(false);
-export const HOST_UNREACHABLE_MESSAGE = "Can't reach your Kestral host. Retrying…";
+const HOST_UNREACHABLE = "Can't reach your Kestral host.";
+/** For the connection, which is retried. A command that failed is not. */
+export const HOST_UNREACHABLE_MESSAGE = `${HOST_UNREACHABLE} Retrying…`;
 const RECONNECT_MS = 2_000;
 const BUSY_RETRY_MS = [100, 200, 400, 800, 1_600, 3_200];
+type ReadCommand = {
+  [Name in keyof HostCommands]: HostCommands[Name] extends { refreshes: unknown } ? never : Name;
+}[keyof HostCommands];
+/** Reads the host refuses while it is busy. Asking again changes nothing. */
+const BUSY_RETRY_READS = [
+  "app_surface_events",
+  "event_inbox_status",
+  "ledger_records",
+  "list_app_artifacts",
+  "list_apps",
+  "list_artifacts",
+  "list_grants",
+  "plan_managed_app_transition",
+] as const satisfies readonly ReadCommand[];
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
 function markReachable(): void {
@@ -129,7 +145,7 @@ async function remoteFetch(path: string, init?: RequestInit): Promise<Response> 
   } catch (error) {
     requireCurrentConnection(generation);
     markUnreachable();
-    throw new HostUnreachableError(HOST_UNREACHABLE_MESSAGE, { cause: error });
+    throw new HostUnreachableError(HOST_UNREACHABLE, { cause: error });
   }
   requireCurrentConnection(generation);
   if (response.status === 401) endSession();
@@ -145,7 +161,7 @@ async function answer<T>(response: Response): Promise<T> {
   } catch (error) {
     if (!(error instanceof HostUnreachableError)) throw error;
     markUnreachable();
-    throw new HostUnreachableError(HOST_UNREACHABLE_MESSAGE, { cause: error });
+    throw new HostUnreachableError(HOST_UNREACHABLE, { cause: error });
   }
 }
 
@@ -170,6 +186,11 @@ async function responseValue<T>(response: Response): Promise<T> {
   } catch {
     // An unproxied static file server often returns HTML for /api/ requests.
     // A JSON parsing error would hide the real connection problem.
+    if ([502, 503, 504].includes(response.status)) {
+      throw new HostUnreachableError(
+        `The Kestral backend did not answer (HTTP ${response.status}). Check that it is running, then try again.`,
+      );
+    }
     throw new HostUnreachableError(
       `Host URL did not return a Kestral API JSON response (HTTP ${response.status}). ` +
       "If the browser client is served separately, enter the backend address; " +
@@ -188,15 +209,17 @@ async function responseValue<T>(response: Response): Promise<T> {
 }
 
 /**
- * A busy host has done nothing yet, so asking again is safe. It usually frees
- * up within moments, and the owner has nothing to do about it meanwhile.
+ * A busy host usually frees up within moments, and the owner has nothing to do
+ * about it meanwhile, so a read is asked again. An action is not: repeating it
+ * is the owner's decision.
  */
 export function invokeHost<T>(...[command, args]: HostCall<T>): Promise<T> {
   return invokeCommand<T>(command, args);
 }
 
 async function invokeCommand<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
-  for (const delay of BUSY_RETRY_MS) {
+  const isRead = (BUSY_RETRY_READS as readonly string[]).includes(command);
+  for (const delay of isRead ? BUSY_RETRY_MS : []) {
     try {
       return await invokeHostOnce<T>(command, args);
     } catch (error) {
@@ -638,20 +661,30 @@ export async function restoreRemoteConnection(): Promise<boolean> {
   const baseUrl = normalizedUrl(remoteUrlDefault());
   // Tab storage names the host only after this tab was signed in to it.
   const wasSignedIn = sessionStorage.getItem(REMOTE_URL_KEY) !== null;
-  const generation = invalidateConnection();
+  return askForSession(baseUrl, wasSignedIn, invalidateConnection());
+}
+
+async function askForSession(baseUrl: string, wasSignedIn: boolean, generation: number): Promise<boolean> {
   try {
     const status = await responseValue<{ authenticated: boolean; draft_scope?: string }>(
       await authFetch(baseUrl, "/api/auth/status"),
     );
     if (generation !== eventGeneration) return false;
+    markReachable();
     bindDraftSession(status.authenticated ? status.draft_scope : null);
     if (status.authenticated) sessionStorage.setItem(REMOTE_URL_KEY, baseUrl);
     setRemoteAuthenticated(status.authenticated);
     remoteSessionEnded.set(wasSignedIn && !status.authenticated);
     if (remoteAuthenticated && listeners.size > 0) startEventStream();
     return status.authenticated;
-  } catch {
-    if (generation === eventGeneration) setRemoteAuthenticated(false);
+  } catch (error) {
+    if (generation !== eventGeneration) return false;
+    setRemoteAuthenticated(false);
+    // The session may well be alive: pick it up once the host answers again.
+    if (wasSignedIn && (error instanceof HostUnreachableError || hasErrorCode(error, "host_unreachable"))) {
+      hostUnreachable.set(true);
+      reconnectTimer = setTimeout(() => void askForSession(baseUrl, wasSignedIn, generation), RECONNECT_MS);
+    }
     return false;
   }
 }

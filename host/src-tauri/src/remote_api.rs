@@ -1543,7 +1543,7 @@ async fn route_request(
                     .and_then(|mut auth| {
                         let token = auth.finish_registration(input)?;
                         let cookie = auth.session_cookie(&token);
-                        Ok((auth.draft_scope(Some(&cookie)), cookie))
+                        Ok((auth.draft_scope(Some(&cookie)).map(str::to_owned), cookie))
                     });
                 match result {
                     Ok((draft_scope, cookie)) => {
@@ -1593,7 +1593,7 @@ async fn route_request(
                     .and_then(|mut auth| {
                         let token = auth.finish_authentication(input)?;
                         let cookie = auth.session_cookie(&token);
-                        Ok((auth.draft_scope(Some(&cookie)), cookie))
+                        Ok((auth.draft_scope(Some(&cookie)).map(str::to_owned), cookie))
                     });
                 match result {
                     Ok((draft_scope, cookie)) => {

@@ -37,7 +37,7 @@ impl CommandError {
         match error {
             std::sync::TryLockError::WouldBlock => Self {
                 code: CommandErrorCode::KernelBusy,
-                message: "Another host operation owns the kernel.".into(),
+                message: "Kestral is busy with another change. Try again in a moment.".into(),
                 retryable: true,
             },
             std::sync::TryLockError::Poisoned(_) => "kernel lock poisoned".to_owned().into(),

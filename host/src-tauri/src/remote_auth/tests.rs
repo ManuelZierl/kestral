@@ -55,7 +55,7 @@ fn owner_sessions_expire_on_idle_and_absolute_deadlines() {
     let root = temp_root();
     let mut auth = auth(&root);
     let now = Utc::now();
-    let idle_token = auth.issue_session(now);
+    let idle_token = auth.issue_session(now, "scope".into());
     assert!(auth.authenticate_session_at(
         &idle_token,
         now + Duration::minutes(SESSION_IDLE_MINUTES - 1)
@@ -65,7 +65,7 @@ fn owner_sessions_expire_on_idle_and_absolute_deadlines() {
         now + Duration::minutes(SESSION_IDLE_MINUTES * 2)
     ));
 
-    let absolute_token = auth.issue_session(now);
+    let absolute_token = auth.issue_session(now, "scope".into());
     for minute in (20..Duration::hours(SESSION_ABSOLUTE_HOURS).num_minutes()).step_by(20) {
         assert!(auth.authenticate_session_at(&absolute_token, now + Duration::minutes(minute)));
     }
@@ -80,15 +80,12 @@ fn owner_sessions_expire_on_idle_and_absolute_deadlines() {
 fn cookies_are_http_only_strict_and_secure_for_https() {
     let root = temp_root();
     let mut auth = auth(&root);
-    let token = auth.issue_session(Utc::now());
+    let owner = Uuid::new_v4();
+    let scope = passkey_draft_scope(owner, b"phone");
+    let token = auth.issue_session(Utc::now(), scope.clone());
     let cookie = auth.session_cookie(&token);
-    let scope = auth.draft_scope(Some(&cookie)).unwrap();
+    assert_eq!(auth.draft_scope(Some(&cookie)), Some(scope.as_str()));
     assert!(!auth.authenticate_cookie(Some(&format!("{SESSION_COOKIE}={scope}"))));
-    let other = auth.issue_session(Utc::now());
-    assert_ne!(
-        auth.draft_scope(Some(&auth.session_cookie(&other))),
-        Some(scope)
-    );
     assert!(cookie.contains("HttpOnly"));
     assert!(cookie.contains("SameSite=Strict"));
     assert!(cookie.contains("Secure"));
@@ -135,4 +132,15 @@ fn public_http_origin_and_changed_relying_party_fail_closed() {
     .expect("changed origin must fail");
     assert!(error.contains("bound to origin") || error.contains("credential count"));
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_draft_scope_belongs_to_one_passkey_and_outlives_its_session() {
+    let owner = Uuid::new_v4();
+    let phone = passkey_draft_scope(owner, b"phone");
+
+    assert_eq!(phone, passkey_draft_scope(owner, b"phone"));
+    assert_ne!(phone, passkey_draft_scope(owner, b"laptop"));
+    assert_ne!(phone, passkey_draft_scope(Uuid::new_v4(), b"phone"));
+    assert!(!phone.contains(&URL_SAFE_NO_PAD.encode(b"phone")));
 }

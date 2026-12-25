@@ -2,6 +2,8 @@
   import "$lib/stores/theme";
   import { hasErrorCode } from "$lib/commandError";
   import {
+    HOST_UNREACHABLE_MESSAGE,
+    hostUnreachable,
     pairRemoteConnection,
     remoteSessionEnded,
     remoteUrlDefault,
@@ -142,10 +144,12 @@
     <p class="description">
       Sign in with a passkey to use this browser as your trusted owner console. Kestral files, configuration, and provider secrets stay on the host.
     </p>
-    {#if $remoteSessionEnded}
+    {#if $hostUnreachable}
+      <p class="session-ended" role="status">{HOST_UNREACHABLE_MESSAGE}</p>
+    {:else if $remoteSessionEnded}
       <p class="session-ended" role="status">
         Your session ended. This happens when the host restarts or after a long pause.
-        {hasUnsentText() ? "Sign in again; your unsent text is still here." : "Sign in again to continue."}
+        {hasUnsentText() ? "Sign in again with the same passkey and your unsent text is still here." : "Sign in again to continue."}
       </p>
     {/if}
     <label>

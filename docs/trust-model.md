@@ -243,8 +243,10 @@ Backend-only mode uses SSH-created one-time pairing codes to register WebAuthn
 passkeys. A successful passkey assertion creates an opaque, short-lived,
 server-side owner session represented by an `HttpOnly`, `SameSite=Strict`
 cookie. Pairing codes are stored only as digests, consumed before registration,
-and expire after ten minutes; ceremony state never goes to the client. The
-session still confers complete owner authority over the remote command surface
+and expire after ten minutes; ceremony state never goes to the client. An
+authenticated browser also learns a stable public identifier of its passkey. It
+uses it to give kept unsent text back only to the passkey that wrote it, and it
+authenticates nothing. The session still confers complete owner authority over the remote command surface
 and is suitable only for a paired trusted owner console. Apps and integrations
 use grants and capability-scoped MCP exports; owner authentication is never an
 app authority mechanism.

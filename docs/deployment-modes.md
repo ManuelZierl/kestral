@@ -363,9 +363,11 @@ connection in the client.
 Signing out stops workspace polling and clears in-memory workspace data,
 including unsent drafts. Signing back in loads the active profile again.
 When a session ends on its own, for example because the backend restarted, the
-sign-in page says so and unsent text stays in the tab until you sign in again.
+sign-in page says so and unsent text stays in the tab until you sign in again
+with the same passkey. Signing in with, or pairing, another passkey erases it.
 While the backend does not answer, Kestral shows **Can't reach your Kestral
-host** and keeps trying; a busy backend is retried silently.
+host** and keeps trying, also after a reload. A read that a busy backend refuses
+is retried silently. An action is never repeated for you.
 Chat selection and pending retry IDs are scoped to that host and profile.
 4. Reconnecting and restarting `host-server` preserves the test profile.
 5. Install a compatible test app package from its own checkout or release,
@@ -470,8 +472,7 @@ it already has.
 By default, unsent text stays in memory. In browser Chat, **Keep unsent text
 in this tab across reloads** saves current and future unsent text in the
 tab's `sessionStorage` as plaintext. Only enable it on a trusted device.
-Recovery requires the same host, profile and thread, after the same login or
-after a session that ended without **Sign out**. It never sends recovered text
+Recovery requires the same passkey, host, profile and thread. It never sends recovered text
 automatically. A submitted message is kept until its outcome is known, then
 cleared; disabling the option or signing out clears this tab's saved drafts.
 Browser tab duplication and session restoration can copy or retain storage.

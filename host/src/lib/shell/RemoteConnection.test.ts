@@ -2,6 +2,8 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("$lib/hostTransport", () => ({
+  HOST_UNREACHABLE_MESSAGE: "Can't reach your Kestral host. Retrying…",
+  hostUnreachable: { subscribe: (run: (unreachable: boolean) => void) => (run(false), () => {}) },
   pairRemoteConnection: vi.fn(),
   remoteSessionEnded: { subscribe: (run: (ended: boolean) => void) => (run(false), () => {}) },
   remoteUrlDefault: vi.fn(() => "http://localhost:1420"),
