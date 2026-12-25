@@ -32,7 +32,7 @@ function locate(label) {
   const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
   const top = document.elementFromPoint(x, y);
   if (!control.contains(top) || y > visualViewport.offsetTop + visualViewport.height) return null;
-  return { x: (x - visualViewport.offsetLeft) * devicePixelRatio, y: (y - visualViewport.offsetTop) * devicePixelRatio };
+  return { x, y };
 }
 
 const platforms = {
@@ -135,14 +135,13 @@ export async function connectPhone({ platform, server, capabilities, output }) {
         last = next;
         return settled && next;
       }, timeoutMs);
-      await phone.native(async () => {
-        const view = Object.values(await call("POST", "/element", { using: "class name", value: "android.webkit.WebView" }).catch(() =>
-          call("POST", "/element", { using: "accessibility id", value: "Web View" })))[0];
-        const frame = await call("GET", `/element/${view}/rect`);
-        await call("POST", "/execute/sync", { script: "mobile: clickGesture", args: [{
-          x: Math.round(frame.x + point.x), y: Math.round(frame.y + point.y),
-        }] });
-      });
+      // ChromeDriver feeds this into Chrome's own touch handling, as a finger would.
+      await call("POST", "/actions", { actions: [{ type: "pointer", id: "finger", parameters: { pointerType: "touch" }, actions: [
+        { type: "pointerMove", duration: 0, origin: "viewport", x: Math.round(point.x), y: Math.round(point.y) },
+        { type: "pointerDown", button: 0 },
+        { type: "pause", duration: 60 },
+        { type: "pointerUp", button: 0 },
+      ] }] });
     },
     async sees(text, timeoutMs) {
       await until(JSON.stringify(text), () =>
