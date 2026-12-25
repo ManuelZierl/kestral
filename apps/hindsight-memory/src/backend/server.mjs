@@ -9,7 +9,7 @@ import { createService, UserError } from "./service.mjs";
 import { openStore, StateError } from "./store.mjs";
 import { mcpTools } from "./tools.mjs";
 
-const SERVER_INFO = { name: "hindsight-memory", version: "0.3.0" };
+const SERVER_INFO = { name: "hindsight-memory", version: "0.3.1" };
 const PROTOCOL_VERSION = "2025-06-18";
 // Kestral sends this app's own stored secrets with every call under this key.
 export const SECRETS_META_KEY = "kestral/app-secrets";
