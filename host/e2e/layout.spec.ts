@@ -64,7 +64,7 @@ for (const colorScheme of ["light", "dark"] as const) {
         expect(await code.evaluate((block) => block.scrollWidth > block.clientWidth)).toBe(true);
 
         await chat.getByRole("button", { name: "Tools" }).click();
-        await expect(chat.getByText("permissions.list_active", { exact: true })).toBeVisible();
+        await expect(chat.getByText("List the permissions that are in force", { exact: true })).toBeVisible();
         await look("tools");
         await chat.getByRole("button", { name: "Tools" }).click();
         await chat.getByRole("button", { name: "Model context" }).click();

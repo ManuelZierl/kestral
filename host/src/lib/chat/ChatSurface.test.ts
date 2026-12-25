@@ -491,6 +491,25 @@ describe("ChatSurface prompt context", () => {
     expect(context.getAttribute("aria-expanded")).toBe("false");
   });
 
+  it("names tools in words and keeps the identifier under Details", async () => {
+    availableCapabilitiesFor.mockResolvedValue([{
+      provider_app_id: "com.example.tasks",
+      provider_display_name: "Tasks",
+      capability: "tasks.create_item",
+      description: "Creates a task. Fails without a title.",
+      input_schema: {},
+      output_schema: null,
+      authorizations: [],
+    } as unknown as import("$lib/api").CapabilityUseView]);
+    seedActiveThread();
+    render(ChatSurface);
+    await fireEvent.click(screen.getByRole("button", { name: "Tools" }));
+
+    expect(await screen.findByText("Tasks create item")).toBeTruthy();
+    expect(screen.queryByText("tasks.create_item")).toBeNull();
+    expect(screen.getByText("com.example.tasks/tasks.create_item").closest("details")).toBeTruthy();
+  });
+
   it("removes stale prompt details when the latest refresh fails", async () => {
     getChatPromptPreview
       .mockResolvedValueOnce(promptPreview("first-model", "Old layer"))

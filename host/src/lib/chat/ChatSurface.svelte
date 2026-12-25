@@ -17,6 +17,7 @@
     type ThreadIdentity,
   } from "$lib/api";
   import { mostInteractiveCondition } from "$lib/apps/capabilityAccess";
+  import { actionTitle } from "$lib/chrome/approvalSubjects";
   import ChatMessage from "$lib/chat/ChatMessage.svelte";
   import Dictation from "$lib/chat/Dictation.svelte";
   import { newChatEngine, setNewChatEngine } from "$lib/stores/newChatEngine";
@@ -217,7 +218,7 @@
       {
         id: string;
         name: string;
-        tools: { capability: string; description: string; grantCondition: GrantCondition }[];
+        tools: { capability: string; title: string; description: string; grantCondition: GrantCondition }[];
       }
     >();
     for (const tool of activeTools) {
@@ -228,12 +229,14 @@
         name: tool.provider_display_name,
         tools: [] as {
           capability: string;
+          title: string;
           description: string;
           grantCondition: GrantCondition;
         }[],
       };
       group.tools.push({
         capability: tool.capability,
+        title: actionTitle({ provider: tool.provider_app_id, capability: tool.capability }),
         description: tool.description,
         grantCondition: mostInteractiveCondition(tool),
       });
@@ -242,7 +245,7 @@
     return Array.from(groups.values())
       .map((group) => ({
         ...group,
-        tools: [...group.tools].sort((left, right) => left.capability.localeCompare(right.capability)),
+        tools: [...group.tools].sort((left, right) => left.title.localeCompare(right.title)),
       }))
       .sort((left, right) => left.name.localeCompare(right.name));
   });
@@ -1342,7 +1345,7 @@
               <ul class="tool-rows">
                 {#each group.tools as tool (tool.capability)}
                   <li class="tool-row">
-                    <strong>{tool.capability}</strong>
+                    <strong>{tool.title}</strong>
                     <span
                       class="tool-state"
                       class:approval={tool.grantCondition === "requires-approval"}
@@ -1411,7 +1414,7 @@
               <div class="inline-layer">
                 <strong>{group.name}</strong>
                 {#each group.tools as tool}
-                  <span>{tool.capability}: {firstSentence(tool.description)} ({grantConditionLabel(tool.grantCondition)})</span>
+                  <span>{tool.title}: {firstSentence(tool.description)} ({grantConditionLabel(tool.grantCondition)})</span>
                 {/each}
               </div>
             {:else}

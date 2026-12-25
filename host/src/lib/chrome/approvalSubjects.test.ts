@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AppStatusView, Artifact, TrustedFileResourceView } from "$lib/api";
 import {
+  actionTitle,
   appSubject,
   EMPTY_DIRECTORY,
   firstSentence,
@@ -20,6 +21,13 @@ const directory = {
 };
 
 describe("names in trusted chrome", () => {
+  it("names an action in words", () => {
+    expect(actionTitle({ provider: "com.ma-zierl.host.permissions", capability: "permissions.list_active" }))
+      .toBe("List the permissions that are in force");
+    expect(actionTitle({ provider: "mcp-docs", capability: "search_kestral-docs" })).toBe("Search kestral docs");
+    expect(actionTitle({ provider: "mcp-docs", capability: "__" })).toBe("__");
+  });
+
   it("names what an app keeps for itself, with the id still listed", () => {
     const scope = scopeText(
       { kind: "resources", resource_ids: ["app-data:com.example.review:tasks"] },
