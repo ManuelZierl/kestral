@@ -122,6 +122,8 @@ async function hideKeyboard() {
 async function pair() {
   await phone.open(origin);
   await phone.sees("Connect to your host");
+  // A new Chrome sometimes starts in its overview of open tabs.
+  if (!ios) await phone.tap("Kestral, tab", 3_000).catch(() => {});
   await layout("sign in");
   const code = backend.pairingCode();
   await phone.web((code) => {
