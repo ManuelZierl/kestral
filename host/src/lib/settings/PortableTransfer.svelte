@@ -270,7 +270,7 @@
   code { overflow-wrap: anywhere; }
   fieldset { display: grid; gap: 0.5rem; margin: 0; border: 1px solid var(--color-border); border-radius: 0.8rem; padding: 0.75rem; }
   .choice { display: flex; align-items: center; gap: 0.5rem; }
-  .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: 0.7rem; }
+  .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); align-items: start; gap: 0.7rem; }
   dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: 0.6rem; margin: 0; }
   dl div { display: grid; gap: 0.15rem; }
   dt { color: var(--color-text-muted); font-size: 0.8rem; }
