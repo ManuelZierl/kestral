@@ -1,0 +1,191 @@
+// Uses Kestral Chat in the browser of a phone operating system: iOS Safari in
+// Apple's simulator or Android Chrome in Google's emulator. The client and
+// host-server are the real builds; only the model is scripted.
+//
+//   node scripts/qualification/mobile/journey.mjs --platform ios --host-server target/debug/host-server --output evidence
+//
+// Needs a running Appium server. .github/workflows/qualify-mobile.yml has the
+// full setup. These are not physical phones; the evidence says so.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+
+import { longReply } from "../../../host/e2e/content.ts";
+import { startFakeModel } from "../../../host/e2e/fakeModel.ts";
+import { startGateway } from "../../../host/e2e/gateway.ts";
+import { hostServer } from "../../../host/e2e/hostServer.ts";
+import { findLayoutProblems, isReachable, SIDEWAYS } from "../../../host/e2e/layout.ts";
+import { runContext, writeEvidence } from "../evidence.mjs";
+import { connectPhone, until } from "./phone.mjs";
+
+const { values: options } = parseArgs({ options: {
+  platform: { type: "string" },
+  "host-server": { type: "string" },
+  output: { type: "string" },
+  appium: { type: "string", default: "http://127.0.0.1:4723" },
+  capabilities: { type: "string", default: "{}" },
+} });
+const { platform } = options;
+const ios = platform === "ios";
+const output = resolve(options.output);
+await mkdir(output, { recursive: true });
+
+const dataDir = await mkdtemp(join(tmpdir(), "kestral-mobile-"));
+const model = await startFakeModel({ "long code": longReply });
+const gateway = await startGateway(fileURLToPath(new URL("../../../host/build", import.meta.url)), 0);
+const origin = `http://localhost:${gateway.port}`;
+const backend = hostServer(resolve(options["host-server"]), dataDir, origin);
+const checks = [];
+let phone;
+
+async function check(name, run) {
+  const started = Date.now();
+  try {
+    const detail = await run();
+    checks.push({ name, passed: true, ...(detail === undefined ? {} : { detail }) });
+    console.log(`ok - ${name} (${Date.now() - started} ms)${detail === undefined ? "" : ` ${JSON.stringify(detail)}`}`);
+  } catch (error) {
+    checks.push({ name, passed: false, error: String(error.message) });
+    console.log(`not ok - ${name}: ${error.stack}`);
+    await phone.describe(`failed-${checks.length}`);
+  }
+}
+
+/** Call a host command with the owner session of the page. */
+async function command(name, args = {}) {
+  await phone.web((name, args) => {
+    window.commandAnswer = undefined;
+    fetch(`/api/invoke/${name}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(args),
+    }).then(async (response) => { window.commandAnswer = { ok: response.ok, body: await response.json() }; })
+      .catch((error) => { window.commandAnswer = { ok: false, body: String(error) }; });
+  }, name, args);
+  const answer = await until(`${name} to answer`, () => phone.web(() => window.commandAnswer ?? null));
+  if (answer.ok) return answer.body;
+  if (answer.body?.code !== "kernel_busy") throw new Error(`${name}: ${JSON.stringify(answer.body)}`);
+  await sleep(200);
+  return command(name, args);
+}
+
+const labelled = (label) => `[aria-label="${label}"]`;
+const reachable = (label) => phone.web(
+  `(selector) => (${isReachable})(document.querySelector(selector))`, labelled(label));
+const layout = async (view) => {
+  await phone.capture(view.replaceAll(" ", "-"));
+  assert.deepEqual(await phone.web(findLayoutProblems, SIDEWAYS), [], view);
+};
+const viewport = () => phone.web(() => ({
+  width: innerWidth, height: innerHeight, visible: Math.round(visualViewport.height), top: Math.round(visualViewport.offsetTop),
+}));
+const draft = () => phone.web((selector) => document.querySelector(selector).value, labelled("chat message"));
+const runs = (text) => model.prompts.filter((prompt) => prompt === text).length;
+
+async function type(text) {
+  await phone.tap("chat message");
+  if (ios) {
+    const field = await phone.find("chat message");
+    await phone.call("POST", `/element/${field}/value`, { text });
+  } else {
+    await phone.mobile("type", { text });
+  }
+  await until("the typed text", async () => (await draft()).includes(text));
+}
+async function send(text) {
+  await type(text);
+  await phone.tap("send message");
+}
+async function hideKeyboard() {
+  await phone.web(() => document.activeElement?.blur());
+  await sleep(1_000);
+}
+
+async function pair() {
+  await phone.open(origin);
+  await phone.sees("Connect to your host");
+  await layout("sign in");
+  const code = backend.pairingCode();
+  await phone.web((code) => {
+    const field = document.querySelector("input.code");
+    field.value = code;
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    field.scrollIntoView({ block: "center" });
+  }, code);
+  await phone.tap("Pair this browser");
+  await sleep(5_000);
+  await phone.describe("pairing");
+  await phone.sees("Grant selected");
+}
+
+let failure;
+try {
+  gateway.connect(await backend.start());
+  if (!ios) execFileSync("adb", ["reverse", `tcp:${gateway.port}`, `tcp:${gateway.port}`], { stdio: "inherit" });
+  phone = await connectPhone({
+    platform, output, server: options.appium, capabilities: JSON.parse(options.capabilities),
+  });
+  console.log(JSON.stringify(phone.capabilities));
+  if (ios) await phone.mobile("enrollBiometric", { isEnabled: true });
+
+  await check("pair with a passkey", pair);
+  await check("grant Chat its permissions", async () => {
+    await layout("first permissions");
+    await phone.tap("Grant selected");
+    await until("the message field", () => phone.web((selector) => !!document.querySelector(selector), labelled("chat message")));
+  });
+  await command("upsert_connector_config", {
+    connector: {
+      id: "llm-provider/scripted", kind: "ollama", base_url: model.url, default_model: "scripted",
+      default_variant: null, default_text_verbosity: null, secret_refs: {},
+    },
+    acknowledgeDataEgress: false,
+  });
+  await command("update_host_config", { patch: { host: { default_llm_profile: "scripted" } } });
+
+  await check("the message field stays above the on-screen keyboard", async () => {
+    const before = await viewport();
+    await type("long code please");
+    const during = await viewport();
+    await phone.capture("keyboard");
+    assert.ok(during.visible < before.visible - 100, `no keyboard: ${JSON.stringify({ before, during })}`);
+    await until("both controls", async () => await reachable("chat message") && await reachable("send message"));
+    return { before, during };
+  });
+  await check("approve the model permission", async () => {
+    await phone.tap("send message");
+    await phone.sees("Permission request");
+    await layout("model permission");
+    for (const label of ["Don't allow", "Grant permission"]) await phone.find(label);
+    await phone.tap("Grant permission");
+  });
+  await check("a long reply fits the screen", async () => {
+    await phone.sees("Here is a long answer.");
+    await hideKeyboard();
+    await layout("long reply");
+    assert.ok(await reachable("chat message"));
+  });
+  await phone.describe("after-long-reply");
+} catch (error) {
+  failure = error;
+  await phone?.describe("stopped");
+} finally {
+  await writeEvidence(join(output, `${platform}.json`), "mobile-chat", {
+    run: runContext(),
+    device: phone?.capabilities,
+    physical_device: false,
+    checks,
+  });
+  await phone?.close().catch(console.error);
+  await backend.stop();
+  await gateway.close();
+  await model.close();
+  await rm(dataDir, { recursive: true, force: true });
+}
+if (failure) throw failure;
+if (checks.some((entry) => !entry.passed)) process.exitCode = 1;

@@ -1,0 +1,145 @@
+// Drives the browser that ships with a phone's operating system through Appium.
+// Taps and typing go through the system, not through the page, so the real
+// on-screen keyboard, toolbars and system dialogs take part.
+import { writeFile } from "node:fs/promises";
+import { setTimeout as sleep } from "node:timers/promises";
+
+export async function until(description, probe, timeoutMs = 30_000) {
+  const deadline = Date.now() + timeoutMs;
+  let failure;
+  do {
+    try {
+      const value = await probe();
+      if (value) return value;
+      failure = undefined;
+    } catch (error) {
+      failure = error;
+    }
+    await sleep(250);
+  } while (Date.now() < deadline);
+  throw new Error(`timed out waiting for ${description}${failure ? `: ${failure.message}` : ""}`);
+}
+
+const quote = (text) => `"${text.replaceAll('"', '\\"')}"`;
+
+const platforms = {
+  ios: {
+    capabilities: {
+      platformName: "iOS",
+      browserName: "Safari",
+      "appium:automationName": "XCUITest",
+      "appium:connectHardwareKeyboard": false,
+      "appium:wdaLaunchTimeout": 600_000,
+      "appium:simulatorStartupTimeout": 600_000,
+      "appium:webviewConnectTimeout": 60_000,
+    },
+    control: (label) => ({
+      using: "-ios predicate string",
+      value: `label == ${quote(label)} AND visible == 1 AND type IN {"XCUIElementTypeButton", "XCUIElementTypeTextView", ` +
+        `"XCUIElementTypeTextField", "XCUIElementTypeLink", "XCUIElementTypeSwitch", "XCUIElementTypeCell", "XCUIElementTypeIcon"}`,
+    }),
+  },
+  android: {
+    capabilities: {
+      platformName: "Android",
+      browserName: "Chrome",
+      "appium:automationName": "UiAutomator2",
+      "appium:adbExecTimeout": 120_000,
+      "appium:uiautomator2ServerInstallTimeout": 180_000,
+      "appium:uiautomator2ServerLaunchTimeout": 180_000,
+    },
+    control: (label) => ({
+      using: "xpath",
+      value: `//*[@text=${quote(label)} or @content-desc=${quote(label)}]`,
+    }),
+  },
+};
+
+export async function connectPhone({ platform, server, capabilities, output }) {
+  const { control, capabilities: base } = platforms[platform];
+  const request = async (method, path, body) => {
+    const response = await fetch(`${server}${path}`, {
+      method,
+      headers: { "content-type": "application/json" },
+      body: method === "POST" ? JSON.stringify(body ?? {}) : undefined,
+      signal: AbortSignal.timeout(900_000),
+    });
+    const { value } = await response.json();
+    if (!response.ok) throw new Error(`${method} ${path.replace(/^\/session\/[^/]+/, "")}: ${value?.message ?? response.status}`);
+    return value;
+  };
+  const created = await request("POST", "/session", {
+    capabilities: { alwaysMatch: { ...base, "appium:newCommandTimeout": 600, ...capabilities }, firstMatch: [{}] },
+  });
+  const session = `/session/${created.sessionId}`;
+  const call = (method, path, body) => request(method, `${session}${path}`, body);
+  let context;
+  const enter = async (name) => {
+    if (context === name) return;
+    await call("POST", "/context", { name });
+    context = name;
+  };
+
+  const phone = {
+    platform,
+    capabilities: created.capabilities,
+    call,
+    /** Run a function in the page and return its result. */
+    async web(run, ...args) {
+      if (!context || context === "NATIVE_APP") {
+        await until("a web page", async () => {
+          const contexts = await call("GET", "/contexts");
+          const pages = contexts.map((entry) => entry.id ?? entry).filter((name) => name !== "NATIVE_APP");
+          if (pages.length) await enter(pages.at(-1));
+          return pages.length;
+        });
+      }
+      return call("POST", "/execute/sync", { script: `return (${run}).apply(null, arguments);`, args });
+    },
+    /** Run something outside the page. */
+    async native(run) {
+      await enter("NATIVE_APP");
+      return run();
+    },
+    mobile: (name, args = {}) => phone.native(() =>
+      call("POST", "/execute/sync", { script: `mobile: ${name}`, args: [args] })),
+    find: (label) => phone.native(async () => Object.values(await call("POST", "/element", control(label)))[0]),
+    async tap(label, timeoutMs) {
+      await until(`the ${label} control`, async () => {
+        await call("POST", `/element/${await phone.find(label)}/click`);
+        return true;
+      }, timeoutMs);
+    },
+    async sees(text, timeoutMs) {
+      await until(JSON.stringify(text), () =>
+        phone.web((text) => document.body.innerText.includes(text), text), timeoutMs);
+    },
+    async misses(text, timeoutMs) {
+      await until(`${JSON.stringify(text)} to go`, () =>
+        phone.web((text) => !document.body.innerText.includes(text), text), timeoutMs);
+    },
+    open: async (url) => {
+      await phone.web(() => true);
+      await call("POST", "/url", { url });
+    },
+    /** What the whole screen shows, including the keyboard and system dialogs. */
+    async capture(name) {
+      await phone.native(async () => {
+        await writeFile(`${output}/${name}.png`, Buffer.from(await call("GET", "/screenshot"), "base64"));
+      });
+    },
+    async describe(name) {
+      await phone.capture(name).catch(console.error);
+      await phone.native(async () => writeFile(`${output}/${name}.xml`, await call("GET", "/source"))).catch(console.error);
+      const page = await phone.web(() => `${location.href}\n${document.body.innerText}`).catch(String);
+      await writeFile(`${output}/${name}.txt`, page);
+    },
+    /** The names of the open web pages may change when an app is reopened. */
+    forgetPage() {
+      context = undefined;
+    },
+    contexts: () => call("GET", "/contexts"),
+    close: () => request("DELETE", session),
+  };
+  return phone;
+}
