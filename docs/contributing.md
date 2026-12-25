@@ -63,8 +63,10 @@ npm test
 ```
 
 The browser tests drive the built client in Chromium against a real
-`host-server` and a scripted local model. They cover phone viewports, keyboard
-use, lost connections and installability:
+`host-server` and a scripted local model, under the browser policy from
+[Deployment modes]({{ internal_link_prefix }}{% link deployment-modes.md %}).
+They cover phone viewports, keyboard use, lost connections, the instructions a
+model receives, and installability:
 
 ```sh
 cargo build -p host --release --bin host-server
