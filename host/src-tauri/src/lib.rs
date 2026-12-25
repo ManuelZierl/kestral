@@ -879,20 +879,14 @@ async fn put_secret(
 }
 
 /// A plain explanation when keys cannot be stored here, so it can be shown
-/// before anyone types one. The platform error goes to the log only.
+/// before anyone types one.
 #[tauri::command]
 fn check_credential_store(host: HostState<'_>) -> Result<Option<String>, String> {
     let config = host
         .config
         .lock()
         .map_err(|_| "config lock poisoned".to_string())?;
-    Ok(config.probe_secret_storage().err().map(|error| {
-        eprintln!("credential store unavailable: {error}");
-        "This computer has no usable credential store, so Kestral cannot keep a key. On Linux, \
-         install and unlock a Secret Service provider such as GNOME Keyring or KWallet, then \
-         restart Kestral."
-            .to_string()
-    }))
+    Ok(config.require_credential_store().err())
 }
 
 #[tauri::command]
@@ -1065,9 +1059,7 @@ async fn discover_connector_models_draft(
     default_model: Option<String>,
     api_key_secret_name: Option<String>,
 ) -> Result<ModelListResult, String> {
-    if base_url.trim().is_empty() {
-        return Err("base URL is required for model discovery".into());
-    }
+    config::validate_base_url(&base_url)?;
     let probe = host
         .config
         .lock()
