@@ -60,6 +60,7 @@ jobs:
           timeout 600 "$ANDROID_HOME/platform-tools/adb" wait-for-device shell 'until [ "$(getprop sys.boot_completed)" = 1 ]; do sleep 2; done'
           # Other apps stop responding on a busy first start and would cover the page.
           "$ANDROID_HOME/platform-tools/adb" shell settings put global hide_error_dialogs 1
+          nohup sh -c 'while true; do "$ANDROID_HOME/platform-tools/adb" logcat -b main,system,crash,events; sleep 1; done' > "$RUNNER_TEMP/logcat.log" 2>&1 &
           "$ANDROID_HOME/platform-tools/adb" shell dumpsys package com.android.chrome | grep -m1 versionName
       - name: Start Appium
         run: |
@@ -72,8 +73,8 @@ jobs:
         run: node scripts/qualification/mobile/journey.mjs --platform android --host-server target/debug/host-server --output evidence
       - if: always()
         run: |
-          pgrep -a qemu || echo "the emulator is gone"
-          free -m; sudo dmesg | tail -20
+          adb devices
+          adb shell uptime || true
           cp "$RUNNER_TEMP"/*.log evidence/
       - uses: actions/upload-artifact@v6
         if: always()
