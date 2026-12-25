@@ -118,6 +118,8 @@ async function pair() {
     field.dispatchEvent(new Event("input", { bubbles: true }));
     field.scrollIntoView({ block: "center" });
   }, code);
+  // A new Safari points at its menu with a tip that lies over the page.
+  if (ios) await phone.tap("Close", 5_000).catch(() => console.log("Safari showed no tip"));
   await phone.press("Pair this browser");
   await passkey("create");
   await phone.sees("Grant selected");
@@ -130,13 +132,13 @@ async function passkey(purpose) {
   await sleep(4_000);
   await phone.describe(`passkey-${purpose}-1`);
   if (ios) {
-    await phone.tap("Continue");
+    await phone.tap("Continue", 60_000);
     await sleep(2_000);
     await phone.mobile("sendBiometricMatch", { type: "faceId", match: true });
   } else {
     await phone.tap("This device");
     await until("the screen lock", () => phone.native(async () =>
-      (await phone.call("GET", "/source")).includes("Use your screen lock")));
+      (await phone.call("GET", "/source")).includes("Use your screen lock")), 120_000);
     await sleep(1_000);
     adb("shell", "input", "text", PIN);
     adb("shell", "input", "keyevent", "66");
@@ -158,6 +160,7 @@ try {
   else console.log(adb("shell", "locksettings", "set-pin", PIN));
 
   await check("pair with a passkey", pair);
+  if (!checks[0].passed) throw new Error("Nothing else can be checked without pairing");
   await check("grant Chat its permissions", async () => {
     await layout("first permissions");
     await phone.press("Grant selected");
