@@ -361,7 +361,7 @@ pub(crate) async fn update(
 }
 
 /// An engine that was turned off lost the permissions its identities held to
-/// use it. Ask for the missing ones again; refusing one leaves it missing.
+/// use it. Ask for the missing ones again, except those the owner refused before.
 pub(crate) async fn restore_for_engine(
     host: &Arc<IdentityHost>,
     engine: &str,
@@ -395,9 +395,19 @@ pub(crate) async fn restore_for_engine(
             continue;
         }
         if !live {
+            // The engine was off when Kestral started, so this identity was not
+            // restored then. Restoring it keeps its open questions for later.
             install(host, &identity).await?;
-            continue;
+        } else {
+            let holder = principal.clone();
+            let memory = host.permission_memory.clone();
+            with_kernel_blocking(host.kernel.clone(), move |kernel| {
+                let missing = missing.into_iter().map(|request| (holder.clone(), request));
+                memory.defer_requests(kernel, missing)
+            })
+            .await?;
         }
+        let missing = host.permission_memory.take_deferred_of(&principal)?;
         // One checklist per identity. A request that no longer applies is
         // left out, and a denial is the owner's answer, not a failure to enable.
         let holder = principal.clone();

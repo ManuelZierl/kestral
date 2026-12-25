@@ -235,6 +235,19 @@ impl PermissionMemory {
             .map_err(|_| "deferred permission lock poisoned".to_string())
     }
 
+    /// What waits to be asked about one app that was restored after startup.
+    pub(crate) fn take_deferred_of(&self, holder: &AppId) -> Result<Vec<GrantRequest>, String> {
+        let mut deferred = self
+            .deferred
+            .lock()
+            .map_err(|_| "deferred permission lock poisoned".to_string())?;
+        let (wanted, rest) = std::mem::take(&mut *deferred)
+            .into_iter()
+            .partition::<Vec<_>, _>(|(app, _)| app == holder);
+        *deferred = rest;
+        Ok(wanted.into_iter().map(|(_, request)| request).collect())
+    }
+
     /// The owner's own revocation: a restart must not ask for it again.
     pub(crate) fn revoke(&self, kernel: &mut Kernel, grant_id: &GrantId) -> Result<(), String> {
         let grant = kernel
