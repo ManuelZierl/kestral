@@ -437,7 +437,10 @@ fn finish(
     outcome: Result<Dispatch, String>,
     step_expired: bool,
 ) -> Result<(), String> {
-    let target = store(host)?.get(id)?.spec.capability.qualified_name();
+    let target = {
+        let capability = store(host)?.get(id)?.spec.capability.clone();
+        action_name(&*kernel(host)?, &capability)
+    };
     let mut terminal = RunTerminalState::Failed;
     let mut expired = step_expired;
     let mut message = match &outcome {
@@ -547,7 +550,7 @@ impl Decided {
             |token| token.execute(),
         );
         drop(unattended);
-        let step = self.capability.qualified_name();
+        let step = action_name(&*kernel(host)?, &self.capability);
         let message = match outcome.map(|outcome| outcome.result) {
             Ok(InvocationResult::Completed { .. }) => {
                 format!("Step {step} completed after a restart; the interrupted Run did not resume")
@@ -620,6 +623,15 @@ fn preview_of(result: &serde_json::Value) -> String {
     clipped(&text)
 }
 
+/// An action by its app's name, as history and notices show it.
+fn action_name(kernel: &Kernel, capability: &CapabilityRef) -> String {
+    let app = kernel.installed_app(&capability.provider).map_or_else(
+        |_| capability.provider.to_string(),
+        |app| app.manifest.display_name.clone(),
+    );
+    format!("{} ({app})", capability.capability)
+}
+
 fn refusal_message(reason: &RefusalReason, target: &str) -> String {
     use RefusalReason as Reason;
     match reason {
@@ -629,7 +641,9 @@ fn refusal_message(reason: &RefusalReason, target: &str) -> String {
         Reason::ApprovalDenied => "You did not allow this run".into(),
         Reason::ApprovalExpired => "The approval request expired".into(),
         Reason::Cancelled => "Cancelled".into(),
-        other => format!("Refused: {other:?}"),
+        Reason::DataEgressBlocked => {
+            "Not allowed: a local-only artifact may not be sent to a cloud model".into()
+        }
     }
 }
 
@@ -832,9 +846,9 @@ fn due(host: &RoutineHost) -> Result<BTreeSet<String>, String> {
                 r.id.clone(),
                 root,
                 format!(
-                    "Step {} was refused: {:?}",
-                    settled.capability.qualified_name(),
-                    settled.reason
+                    "Step {}: {}",
+                    action_name(&k, &settled.capability),
+                    refusal_message(&settled.reason, &action_name(&k, &settled.capability))
                 ),
             )),
             Some(authorization) => decided.push(Decided {
@@ -851,7 +865,7 @@ fn due(host: &RoutineHost) -> Result<BTreeSet<String>, String> {
     for p in waiting {
         if approvals.announce(p.request_id) {
             if let Some((r, root)) = owner(&state, &k, &p.prompt.run_id) {
-                let step = p.prompt.capability.qualified_name();
+                let step = action_name(&k, &p.prompt.capability);
                 history.push((
                     r.id.clone(),
                     root,
