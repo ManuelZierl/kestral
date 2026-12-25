@@ -28,8 +28,12 @@ Kestral → Hindsight Memory example**).
   `memory-ns:<namespace>` grant, and the backend also checks the namespace's
   principal against the host-bound caller. The live conversation reaches them
   through `x-kestral-host-input`, so its off switch applies.
-- A Chat `thread-actions` contribution for opt-in automatic capture and recall,
-  with a per-conversation off switch. Host-managed config holds the switches.
+- An optional server API key declared as a connector secret. Kestral delivers it
+  with each call; the backend keeps it out of its state and errors and sends it
+  only to the confirmed address.
+- A Chat `thread-principal-actions` contribution for opt-in automatic capture and
+  recall. Each conversation uses only its own principal's namespaces, with a
+  per-conversation off switch. Host-managed config holds the switches.
   The strip injects context through `chat.inject_user_context`, withdraws it
   when recall stops applying, and saves a completed-message fingerprint before
   each context update so its own update cannot cause a sync loop.
@@ -61,7 +65,8 @@ digests. The tests:
 - execute the packaged surface scripts with a small DOM and host fake.
 
 The fake is a contract double for the endpoints the app uses. It is not a
-substitute for testing against a real Hindsight server. The host test suite
+substitute for testing against a real Hindsight server; `docs/honest-gaps.md`
+records what has been checked against one. The host test suite
 also inspects `dist/` with Kestral's authoritative package validator
 (`host/src-tauri/tests/hindsight_memory_package.rs`) and installs it into a
 kernel to prove that the kernel and host binding deny cross-identity recall

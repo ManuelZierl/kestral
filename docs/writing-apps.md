@@ -785,6 +785,19 @@ changes, so the init context cannot silently refer to a previous conversation
 snapshot. A thread resource ID identifies the scope to request; it does not
 grant access.
 
+Chat's `thread-principal-actions` v1 extension point is mounted in the same
+place, for apps that keep data per person or role. Its context is
+`{ thread_id, resource_id, revision, principal }`, where `principal` is `chat`
+for an ordinary conversation or the `identity.<uuid>` ID of the
+[named identity]({{ internal_link_prefix }}{% link permissions-and-files.md %}#named-identities)
+the conversation belongs to. Kestral remounts the surface when the principal
+changes, which is possible only before the first message. Contribute one surface
+to this point or to `thread-actions`, not both, or it appears twice. The
+principal is context, not authority: it says whose conversation this is, while
+the app's own grants decide what it may read or write. Skip the conversation
+instead of falling back to `chat` when you hold nothing for its principal. Use
+`thread-actions` when you do not need the principal.
+
 ### Chat thread reads
 
 Chat provides `chat.list_threads` and `chat.read_thread` as ordinary read-only
