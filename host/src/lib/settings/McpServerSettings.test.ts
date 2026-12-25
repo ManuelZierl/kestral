@@ -104,6 +104,16 @@ describe("McpServerSettings failures", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("still running a call");
   });
 
+  it("drops a load failure once a retry works", async () => {
+    mocks.listMcpServers.mockRejectedValueOnce(new Error("host is gone")).mockResolvedValue([server]);
+    render(McpServerSettings);
+
+    await fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+
+    expect(await screen.findByRole("button", { name: "Connect" })).toBeTruthy();
+    expect(screen.queryByText(/host is gone/)).toBeNull();
+  });
+
   it("reports the connection again when cancelling it did not work", async () => {
     let fail: (error: Error) => void = () => undefined;
     mocks.listMcpServers.mockResolvedValue([local]);

@@ -388,7 +388,7 @@
     <div class="error-row" role="alert">
       <p class="error">{error}</p>
       {#if !draft}
-        <button type="button" onclick={() => void refreshServers()}>Retry</button>
+        <button type="button" onclick={() => { error = null; void refreshServers(); }}>Retry</button>
       {/if}
     </div>
   {/if}
