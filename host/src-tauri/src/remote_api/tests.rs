@@ -323,11 +323,9 @@ fn an_accepted_command_finishes_after_its_client_disconnects() {
     let _ = std::fs::remove_dir_all(path);
 }
 
-#[test]
-fn a_response_that_leaves_the_request_body_unread_closes_the_connection_openly() {
-    use std::io::{Read, Write};
-
-    let path = std::env::temp_dir().join(format!("remote-unread-body-{}", Uuid::new_v4()));
+/// An unpaired backend for `https://kestral.example` on its own data.
+fn server_state() -> (PathBuf, Arc<ServerState>) {
+    let path = std::env::temp_dir().join(format!("remote-server-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&path).unwrap();
     let events = Arc::new(RemoteEventHub::default());
     let pending = Arc::new(PendingApprovals::default());
@@ -359,6 +357,57 @@ fn a_response_that_leaves_the_request_body_unread_closes_the_connection_openly()
         allowed_origin: "https://kestral.example".into(),
         active_commands: AtomicUsize::new(0),
     });
+    (path, state)
+}
+
+#[test]
+fn a_stranger_learns_only_whether_and_where_to_sign_in() {
+    let (path, state) = server_state();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let ask = |origin: &str| {
+        let (parts, mut body) = Request::builder()
+            .uri("/api/auth/status")
+            .header("origin", origin)
+            .body(Body::empty())
+            .unwrap()
+            .into_parts();
+        runtime.block_on(async {
+            let response = route_request(&state, parts, &mut body).await;
+            let status = response.status();
+            let shared = response
+                .headers()
+                .contains_key("access-control-allow-origin");
+            let bytes = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            let value: Value = serde_json::from_slice(&bytes).unwrap();
+            (status, shared, value)
+        })
+    };
+
+    let (status, _, value) = ask("https://kestral.example");
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        value,
+        json!({"paired": false, "authenticated": false, "origin": "https://kestral.example"})
+    );
+
+    // Another site is told nothing, and its browser may not even read that.
+    let (status, shared, value) = ask("https://elsewhere.example");
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(!shared);
+    assert_eq!(value, json!({"error": "origin not allowed"}));
+
+    drop(state);
+    drop(runtime);
+    let _ = std::fs::remove_dir_all(path);
+}
+
+#[test]
+fn a_response_that_leaves_the_request_body_unread_closes_the_connection_openly() {
+    use std::io::{Read, Write};
+
+    let (path, state) = server_state();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let listener = runtime
         .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))

@@ -1,5 +1,12 @@
 import { Channel, invoke as tauriInvoke } from "@tauri-apps/api/core";
-import { CommandError, HostUnreachableError, decodeCommandError, hasErrorCode, isKernelBusy } from "./commandError";
+import {
+  CommandError,
+  HostUnreachableError,
+  PairingCodeUsedError,
+  decodeCommandError,
+  hasErrorCode,
+  isKernelBusy,
+} from "./commandError";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import type { HostCall, HostEventName, HostProgressArgs } from "./hostCall";
 import type { HostCommands, HostStateScope } from "./hostContract";
@@ -174,16 +181,23 @@ async function authFetch(baseUrl: string, path: string, init?: RequestInit): Pro
       ...init?.headers,
     },
   }).catch((error: unknown) => {
+    // The owner stopped it, so nothing is wrong with the host.
+    if (isCancelled(error)) throw error;
     const message = error instanceof Error ? error.message : String(error);
     throw new CommandError("host_unreachable", message, false);
   });
+}
+
+function isCancelled(error: unknown): boolean {
+  return (error as { name?: unknown } | null)?.name === "AbortError";
 }
 
 async function responseValue<T>(response: Response): Promise<T> {
   let body: T | { error?: string };
   try {
     body = (await response.json()) as T | { error?: string };
-  } catch {
+  } catch (error) {
+    if (isCancelled(error)) throw error;
     // An unproxied static file server often returns HTML for /api/ requests.
     // A JSON parsing error would hide the real connection problem.
     if ([502, 503, 504].includes(response.status)) {
@@ -689,65 +703,64 @@ async function askForSession(baseUrl: string, wasSignedIn: boolean, generation: 
   }
 }
 
+/** The pairing or sign-in under way. */
+let attempt: AbortController | null = null;
+
+/** Stop a pairing or sign-in under way, whichever step it waits for. */
+export function cancelRemoteConnection(): void {
+  attempt?.abort();
+}
+
 export async function pairRemoteConnection(url: string, pairingCode: string): Promise<void> {
-  const nextUrl = normalizedUrl(url);
-  if (!/^https?:\/\//.test(nextUrl)) throw new Error("Host URL must start with http:// or https://");
   if (!pairingCode.trim()) throw new Error("Enter the pairing code shown by the host");
-  const generation = invalidateConnection();
-  sessionStorage.setItem(REMOTE_URL_KEY, nextUrl);
-  try {
-    const start = await responseValue<{ ceremony_id: string; options: unknown }>(
-      await authFetch(nextUrl, "/api/auth/register/start", {
-        method: "POST",
-        body: JSON.stringify({ pairing_code: pairingCode.trim() }),
-      }),
-    );
-    requireCurrentConnection(generation);
-    const credential = await createPasskey(start.options);
-    requireCurrentConnection(generation);
-    const registration = await responseValue<{ draft_scope?: string }>(
-      await authFetch(nextUrl, "/api/auth/register/finish", {
-        method: "POST",
-        body: JSON.stringify({ ceremony_id: start.ceremony_id, credential }),
-      }),
-    );
-    requireCurrentConnection(generation);
-    bindDraftSession(registration.draft_scope);
-    remoteSessionEnded.set(false);
-    setRemoteAuthenticated(true);
-    if (listeners.size > 0) startEventStream();
-  } catch (error) {
-    if (generation === eventGeneration) clearRemoteConnection();
-    throw error;
-  }
+  await connectWithPasskey(url, "register", { pairing_code: pairingCode.trim() }, createPasskey);
 }
 
 export async function signInRemoteConnection(url: string): Promise<void> {
+  await connectWithPasskey(url, "login", {}, getPasskey);
+}
+
+async function connectWithPasskey(
+  url: string,
+  action: "register" | "login",
+  request: Record<string, unknown>,
+  usePasskey: (challenge: unknown, signal: AbortSignal) => Promise<unknown>,
+): Promise<void> {
   const nextUrl = normalizedUrl(url);
   if (!/^https?:\/\//.test(nextUrl)) throw new Error("Host URL must start with http:// or https://");
   const generation = invalidateConnection();
+  cancelRemoteConnection();
+  const { signal } = (attempt = new AbortController());
   sessionStorage.setItem(REMOTE_URL_KEY, nextUrl);
+  let codeUsed = false;
   try {
     const start = await responseValue<{ ceremony_id: string; options: unknown }>(
-      await authFetch(nextUrl, "/api/auth/login/start", { method: "POST", body: "{}" }),
+      await authFetch(nextUrl, `/api/auth/${action}/start`, {
+        method: "POST",
+        body: JSON.stringify(request),
+        signal,
+      }),
     );
+    codeUsed = action === "register";
     requireCurrentConnection(generation);
-    const credential = await getPasskey(start.options);
+    const credential = await usePasskey(start.options, signal);
     requireCurrentConnection(generation);
-    const login = await responseValue<{ draft_scope?: string }>(
-      await authFetch(nextUrl, "/api/auth/login/finish", {
+    const session = await responseValue<{ draft_scope?: string }>(
+      await authFetch(nextUrl, `/api/auth/${action}/finish`, {
         method: "POST",
         body: JSON.stringify({ ceremony_id: start.ceremony_id, credential }),
+        signal,
       }),
     );
     requireCurrentConnection(generation);
-    bindDraftSession(login.draft_scope);
+    bindDraftSession(session.draft_scope);
     remoteSessionEnded.set(false);
     setRemoteAuthenticated(true);
     if (listeners.size > 0) startEventStream();
   } catch (error) {
-    if (generation === eventGeneration) clearRemoteConnection();
-    throw error;
+    if (generation !== eventGeneration) throw error;
+    clearRemoteConnection();
+    throw codeUsed ? new PairingCodeUsedError(error) : error;
   }
 }
 

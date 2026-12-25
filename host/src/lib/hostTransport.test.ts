@@ -8,6 +8,7 @@ vi.mock("$lib/remotePasskeys", () => ({
 import { hasErrorCode } from "$lib/commandError";
 import {
   clearRemoteConnection,
+  cancelRemoteConnection,
   hostUnreachable,
   remoteSessionEnded,
   invokeHost,
@@ -25,7 +26,7 @@ import {
   signInRemoteConnection,
   signOutRemoteConnection,
 } from "$lib/hostTransport";
-import { HostUnreachableError } from "$lib/commandError";
+import { HostUnreachableError, PairingCodeUsedError } from "$lib/commandError";
 import { get } from "svelte/store";
 
 class FakeEventSource {
@@ -272,6 +273,7 @@ describe("remote owner session", () => {
     expect(fetch).toHaveBeenNthCalledWith(1, "https://kestral.example/api/auth/login/start", {
       method: "POST",
       body: "{}",
+      signal: expect.any(AbortSignal),
       credentials: "include",
       headers: { "Content-Type": "application/json" },
     });
@@ -791,9 +793,31 @@ describe("remote owner session", () => {
     expect(fetch).toHaveBeenNthCalledWith(1, "https://kestral.example/api/auth/register/start", {
       method: "POST",
       body: JSON.stringify({ pairing_code: "one-time-code" }),
+      signal: expect.any(AbortSignal),
       credentials: "include",
       headers: { "Content-Type": "application/json" },
     });
+  });
+
+  it("can be cancelled while the host is not answering", async () => {
+    vi.stubGlobal("fetch", vi.fn((_url: string, init: RequestInit) => new Promise((_, reject) => {
+      init.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+    })));
+    const pending = signInRemoteConnection("https://kestral.example");
+
+    cancelRemoteConnection();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it("tells a used pairing code from one the host never took", async () => {
+    const refused = Response.json({ error: "pairing code is invalid or expired" }, { status: 401 });
+    const started = Response.json({ ceremony_id: "c", options: {} });
+    const failed = Response.json({ error: "passkey registration failed" }, { status: 401 });
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(refused).mockResolvedValueOnce(started).mockResolvedValueOnce(failed));
+
+    await expect(pairRemoteConnection("https://kestral.example", "a")).rejects.not.toBeInstanceOf(PairingCodeUsedError);
+    await expect(pairRemoteConnection("https://kestral.example", "b")).rejects.toBeInstanceOf(PairingCodeUsedError);
   });
 
   it("revokes the server session when signing out", async () => {

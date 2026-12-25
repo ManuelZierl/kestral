@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("$lib/hostTransport", () => ({
+  cancelRemoteConnection: vi.fn(),
   HOST_UNREACHABLE_MESSAGE: "Can't reach your Kestral host. Retrying…",
   hostUnreachable: { subscribe: (run: (unreachable: boolean) => void) => (run(false), () => {}) },
   pairRemoteConnection: vi.fn(),
@@ -13,7 +14,7 @@ vi.mock("$lib/remotePasskeys", () => ({
   passkeysAvailable: vi.fn(() => true),
 }));
 
-import { CommandError } from "$lib/commandError";
+import { CommandError, PairingCodeUsedError } from "$lib/commandError";
 import { pairRemoteConnection, signInRemoteConnection } from "$lib/hostTransport";
 import RemoteConnection from "./RemoteConnection.svelte";
 
@@ -125,6 +126,13 @@ describe("browser Host URL connection screen", () => {
       expect(status.classList.contains("check-error")).toBe(true);
     });
 
+    it("warns on opening when the host only accepts another address", async () => {
+      stubFetch(Response.json({ paired: true, authenticated: false, origin: "https://kestral.home.arpa" }));
+      render(RemoteConnection, { onConnected: vi.fn() });
+
+      expect((await screen.findByRole("status")).textContent).toContain("only accepts sign-in from https://kestral.home.arpa");
+    });
+
     it("clears a previous result when the Host URL changes", async () => {
       stubFetch(new Response(null, { status: 404 }));
 
@@ -138,7 +146,9 @@ describe("browser Host URL connection screen", () => {
 
   it("says in plain words that a cancelled pairing used up its code", async () => {
     vi.mocked(pairRemoteConnection).mockRejectedValueOnce(
-      new DOMException("The operation either timed out or was not allowed. See: https://www.w3.org/", "NotAllowedError"),
+      new PairingCodeUsedError(
+        new DOMException("The operation either timed out or was not allowed. See: https://www.w3.org/", "NotAllowedError"),
+      ),
     );
     render(RemoteConnection, { onConnected: vi.fn() });
     await fireEvent.input(screen.getByLabelText("Pairing code"), { target: { value: "code" } });
@@ -147,5 +157,25 @@ describe("browser Host URL connection screen", () => {
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("No passkey was created. The pairing code is now used up.");
     expect(alert.textContent).not.toContain("w3.org");
+    expect((screen.getByLabelText("Pairing code") as HTMLInputElement).value).toBe("");
+  });
+
+  it("says the same when the host refuses the new passkey, but keeps a code it never took", async () => {
+    vi.mocked(pairRemoteConnection)
+      .mockRejectedValueOnce(new CommandError("host_unreachable", "Failed to fetch", false))
+      .mockRejectedValueOnce(new PairingCodeUsedError(new Error("passkey registration failed")));
+    render(RemoteConnection, { onConnected: vi.fn() });
+    const code = screen.getByLabelText("Pairing code") as HTMLInputElement;
+    await fireEvent.input(code, { target: { value: "code" } });
+
+    await fireEvent.click(screen.getByRole("button", { name: "Pair this browser" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Could not connect");
+    expect(code.value).toBe("code");
+
+    await fireEvent.click(screen.getByRole("button", { name: "Pair this browser" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(
+      "passkey registration failed The pairing code is now used up. Run host-server owner pair for a new one.",
+    ));
+    expect(code.value).toBe("");
   });
 });
