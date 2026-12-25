@@ -171,7 +171,7 @@ from a cancelled Run are not committed.
 While a reply runs, one bar above the conversation shows what it is waiting
 for, the elapsed time and **Cancel**. You can leave the chat and open it again
 to watch the same reply. Deleting a chat that is still replying offers **Cancel
-and delete**.
+and delete**, also when the reply was started from another browser.
 
 Chat serializes sends within each thread and records a durable request identity
 and lifecycle state before model work begins. If Kestral stops while a request

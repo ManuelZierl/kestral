@@ -58,6 +58,7 @@
     cancelAndDeleteChatThread,
     chatSendStartedAt,
     deleteExistingChatThread,
+    followOpenReply,
     renameExistingChatThread,
     removeChatContributionFromThread,
     selectChatAgentEngine,
@@ -985,6 +986,7 @@
   function requestDelete(threadId: string) {
     renamingThreadId = null;
     deleteConfirmThreadId = threadId;
+    void followOpenReply(threadId);
   }
 
   function cancelDelete() {
@@ -1005,6 +1007,7 @@
       threadActionError = null;
     } catch (error) {
       threadActionError = describeChatActionError("delete", error);
+      void followOpenReply(threadId);
       return;
     } finally {
       deletingThreadId = null;

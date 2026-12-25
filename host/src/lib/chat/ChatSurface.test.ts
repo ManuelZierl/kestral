@@ -86,6 +86,7 @@ vi.mock("$lib/stores/chatThreads", async () => {
     createNewChatThread: vi.fn(async () => {}),
     deleteExistingChatThread: vi.fn(async () => {}),
     cancelAndDeleteChatThread: vi.fn(async () => {}),
+    followOpenReply: vi.fn(async () => {}),
     chatSendStartedAt: new Map(),
     renameExistingChatThread: vi.fn(async () => {}),
     selectChatThread: vi.fn(async () => {}),
@@ -1155,6 +1156,18 @@ describe("ChatSurface thread management", () => {
 
     expect(cancelAndDeleteChatThread).toHaveBeenCalledWith(active.id);
     expect(deleteExistingChatThread).not.toHaveBeenCalled();
+  });
+
+  it("offers to stop a reply that another page started", async () => {
+    const active = thread();
+    seedActiveThread(active);
+    vi.mocked(chatStores.followOpenReply).mockImplementationOnce(async (threadId) => {
+      sendingChatThreadIds.set(new Set([threadId]));
+    });
+    render(ChatSurface);
+
+    await fireEvent.click(screen.getByLabelText("delete chat"));
+    expect(await screen.findByRole("button", { name: "Cancel and delete" })).toBeTruthy();
   });
 });
 
