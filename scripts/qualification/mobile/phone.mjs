@@ -173,11 +173,28 @@ export async function connectPhone({ platform, server, capabilities, output }) {
       const page = await phone.web(() => `${location.href}\n${document.body.innerText}`).catch(String);
       await writeFile(`${output}/${name}.txt`, page);
     },
-    /** The names of the open web pages may change when an app is reopened. */
-    forgetPage() {
-      context = undefined;
+    /** Continue in the page of the app that was started from the home screen. */
+    async enterInstalledApp() {
+      const installed = () => call("POST", "/execute/sync", {
+        script: "return matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;", args: [] });
+      await until("the installed app", async () => {
+        for (const entry of await call("GET", "/contexts")) {
+          const name = entry.id ?? entry;
+          if (name === "NATIVE_APP") continue;
+          context = undefined;
+          await enter(name);
+          if (platform === "ios") {
+            if (await installed()) return true;
+            continue;
+          }
+          for (const handle of await call("GET", "/window/handles")) {
+            await call("POST", "/window", { handle });
+            if (await installed()) return true;
+          }
+        }
+        return false;
+      }, 60_000);
     },
-    contexts: () => call("GET", "/contexts"),
     close: () => request("DELETE", session),
   };
   return phone;

@@ -88,13 +88,14 @@ const viewport = () => phone.web(() => ({
 const draft = () => phone.web((selector) => document.querySelector(selector).value, labelled("chat message"));
 const runs = (text) => model.prompts.filter((prompt) => prompt === text).length;
 
+const keyboardOpen = () => phone.web(() => {
+  const sides = [screen.width, screen.height];
+  const height = innerWidth > innerHeight ? Math.min(...sides) : Math.max(...sides);
+  return visualViewport.height < 0.6 * height;
+});
 async function type(text) {
   await phone.press("chat message");
-  await until("the on-screen keyboard", () => phone.web(() => {
-    const sides = [screen.width, screen.height];
-    const height = innerWidth > innerHeight ? Math.min(...sides) : Math.max(...sides);
-    return visualViewport.height < 0.7 * height;
-  }));
+  await until("the on-screen keyboard", keyboardOpen);
   if (ios) {
     const field = await phone.find("chat message");
     await phone.call("POST", `/element/${field}/value`, { text });
@@ -102,6 +103,12 @@ async function type(text) {
     await phone.mobile("type", { text });
   }
   await until("the typed text", async () => (await draft()).includes(text));
+  // Android may close and reopen its keyboard while a script types.
+  let steady = 0;
+  await until("a steady keyboard", async () => {
+    steady = await keyboardOpen() ? steady + 1 : 0;
+    return steady === 5;
+  });
 }
 async function send(text) {
   await type(text);
@@ -341,9 +348,24 @@ try {
       await phone.tap("Add to Home screen");
       await sleep(3_000);
       await phone.describe("chrome-add");
+      await phone.tap("Install");
+      await sleep(10_000);
     }
-    await sleep(3_000);
     await phone.describe("installed");
+  });
+  await check("open Kestral from the home screen", async () => {
+    await phone.native(async () => {
+      if (ios) await phone.mobile("pressButton", { name: "home" });
+      else adb("shell", "input", "keyevent", "KEYCODE_HOME");
+    });
+    await sleep(3_000);
+    await phone.describe("home-screen");
+    await phone.tap("Kestral");
+    await sleep(5_000);
+    await phone.describe("app-opened");
+    await phone.enterInstalledApp();
+    await phone.capture("app");
+    return phone.web(() => ({ text: document.body.innerText.slice(0, 200), width: innerWidth, height: innerHeight }));
   });
   await phone.describe("end");
 } catch (error) {
