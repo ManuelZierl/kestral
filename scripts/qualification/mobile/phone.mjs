@@ -25,7 +25,8 @@ const quote = (text) => `"${text.replaceAll('"', '\\"')}"`;
 /** Runs in the page: the middle of a visible control, once a finger could hit it. */
 function locate(label) {
   const control = [...document.querySelectorAll("button, a, textarea, input, [role=button], label")].find((node) =>
-    node.checkVisibility() && (node.getAttribute("aria-label") ?? node.innerText).trim() === label);
+    node.checkVisibility() && !node.disabled &&
+    (node.getAttribute("aria-label") ?? node.innerText).trim().split("\n")[0] === label);
   if (!control) return null;
   control.scrollIntoView({ block: "nearest", inline: "nearest" });
   const box = control.getBoundingClientRect();

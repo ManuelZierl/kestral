@@ -90,6 +90,11 @@ const runs = (text) => model.prompts.filter((prompt) => prompt === text).length;
 
 async function type(text) {
   await phone.press("chat message");
+  await until("the on-screen keyboard", () => phone.web(() => {
+    const sides = [screen.width, screen.height];
+    const height = innerWidth > innerHeight ? Math.min(...sides) : Math.max(...sides);
+    return visualViewport.height < 0.7 * height;
+  }));
   if (ios) {
     const field = await phone.find("chat message");
     await phone.call("POST", `/element/${field}/value`, { text });
@@ -101,6 +106,13 @@ async function type(text) {
 async function send(text) {
   await type(text);
   await phone.press("send message");
+}
+const threadListOpen = () => phone.web(() =>
+  [...document.querySelectorAll('[aria-label="delete chat"]')].some((button) => button.checkVisibility()));
+async function newChat() {
+  await phone.open(origin);
+  await phone.press("New chat");
+  await phone.sees("Ask anything");
 }
 async function hideKeyboard() {
   await phone.web(() => document.activeElement?.blur());
@@ -203,18 +215,18 @@ try {
   });
   await check("open a new chat and an existing one", async () => {
     await phone.press("All chats");
-    await phone.sees("long code please");
+    await until("the thread list", threadListOpen);
     await layout("thread list");
     await phone.press("New chat");
+    await until("the thread list to close", async () => !await threadListOpen());
     await phone.misses("Here is a long answer.");
     await phone.press("All chats");
-    await phone.describe("thread-list-native");
-    await phone.web(() => [...document.querySelectorAll("button")]
-      .find((button) => button.offsetParent && button.innerText.includes("long code please")).click());
+    await until("the thread list", threadListOpen);
+    await phone.press("long code please");
     await phone.sees("Here is a long answer.");
   });
   await check("cancel a reply", async () => {
-    await phone.press("New chat");
+    await newChat();
     await send("slow answer to cancel");
     await phone.sees("Answer to: slow answer to cancel.");
     await phone.press("Cancel");
@@ -223,7 +235,7 @@ try {
     assert.equal(runs("slow answer to cancel"), 1);
   });
   await check("a reply survives a locked phone", async () => {
-    await phone.press("New chat");
+    await newChat();
     await send("slow answer behind the lock screen");
     await phone.sees("Answer to: slow answer behind the lock screen.");
     await phone.mobile("lock");
@@ -239,7 +251,7 @@ try {
     assert.equal(runs("slow answer behind the lock screen"), 1);
   });
   await check("a reply survives switching apps and a lost connection", async () => {
-    await phone.press("New chat");
+    await newChat();
     await send("slow answer across a cut");
     await phone.sees("Answer to: slow answer across a cut.");
     gateway.cut();
@@ -254,7 +266,7 @@ try {
     assert.equal(runs("slow answer across a cut"), 1);
   });
   await check("unsent text returns after a lost connection", async () => {
-    await phone.press("New chat");
+    await newChat();
     await type("typed in a tunnel");
     gateway.cut();
     await phone.press("send message");
@@ -268,16 +280,20 @@ try {
     assert.equal(runs("typed in a tunnel"), 1);
   });
   await check("the message field stays reachable in landscape", async () => {
+    await newChat();
     await phone.native(() => phone.call("POST", "/orientation", { orientation: "LANDSCAPE" }));
-    await sleep(2_000);
-    await type("line one");
-    const size = await viewport();
-    await layout("landscape keyboard");
-    await until("both controls", async () => await reachable("chat message") && await reachable("send message"));
-    await hideKeyboard();
-    await phone.native(() => phone.call("POST", "/orientation", { orientation: "PORTRAIT" }));
-    await sleep(2_000);
-    return size;
+    try {
+      await sleep(2_000);
+      await type("typed sideways");
+      const size = await viewport();
+      await layout("landscape keyboard");
+      await until("both controls", async () => await reachable("chat message") && await reachable("send message"));
+      return size;
+    } finally {
+      await hideKeyboard();
+      await phone.native(() => phone.call("POST", "/orientation", { orientation: "PORTRAIT" }));
+      await sleep(2_000);
+    }
   });
   await check("install to the home screen", async () => {
     if (ios) {

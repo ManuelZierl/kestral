@@ -2833,7 +2833,7 @@
     @container shell (max-height: 30em) {
       .chat:has(.composer:focus-within) {
         min-height: 0;
-        grid-template-rows: minmax(0, 1fr);
+        grid-template: minmax(0, 1fr) / minmax(0, 1fr);
       }
       .chat:has(.composer:focus-within) :is(.threads, .conversation-header, .identity-binding, .draft-recovery, .composer-hint) {
         display: none;
@@ -2842,9 +2842,19 @@
         padding-block: 0.4rem;
       }
       .composer:focus-within textarea {
-        max-height: 5rem;
+        max-height: min(5rem, 100cqh - 1rem);
         /* The inline value was chosen for the taller limit above. */
         overflow-y: auto !important;
+      }
+    }
+    /* A phone on its side keeps little more than one line above its keyboard. */
+    @container shell (max-height: 10em) {
+      .chat .composer:focus-within .options-toggle {
+        display: none;
+      }
+      .composer:focus-within,
+      .composer:focus-within .composer-box {
+        padding-block: 0.1rem;
       }
     }
   }

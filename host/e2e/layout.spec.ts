@@ -119,6 +119,21 @@ test("the composer stays usable above a keyboard that resizes the page", async (
   await expect(chat.getByRole("button", { name: "New chat" })).toBeVisible();
 });
 
+test("the composer stays usable in landscape above a keyboard", async ({ chat }) => {
+  // What Android Chrome leaves of a Pixel 7 on its side.
+  await chat.setViewportSize({ width: 863, height: 310 });
+  await composer(chat).tap();
+  await chat.setViewportSize({ width: 863, height: 66 });
+  for (const text of ["one line", "one line\nand another\nand a third"]) {
+    await composer(chat).fill(text);
+    await expectReachable(chat, "chat message");
+    await expectReachable(chat, "send message");
+  }
+  // The hidden thread list leaves its room to the message.
+  expect((await composer(chat).boundingBox())!.width).toBeGreaterThan(400);
+  await shot(chat, "keyboard-landscape");
+});
+
 test("the composer stays usable above a keyboard that covers the page", async ({ page, context, kestral }) => {
   // iOS keeps the layout viewport and only shrinks and moves the visual one.
   // Chromium cannot do that, so the page sees a stand-in that a test controls.
