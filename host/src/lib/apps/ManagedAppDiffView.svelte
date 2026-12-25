@@ -15,6 +15,13 @@
     return $apps.find((app) => app.manifest.app_id === id)?.manifest.display_name ?? id;
   }
 
+  const PUBLISHER = {
+    same: "Signed with the same key as the installed version",
+    changed: "Signed with a different key than the installed version",
+    new: "Signed; the installed version was not",
+    unknown: "No signature to compare",
+  } as const;
+
   const operationLabel = $derived(managedAppOperationLabel(plan.operation));
   // Anything but a reinstall replaces files, which is a change in itself.
   const manifestChanged = $derived(
@@ -51,16 +58,15 @@
   </header>
 
   <dl class="facts">
-    <div><dt>Version relation</dt><dd>{plan.diff.version_relation}</dd></div>
-    <div><dt>Publisher continuity</dt><dd>{plan.diff.publisher_key_continuity}</dd></div>
+    <div><dt>Publisher</dt><dd>{PUBLISHER[plan.diff.publisher_key_continuity]}</dd></div>
     <div>
       <dt>Data recovery</dt>
       <dd>
         {plan.data_transition
-          ? "Source backup retained"
+          ? "A backup of the current data is kept"
           : plan.diff.target_data.kind === "host-managed"
-            ? "Retained data validated against this contract; a pre-change snapshot is kept before the first changed-contract write"
-            : "No app-data migration"}
+            ? "The saved data was checked and fits this version. Kestral keeps a copy before the app first saves in a changed format."
+            : "The app's data is not converted"}
       </dd>
     </div>
   </dl>
@@ -112,7 +118,7 @@
       <h5>Reviewable proposals in target</h5>
       <p>
         These operations create reviewable artifacts for the listed targets. They do not change
-        managed data; applying an artifact remains a separate compare-and-swap action in the app.
+        the app's saved data; applying one is a separate step in the app.
       </p>
       <ul>
         {#each plan.diff.target_data.proposals as proposal}
@@ -129,32 +135,32 @@
   <div class="sections">
     {#if manifestChanged}
       <section class="card-section">
-        <h5>Manifest changes</h5>
+        <h5>What changes</h5>
         <ul>
           {#if plan.operation !== "reinstall"}
             <li>The package files are different, which can include the app's code</li>
           {/if}
           {#if plan.diff.display_name_changed}<li>Display name changed</li>{/if}
           {#if plan.diff.description_changed}<li>Description changed</li>{/if}
-          {#if plan.diff.backend_kind_changed}<li>Backend kind changed</li>{/if}
+          {#if plan.diff.backend_kind_changed}<li>How the app runs changed</li>{/if}
           {#if plan.diff.capabilities_added.length > 0}
-            <li>Added capabilities: {plan.diff.capabilities_added.join(", ")}</li>
+            <li>Added actions: {plan.diff.capabilities_added.join(", ")}</li>
           {/if}
           {#if plan.diff.capabilities_removed.length > 0}
-            <li>Removed capabilities: {plan.diff.capabilities_removed.join(", ")}</li>
+            <li>Removed actions: {plan.diff.capabilities_removed.join(", ")}</li>
           {/if}
           {#if plan.diff.surfaces_added.length > 0}
-            <li>Added surfaces: {plan.diff.surfaces_added.join(", ")}</li>
+            <li>Added screens: {plan.diff.surfaces_added.join(", ")}</li>
           {/if}
           {#if plan.diff.surfaces_removed.length > 0}
-            <li>Removed surfaces: {plan.diff.surfaces_removed.join(", ")}</li>
+            <li>Removed screens: {plan.diff.surfaces_removed.join(", ")}</li>
           {/if}
         </ul>
       </section>
     {/if}
 
     <section class="card-section">
-      <h5>Permission diff</h5>
+      <h5>Permissions</h5>
       <div class="diff-list">
         <h6>Added</h6>
         {#if plan.diff.permissions.added.length === 0}
@@ -200,7 +206,7 @@
         </div>
       {/if}
       {#if plan.diff.consumer_permissions.added.length || plan.diff.consumer_permissions.removed.length}
-        <h6>Consumer permissions</h6>
+        <h6>What other apps may do with it</h6>
         <div class="diff-list">
           <h6>Added</h6>
           {#if plan.diff.consumer_permissions.added.length === 0}

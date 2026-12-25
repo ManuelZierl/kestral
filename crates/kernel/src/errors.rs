@@ -211,6 +211,9 @@ pub enum KernelError {
     #[error("no pending approval '{0}'")]
     UnknownPendingApproval(u64),
 
+    #[error("app '{0}' can only offer its own capabilities, and only to other apps")]
+    ConsumerGrantMismatch(AppId),
+
     #[error("prepared install became stale before commit")]
     PreparedInstallStale,
 

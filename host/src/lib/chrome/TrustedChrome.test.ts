@@ -198,6 +198,32 @@ describe("TrustedChrome install checklist", () => {
     expect(mocks.resolveInstallApproval).toHaveBeenCalledWith(7, null, [true, false]);
   });
 
+  it("names what another app may do with the app being installed", async () => {
+    render(TrustedChrome, { onReady: vi.fn() });
+    await waitFor(() => expect(mocks.handlers.has("trusted-chrome:request")).toBe(true));
+    mocks.handlers.get("trusted-chrome:request")?.({
+      kind: "install-approval",
+      request_id: 9,
+      prompt: {
+        app_id: "reader",
+        app_display_name: "Reader",
+        event: null,
+        grants: [grant("read"), {
+          ...grant("summarize"),
+          app_id: "chat",
+          app_display_name: "Chat",
+          scope: { kind: "exact-capability" as const, provider: "reader", capability: "summarize" },
+        }],
+      },
+    });
+
+    expect(await screen.findByText("For Reader")).toBeTruthy();
+    expect(screen.getByText("Let Chat use Reader")).toBeTruthy();
+    await fireEvent.click(screen.getAllByRole("checkbox")[1]);
+    await fireEvent.click(screen.getByRole("button", { name: "Grant selected" }));
+    expect(mocks.resolveInstallApproval).toHaveBeenCalledWith(9, null, [true, false]);
+  });
+
   it("denies the whole app request with one action", async () => {
     render(TrustedChrome, { onReady: vi.fn() });
     await waitFor(() => expect(mocks.handlers.has("trusted-chrome:request")).toBe(true));

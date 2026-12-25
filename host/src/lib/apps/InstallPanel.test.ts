@@ -347,7 +347,7 @@ describe("InstallPanel", () => {
     await screen.findByRole("button", { name: "Update app" });
     expect(screen.getByText(/Format 1 → 2/)).toBeTruthy();
     expect(screen.getByText(/marks the migration as destructive/)).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "Permission diff" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Permissions" })).toBeTruthy();
     expect(screen.getAllByText("com.example.app/open")).toHaveLength(1);
 
     await user.click(screen.getByRole("button", { name: "Update app" }));
@@ -393,6 +393,21 @@ describe("InstallPanel", () => {
     expect(screen.getByRole("region", { name: "Extension compatibility warning" })).toBeTruthy();
     expect(screen.getByText(/will leave 1 installed contribution dormant/)).toBeTruthy();
     expect((screen.getByRole("button", { name: "Update app" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("explains different files under an installed version without a dead button", async () => {
+    apps.set([installedApp("1.0.0")]);
+    inspectPackage.mockResolvedValue(inspection({ installed_version: "1.0.0" }));
+    const user = userEvent.setup();
+    render(InstallPanel, { props: { onInstalled: vi.fn(async () => undefined) } });
+
+    await user.type(screen.getByLabelText("App folder on the Kestral host"), "C:/pkgs/example");
+    await user.click(screen.getByRole("button", { name: "Review app" }));
+
+    expect(await screen.findByText(/Version 1\.0\.0 is already installed, but these files are different/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /installed files|conflict|Install app/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Clear review" })).toBeTruthy();
+    expect(planManagedAppTransition).not.toHaveBeenCalled();
   });
 
   it("requires a downgrade acknowledgement before preparing the downgrade review", async () => {
