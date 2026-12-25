@@ -536,12 +536,13 @@
     return $apps.find((app) => app.manifest.app_id === appId)?.manifest.display_name ?? appId;
   }
 
-  function toolHolder() {
+  /// The principal this thread acts as: its named identity, or ordinary Chat.
+  function threadPrincipal() {
     return $activeChatThread?.identity_id ?? "chat";
   }
 
   async function readTools(current: () => boolean) {
-    const holder = toolHolder();
+    const holder = threadPrincipal();
     try {
       const result = identityDeleted
         ? []
@@ -550,7 +551,7 @@
       // thread bound to an identity.
       const chatTools =
         holder === "chat" ? result : await retryKernelBusy(() => availableCapabilitiesFor("chat"), current);
-      if (!current() || holder !== toolHolder()) return;
+      if (!current() || holder !== threadPrincipal()) return;
       speechProviders = chatTools.filter(tool => tool.capability === "speech.transcribe" &&
         tool.authorizations.some(grant => grant.data_scope.kind === "none"));
       availableTools = result.filter(tool => tool.capability !== "speech.transcribe");
@@ -804,8 +805,12 @@
   function insertTranscript(text: string) {
     if (!composer) return;
     const cursor = composer.selectionStart;
-    const value = activeDraft.text;
-    updateDraftText(value.slice(0, cursor) + text + value.slice(cursor));
+    const before = activeDraft.text.slice(0, cursor);
+    const after = activeDraft.text.slice(cursor);
+    // Providers return trimmed text; keep it from joining its neighbours.
+    if (/\S$/.test(before) && /^\S/.test(text)) text = ` ${text}`;
+    if (/^[\p{L}\p{N}]/u.test(after) && /\S$/.test(text)) text += " ";
+    updateDraftText(before + text + after);
     const target = composer;
     void tick().then(() => {
       if (target !== composer) return;
@@ -1742,10 +1747,11 @@
             {/key}
           {/if}
           {#if $activeChatThread}
-            {#key `${$activeChatThread.resource_id}:${$activeChatThread.revision}`}
-              <!-- Extension contexts are init-only, as for the other chat slots. -->
+            {#key `${$activeChatThread.resource_id}:${$activeChatThread.revision}:${threadPrincipal()}`}
+              <!-- Extension contexts are init-only, so an identity change remounts too. -->
               <div class="composer-context">
                 <ChatExtensionSlot pointName="thread-actions" {openCards} onToggleCard={toggleCard} context={{ thread_id: $activeChatThread.id, resource_id: $activeChatThread.resource_id, revision: $activeChatThread.revision }} />
+                <ChatExtensionSlot pointName="thread-principal-actions" {openCards} onToggleCard={toggleCard} context={{ thread_id: $activeChatThread.id, resource_id: $activeChatThread.resource_id, revision: $activeChatThread.revision, principal: threadPrincipal() }} />
                 <ChatExtensionSlot pointName="composer-context" {openCards} onToggleCard={toggleCard} context={{ thread_id: $activeChatThread.id, selection: "", request_id: `${$activeChatThread.id}:${$activeChatThread.revision}`.slice(0, 128) }} />
               </div>
             {/key}

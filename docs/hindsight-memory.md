@@ -55,10 +55,23 @@ content may leave machines you control. A hosted provider such as `openai` or
 processes. See Hindsight's model documentation for the full list of providers
 and settings.
 
-Kestral does not start, stop, or update the Hindsight server. Hindsight's own
-API key authentication is not supported yet because packaged MCP backends
-cannot receive broker-managed secrets. Bind the server to loopback or a network
-you trust instead of putting a key in plain configuration.
+Kestral does not start, stop, or update the Hindsight server. Without an API key,
+anyone who can reach the server can read your memories, so bind it to loopback or
+a network you trust. To require a key, start Hindsight with its built-in
+extension, for example with these additional Docker options:
+
+```bash
+  -e HINDSIGHT_API_TENANT_EXTENSION=hindsight_api.extensions.builtin.tenant:ApiKeyTenantExtension \
+  -e HINDSIGHT_API_TENANT_API_KEY=your-secret-key \
+```
+
+Then save the same key in Kestral under **Settings → Apps → Hindsight Memory →
+hindsight-server credentials**. Kestral keeps it in your operating system's
+credential vault and gives it to the app only with each call. The app sends it
+only to the server address you confirmed, only over `https://` or to a server on
+the same computer, and never after a redirect. If you change the server address
+and confirm the new one, the saved key goes there, so clear or replace it first
+when the new server is not meant to have it.
 
 ## Install and set up
 
@@ -126,8 +139,9 @@ counts every other result.
   The app's other tools have no such limit; see [Limitations](#limitations).
 - One namespace is the default. Automatic memory uses it unless you bind a
   conversation to another namespace with **Change namespace** in that
-  conversation's Memory strip. The default and every namespace bound to a
-  conversation belong to Chat.
+  conversation's Memory strip. The default belongs to Chat. A conversation can
+  use only namespaces of its own principal; see
+  [identity conversations](#conversations-with-a-named-identity).
 - A namespace that is not **available to Chat** can still be imported into and
   inspected from the dashboard, but the memory tools and automatic recall
   refuse it.
@@ -199,6 +213,23 @@ Turning memory off for a conversation, or choosing another namespace for it,
 withdraws recalled context that the strip added earlier at once. After you turn
 off **Add recalled memories to Chat** or make the namespace unavailable to
 Chat, the strip withdraws it the next time it runs in that conversation.
+
+### Conversations with a named identity
+
+A conversation bound to a named identity uses only namespaces that belong to
+that identity, for both capture and recall:
+
+- With one such namespace, the strip uses it.
+- With several, memory pauses until you pick one with **Change namespace**.
+- With none, the conversation is skipped: nothing is sent to Hindsight, and
+  nothing is added as context. Create a namespace with **Belongs to** set to the
+  identity to start. It never falls back to Chat's memory.
+
+Version 0.2.0 could not see identities and stored these conversations in Chat's
+namespaces. After updating, open the conversation: the strip withdraws context
+recalled from Chat's memory and tells you when an earlier copy is still stored
+there. The app does not delete that copy by itself. Remove it with
+**Forget source** in the dashboard.
 
 ## Import history
 
@@ -287,18 +318,20 @@ both gone.
 ## Limitations
 
 - Automatic capture and recall run under the app's own permission to read and
-  add context to every Chat conversation. That permission cannot tell which
-  identity a conversation belongs to, so automatic memory only uses
-  namespaces that belong to Chat, and it runs in identity conversations too.
-  Turn memory off for each identity conversation, or leave automatic memory
-  off, to keep identity conversations out of Chat's namespaces.
+  add context to every conversation, including those of named identities. The
+  app itself, not a Kestral permission, keeps each conversation in its own
+  principal's namespace.
+- Copies of identity conversations that version 0.2.0 stored in Chat's memory
+  stay there until you forget them.
+- An import or capture counts as stored when Hindsight accepts it. Hindsight
+  extracts memories afterwards, and the app does not report a later extraction
+  failure, such as an unreachable model. Check the server's log when an accepted
+  source produces no memories.
 - Only the four `memory.*` tools are limited to one namespace and principal.
   The app's other tools, such as `search`, `list_memories`, `import_items`,
   `forget_source`, and `apply_retention`, serve the owner's dashboard and act
   on any namespace. Granting one of them, or a permission for the whole app, to
   Chat, an identity, or Routines lets that holder use it on every namespace.
-- Hindsight API-key authentication is not supported, because packaged
-  backends cannot receive broker-managed secrets.
 - Recalled context reflects the conversation up to its last completed message.
 - The Memory strip remembers each conversation's switch and sync progress in
   Kestral's per-app surface state, which holds at most 2,000 entries. After

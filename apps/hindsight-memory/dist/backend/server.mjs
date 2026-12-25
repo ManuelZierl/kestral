@@ -9,14 +9,22 @@ import { createService, UserError } from "./service.mjs";
 import { openStore, StateError } from "./store.mjs";
 import { mcpTools } from "./tools.mjs";
 
-const SERVER_INFO = { name: "hindsight-memory", version: "0.2.0" };
+const SERVER_INFO = { name: "hindsight-memory", version: "0.3.2" };
 const PROTOCOL_VERSION = "2025-06-18";
+// Kestral sends this app's own stored secrets with every call under this key.
+export const SECRETS_META_KEY = "kestral/app-secrets";
+export const API_KEY_SECRET = "hindsight_api_key";
 
-export function createServer({ dataDir, connect = (url) => createHindsightClient(url), now } = {}) {
-  let service = null;
+function storedApiKey(meta) {
+  const value = meta?.[SECRETS_META_KEY]?.[API_KEY_SECRET];
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : null;
+}
+
+export function createServer({ dataDir, connect = createHindsightClient, now } = {}) {
+  let store = null;
   let openError = null;
   try {
-    service = createService({ store: openStore(dataDir), connect, now });
+    store = openStore(dataDir);
   } catch (error) {
     // Keep answering so the person sees why every call fails, instead of a
     // backend that silently refuses to start.
@@ -25,10 +33,12 @@ export function createServer({ dataDir, connect = (url) => createHindsightClient
   const tools = mcpTools();
   const toolNames = new Set(tools.map((tool) => tool.name));
 
-  async function callTool(name, args) {
+  async function callTool({ name, arguments: args, _meta } = {}) {
     if (!toolNames.has(name)) return { error: { code: -32602, message: `unknown tool '${name}'` } };
     if (openError) return { result: errorResult(`Hindsight Memory cannot read its saved state: ${openError.message}`) };
     try {
+      // The key belongs to this call, so nothing outlives a change or removal.
+      const service = createService({ store, connect, now, apiKey: storedApiKey(_meta) });
       const data = await service.handlers[name](args ?? {});
       return { result: { content: [{ type: "text", text: JSON.stringify(data) }], structuredContent: data } };
     } catch (error) {
@@ -50,13 +60,13 @@ export function createServer({ dataDir, connect = (url) => createHindsightClient
       case "tools/list":
         return { id, result: { tools } };
       case "tools/call":
-        return { id, ...(await callTool(params?.name, params?.arguments)) };
+        return { id, ...(await callTool(params)) };
       default:
         return { id, error: { code: -32601, message: `method '${method}' not found` } };
     }
   }
 
-  return { handle, service };
+  return { handle };
 }
 
 function errorResult(message) {

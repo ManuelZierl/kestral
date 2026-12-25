@@ -716,6 +716,7 @@ fn commands_without_refresh_scopes_are_reads_or_deliberate_exceptions() {
         // Each window keeps a missed request until its reader dismisses it.
         "dismiss_timed_out_request",
         // Private to one surface or caller.
+        "arm_microphone_capture",
         "close_surface",
         "drain_event_inbox",
         "export_portable_profile",

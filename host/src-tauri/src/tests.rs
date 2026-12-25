@@ -26,6 +26,7 @@ use std::path::PathBuf;
 use uuid::Uuid;
 mod grounded_chat;
 
+mod app_secrets;
 mod provider_change;
 
 pub(super) struct StartupTestChrome;
@@ -104,10 +105,13 @@ fn startup_waiters_share_results_even_across_an_immediate_retry() {
     });
 }
 
+/// Chat extension points that the released alpha's Chat 0.7.0 did not declare.
+const ADDED_SINCE_ALPHA: [&str; 2] = ["message-presentation", "thread-principal-actions"];
+
 #[test]
-fn existing_alpha_profile_upgrades_chat_when_a_presentation_point_is_added() {
+fn existing_alpha_profile_upgrades_chat_when_extension_points_are_added() {
     // Reproduce an alpha.1 profile: all bundled dependencies are already
-    // installed, and Chat 0.7.0 lacks the new message-presentation point.
+    // installed, and Chat 0.7.0 lacks the points added since.
     let path = startup_test_dir("chat-extension-point-upgrade");
     let host = build_test_host(path.clone()).unwrap();
     let bundled = GrantOrigin::SystemBundled;
@@ -157,7 +161,7 @@ fn existing_alpha_profile_upgrades_chat_when_a_presentation_point_is_added() {
     released.version = "0.7.0".into();
     released
         .extension_points
-        .retain(|point| point.name.as_str() != "message-presentation");
+        .retain(|point| !ADDED_SINCE_ALPHA.contains(&point.name.as_str()));
     tauri::async_runtime::block_on(install_kernel_app_phased(
         host.kernel.clone(),
         host.permission_memory.clone(),
@@ -197,11 +201,15 @@ fn existing_alpha_profile_upgrades_chat_when_a_presentation_point_is_added() {
         let kernel = host.kernel.lock().unwrap();
         let chat = AppId::new("chat");
         let installed = kernel.installed_app(&chat).unwrap();
-        assert_eq!(installed.manifest.version, "0.7.1");
+        assert_eq!(installed.manifest.version, "0.7.2");
         assert_eq!(installed.installed_at, installed_at);
-        assert!(installed.manifest.extension_points.iter().any(|point| {
-            point.name.as_str() == "message-presentation" && point.contract_version == 1
-        }));
+        for name in ADDED_SINCE_ALPHA {
+            assert!(installed
+                .manifest
+                .extension_points
+                .iter()
+                .any(|point| point.name.as_str() == name && point.contract_version == 1));
+        }
         assert_eq!(
             kernel
                 .grants_for(&chat)
@@ -228,7 +236,7 @@ fn existing_alpha_profile_upgrades_chat_when_a_presentation_point_is_added() {
             .unwrap()
             .manifest
             .version,
-        "0.7.1"
+        "0.7.2"
     );
     drop(kernel);
     drop(reopened);
@@ -452,7 +460,7 @@ fn restored_chat_is_asked_later_for_a_lost_grant_when_it_upgrades() {
     released_chat.version = "0.7.0".into();
     released_chat
         .extension_points
-        .retain(|point| point.name.as_str() != "message-presentation");
+        .retain(|point| !ADDED_SINCE_ALPHA.contains(&point.name.as_str()));
     tauri::async_runtime::block_on(install_kernel_app_phased(
         host.kernel.clone(),
         host.permission_memory.clone(),
@@ -506,7 +514,7 @@ fn restored_chat_is_asked_later_for_a_lost_grant_when_it_upgrades() {
         );
         assert_eq!(
             kernel.installed_app(&chat).unwrap().manifest.version,
-            "0.7.1"
+            "0.7.2"
         );
         let grants: Vec<_> = kernel
             .grants_for(&chat)

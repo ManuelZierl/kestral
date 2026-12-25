@@ -150,14 +150,23 @@ async fn activate_managed_app_checked(
     let continuation = {
         let manager = host.app_manager.clone();
         let activation = activation.continuation;
+        let config = host.config.clone();
         let app_id = app_id.clone();
         with_kernel_blocking(host.kernel.clone(), move |kernel| {
-            let mut manager = manager
+            // The manager lock ends here: other paths take config before it.
+            let continuation = manager
                 .lock()
-                .map_err(|_| "app manager lock poisoned".to_string())?;
-            manager
+                .map_err(|_| "app manager lock poisoned".to_string())?
                 .commit_kernel_activation(kernel, &app_id, approval, activation)
-                .map_err(|error| error.reason)
+                .map_err(|error| error.reason)?;
+            if let Err(error) = restore_app_secrets(kernel, &config, &continuation.app_id) {
+                let error = format!("stored secrets could not be read: {error}");
+                return Err(match kernel.uninstall(&continuation.app_id) {
+                    Ok(()) => error,
+                    Err(rollback) => format!("{error}; activation rollback failed: {rollback}"),
+                });
+            }
+            Ok(continuation)
         })
         .await
     };
@@ -258,6 +267,22 @@ async fn activate_managed_app_checked(
         return Err(error);
     }
     Ok(())
+}
+
+fn restore_app_secrets(
+    kernel: &mut Kernel,
+    config: &Mutex<HostConfigService>,
+    app_id: &AppId,
+) -> Result<(), String> {
+    let names = kernel
+        .installed_app(app_id)
+        .map_err(|error| error.to_string())?
+        .manifest
+        .declared_secret_names();
+    config
+        .lock()
+        .map_err(|_| "config lock poisoned".to_string())?
+        .restore_app_secrets(kernel, app_id, names)
 }
 
 async fn prepare_journaled_activation(
