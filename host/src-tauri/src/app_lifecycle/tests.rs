@@ -3,7 +3,7 @@ use crate::invocation_executor;
 use crate::startup::install_bundled_apps_phased;
 use crate::tests::{build_test_host, startup_test_dir};
 use crate::Host;
-use crate::{list_installed_apps, HostState};
+use crate::{list_installed_apps, permissions_app, HostState};
 use app_host_kernel::ids::CapabilityName;
 use app_host_kernel::invocation::InvocationRequest;
 use app_host_kernel::primitives::grant::{DataScope, GrantScope};
@@ -163,6 +163,92 @@ fn agent_worker_package_installs_and_grants_chat() {
             }
     }));
     drop(kernel);
+    drop(host);
+    let _ = std::fs::remove_dir_all(path);
+}
+
+/// Retry finds an app that is registered but not running. What the owner took
+/// away meanwhile, from the app or from another app that used it, stays away.
+#[test]
+fn starting_a_registered_app_again_does_not_repeat_answered_questions() {
+    let path = startup_test_dir("retry-keeps-answers");
+    let open = || {
+        let host = build_test_host(path.clone()).unwrap();
+        tauri::async_runtime::block_on(install_bundled_apps_phased(
+            host.clone(),
+            host.config.clone(),
+            host.file_resources.clone(),
+        ))
+        .unwrap();
+        host
+    };
+    let app = AppId::new(APP);
+    let chat = AppId::new("chat");
+    let answered = |host: &Host| -> Vec<_> {
+        let kernel = host.kernel.lock().unwrap();
+        kernel
+            .grants_for(&app)
+            .into_iter()
+            .chain(
+                kernel
+                    .grants_for(&chat)
+                    .into_iter()
+                    .filter(|grant| grant.scope.provider() == &app),
+            )
+            .map(|grant| grant.grant_id.clone())
+            .collect()
+    };
+    let request = |scope: serde_json::Value| {
+        serde_json::json!({
+            "scope": scope,
+            "data_scope": {"kind": "none"},
+            "condition": "silent",
+            "reason": "Fixture permission.",
+            "duration": {"kind": "non-expiring"}
+        })
+    };
+
+    let host = open();
+    let package = path.join("package");
+    write_package(&package, "1.0.0");
+    let mut document: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(package.join("app.json")).unwrap()).unwrap();
+    document["manifest"]["grant_requests"] = serde_json::json!([request(serde_json::json!({
+        "kind": "exact-capability",
+        "provider": permissions_app::permissions_app_id(),
+        "capability": permissions_app::LIST_ACTIVE,
+    }))]);
+    document["consumer_grant_requests"] = serde_json::json!([{
+        "holder": "chat",
+        "request": request(serde_json::json!({"kind": "all-provider-capabilities", "provider": APP})),
+    }]);
+    std::fs::write(
+        package.join("app.json"),
+        serde_json::to_vec(&document).unwrap(),
+    )
+    .unwrap();
+    let inspection = host.app_manager.lock().unwrap().inspect(&package).unwrap();
+    tauri::async_runtime::block_on(install_app(
+        &host.lifecycle,
+        inspection.staged_id,
+        inspection.package_digest,
+    ))
+    .unwrap();
+    let granted = answered(&host);
+    assert_eq!(granted.len(), 2);
+    for grant in &granted {
+        host.permission_memory
+            .revoke(&mut host.kernel.lock().unwrap(), grant)
+            .unwrap();
+    }
+    drop(host);
+
+    let host = open();
+    assert!(!host.kernel.lock().unwrap().is_app_live(&app));
+    tauri::async_runtime::block_on(set_app_enabled(&host.lifecycle, APP.into(), true)).unwrap();
+
+    assert!(host.kernel.lock().unwrap().is_app_live(&app));
+    assert!(answered(&host).is_empty());
     drop(host);
     let _ = std::fs::remove_dir_all(path);
 }

@@ -154,7 +154,7 @@ still shown again. Removed capabilities lose their grants.
 |---|---|
 | **Active** | The app is running. Permissions you have not granted are counted on the card; actions that need them are refused. **Review permissions** opens them. |
 | **Disabled** | You switched the app off. |
-| **Failed to start** | The app is installed but its backend did not start. The card gives the reason and **Retry**, which starts the same inspected version again and asks only for permissions that are still missing. |
+| **Failed to start** | The app is installed but its backend did not start. The card gives the reason and **Retry**, which starts the same inspected version again. Granted permissions stay, and it does not ask again for one you refused or revoked. |
 
 An **Unsandboxed** badge stays on an app whose native code runs with the full
 access of your user account, including a tool server you connected without

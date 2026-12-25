@@ -4,7 +4,9 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AppStatusView, InstalledApp, PackageInspection } from "$lib/api";
+import { get } from "svelte/store";
 import { apps } from "$lib/stores/apps";
+import { permissionTarget } from "$lib/stores/navigation";
 import { activeAppId, hostInitialized } from "$lib/stores/hostState";
 import AppsPage from "./AppsPage.svelte";
 
@@ -312,6 +314,28 @@ describe("Apps manager", () => {
     expect(screen.queryByText("Manifest from the shared store.")).toBeNull();
     expect(screen.queryByText("Back to app management")).toBeNull();
     expect(screen.queryByText("All permissions granted")).toBeNull();
+  });
+
+  it("notes missing permissions of a running app without calling it broken", async () => {
+    const withRequest = installedApp();
+    withRequest.manifest.surfaces = [
+      { name: "main", kind: "panel", title: "Main panel", description: "", intents: [] },
+    ];
+    withRequest.manifest.grant_requests = [{
+      scope: { kind: "exact-capability", provider: "notes", capability: "read" },
+      data_scope: { kind: "none" },
+      condition: "silent",
+      reason: "Read notes",
+      duration: { kind: "non-expiring" },
+    }];
+    listInstalledApps.mockResolvedValue([status()]);
+    listApps.mockResolvedValue([withRequest]);
+    activeAppId.set("com.example.thing");
+    render(AppsPage);
+
+    expect(await screen.findByText(/1 permission not granted\. The app is running/)).toBeTruthy();
+    await userEvent.setup().click(screen.getByRole("button", { name: "Review permissions" }));
+    expect(get(permissionTarget)).toMatchObject({ kind: "app", appId: "com.example.thing" });
   });
 
   it("renders only standalone surfaces in an app workspace", async () => {

@@ -126,6 +126,8 @@ async fn activate_managed_app_checked(
         if at_startup {
             memory.defer_restored_prompts(kernel, &mut activation.install)?;
             memory.defer_requests(kernel, std::mem::take(&mut consumers))?;
+        } else if activation.install.restores_registered_app() {
+            memory.drop_answered(kernel, &mut activation.install, &mut consumers)?;
         }
         kernel
             .add_consumer_grants(&mut activation.install, consumers)
