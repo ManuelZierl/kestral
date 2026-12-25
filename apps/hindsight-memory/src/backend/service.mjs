@@ -40,6 +40,11 @@ function originFor(item) {
   return { conversation: "imported-conversation", memory: "imported-memory", instructions: "imported-instructions" }[item.kind];
 }
 
+// Every further item would fail the same way, so the batch pauses instead.
+function stopsBatch(error) {
+  return error.outage || error.status === 401;
+}
+
 function lineTime(value) {
   return value ? ` (${value})` : "";
 }
@@ -106,11 +111,11 @@ function describeBasis(origin) {
   return STATED_ORIGINS.has(origin) ? "stated-by-user" : origin ? "conversation-evidence" : "unknown";
 }
 
-export function createService({ store, connect, now = () => new Date() }) {
+export function createService({ store, connect, apiKey = null, now = () => new Date() }) {
   const settings = () => store.state.settings;
 
   function client() {
-    return connect(settings().server_url);
+    return connect(settings().server_url, { apiKey });
   }
 
   function namespaceConfig(namespace) {
@@ -128,19 +133,31 @@ export function createService({ store, connect, now = () => new Date() }) {
     }
   }
 
-  function threadPolicy(threadId) {
-    const policy = own(store.state.threads, threadId) ?? {};
-    const namespace = policy.namespace && own(settings().namespaces, policy.namespace) ? policy.namespace : settings().default_namespace;
-    return { excluded: policy.excluded === true, namespace };
+  function threadExcluded(threadId) {
+    return own(store.state.threads, threadId)?.excluded === true;
   }
 
-  // Automatic memory runs under this app's own Chat permissions, which cannot
-  // tell which identity a conversation belongs to. It therefore only ever
-  // uses namespaces that belong to ordinary Chat.
-  function requireChatNamespace(namespace) {
-    const config = namespaceConfig(namespace);
-    if (principalOf(config) !== CHAT) throw new UserError(`The '${config.title}' memory namespace belongs to a named identity, so automatic memory and the default cannot use it.`);
-    return config;
+  // The namespace automatic memory uses for a conversation of `principal`, or
+  // null. A choice saved for the conversation counts only while it names one
+  // of that principal's namespaces, so an identity's conversation never falls
+  // back to Chat's memory, even if an earlier version bound it there.
+  function threadNamespace(threadId, principal) {
+    const chosen = own(store.state.threads, threadId)?.namespace;
+    const config = chosen ? own(settings().namespaces, chosen) : undefined;
+    if (config && principalOf(config) === principal) return chosen;
+    if (principal === CHAT) return settings().default_namespace;
+    const owned = Object.keys(settings().namespaces).filter((name) => principalOf(settings().namespaces[name]) === principal);
+    return owned.length === 1 ? owned[0] : null;
+  }
+
+  // Copies of a conversation that an earlier version, which could not see
+  // identities, stored in another principal's namespace.
+  function foreignCaptures(threadId, principal) {
+    return Object.values(store.state.sources)
+      .filter((source) => source.origin === "chat-capture" && source.thread_id === threadId && source.status === "retained")
+      .map((source) => ({ source, config: own(settings().namespaces, source.namespace) }))
+      .filter(({ config }) => config && principalOf(config) !== principal)
+      .map(({ source, config }) => ({ namespace: source.namespace, namespace_title: config.title, document_id: source.document_id }));
   }
 
   // Kestral has already matched the call to an exact `memory-ns:<namespace>`
@@ -153,7 +170,7 @@ export function createService({ store, connect, now = () => new Date() }) {
     const config = namespaceConfig(namespace);
     if (principalOf(config) !== _kestral.caller) throw new UserError(`The '${config.title}' memory namespace belongs to another principal.`);
     if (!config.chat_access) throw new UserError(`The '${config.title}' memory namespace is not available to Chat.`);
-    if (thread_id !== undefined && threadPolicy(thread_id).excluded) throw new UserError("Memory is turned off for this conversation.");
+    if (thread_id !== undefined && threadExcluded(thread_id)) throw new UserError("Memory is turned off for this conversation.");
     requireConsent();
     return config;
   }
@@ -304,6 +321,7 @@ export function createService({ store, connect, now = () => new Date() }) {
           processing: current.processing,
           recall_max_results: current.recall_max_results,
           default_namespace: current.default_namespace,
+          api_key_saved: apiKey !== null,
         },
         namespaces: Object.entries(current.namespaces).map(([namespace, config]) => namespaceSummary(namespace, config)),
         threads: {
@@ -325,7 +343,10 @@ export function createService({ store, connect, now = () => new Date() }) {
     },
 
     async configure(input) {
-      if (input.default_namespace !== undefined) requireChatNamespace(input.default_namespace);
+      if (input.default_namespace !== undefined) {
+        const config = namespaceConfig(input.default_namespace);
+        if (principalOf(config) !== CHAT) throw new UserError(`The '${config.title}' memory namespace belongs to a named identity, so it cannot be Chat's default.`);
+      }
       return store.update((state) => {
         const current = state.settings;
         const serverUrl = input.server_url === undefined ? undefined : normalizeServerUrl(input.server_url);
@@ -362,8 +383,11 @@ export function createService({ store, connect, now = () => new Date() }) {
       if (existing && principalOf(existing) !== principal && stored) {
         throw new UserError("This namespace already has stored sources. Create a new namespace instead of moving them to another principal.");
       }
-      if (principal !== CHAT && (namespace === settings().default_namespace || Object.values(store.state.threads).some((policy) => policy.namespace === namespace))) {
-        throw new UserError("The default namespace and namespaces bound to Chat conversations belong to Chat; choose another namespace for a named identity.");
+      if (principal !== CHAT && namespace === settings().default_namespace) {
+        throw new UserError("The default namespace belongs to Chat; choose another namespace for a named identity.");
+      }
+      if (existing && principalOf(existing) !== principal && Object.values(store.state.threads).some((policy) => policy.namespace === namespace)) {
+        throw new UserError("Conversations are bound to this namespace, so it cannot move to another principal; create a new namespace.");
       }
       const owner = Object.entries(settings().namespaces).find(([name, config]) => name !== namespace && config.bank_id === bank_id);
       if (owner) throw new UserError(`Bank '${bank_id}' already belongs to namespace '${owner[0]}'. Each namespace needs its own bank.`);
@@ -472,7 +496,7 @@ export function createService({ store, connect, now = () => new Date() }) {
           deleted.push(source.document_id);
         } catch (error) {
           failed.push({ document_id: source.document_id, error: error.message });
-          if (error instanceof HindsightError && error.outage) break;
+          if (error instanceof HindsightError && stopsBatch(error)) break;
         }
       }
       return { namespace, cutoff, deleted, failed };
@@ -545,7 +569,7 @@ export function createService({ store, connect, now = () => new Date() }) {
           });
           results.push({ source_id: sourceId, kind: raw.kind, status: outcome.status, document_id: outcome.document_id });
         } catch (error) {
-          if (error instanceof HindsightError && error.outage) outage = error.message;
+          if (error instanceof HindsightError && stopsBatch(error)) outage = error.message;
           results.push({ source_id: sourceId, kind: raw.kind, status: "failed", error: error.message });
         }
       }
@@ -580,10 +604,11 @@ export function createService({ store, connect, now = () => new Date() }) {
       return { import_id, results, job, server_unavailable: outage };
     },
 
-    async sync_thread({ thread_id, title, capture, recall, messages, retract_context = false }) {
-      const policy = threadPolicy(thread_id);
+    async sync_thread({ thread_id, principal, title, capture, recall, messages, retract_context = false }) {
+      const excluded = threadExcluded(thread_id);
+      const namespace = threadNamespace(thread_id, principal);
       const current = settings();
-      const response = { thread_id, namespace: policy.namespace, excluded: policy.excluded, capture: { status: "off" }, recall: { status: "off" } };
+      const response = { thread_id, namespace, excluded, capture: { status: "off" }, recall: { status: "off" }, foreign_captures: foreignCaptures(thread_id, principal) };
       // When recall does not run, context injected by an earlier sync is stale.
       // The caller withdraws it with a revision newer than every earlier one;
       // this local bump sends nothing to the server.
@@ -591,14 +616,20 @@ export function createService({ store, connect, now = () => new Date() }) {
         if (retract_context) response.recall.retract_revision = bumpContextRevision(thread_id);
         return response;
       };
-      if (policy.excluded) {
+      if (excluded) {
         response.capture.status = "excluded";
         response.recall.status = "excluded";
         return withRetraction();
       }
       if (!capture && !recall) return withRetraction();
+      if (namespace === null) {
+        response.capture.status = "no-namespace";
+        response.recall.status = "no-namespace";
+        response.available_namespaces = Object.values(settings().namespaces).filter((config) => principalOf(config) === principal).length;
+        return withRetraction();
+      }
       requireConsent();
-      const config = requireChatNamespace(policy.namespace);
+      const config = namespaceConfig(namespace);
       const ordered = [...messages].sort((a, b) => a.sequence - b.sequence);
 
       if (capture) {
@@ -613,7 +644,7 @@ export function createService({ store, connect, now = () => new Date() }) {
         } else {
           try {
             const outcome = await retainRecord({
-              namespace: policy.namespace,
+              namespace,
               origin: "chat-capture",
               docId: documentId("kestral-chat", thread_id),
               content,
@@ -635,7 +666,7 @@ export function createService({ store, connect, now = () => new Date() }) {
           response.recall = { status: "empty" };
         } else {
           try {
-            const recalled = await recallFrom(policy.namespace, recent, current.recall_max_results);
+            const recalled = await recallFrom(namespace, recent, current.recall_max_results);
             const revision = bumpContextRevision(thread_id);
             response.recall = { status: "ok", revision, result_count: recalled.memories.length, context: contextText(recalled), rejected_foreign: recalled.rejected_foreign };
           } catch (error) {
@@ -651,16 +682,20 @@ export function createService({ store, connect, now = () => new Date() }) {
       return response;
     },
 
-    async set_thread_policy({ thread_id, excluded, namespace }) {
-      if (namespace !== undefined && namespace !== null) requireChatNamespace(namespace);
-      return store.update((state) => {
+    async set_thread_policy({ thread_id, principal, excluded, namespace }) {
+      if (namespace !== undefined && namespace !== null) {
+        const config = namespaceConfig(namespace);
+        if (principalOf(config) !== principal) throw new UserError(`The '${config.title}' memory namespace belongs to another principal, so this conversation cannot use it.`);
+      }
+      const context_revision = store.update((state) => {
         const policy = { ...(own(state.threads, thread_id) ?? {}) };
         if (excluded !== undefined) policy.excluded = excluded;
         if (namespace !== undefined) policy.namespace = namespace;
         policy.context_revision = (policy.context_revision ?? 0) + 1;
         setOwn(state.threads, thread_id, policy);
-        return { thread_id, excluded: policy.excluded === true, namespace: policy.namespace ?? state.settings.default_namespace, context_revision: policy.context_revision };
+        return policy.context_revision;
       });
+      return { thread_id, excluded: threadExcluded(thread_id), namespace: threadNamespace(thread_id, principal), context_revision };
     },
 
     async "memory.query"(input) {

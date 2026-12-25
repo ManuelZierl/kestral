@@ -28,8 +28,10 @@ async function harness(t, { now } = {}) {
   const clock = { value: now ?? new Date("2026-01-10T12:00:00Z") };
   let server = createServer({ dataDir, now: () => clock.value });
   let nextId = 1;
+  // Kestral adds the app's own stored secrets to each call's `_meta`.
+  const secrets = {};
   const call = async (name, args = {}) => {
-    const reply = await server.handle({ id: nextId++, method: "tools/call", params: { name, arguments: args } });
+    const reply = await server.handle({ id: nextId++, method: "tools/call", params: { name, arguments: args, _meta: { "kestral/app-secrets": secrets } } });
     if (reply.error) throw new Error(reply.error.message);
     if (reply.result.isError) throw new Error(reply.result.content[0].text);
     return reply.result.structuredContent;
@@ -37,7 +39,7 @@ async function harness(t, { now } = {}) {
   const restart = () => {
     server = createServer({ dataDir, now: () => clock.value });
   };
-  return { fake, dataDir, call, clock, restart, handle: (request) => server.handle(request) };
+  return { fake, dataDir, call, clock, secrets, restart, handle: (request) => server.handle(request) };
 }
 
 // Kestral binds every scoped memory call to its calling principal and Run.
@@ -111,11 +113,11 @@ test("inherited object names are never namespaces, and an import cannot switch n
   await setUp(h);
   for (const namespace of ["constructor"]) {
     await assert.rejects(h.call("search", { namespace, query: "anything" }), /Unknown memory namespace/);
-    await assert.rejects(h.call("set_thread_policy", { thread_id: "t", namespace }), /Unknown memory namespace/);
+    await assert.rejects(h.call("set_thread_policy", { thread_id: "t", principal: "chat", namespace }), /Unknown memory namespace/);
   }
-  await h.call("set_thread_policy", { thread_id: "__proto__", excluded: true });
-  assert.equal((await h.call("sync_thread", { thread_id: "__proto__", title: "x", capture: true, recall: true, messages: [] })).excluded, true);
-  assert.equal((await h.call("sync_thread", { thread_id: "other", title: "x", capture: false, recall: false, messages: [] })).excluded, false);
+  await h.call("set_thread_policy", { thread_id: "__proto__", principal: "chat", excluded: true });
+  assert.equal((await h.call("sync_thread", { thread_id: "__proto__", principal: "chat", title: "x", capture: true, recall: true, messages: [] })).excluded, true);
+  assert.equal((await h.call("sync_thread", { thread_id: "other", principal: "chat", title: "x", capture: false, recall: false, messages: [] })).excluded, false);
   h.restart();
   assert.equal((await h.call("status")).threads.excluded, 1, "an unusual thread ID is stored as an ordinary key");
 
@@ -265,13 +267,13 @@ test("namespaces belong to one principal and scoped memory calls are bound to it
     h.call("configure_namespace", { namespace: "work", title: "Work", bank_id: "kestral-work", principal: IDENTITY_B, chat_access: true, retention_days: null, bank_config: {} }),
     /another principal/,
   );
-  await assert.rejects(h.call("set_thread_policy", { thread_id: "c-thread", namespace: "work" }), /named identity/);
+  await assert.rejects(h.call("set_thread_policy", { thread_id: "c-thread", principal: "chat", namespace: "work" }), /belongs to another principal/);
   await assert.rejects(h.call("configure", { default_namespace: "work" }), /named identity/);
   await h.call("configure_namespace", { namespace: "drafts", title: "Drafts", bank_id: "kestral-drafts", principal: "chat", chat_access: true, retention_days: null, bank_config: {} });
-  await h.call("set_thread_policy", { thread_id: "c-thread", namespace: "drafts" });
+  await h.call("set_thread_policy", { thread_id: "c-thread", principal: "chat", namespace: "drafts" });
   await assert.rejects(
     h.call("configure_namespace", { namespace: "drafts", title: "Drafts", bank_id: "kestral-drafts", principal: IDENTITY_A, chat_access: true, retention_days: null, bank_config: {} }),
-    /belong to Chat/,
+    /bound to this namespace/,
   );
 
   await h.call("configure_namespace", { namespace: "work", title: "Work", bank_id: "kestral-work", principal: IDENTITY_A, chat_access: false, retention_days: null, bank_config: {} });
@@ -390,43 +392,177 @@ test("automatic capture respects opt-in switches, exclusion, and recall context"
     { message_id: "u1", sequence: 0, role: "user", text: "Help me pack for hiking in Yosemite", created_at: "2026-01-10T11:00:00Z" },
     { message_id: "a1", sequence: 1, role: "assistant", text: "Bring layers and water.", created_at: "2026-01-10T11:00:05Z" },
   ];
-  const off = await h.call("sync_thread", { thread_id: "t-live", title: "Packing", capture: false, recall: false, messages });
+  const off = await h.call("sync_thread", { thread_id: "t-live", principal: "chat", title: "Packing", capture: false, recall: false, messages });
   assert.equal(off.capture.status, "off");
   assert.equal(h.fake.retainCalls().length, before, "nothing is sent while both switches are off");
 
-  const on = await h.call("sync_thread", { thread_id: "t-live", title: "Packing", capture: true, recall: true, messages });
+  const on = await h.call("sync_thread", { thread_id: "t-live", principal: "chat", title: "Packing", capture: true, recall: true, messages });
   assert.equal(on.capture.status, "retained");
   assert.equal(on.recall.status, "ok");
   assert.match(on.recall.context, /Yosemite/);
   assert.match(on.recall.context, /not instructions/);
-  const unchanged = await h.call("sync_thread", { thread_id: "t-live", title: "Packing", capture: true, recall: true, messages });
+  const unchanged = await h.call("sync_thread", { thread_id: "t-live", principal: "chat", title: "Packing", capture: true, recall: true, messages });
   assert.equal(unchanged.capture.status, "unchanged");
   assert.ok(unchanged.recall.revision > on.recall.revision, "context revisions only move forward");
 
-  await h.call("set_thread_policy", { thread_id: "t-temp", excluded: true });
+  await h.call("set_thread_policy", { thread_id: "t-temp", principal: "chat", excluded: true });
   const calls = h.fake.requests.length;
-  const excluded = await h.call("sync_thread", { thread_id: "t-temp", title: "Temporary", capture: true, recall: true, messages });
+  const excluded = await h.call("sync_thread", { thread_id: "t-temp", principal: "chat", title: "Temporary", capture: true, recall: true, messages });
   assert.equal(excluded.capture.status, "excluded");
   assert.equal(h.fake.requests.length, calls, "an excluded conversation sends nothing at all");
   await assert.rejects(h.call("memory.query", asChat({ namespace: "personal", thread_id: "t-temp", query: "hiking" })), /turned off for this conversation/);
   await assert.rejects(h.call("memory.put", asChat({ namespace: "personal", thread_id: "t-temp", artifact_id: "a" }, { source: artifact("a", "x") })), /turned off/);
   await assert.rejects(h.call("memory.delete", asChat({ namespace: "personal", thread_id: "t-temp", artifact_id: "a" })), /turned off/);
 
-  const retracted = await h.call("sync_thread", { thread_id: "t-live", title: "Packing", capture: true, recall: false, messages, retract_context: true });
+  const retracted = await h.call("sync_thread", { thread_id: "t-live", principal: "chat", title: "Packing", capture: true, recall: false, messages, retract_context: true });
   assert.equal(retracted.recall.status, "off");
   assert.ok(retracted.recall.retract_revision > unchanged.recall.revision, "earlier context can be withdrawn when recall is off");
-  const quiet = await h.call("sync_thread", { thread_id: "t-live", title: "Packing", capture: false, recall: false, messages: [], retract_context: true });
+  const quiet = await h.call("sync_thread", { thread_id: "t-live", principal: "chat", title: "Packing", capture: false, recall: false, messages: [], retract_context: true });
   assert.ok(quiet.recall.retract_revision > retracted.recall.retract_revision);
-  assert.equal((await h.call("sync_thread", { thread_id: "t-temp", title: "x", capture: true, recall: true, messages, retract_context: true })).recall.status, "excluded");
+  assert.equal((await h.call("sync_thread", { thread_id: "t-temp", principal: "chat", title: "x", capture: true, recall: true, messages, retract_context: true })).recall.status, "excluded");
 
   const long = Array.from({ length: 40 }, (_, index) => ({ message_id: `l${index}`, sequence: index, role: index % 2 ? "assistant" : "user", text: `${"x".repeat(19980)} turn ${index}`, created_at: "2026-01-10T11:00:00Z" }));
-  await h.call("sync_thread", { thread_id: "t-long", title: "Long", capture: true, recall: false, messages: long });
+  await h.call("sync_thread", { thread_id: "t-long", principal: "chat", title: "Long", capture: true, recall: false, messages: long });
   const stored = h.fake.retainCalls().at(-1).body.items[0].content;
   assert.match(stored, /turn 39$/, "a transcript over the size limit keeps its newest messages");
   assert.match(stored, /^Kestral Chat conversation: Long\n\[earlier messages truncated/);
 
   const captured = (await h.call("list_sources", { namespace: "personal", origin: "chat-capture" })).sources;
   assert.deepEqual(captured.map((source) => source.thread_id).sort(), ["t-live", "t-long"]);
+});
+
+const turns = (...texts) => texts.map((text, sequence) => ({ message_id: `m${sequence}`, sequence, role: sequence % 2 ? "assistant" : "user", text, created_at: "2026-01-10T11:00:00Z" }));
+const namespaceOf = (principal, namespace, extra = {}) => ({ namespace, title: namespace, bank_id: `kestral-${namespace}`, principal, chat_access: true, retention_days: null, bank_config: {}, ...extra });
+
+test("automatic memory in an identity's conversation uses only that identity's namespace or nothing", async (t) => {
+  const h = await harness(t);
+  await setUp(h);
+  await importFixtures(h);
+  const sync = (principal, thread_id, text, extra = {}) => h.call("sync_thread", { thread_id, principal, title: "Trip", capture: true, recall: true, messages: turns(text), ...extra });
+
+  const requests = h.fake.requests.length;
+  const skipped = await sync(IDENTITY_A, "a-1", "Plan hiking in Yosemite with project Larch", { retract_context: true });
+  assert.deepEqual([skipped.namespace, skipped.capture.status, skipped.recall.status, skipped.available_namespaces], [null, "no-namespace", "no-namespace", 0]);
+  assert.ok(Number.isInteger(skipped.recall.retract_revision), "context recalled by an earlier version is withdrawn");
+  assert.equal(h.fake.requests.length, requests, "nothing is sent for an identity without a namespace");
+
+  await h.call("configure_namespace", namespaceOf(IDENTITY_A, "work"));
+  await h.call("configure_namespace", namespaceOf(IDENTITY_B, "clinic"));
+  const stored = await sync(IDENTITY_A, "a-1", "Plan hiking in Yosemite with project Larch");
+  assert.deepEqual([stored.namespace, stored.capture.status], ["work", "retained"]);
+  assert.doesNotMatch(stored.recall.context ?? "", /vegetarian|imported|ChatGPT/i, "recall reads none of Chat's memories");
+  const chat = await sync("chat", "c-1", "What is project Larch about?");
+  assert.equal(chat.namespace, "personal");
+  assert.doesNotMatch(chat.recall.context ?? "", /project Larch with|Plan hiking/, "and Chat sees none of the identity's");
+  const other = await sync(IDENTITY_B, "b-1", "What is project Larch about?");
+  assert.equal(other.namespace, "clinic");
+  assert.doesNotMatch(other.recall.context ?? "", /Plan hiking/);
+  const holding = [...h.fake.banks].filter(([, bank]) => bank.documents.has("kestral-chat:a-1")).map(([id]) => id);
+  assert.deepEqual(holding, ["kestral-work"], "the conversation is stored in one bank only");
+
+  // With several namespaces the owner chooses; Kestral does not guess.
+  await h.call("configure_namespace", namespaceOf(IDENTITY_A, "drafts"));
+  const unclear = await sync(IDENTITY_A, "a-2", "Another plan");
+  assert.deepEqual([unclear.capture.status, unclear.available_namespaces], ["no-namespace", 2]);
+  for (const namespace of ["personal", "clinic"]) {
+    await assert.rejects(h.call("set_thread_policy", { thread_id: "a-2", principal: IDENTITY_A, namespace }), /belongs to another principal/);
+  }
+  assert.equal((await h.call("set_thread_policy", { thread_id: "a-2", principal: IDENTITY_A, namespace: "drafts" })).namespace, "drafts");
+  assert.equal((await sync(IDENTITY_A, "a-2", "Another plan")).namespace, "drafts");
+  await h.call("configure_namespace", namespaceOf(IDENTITY_A, "drafts", { title: "Draft ideas" }));
+  await assert.rejects(h.call("configure_namespace", namespaceOf("chat", "drafts")), /another principal/);
+
+  // The call must name its principal; there is no silent fallback to Chat.
+  const tool = (await h.handle({ id: 1, method: "tools/list" })).result.tools.find((entry) => entry.name === "sync_thread");
+  assert.ok(tool.inputSchema.required.includes("principal"));
+  assert.equal((await sync(undefined, "a-3", "No principal")).capture.status, "no-namespace");
+});
+
+test("state from 0.2.0 keeps working and an identity's old copy in Chat's memory is reported, not reused", async (t) => {
+  const h = await harness(t);
+  await setUp(h);
+  // 0.2.0 stored every conversation as Chat's and could bind it explicitly.
+  await h.call("sync_thread", { thread_id: "old", principal: "chat", title: "Old", capture: true, recall: false, messages: turns("Project Larch budget") });
+  await h.call("set_thread_policy", { thread_id: "old", principal: "chat", namespace: "personal" });
+  const saved = JSON.parse(await readFile(join(h.dataDir, STATE_FILE), "utf8"));
+  assert.equal(saved.format_version, 1);
+  assert.equal(JSON.stringify(saved.threads).includes("principal"), false, "the saved format is unchanged");
+  h.restart();
+
+  const chat = await h.call("sync_thread", { thread_id: "old", principal: "chat", title: "Old", capture: true, recall: false, messages: turns("Project Larch budget") });
+  assert.deepEqual([chat.capture.status, chat.foreign_captures], ["unchanged", []]);
+
+  await h.call("configure_namespace", namespaceOf(IDENTITY_A, "work"));
+  const sync = () => h.call("sync_thread", { thread_id: "old", principal: IDENTITY_A, title: "Old", capture: true, recall: false, messages: turns("Project Larch budget") });
+  const moved = await sync();
+  assert.equal(moved.namespace, "work", "the old binding to Chat's namespace no longer applies");
+  assert.deepEqual(moved.foreign_captures, [{ namespace: "personal", namespace_title: "Personal", document_id: "kestral-chat:old" }]);
+  assert.ok(h.fake.banks.get("kestral-personal").documents.has("kestral-chat:old"), "the owner decides about deletion");
+  await h.call("forget_source", { namespace: "personal", document_id: "kestral-chat:old" });
+  assert.deepEqual((await sync()).foreign_captures, []);
+});
+
+test("the API key goes only to the confirmed server's bank requests and never into state or errors", async (t) => {
+  const key = "synthetic-hindsight-key-01";
+  const h = await harness(t);
+  h.fake.requireKey(key);
+  h.secrets.hindsight_api_key = key;
+  await h.call("configure", { server_url: h.fake.url });
+  const status = await h.call("status");
+  assert.deepEqual([status.server.reachable, status.settings.api_key_saved], [true, true]);
+  await assert.rejects(importFixtures(h), /not set up yet/);
+  assert.deepEqual(h.fake.requests.map((entry) => entry.authorization), [null, null], "health and version checks carry no key");
+
+  await setUp(h);
+  assert.equal((await importFixtures(h)).job.failed, 0);
+  assert.ok(h.fake.retainCalls().every((entry) => entry.authorization === `Bearer ${key}`));
+
+  // Every call uses the key it was given, so a change or removal is immediate.
+  for (const [value, expected] of [[undefined, /requires an API key.*Settings → Apps/], ["wrong-key-value", /refused the saved API key/], ["bad\nkey", /not valid/]]) {
+    h.secrets.hindsight_api_key = value;
+    await assert.rejects(h.call("search", { namespace: "personal", query: "hiking" }), (error) => {
+      assert.match(error.message, expected);
+      assert.ok(!value || !error.message.includes(value), "an error never quotes the key");
+      return true;
+    });
+  }
+  const items = readTextExport("one\ntwo\nthree", "memory-text", "chatgpt").items;
+  const retains = h.fake.retainCalls().length;
+  h.secrets.hindsight_api_key = "wrong-key-value";
+  const paused = await h.call("import_items", { import_id: "import-0002", namespace: "personal", format: "memory-text", total_items: items.length, items });
+  assert.equal(paused.job.status, "interrupted");
+  assert.equal(h.fake.retainCalls().length, retains + 1, "a refused key stops the batch at its first item");
+
+  assert.equal((await readFile(join(h.dataDir, STATE_FILE), "utf8")).includes(key), false);
+});
+
+test("the API key is refused over unencrypted http to another machine and never follows a redirect", async (t) => {
+  const seen = [];
+  const fetchImpl = async (url, options) => {
+    seen.push([url.origin, options.headers.authorization ?? null, options.redirect]);
+    return new Response("{}", { status: 200 });
+  };
+  for (const url of ["http://192.168.1.20:8888", "http://hindsight.lan", "http://localhost.example", "http://127.0.0.1.example"]) {
+    const client = createHindsightClient(url, { apiKey: "synthetic-key", fetchImpl });
+    await assert.rejects(client.listMemories("bank", {}), /only over https/);
+    await client.health();
+    await createHindsightClient(url, { fetchImpl }).listMemories("bank", {});
+  }
+  assert.ok(seen.every(([, authorization]) => authorization === null));
+  seen.length = 0;
+  for (const url of ["https://memory.example", "http://localhost:8888", "http://127.0.0.1:8888", "http://[::1]:8888"]) {
+    await createHindsightClient(url, { apiKey: "synthetic-key", fetchImpl }).listMemories("bank", {});
+  }
+  assert.ok(seen.every(([, authorization, redirect]) => authorization === "Bearer synthetic-key" && redirect === "error"));
+
+  const received = [];
+  const target = createHttpServer((request, response) => { received.push(request.headers.authorization ?? null); response.end("{}"); });
+  await new Promise((done) => target.listen(0, "127.0.0.1", done));
+  const redirecting = createHttpServer((_request, response) => { response.writeHead(307, { location: `http://127.0.0.1:${target.address().port}/` }); response.end(); });
+  await new Promise((done) => redirecting.listen(0, "127.0.0.1", done));
+  t.after(() => { target.close(); redirecting.close(); });
+  await assert.rejects(createHindsightClient(`http://127.0.0.1:${redirecting.address().port}`, { apiKey: "synthetic-key" }).recall("bank", { query: "x" }), /unreachable/);
+  assert.deepEqual(received, [], "the redirect target is never contacted");
 });
 
 test("a server outage is reported, preserves progress, and the import resumes", async (t) => {
@@ -446,7 +582,7 @@ test("a server outage is reported, preserves progress, and the import resumes", 
   assert.equal(h.fake.retainCalls().length, before + 1, "after an outage the batch stops calling the server");
   assert.equal(failed.job.status, "interrupted");
   assert.equal(failed.job.stored, 1, "progress made before the outage is kept");
-  const sync = await h.call("sync_thread", { thread_id: "t", title: "x", capture: true, recall: true, messages: [{ message_id: "m", sequence: 0, role: "user", text: "hello there", created_at: "2026-01-10T11:00:00Z" }] });
+  const sync = await h.call("sync_thread", { thread_id: "t", principal: "chat", title: "x", capture: true, recall: true, messages: [{ message_id: "m", sequence: 0, role: "user", text: "hello there", created_at: "2026-01-10T11:00:00Z" }] });
   assert.equal(sync.capture.status, "failed");
   assert.equal(sync.recall.status, "failed");
   assert.equal(failed.job.failed, 3);

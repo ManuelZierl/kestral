@@ -887,6 +887,27 @@ impl HostConfigService {
         Ok(active_llm_connector_id(&self.document).as_deref() == Some(connector_id))
     }
 
+    /// Put an app's stored secrets back into the kernel broker. The kernel
+    /// forgets them whenever the app leaves it, which includes disabling and
+    /// updating, so every activation restores the names the app declares.
+    pub fn restore_app_secrets(
+        &self,
+        kernel: &mut Kernel,
+        owner: &AppId,
+        names: Vec<SecretName>,
+    ) -> Result<(), String> {
+        for name in names {
+            let ref_ = SecretRef {
+                owner: owner.clone(),
+                name,
+            };
+            if let Some(value) = self.secrets.read(&ref_)? {
+                kernel.put_secret(ref_, value);
+            }
+        }
+        Ok(())
+    }
+
     /// Rehydrate all persisted secrets into the kernel broker and sync the
     /// active LLM key. Called at startup so the broker starts from the same
     /// state as the on-disk store, not just the synthetic active key.

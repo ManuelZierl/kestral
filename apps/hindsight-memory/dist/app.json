@@ -1,7 +1,7 @@
 {
   "format_version": 1,
   "id": "com.ma-zierl.hindsight-memory",
-  "version": "0.2.3",
+  "version": "0.3.1",
   "display_name": "Hindsight Memory",
   "description": "Durable, provider-independent memory backed by your own Hindsight server. Import ChatGPT, Claude, and Gemini history, optionally capture Kestral chats, and recall relevant context in any conversation.",
   "icon": {
@@ -448,13 +448,14 @@
       },
       {
         "name": "sync_thread",
-        "description": "Store the current Chat conversation (capture) and return recalled context for its next turn (recall), unless memory is off for that conversation. With retract_context, return a newer context revision for withdrawing earlier recalled context when recall does not run.",
+        "description": "Store the current Chat conversation in a namespace of its own principal (capture) and return recalled context for its next turn (recall), unless memory is off for that conversation or its identity has no namespace. With retract_context, return a newer context revision for withdrawing earlier recalled context when recall does not run.",
         "effect": "external-write",
         "input_schema": {
           "type": "object",
           "additionalProperties": false,
           "required": [
             "thread_id",
+            "principal",
             "title",
             "capture",
             "recall",
@@ -465,6 +466,10 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 256
+            },
+            "principal": {
+              "type": "string",
+              "pattern": "^(chat|identity\\.[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
             },
             "title": {
               "type": "string",
@@ -524,19 +529,24 @@
       },
       {
         "name": "set_thread_policy",
-        "description": "Turn memory off or on for one Chat conversation, or bind it to a namespace.",
+        "description": "Turn memory off or on for one Chat conversation, or bind it to a namespace of its own principal.",
         "effect": "local-write",
         "input_schema": {
           "type": "object",
           "additionalProperties": false,
           "required": [
-            "thread_id"
+            "thread_id",
+            "principal"
           ],
           "properties": {
             "thread_id": {
               "type": "string",
               "minLength": 1,
               "maxLength": 256
+            },
+            "principal": {
+              "type": "string",
+              "pattern": "^(chat|identity\\.[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
             },
             "excluded": {
               "type": "boolean"
@@ -762,7 +772,7 @@
         "name": "conversation-memory",
         "kind": "card",
         "title": "Memory",
-        "description": "Automatic capture and recall for the conversation you are viewing, with a per-conversation off switch.",
+        "description": "Automatic capture and recall for the conversation you are viewing, in memory that belongs to that conversation's identity, with a per-conversation off switch.",
         "intents": [
           {
             "provider": "com.ma-zierl.hindsight-memory",
@@ -789,6 +799,15 @@
           "entry": "ui/conversation.html",
           "connect_src": []
         }
+      }
+    ],
+    "connectors": [
+      {
+        "name": "hindsight-server",
+        "description": "API key of your Hindsight server, only if that server requires one. It is sent only to the server address you confirm in Hindsight Memory.",
+        "secret_names": [
+          "hindsight_api_key"
+        ]
       }
     ],
     "config_declarations": [
@@ -825,7 +844,7 @@
     "extension_contributions": [
       {
         "target_app": "chat",
-        "extension_point": "thread-actions",
+        "extension_point": "thread-principal-actions",
         "contract_version": 1,
         "surface": "conversation-memory"
       }
@@ -1172,14 +1191,14 @@
     "algorithm": "sha256",
     "assets": {
       "backend/adapters.mjs": "sha256-878776cb71056a4c64079ffbaba4dec3528360d7034cd551359b7086e47e37b3",
-      "backend/hindsight.mjs": "sha256-a33a5009a362b35be7b1f7010d89f3ff837383dea9d4a4215d0c8c763f81e78b",
+      "backend/hindsight.mjs": "sha256-9d6232cb4c2fec6150347295789a899948750299cd9cead78b9915b7e5e99e13",
       "backend/migrate.mjs": "sha256-1499511fa40f4fc60f9144136f9175e646dfec7290743a755b83f76511d3982c",
-      "backend/server.mjs": "sha256-810ae0d3b248fbbe669e6415ea2479126009178eff449adc6ba968b208f6a649",
-      "backend/service.mjs": "sha256-49a656d0bd20e97c74687d90c0c1fec059bd005e2e36063bff477c584d5d7e8d",
+      "backend/server.mjs": "sha256-ef1fb44fc12c2c2ac94df9fcac8b24dd1a38b665fc1bffd8860973310fda1ae6",
+      "backend/service.mjs": "sha256-8ab087c0b102cf5ea230ec558529f8c26bff553baf38d0d7738ff968be5dc78a",
       "backend/store.mjs": "sha256-b93e6bdf106a59bd8ce5481a112297d8990e42bcb6e1c948aa7ed987c57deb69",
-      "backend/tools.mjs": "sha256-79adbccfaf5a909a38c3bb3338cab0bc057249a70ea19e7b8dc66cc76142f79c",
-      "ui/conversation.html": "sha256-ec1be2cd2eda10f4ec5e8df365ccd349bd179401c4f19036cbdcfa55d25cbd15",
-      "ui/dashboard.html": "sha256-849326de0d39e7f24323ab1900102b9e350b63cafe51f2830a09b48f66748111"
+      "backend/tools.mjs": "sha256-388737f7b4d38da20c3fdd83b5dc59ed765e335d3e6f8810c1322e0a883d8b97",
+      "ui/conversation.html": "sha256-5cc433237501b391a62e3ead41345d91a561759e4d348d7b7ef1acbee8cf0c0b",
+      "ui/dashboard.html": "sha256-aa947af7333993306ddcc4973f7b5483568cd495b01a4a0e9c7f04940adea7f7"
     }
   }
 }

@@ -12,15 +12,32 @@ export class HindsightError extends Error {
 }
 
 const DEFAULT_TIMEOUT_MS = 20000;
+const LOOPBACK = /^(localhost|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|\[::1\])$/;
 
 function bankPath(bankId) {
   return `/v1/default/banks/${encodeURIComponent(bankId)}`;
 }
 
-export function createHindsightClient(baseUrl, { fetchImpl = fetch, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+// `apiKey` is the owner's stored key, or null. It accompanies bank requests
+// only: health and version need no key, and they may run before the owner has
+// confirmed the server.
+export function createHindsightClient(baseUrl, { apiKey = null, fetchImpl = fetch, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   const root = baseUrl.replace(/\/+$/, "");
 
-  async function request(method, path, { body, query, timeout = timeoutMs } = {}) {
+  // No message here may quote the key, so it is checked before `fetch`, whose
+  // own error for an invalid header would.
+  function authorization() {
+    if (apiKey === null) return {};
+    if (!/^[\x21-\x7e]{1,512}$/.test(apiKey)) throw new HindsightError("The saved Hindsight API key is not valid. Save it again in this app's settings.", { status: 401 });
+    const { protocol, hostname } = new URL(root);
+    if (protocol !== "https:" && !LOOPBACK.test(hostname)) {
+      throw new HindsightError("The Hindsight API key is sent only over https://, or over http:// to this computer. Change the server address or clear the key.", { status: 401 });
+    }
+    return { authorization: `Bearer ${apiKey}` };
+  }
+
+  async function request(method, path, { body, query, timeout = timeoutMs, authenticated = true } = {}) {
+    const headers = { accept: "application/json", ...(body === undefined ? {} : { "content-type": "application/json" }), ...(authenticated ? authorization() : {}) };
     const url = new URL(root + path);
     for (const [key, value] of Object.entries(query ?? {})) {
       if (value === undefined || value === null) continue;
@@ -31,10 +48,10 @@ export function createHindsightClient(baseUrl, { fetchImpl = fetch, timeoutMs = 
     try {
       response = await fetchImpl(url, {
         method,
-        headers: body === undefined ? { accept: "application/json" } : { accept: "application/json", "content-type": "application/json" },
+        headers,
         body: body === undefined ? undefined : JSON.stringify(body),
-        // Consent names one server. A redirect would carry content to an
-        // address the owner never confirmed, so it is a failure, not a hop.
+        // Consent names one server. A redirect would carry content and the
+        // key to an address the owner never confirmed, so it is a failure.
         redirect: "error",
         signal: AbortSignal.timeout(timeout),
       });
@@ -51,6 +68,9 @@ export function createHindsightClient(baseUrl, { fetchImpl = fetch, timeoutMs = 
         if (response.ok) throw new HindsightError(`The server at ${root} did not answer like a Hindsight server. Check its address in the app.`, { status: response.status });
       }
     }
+    if (response.status === 401) {
+      throw new HindsightError(apiKey === null ? "Hindsight requires an API key. Save it in this app's settings under Settings → Apps." : "Hindsight refused the saved API key. Save the current key in this app's settings under Settings → Apps.", { status: 401 });
+    }
     if (!response.ok) {
       // A web page is an answer from something in between, not an explanation.
       const said = parsed?.detail ?? (raw.trimStart().startsWith("<") ? "" : raw);
@@ -66,8 +86,8 @@ export function createHindsightClient(baseUrl, { fetchImpl = fetch, timeoutMs = 
 
   return {
     baseUrl: root,
-    health: () => request("GET", "/health", { timeout: 5000 }),
-    version: () => request("GET", "/version", { timeout: 5000 }),
+    health: () => request("GET", "/health", { timeout: 5000, authenticated: false }),
+    version: () => request("GET", "/version", { timeout: 5000, authenticated: false }),
     upsertBank: (bankId, profile) => request("PUT", bankPath(bankId), { body: profile }),
     deleteBank: (bankId) => request("DELETE", bankPath(bankId)),
     bankConfig: (bankId) => request("GET", `${bankPath(bankId)}/config`),

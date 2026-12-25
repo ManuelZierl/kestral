@@ -101,10 +101,20 @@ hidden fallback behavior.
   consistently by both steps. Closing that window needs component-wise
   `openat`/`O_NOFOLLOW` resolution. Treat a brokered directory as trusted if
   another local process can modify its directory entries concurrently.
-- Packaged MCP backends do not yet receive broker-mediated own secrets,
-  initiate child Runs, consume minimized events, or propose multiple typed
-  artifacts through the child protocol. The Web Search app therefore
-  cannot use API-key search services such as the Brave Search API.
+- Packaged MCP backends do not yet initiate child Runs, consume minimized
+  events, or propose multiple typed artifacts through the child protocol.
+- A packaged stdio backend holds its own secrets in ordinary process memory
+  while it serves a call. The host redacts only verbatim copies, of at least
+  four characters, from results and errors. It does not recognize encoded,
+  split or shortened copies, or an earlier value that a backend kept after the
+  owner changed or cleared it. Text a backend writes to its error stream or
+  data directory is not checked. Packaged HTTP
+  backends cannot receive secrets at all.
+- The Web Search app's Brave Search service has been checked against
+  Brave's live endpoint only with an invalid key. Its result handling follows
+  Brave's documentation and has not been qualified with a paid key. Brave's
+  standard terms do not allow storing results, while Kestral keeps every
+  search result as an artifact.
 - Local-only content can reach a search service through model-written query
   text. The cloud attachment egress check covers artifact resources, not the
   text a model writes into a capability input with data scope `none`, so a
@@ -115,14 +125,18 @@ hidden fallback behavior.
   exact `memory-ns:<namespace>` grant held by that principal. Its dashboard
   tools, such as `search` and `apply_retention`, are not namespace-scoped: a
   holder granted one can use it on every namespace. Its automatic
-  capture and recall still run under the app's own all-conversation Chat
-  grants, which cannot tell which identity a conversation belongs to: they use
-  only Chat's namespaces but also run in identity conversations unless the
-  owner turns memory off there. It cannot use Hindsight API keys, because
-  packaged backends receive no broker secrets. Automatic recall applies to the
+  capture and recall run under the app's own all-conversation Chat grants. The
+  app, not a grant, limits each conversation to namespaces of its own principal,
+  which Chat states through `thread-principal-actions`. Copies of identity
+  conversations that version 0.2.0 stored in Chat's memory stay until the owner
+  forgets them. The app reports a source as stored when Hindsight accepts it and
+  does not see a later extraction failure. Automatic recall applies to the
   next Chat turn. Scheduled retention needs an owner-created routine and runs
-  only while Kestral runs. It has not been qualified against a real
-  Hindsight 1.3 deployment with real provider exports.
+  only while Kestral runs. Its backend has been run against a real
+  Hindsight 1.3.3 server with API-key authentication and a small local model,
+  with synthetic exports only: import, recall, identity isolation and forgetting
+  worked, while `memory.summarize` exceeded the app's two-minute limit on that
+  slow machine. It has not been qualified with real provider exports.
 
 ## Document retrieval
 
