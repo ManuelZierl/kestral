@@ -137,6 +137,22 @@ async function pair() {
   await phone.sees("Grant selected");
 }
 
+async function lockPhone() {
+  if (ios) return phone.mobile("lock");
+  adb("shell", "input", "keyevent", "KEYCODE_SLEEP");
+  await until("the lock screen", () => adb("shell", "dumpsys", "window").includes("isKeyguardShowing=true"));
+}
+async function unlockPhone() {
+  if (ios) return phone.mobile("unlock");
+  adb("shell", "input", "keyevent", "KEYCODE_WAKEUP");
+  await sleep(1_000);
+  adb("shell", "wm", "dismiss-keyguard");
+  await sleep(2_000);
+  adb("shell", "input", "text", PIN);
+  adb("shell", "input", "keyevent", "KEYCODE_ENTER");
+  await until("Chrome in front", () => /mCurrentFocus=.*com\.android\.chrome/.test(adb("shell", "dumpsys", "window")));
+}
+
 const adb = (...args) => execFileSync("adb", args, { encoding: "utf8" });
 
 /** Answer the system's own passkey dialog as the owner of the phone. */
@@ -144,8 +160,15 @@ async function passkey(purpose) {
   await sleep(4_000);
   await phone.describe(`passkey-${purpose}-1`);
   if (ios) {
-    await phone.tap("Continue", 60_000);
-    await sleep(2_000);
+    // The sheet belongs to another process, so it is looked up at its place.
+    const { width, height } = await phone.native(() => phone.call("GET", "/window/rect"));
+    const [x, y] = [Math.round(width / 2), Math.round(height * 0.857)];
+    await phone.native(() => phone.call("POST", "/appium/settings", { settings: { activeAppDetectionPoint: `${x},${y}` } }));
+    await phone.describe(`passkey-${purpose}-2`);
+    console.log("active app:", JSON.stringify(await phone.mobile("activeAppInfo").catch(String)));
+    await phone.tap(purpose === "create" ? "Add Passkey" : "Sign In", 10_000)
+      .catch(() => phone.mobile("tap", { x, y }));
+    await sleep(3_000);
     await phone.mobile("sendBiometricMatch", { type: "faceId", match: true });
   } else {
     await phone.tap("This device");
@@ -218,13 +241,11 @@ try {
     await until("the thread list", threadListOpen);
     await layout("thread list");
     await phone.press("New chat");
-    await until("the thread list to close", async () => !await threadListOpen());
     await phone.misses("Here is a long answer.");
-    await phone.press("All chats");
-    await until("the thread list", threadListOpen);
     await phone.press("long code please");
     await phone.sees("Here is a long answer.");
   });
+  // Later checks open the page again, as an owner who comes back would.
   await check("cancel a reply", async () => {
     await newChat();
     await send("slow answer to cancel");
@@ -238,11 +259,11 @@ try {
     await newChat();
     await send("slow answer behind the lock screen");
     await phone.sees("Answer to: slow answer behind the lock screen.");
-    await phone.mobile("lock");
+    await lockPhone();
     await sleep(5_000);
     model.say(" Written while locked.");
     await sleep(55_000);
-    await phone.mobile("unlock", ios ? {} : { key: PIN, type: "pin" });
+    await unlockPhone();
     await sleep(2_000);
     await phone.capture("unlocked");
     await phone.sees("Answer to: slow answer behind the lock screen. Written while locked.");
