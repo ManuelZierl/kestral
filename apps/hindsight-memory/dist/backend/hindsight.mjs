@@ -95,6 +95,7 @@ export function createHindsightClient(baseUrl, { apiKey = null, fetchImpl = fetc
     recall: (bankId, body) => request("POST", `${bankPath(bankId)}/memories/recall`, { body }),
     reflect: (bankId, body) => request("POST", `${bankPath(bankId)}/reflect`, { body, timeout: 120000 }),
     listMemories: (bankId, query) => request("GET", `${bankPath(bankId)}/memories/list`, { query }),
+    memory: (bankId, memoryId) => request("GET", `${bankPath(bankId)}/memories/${encodeURIComponent(memoryId)}`),
     updateMemory: (bankId, memoryId, body) => request("PATCH", `${bankPath(bankId)}/memories/${encodeURIComponent(memoryId)}`, { body }),
     deleteDocument: (bankId, documentId) => request("DELETE", `${bankPath(bankId)}/documents/${encodeURIComponent(documentId)}`),
     reprocessDocument: (bankId, documentId) => request("POST", `${bankPath(bankId)}/documents/${encodeURIComponent(documentId)}/reprocess`),

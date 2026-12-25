@@ -340,6 +340,32 @@ test("the dashboard previews an export and imports it in bounded batches only af
   assert.equal(ui.$("#acknowledged").checked, true, "returning to the confirmed address restores its saved decision");
 });
 
+test("correcting and forgetting a memory state the text that is stored now", async () => {
+  const calls = [];
+  const memory = { id: "mem-1", text: "Has a dog named Pixel", derivation: "extracted-fact", state: "valid", document_id: null, provenance: { origin: "imported-memory", basis: "stated-by-user", source: "chatgpt", title: null, source_time: null } };
+  const ui = await launch("../dist/ui/dashboard.html", {
+    invoke: async ({ capability }, rawInput) => {
+      const input = plain(rawInput);
+      calls.push([capability, input]);
+      const result = capability === "list_memories" ? { memories: [memory], total: 1 } : { updated: capability === "correct_memory" ? { text: "Has a cat named Pixel." } : {} };
+      return { run_id: "r", result: { kind: "completed", artifacts: [], result } };
+    },
+  });
+  ui.$("#mem-namespace").value = "personal";
+  await ui.$("#mem-list").fire("click");
+  const all = (node) => [node, ...node.children.filter((child) => typeof child !== "string").flatMap(all)];
+  const nodes = all(ui.$("#memories"));
+  const button = (label) => nodes.find((node) => node.textContent === label);
+
+  nodes.find((node) => node.maxLength === 4000).value = " Has a cat named Pixel ";
+  await button("Save correction").fire("click");
+  await button("Forget").fire("click");
+  assert.deepEqual(calls.slice(1), [
+    ["correct_memory", { namespace: "personal", memory_id: "mem-1", current_text: "Has a dog named Pixel", text: "Has a cat named Pixel" }],
+    ["forget_memory", { namespace: "personal", memory_id: "mem-1", text: "Has a cat named Pixel." }],
+  ]);
+});
+
 test("the dashboard never keeps an earlier file ready to send", async () => {
   const sent = [];
   const host = {
