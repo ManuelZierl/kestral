@@ -692,13 +692,14 @@ describe("TrustedChrome routine approvals", () => {
       capability: { provider: "p", capability: "c" },
       input: {},
       data_scope: { kind: "none" },
-      expires_at: "2099-01-01T00:00:00Z",
+      expires_at: new Date(Date.now() + 252_000).toISOString(),
       holder: "routines",
       effect: "read-only",
       description: "Reads things",
     }]);
     render(TrustedChrome, { onReady: vi.fn() });
     const review = await screen.findByRole("button", { name: "Review pending approvals" });
+    expect(screen.getByText(/The next request expires in 4:1/)).toBeTruthy();
     expect(screen.queryByRole("alertdialog")).toBeNull();
     await fireEvent.click(review);
     expect(await screen.findByRole("button", { name: "Allow once" })).toBeTruthy();

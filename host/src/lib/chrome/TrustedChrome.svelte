@@ -127,6 +127,9 @@
       ? routineApprovals[0]
       : undefined,
   );
+  const nextRoutineExpiry = $derived(
+    routineApprovals.map((item) => item.expires_at).sort((a, b) => Date.parse(a) - Date.parse(b))[0],
+  );
   // The host's records, used to name what a request is about.
   let directory = $state<ApprovalDirectory>({ ...EMPTY_DIRECTORY, incomplete: true });
   const DIRECTORY_RETRY_MS = 1000;
@@ -213,10 +216,14 @@
     return Boolean(facts?.file_write || facts?.model_request || facts?.binary?.length);
   }
 
-  function timeLeft(expiresAt: string): string {
+  /** `limit` keeps a wrong clock in this browser from promising more time than there is. */
+  function timeLeft(expiresAt: string, limit = Infinity): string {
     const seconds = Math.ceil((Date.parse(expiresAt) - now) / 1000);
     if (!Number.isFinite(seconds)) return "a few minutes";
-    const left = Math.min(APPROVAL_SECONDS, Math.max(0, seconds));
+    const left = Math.min(limit, Math.max(0, seconds));
+    if (left >= 2 * 86_400) return `${Math.floor(left / 86_400)} days`;
+    if (left >= 2 * 3600) return `${Math.floor(left / 3600)} hours`;
+    if (left >= 3600) return `${Math.floor(left / 60)} minutes`;
     return `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
   }
 
@@ -907,7 +914,7 @@
         </p>
       {/if}
 
-      <p class="timeout-note">Left unanswered, this is denied automatically in {timeLeft(current.expires_at)}.</p>
+      <p class="timeout-note">Left unanswered, this is denied automatically in {timeLeft(current.expires_at, APPROVAL_SECONDS)}.</p>
 
       <div class="chrome-actions">
         <button class="defer" type="button" onclick={deferCurrent} disabled={deciding}>
@@ -991,7 +998,7 @@
         <p class="detail">Expires: <time datetime={currentRoutineApproval.expires_at}>{new Date(currentRoutineApproval.expires_at).toLocaleString()}</time></p>
         {#if routineApprovalError}<p class="decision-error" role="alert">{routineApprovalError}</p>{/if}
       </div>
-      <p class="timeout-note">This request expires automatically if unanswered.</p>
+      <p class="timeout-note">Left unanswered, this expires in {timeLeft(currentRoutineApproval.expires_at)}.</p>
       <div class="chrome-actions">
         <button class="defer" type="button" onclick={deferCurrent} disabled={routineApprovalBusy}>
           Review later
@@ -1013,7 +1020,11 @@
     </span>
     {#if queue.length > 0}
       <span class="pending-hint">
-        Whatever is waiting for this answer stays unavailable. Denied automatically in {timeLeft(queue[0].expires_at)}.
+        Whatever is waiting for this answer stays unavailable. Denied automatically in {timeLeft(queue[0].expires_at, APPROVAL_SECONDS)}.
+      </span>
+    {:else if nextRoutineExpiry}
+      <span class="pending-hint">
+        A routine waits for your answer. The next request expires in {timeLeft(nextRoutineExpiry)}.
       </span>
     {/if}
     <button type="button" class="approve" onclick={reviewPending}>Review pending approvals</button>
