@@ -41,6 +41,7 @@ const gateway = await startGateway(fileURLToPath(new URL("../../../host/build", 
 const origin = `http://localhost:${gateway.port}`;
 const backend = hostServer(resolve(options["host-server"]), dataDir, origin);
 const checks = [];
+const PIN = "1234";
 let phone;
 
 async function check(name, run) {
@@ -118,9 +119,29 @@ async function pair() {
     field.scrollIntoView({ block: "center" });
   }, code);
   await phone.tap("Pair this browser");
-  await sleep(5_000);
-  await phone.describe("pairing");
+  await passkey("create");
   await phone.sees("Grant selected");
+}
+
+const adb = (...args) => execFileSync("adb", args, { encoding: "utf8" });
+
+/** Answer the system's own passkey dialog as the owner of the phone. */
+async function passkey(purpose) {
+  await sleep(4_000);
+  await phone.describe(`passkey-${purpose}-1`);
+  if (ios) {
+    await phone.tap("Continue");
+    await sleep(2_000);
+    await phone.mobile("sendBiometricMatch", { type: "faceId", match: true });
+  } else {
+    await phone.tap("This device");
+    await sleep(3_000);
+    await phone.describe(`passkey-${purpose}-2`);
+    adb("shell", "input", "text", PIN);
+    adb("shell", "input", "keyevent", "66");
+  }
+  await sleep(3_000);
+  await phone.describe(`passkey-${purpose}-3`);
 }
 
 let failure;
@@ -131,7 +152,9 @@ try {
     platform, output, server: options.appium, capabilities: JSON.parse(options.capabilities),
   });
   console.log(JSON.stringify(phone.capabilities));
+  // Passkeys need a phone with a screen lock.
   if (ios) await phone.mobile("enrollBiometric", { isEnabled: true });
+  else console.log(adb("shell", "locksettings", "set-pin", PIN));
 
   await check("pair with a passkey", pair);
   await check("grant Chat its permissions", async () => {
@@ -170,7 +193,110 @@ try {
     await layout("long reply");
     assert.ok(await reachable("chat message"));
   });
-  await phone.describe("after-long-reply");
+  await check("open a new chat and an existing one", async () => {
+    await phone.tap("All chats");
+    await phone.sees("long code please");
+    await layout("thread list");
+    await phone.tap("New chat");
+    await phone.misses("Here is a long answer.");
+    await phone.tap("All chats");
+    await phone.describe("thread-list-native");
+    await phone.web(() => [...document.querySelectorAll("button")]
+      .find((button) => button.offsetParent && button.innerText.includes("long code please")).click());
+    await phone.sees("Here is a long answer.");
+  });
+  await check("cancel a reply", async () => {
+    await phone.tap("New chat");
+    await send("slow answer to cancel");
+    await phone.sees("Answer to: slow answer to cancel.");
+    await phone.tap("Cancel");
+    await until("Cancel to go", () => phone.web(() =>
+      ![...document.querySelectorAll("button")].some((button) => button.offsetParent && button.innerText.trim() === "Cancel")));
+    assert.equal(runs("slow answer to cancel"), 1);
+  });
+  await check("a reply survives a locked phone", async () => {
+    await phone.tap("New chat");
+    await send("slow answer behind the lock screen");
+    await phone.sees("Answer to: slow answer behind the lock screen.");
+    await phone.mobile("lock");
+    await sleep(5_000);
+    model.say(" Written while locked.");
+    await sleep(55_000);
+    await phone.mobile("unlock", ios ? {} : { key: PIN, type: "pin" });
+    await sleep(2_000);
+    await phone.capture("unlocked");
+    await phone.sees("Answer to: slow answer behind the lock screen. Written while locked.");
+    model.finish();
+    await phone.misses("Cancel");
+    assert.equal(runs("slow answer behind the lock screen"), 1);
+  });
+  await check("a reply survives switching apps and a lost connection", async () => {
+    await phone.tap("New chat");
+    await send("slow answer across a cut");
+    await phone.sees("Answer to: slow answer across a cut.");
+    gateway.cut();
+    if (!ios) adb("shell", "cmd", "connectivity", "airplane-mode", "enable");
+    model.say(" Written while offline.");
+    await phone.mobile("backgroundApp", { seconds: 20 });
+    gateway.restore();
+    if (!ios) adb("shell", "cmd", "connectivity", "airplane-mode", "disable");
+    await phone.sees("Answer to: slow answer across a cut. Written while offline.", 60_000);
+    model.finish();
+    await phone.misses("Cancel");
+    assert.equal(runs("slow answer across a cut"), 1);
+  });
+  await check("unsent text returns after a lost connection", async () => {
+    await phone.tap("New chat");
+    await type("typed in a tunnel");
+    gateway.cut();
+    await phone.tap("send message");
+    await sleep(2_000);
+    gateway.restore();
+    await phone.sees("Kestral did not receive your last message.");
+    assert.equal(await draft(), "typed in a tunnel");
+    assert.equal(runs("typed in a tunnel"), 0);
+    await phone.tap("send message");
+    await phone.sees("Answer to: typed in a tunnel.");
+    assert.equal(runs("typed in a tunnel"), 1);
+  });
+  await check("the message field stays reachable in landscape", async () => {
+    await phone.native(() => phone.call("POST", "/orientation", { orientation: "LANDSCAPE" }));
+    await sleep(2_000);
+    await type("line one");
+    const size = await viewport();
+    await layout("landscape keyboard");
+    await until("both controls", async () => await reachable("chat message") && await reachable("send message"));
+    await hideKeyboard();
+    await phone.native(() => phone.call("POST", "/orientation", { orientation: "PORTRAIT" }));
+    await sleep(2_000);
+    return size;
+  });
+  await check("install to the home screen", async () => {
+    if (ios) {
+      await phone.describe("safari");
+      await phone.tap("More").catch(console.error);
+      await sleep(2_000);
+      await phone.describe("safari-more");
+      await phone.tap("Share");
+      await sleep(3_000);
+      await phone.describe("safari-share");
+      await phone.tap("Add to Home Screen");
+      await sleep(3_000);
+      await phone.describe("safari-add");
+      await phone.tap("Add");
+    } else {
+      await phone.describe("chrome");
+      await phone.tap("Customize and control Google Chrome").catch(async () => phone.tap("More options"));
+      await sleep(2_000);
+      await phone.describe("chrome-menu");
+      await phone.tap("Add to Home screen");
+      await sleep(3_000);
+      await phone.describe("chrome-add");
+    }
+    await sleep(3_000);
+    await phone.describe("installed");
+  });
+  await phone.describe("end");
 } catch (error) {
   failure = error;
   await phone?.describe("stopped");
