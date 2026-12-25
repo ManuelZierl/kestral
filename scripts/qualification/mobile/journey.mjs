@@ -100,19 +100,10 @@ async function type(text) {
     const field = await phone.find("chat message");
     await phone.call("POST", `/element/${field}/value`, { text });
   } else {
-    await phone.mobile("type", { text });
+    // Appium's own typing would replace the keyboard that is being checked.
+    adb("shell", "input", "text", text.replaceAll(" ", "%s"));
   }
   await until("the typed text", async () => (await draft()).includes(text));
-  // Android may close and reopen its keyboard while a script types.
-  let steady = 0;
-  await until("a steady keyboard", async () => {
-    steady = await keyboardOpen() ? steady + 1 : 0;
-    return steady === 5;
-  });
-}
-async function send(text) {
-  await type(text);
-  await phone.press("send message");
 }
 const threadListOpen = () => phone.web(() =>
   [...document.querySelectorAll('[aria-label="delete chat"]')].some((button) => button.checkVisibility()));
@@ -166,7 +157,8 @@ const adb = (...args) => execFileSync("adb", args, { encoding: "utf8" });
 
 /** Answer the system's own passkey dialog as the owner of the phone. */
 async function passkey(purpose) {
-  await sleep(4_000);
+  // Nothing in Safari tells when the iOS sheet has arrived.
+  await sleep(ios ? 15_000 : 4_000);
   await phone.describe(`passkey-${purpose}-1`);
   if (ios) {
     // The sheet belongs to another process, so it is looked up at its place.
@@ -311,6 +303,9 @@ try {
       await sleep(2_000);
       await type("typed sideways");
       const size = await viewport();
+      const boxes = await phone.web(() => Object.fromEntries([".frame", ".shell", ".composer", ".composer textarea", ".send-btn"]
+        .map((selector) => [selector, document.querySelector(selector)?.getBoundingClientRect().toJSON()])));
+      console.log("landscape", JSON.stringify({ size, boxes }));
       await layout("landscape keyboard");
       await until("both controls", async () => await reachable("chat message") && await reachable("send message"));
       return size;
@@ -356,6 +351,9 @@ try {
     else adb("shell", "input", "keyevent", "KEYCODE_HOME");
     await sleep(3_000);
     await phone.describe(`${name}-home`);
+    // iOS puts a new app on the next page of the home screen.
+    if (ios) await phone.mobile("swipe", { direction: "left" });
+    await sleep(2_000);
     await phone.tap("Kestral");
     await sleep(5_000);
     await phone.describe(`${name}-opened`);

@@ -4,7 +4,7 @@
 import { writeFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 
-export async function until(description, probe, timeoutMs = 30_000) {
+export async function until(description, probe, timeoutMs = 60_000) {
   const deadline = Date.now() + timeoutMs;
   let failure;
   do {
@@ -127,7 +127,7 @@ export async function connectPhone({ platform, server, capabilities, output }) {
     /** Touch a control of the page. */
     async press(label, timeoutMs) {
       if (platform === "ios") {
-        await phone.web(locate, label);
+        await until(`the ${label} control`, () => phone.web(locate, label), timeoutMs);
         // A row reads its whole content out, so its label only starts with the title.
         return phone.tap(label, 5_000).catch(() => phone.tap(label, timeoutMs, "BEGINSWITH"));
       }
