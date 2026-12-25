@@ -19,11 +19,16 @@ env:
 
 jobs:
   android:
-    name: Android Chrome
+    name: Android Chrome ${{ matrix.api }} ${{ matrix.attempt }}
+    strategy:
+      fail-fast: false
+      matrix:
+        api: ["35", "36.1", "37.0"]
+        attempt: [a, b]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      IMAGE: system-images;android-36;google_apis;x86_64
+      IMAGE: system-images;android-${{ matrix.api }};google_apis;x86_64
       # The two SDK tools disagree on the default folder.
       ANDROID_AVD_HOME: /home/runner/avd
     steps:
@@ -79,7 +84,7 @@ jobs:
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: android
+          name: android-${{ matrix.api }}${{ matrix.attempt }}
           path: evidence
 
   ios:
