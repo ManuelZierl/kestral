@@ -801,8 +801,12 @@
   function insertTranscript(text: string) {
     if (!composer) return;
     const cursor = composer.selectionStart;
-    const value = activeDraft.text;
-    updateDraftText(value.slice(0, cursor) + text + value.slice(cursor));
+    const before = activeDraft.text.slice(0, cursor);
+    const after = activeDraft.text.slice(cursor);
+    // Providers return trimmed text; keep it from joining its neighbours.
+    if (/\S$/.test(before) && /^\S/.test(text)) text = ` ${text}`;
+    if (/^[\p{L}\p{N}]/u.test(after) && /\S$/.test(text)) text += " ";
+    updateDraftText(before + text + after);
     const target = composer;
     void tick().then(() => {
       if (target !== composer) return;

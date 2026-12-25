@@ -577,6 +577,12 @@ export async function invokeHostWithProgress<T, TEvent>(
   return tauriInvoke<T>(command, { ...args, onEvent });
 }
 
+/** The desktop shell answers its own webview's microphone request, once per
+ * Dictate press. A browser asks its user instead. */
+export async function armMicrophoneCapture(): Promise<void> {
+  if (isTauriRuntime()) await tauriInvoke("arm_microphone_capture");
+}
+
 export function needsRemoteConnection(): boolean {
   return !isTauriRuntime();
 }

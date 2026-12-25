@@ -53,6 +53,7 @@ pub mod mcp;
 pub mod mcp_export;
 pub mod mcp_gateway;
 mod memory_contract;
+mod microphone;
 mod node_worker;
 mod startup;
 use startup::Startup;
@@ -157,6 +158,7 @@ pub(crate) struct Host {
     config: Arc<Mutex<HostConfigService>>,
     chat_store: Arc<Mutex<ChatStore>>,
     chat_operations: Arc<chat_operations::ChatOperations>,
+    microphone: Arc<microphone::MicrophoneGate>,
     pending: Arc<PendingApprovals>,
     oauth: Arc<PendingOAuthSessions>,
     notices: Arc<Mutex<TrustedNoticeStore>>,
@@ -1820,6 +1822,13 @@ async fn delete_chat_thread(host: HostState<'_>, thread_id: String) -> Result<()
     chat_threads::delete_thread(&host.chat, thread_id).await
 }
 
+/// Called by the desktop shell when the owner presses Dictate, right before it
+/// opens the microphone. Browser clients ask their own browser instead.
+#[tauri::command]
+fn arm_microphone_capture(host: HostState<'_>) {
+    host.microphone.arm(std::time::Instant::now());
+}
+
 #[tauri::command]
 async fn transcribe_chat_audio(
     host: HostState<'_>,
@@ -2374,6 +2383,7 @@ fn build_host_with_lock(
         config,
         chat_store,
         chat_operations,
+        microphone: Arc::default(),
         pending,
         oauth: Arc::new(PendingOAuthSessions::default()),
         notices,
@@ -2476,11 +2486,16 @@ fn create_main_window(app: &tauri::App) -> Result<(), String> {
         return Err("main window must be configured for manual creation".to_string());
     }
 
-    tauri::WebviewWindowBuilder::from_config(app, config)
+    let window = tauri::WebviewWindowBuilder::from_config(app, config)
         .map_err(|error| format!("build main window configuration failed: {error}"))?
         .on_download(downloads::handler(app))
         .build()
         .map_err(|error| format!("create main window failed: {error}"))?;
+    #[cfg(any(target_os = "linux", windows))]
+    microphone::guard(&window, app.state::<Arc<Host>>().microphone.clone())
+        .map_err(|error| format!("attach microphone permission handler failed: {error}"))?;
+    #[cfg(not(any(target_os = "linux", windows)))]
+    let _ = window;
     Ok(())
 }
 
@@ -2551,6 +2566,7 @@ pub fn run() {
             bind_thread_identity,
             create_kestral_profile,
             cancel_chat_message,
+            arm_microphone_capture,
             transcribe_chat_audio,
             cancel_chat_audio,
             cancel_llm_oauth,
