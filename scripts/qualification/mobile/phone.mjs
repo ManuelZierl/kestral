@@ -47,9 +47,9 @@ const platforms = {
       "appium:simulatorStartupTimeout": 600_000,
       "appium:webviewConnectTimeout": 60_000,
     },
-    control: (label) => ({
+    control: (label, match = "==") => ({
       using: "-ios predicate string",
-      value: `label == ${quote(label)} AND visible == 1 AND type IN {"XCUIElementTypeButton", "XCUIElementTypeTextView", ` +
+      value: `label ${match} ${quote(label)} AND visible == 1 AND type IN {"XCUIElementTypeButton", "XCUIElementTypeTextView", ` +
         `"XCUIElementTypeTextField", "XCUIElementTypeLink", "XCUIElementTypeSwitch", "XCUIElementTypeCell", "XCUIElementTypeIcon"}`,
     }),
   },
@@ -117,16 +117,20 @@ export async function connectPhone({ platform, server, capabilities, output }) {
     },
     mobile: (name, args = {}) => phone.native(() =>
       call("POST", "/execute/sync", { script: `mobile: ${name}`, args: [args] })),
-    find: (label) => phone.native(async () => Object.values(await call("POST", "/element", control(label)))[0]),
-    async tap(label, timeoutMs) {
+    find: (label, match) => phone.native(async () => Object.values(await call("POST", "/element", control(label, match)))[0]),
+    async tap(label, timeoutMs, match) {
       await until(`the ${label} control`, async () => {
-        await call("POST", `/element/${await phone.find(label)}/click`);
+        await call("POST", `/element/${await phone.find(label, match)}/click`);
         return true;
       }, timeoutMs);
     },
     /** Touch a control of the page. */
     async press(label, timeoutMs) {
-      if (platform === "ios") return phone.tap(label, timeoutMs);
+      if (platform === "ios") {
+        await phone.web(locate, label);
+        // A row reads its whole content out, so its label only starts with the title.
+        return phone.tap(label, 5_000).catch(() => phone.tap(label, timeoutMs, "BEGINSWITH"));
+      }
       // Chrome does not always describe its page to UiAutomator, so measure it.
       let last;
       const point = await until(`the ${label} control`, async () => {

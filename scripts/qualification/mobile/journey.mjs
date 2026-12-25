@@ -90,7 +90,7 @@ const runs = (text) => model.prompts.filter((prompt) => prompt === text).length;
 
 const keyboardOpen = () => phone.web(() => {
   const sides = [screen.width, screen.height];
-  const height = innerWidth > innerHeight ? Math.min(...sides) : Math.max(...sides);
+  const height = screen.orientation.type.startsWith("landscape") ? Math.min(...sides) : Math.max(...sides);
   return visualViewport.height < 0.6 * height;
 });
 async function type(text) {
@@ -171,16 +171,11 @@ async function passkey(purpose) {
   if (ios) {
     // The sheet belongs to another process, so it is looked up at its place.
     const { width, height } = await phone.native(() => phone.call("GET", "/window/rect"));
-    const [x, y] = [Math.round(width / 2), Math.round(height * 0.857)];
-    await phone.native(() => phone.call("POST", "/appium/settings", { settings: { activeAppDetectionPoint: `${x},${y}` } }));
-    await phone.describe(`passkey-${purpose}-2`);
-    console.log("active app:", JSON.stringify(await phone.mobile("activeAppInfo").catch(String)));
-    await phone.tap(purpose === "create" ? "Add Passkey" : "Sign In", 10_000)
-      .catch(() => phone.mobile("tap", { x, y }));
+    await phone.mobile("tap", { x: Math.round(width / 2), y: Math.round(height * 0.857) });
     await sleep(3_000);
     await phone.mobile("sendBiometricMatch", { type: "faceId", match: true });
   } else {
-    await phone.tap("This device");
+    if (purpose === "create") await phone.tap("This device");
     await until("the screen lock", () => phone.native(async () =>
       (await phone.call("GET", "/source")).includes("Use your screen lock")), 120_000);
     await sleep(1_000);
@@ -334,6 +329,9 @@ try {
       await phone.tap("Share");
       await sleep(3_000);
       await phone.describe("safari-share");
+      await phone.tap("View More");
+      await sleep(2_000);
+      await phone.describe("safari-view-more");
       await phone.tap("Add to Home Screen");
       await sleep(3_000);
       await phone.describe("safari-add");
@@ -353,19 +351,49 @@ try {
     }
     await phone.describe("installed");
   });
-  await check("open Kestral from the home screen", async () => {
-    await phone.native(async () => {
-      if (ios) await phone.mobile("pressButton", { name: "home" });
-      else adb("shell", "input", "keyevent", "KEYCODE_HOME");
-    });
+  const openInstalled = async (name) => {
+    if (ios) await phone.mobile("pressButton", { name: "home" });
+    else adb("shell", "input", "keyevent", "KEYCODE_HOME");
     await sleep(3_000);
-    await phone.describe("home-screen");
+    await phone.describe(`${name}-home`);
     await phone.tap("Kestral");
     await sleep(5_000);
-    await phone.describe("app-opened");
+    await phone.describe(`${name}-opened`);
     await phone.enterInstalledApp();
+  };
+  await check("open Kestral from the home screen", async () => {
+    await openInstalled("app");
+    const shown = () => phone.web(() => document.body.innerText);
+    await until("Kestral", async () => /Connect to your host|Ask anything/.test(await shown()));
+    // Safari gives an installed app its own cookies, Chrome shares them.
+    const separateLogin = (await shown()).includes("Connect to your host");
+    if (separateLogin) {
+      await phone.press("Sign in with passkey");
+      await passkey("get");
+    }
+    await phone.sees("Ask anything");
     await phone.capture("app");
-    return phone.web(() => ({ text: document.body.innerText.slice(0, 200), width: innerWidth, height: innerHeight }));
+    return { separateLogin };
+  });
+  await check("use Chat in the installed app", async () => {
+    await phone.press("New chat");
+    await send("hello from the home screen");
+    await phone.sees("Answer to: hello from the home screen.");
+    await layout("app reply");
+  });
+  await check("the closed app opens signed in", async () => {
+    if (ios) console.log("closed:", await phone.mobile("terminateApp", { bundleId: "com.apple.webapp" }));
+    else adb("shell", "am", "force-stop", "com.android.chrome");
+    await openInstalled("app-again");
+    await phone.sees("All chats");
+  });
+  await check("signing out leaves no conversation behind", async () => {
+    await phone.press("Sign out");
+    await phone.sees("Connect to your host");
+    await phone.web(() => history.back());
+    await sleep(3_000);
+    await phone.sees("Connect to your host");
+    await phone.misses("hello from the home screen");
   });
   await phone.describe("end");
 } catch (error) {
