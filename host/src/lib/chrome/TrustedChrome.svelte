@@ -836,7 +836,12 @@
           ])}
         {:else if current.kind === "install-approval"}
           {@const feedOnly = current.prompt.grants.length === 0 && current.prompt.app_id.startsWith("routines.feed.")}
-          {#if feedOnly}
+          {@const installing = appSubject(current.prompt.app_id, current.prompt.app_display_name, directory)}
+          {#if !feedOnly && current.prompt.grants.length === 0}
+            <h2 id="chrome-title">Event subscription request</h2>
+            <p><strong>{installing.name}</strong> wants to be told about host events. It asks for no permissions.</p>
+            {@render origin(installing)}
+          {:else if feedOnly}
             <h2 id="chrome-title">Let routines react to events</h2>
             <p>The routine you are saving starts when these events happen.</p>
           {:else}
@@ -934,7 +939,9 @@
           disabled={deciding || nothingSelected}
           aria-describedby={nothingSelected ? "chrome-nothing-selected" : undefined}
         >
-          {deciding ? "Working…" : approveLabel(current.kind)}
+          {deciding ? "Working…" : approveLabel(
+            current.kind === "install-approval" && current.prompt.grants.length === 0 ? "event-subscription" : current.kind,
+          )}
         </button>
       </div>
     </div>

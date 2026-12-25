@@ -682,6 +682,24 @@ describe("TrustedChrome action input", () => {
     // The read that failed is tried again while the question is open.
     await waitFor(() => expect(dialog.textContent).toContain("Chat: Part of Kestral"), { timeout: 3000 });
   });
+
+  it("does not offer to uncheck permissions when an app only asks for events", async () => {
+    const dialog = await open({
+      kind: "install-approval",
+      request_id: 33,
+      expires_at: "2099-01-01T00:00:00Z",
+      prompt: {
+        app_id: "reader",
+        app_display_name: "Reader",
+        event: { app_id: "reader", app_display_name: "Reader", topics: ["run-ended"] },
+        grants: [],
+      },
+    });
+
+    expect(dialog.textContent).not.toContain("Uncheck");
+    await fireEvent.click(screen.getByRole("button", { name: "Allow subscription" }));
+    expect(mocks.resolveInstallApproval).toHaveBeenCalledWith(33, true, []);
+  });
 });
 
 describe("TrustedChrome routine approvals", () => {
