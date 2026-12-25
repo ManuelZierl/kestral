@@ -1350,3 +1350,28 @@ fn rejects_symlink_payloads() {
     let error = package_digest(&source.0).unwrap_err();
     assert!(error.contains("symlinks are unsupported"), "{error}");
 }
+
+#[test]
+fn a_file_input_declaration_is_checked_before_install() {
+    let fixture = Scratch::new("file-input");
+    write_package(&fixture.0, &[]);
+    let mut value: Value =
+        serde_json::from_slice(&fs::read(fixture.0.join(APP_JSON)).unwrap()).unwrap();
+    value["backend"] =
+        json!({"kind": "mcp-stdio", "command": "node", "args": [], "authority_mode": "sandboxed"});
+    let mut refused = |schema: Value| {
+        value["manifest"]["capabilities"] = json!([{
+            "name": "extract",
+            "description": "Extract text",
+            "input_schema": schema,
+            "effect": "local-write"
+        }]);
+        structural_error(&serde_json::from_value(value.clone()).unwrap())
+    };
+    let file = json!({"file": {"type": "string"}});
+    let valid = json!({"type": "object", "x-kestral-file-input-v1": true, "properties": file, "required": ["file"]});
+    assert_eq!(refused(valid), None);
+    let optional = json!({"type": "object", "x-kestral-file-input-v1": true, "properties": file});
+    let error = refused(optional).unwrap();
+    assert!(error.contains("extract"), "{error}");
+}

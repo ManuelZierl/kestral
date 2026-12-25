@@ -70,6 +70,7 @@ mod remote_auth;
 mod routines;
 mod startup_grants;
 mod surface_actions;
+mod surface_files;
 mod surface_state;
 pub mod surface_ui;
 mod system_reset;
@@ -183,6 +184,8 @@ pub(crate) struct Host {
     /// Bounded app-private state for sandboxed surfaces. This is presentation
     /// state, not a capability path; open bindings still scope every access.
     surface_state: Arc<Mutex<surface_state::SurfaceStateStore>>,
+    /// Files that open surfaces are handing to their own backends.
+    surface_files: Arc<surface_files::SurfaceFiles>,
     /// Bounded app-owned domain data for backend-free packages. Access is
     /// scoped either by a live surface binding or a generated read capability.
     managed_data: Arc<Mutex<managed_data::ManagedDataStore>>,
@@ -1622,6 +1625,7 @@ async fn open_surface(
 /// already-closed or unknown binding is a no-op, so teardown never fails.
 #[tauri::command]
 async fn close_surface(host: HostState<'_>, binding: SurfaceBinding) -> Result<(), String> {
+    host.surface_files.release(&binding);
     with_kernel_blocking(host.kernel.clone(), move |kernel| {
         kernel.close_surface(&binding);
         Ok(())
@@ -2028,6 +2032,69 @@ async fn put_surface_state(
         )
 }
 
+/// The registered files and folders the app behind an open surface may use.
+#[tauri::command]
+fn list_surface_file_resources(
+    host: HostState<'_>,
+    binding: SurfaceBinding,
+) -> Result<Vec<file_resources::SurfaceFileResource>, CommandError> {
+    let registry = host
+        .file_resources
+        .lock()
+        .map_err(|_| "file resource registry lock poisoned".to_string())?;
+    with_kernel_now(&host.kernel, |kernel| {
+        kernel
+            .require_open_surface(&binding)
+            .map_err(|error| error.to_string())?;
+        Ok(surface_files::resources_for(
+            kernel,
+            &registry,
+            &binding.app_id,
+        ))
+    })
+}
+
+/// Collect one part of a file for a later action of the same surface.
+#[tauri::command]
+async fn put_surface_file_part(
+    host: HostState<'_>,
+    binding: SurfaceBinding,
+    part: surface_files::SurfaceFilePart,
+) -> Result<surface_files::SurfaceFileStatus, String> {
+    let open = binding.clone();
+    with_kernel_blocking(host.kernel.clone(), move |kernel| {
+        kernel
+            .require_open_surface(&open)
+            .map_err(|error| error.to_string())
+    })
+    .await?;
+    host.surface_files.append(&binding, &part)
+}
+
+/// Read one registered file completely, as one File Broker action of the
+/// surface, and hold it for a later action. The surface gets its size and
+/// SHA-256, never its content.
+#[tauri::command]
+async fn read_surface_file(
+    host: HostState<'_>,
+    binding: SurfaceBinding,
+    request: surface_files::SurfaceFileRequest,
+) -> Result<SurfaceActionOutcome, String> {
+    let host = host.inner().clone();
+    let outcome = submit_action_inner(
+        host.clone(),
+        binding.clone(),
+        surface_files::read_intent(&request),
+        app_host_kernel::ProgressReporter::default(),
+    )
+    .await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        surface_files::keep_read(&host.surface_files, &host.kernel, &binding, outcome)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 #[tauri::command]
 async fn managed_data_request(
     host: HostState<'_>,
@@ -2312,6 +2379,7 @@ fn build_host_with_lock(
     let kernel = Arc::new(Mutex::new(kernel));
     let config = Arc::new(Mutex::new(config));
     app_manager.set_app_config_source(&config);
+    let surface_files = app_manager.surface_files();
     let kernel_invoker =
         agent_worker::KernelInvokerClient::spawn(kernel.clone(), Some(config.clone()));
     kernel_invoker.use_file_resources(file_resources.clone());
@@ -2398,6 +2466,7 @@ fn build_host_with_lock(
         mcp_audit: Arc::new(AuditLog::new(Some(paths.mcp_audit_path().to_path_buf()))),
         surface_ui,
         surface_server: Mutex::new(None),
+        surface_files,
         surface_state: Arc::new(Mutex::new(surface_state::SurfaceStateStore::new(
             surface_state::data_root(paths.app_records_root()),
         ))),
@@ -2643,6 +2712,9 @@ pub fn run() {
             put_secret,
             put_mcp_http_auth_secret,
             put_surface_state,
+            list_surface_file_resources,
+            put_surface_file_part,
+            read_surface_file,
             request_app_grants,
             request_manifest_grant,
             list_package_permission_requests,

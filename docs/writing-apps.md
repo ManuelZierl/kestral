@@ -1641,6 +1641,49 @@ store. A compatible contract change writes one preserved pre-change snapshot
 before its first mutation. There is not yet an export/restore UI or general
 change-notification subscription.
 
+### Files for your backend
+
+A surface message is limited to 1 MiB, so a page cannot pass a larger file to its
+own backend as input. Instead, Kestral can hold one file of up to 8 MiB for an
+open surface and hand it to one action. This keeps one click one action, and the
+confirmation covers the whole file. Three calls are available:
+
+- `window.appHost.files.resources()` lists the registered files and folders the
+  owner granted your app through the File Broker. Each entry has `resource_id`,
+  `display_name`, `kind` (`file` or `directory`), `status` and `operations`. The
+  list holds nothing about other files and is empty without a grant.
+- `window.appHost.files.read({ resourceId, relativePath, maxBytes }, goal)` reads
+  one registered file completely. It is an ordinary File Broker `file.read`
+  action, so declare that intent on the surface. The owner sees the file and its
+  size. It returns the same outcome as `invoke`; a completed `result` holds
+  `total_bytes`, `truncated` and `sha256`, never the content. A file larger than
+  `maxBytes` is reported as `truncated` and not held.
+- `window.appHost.files.put(blob, onProgress)` hands over a file the person chose
+  in the page. It resolves with `{ received_bytes, total_bytes, sha256 }`, asks
+  nothing, and has no effect outside Kestral's memory.
+
+A capability opts in at the root of its input schema and takes the hash as an
+ordinary required string:
+
+```json
+{
+  "type": "object",
+  "x-kestral-file-input-v1": true,
+  "properties": { "file": { "type": "string", "pattern": "^[0-9a-f]{64}$" } },
+  "required": ["file"],
+  "additionalProperties": false
+}
+```
+
+Invoke it with that `sha256` as `file`. Your backend receives the content as
+`_kestral.file` in the tool arguments, with `sha256`, `size_bytes` and
+`content_base64`. An action that names a file Kestral no longer holds fails and
+says to choose it again. A new file replaces the surface's previous one; closing
+the surface or ten minutes without use removes it, and Kestral holds at most four
+such files at a time. The input schema of such a capability is checked at install.
+It works only from your own surface: another app cannot name your file, and it
+cannot be shared under **Share actions over MCP**.
+
 ### Private surface state
 
 `window.appHost.getState(key)` returns `{ revision, value }` for the open

@@ -20,6 +20,8 @@ use crate::errors::McpError;
 /// adapter's "a misbehaving server can never crash the host" guarantee does
 /// not survive.
 pub(crate) const MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
+/// Largest message this side sends: an 8 MiB file as base64 and its fields.
+pub(crate) const MAX_OUTBOUND_BYTES: usize = 12 * 1024 * 1024;
 
 /// Read one `\n`-terminated line, refusing to buffer past [`MAX_MESSAGE_BYTES`].
 ///

@@ -5,6 +5,7 @@ use super::{
     PreparedActivation, Weak,
 };
 use crate::agent_worker::{self, PackageWorkerAgentEngine, WorkerIsolation};
+use crate::surface_files::SurfaceFiles;
 use app_host_kernel::errors::KernelError;
 use app_host_kernel::ids::{ArtifactTypeName, SecretName};
 use app_host_kernel::invocation::{CapabilityOutcome, HandlerFailure, InvocationContext};
@@ -103,8 +104,12 @@ impl ActivationPreparation {
                 };
                 let secrets = deliverable_secrets(backend, &document.manifest.connectors);
                 let call = provider_tool_call(&client, config, secrets);
-                let handlers =
-                    handlers_for_capabilities(&document.manifest.capabilities, artifact_type, call);
+                let handlers = handlers_for_capabilities(
+                    &document.manifest.capabilities,
+                    artifact_type,
+                    call,
+                    &self.surface_files,
+                );
                 (handlers, Some(client))
             }
         };
@@ -426,12 +431,15 @@ fn handlers_for_capabilities(
     declarations: &[app_host_kernel::primitives::capability::CapabilityDeclaration],
     artifact_type: Option<ArtifactTypeName>,
     call: McpToolCall,
+    files: &Arc<SurfaceFiles>,
 ) -> BTreeMap<CapabilityName, CapabilityHandler> {
     declarations
         .iter()
         .map(|declaration| {
             let name = &declaration.name;
             let memory = crate::memory_contract::enabled(&declaration.input_schema);
+            let files =
+                crate::surface_files::enabled(&declaration.input_schema).then(|| files.clone());
             let tool = name.to_string();
             let call = call.clone();
             let artifact_type = artifact_type.clone();
@@ -442,6 +450,9 @@ fn handlers_for_capabilities(
                 let bound;
                 let arguments = if memory {
                     bound = crate::memory_contract::bind(&tool, input, context)?;
+                    &bound
+                } else if let Some(files) = &files {
+                    bound = files.bind(input, context)?;
                     &bound
                 } else {
                     input

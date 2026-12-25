@@ -39,8 +39,10 @@ use crate::package::{self, Backend, BackendAuthorityMode};
 use crate::publisher_trust::{
     PackageSignatureDocument, PublisherTrustStore, SignatureState, TrustRecord, TrustScope,
 };
+use crate::surface_files::SurfaceFiles;
 use crate::surface_ui::SurfaceUiBundle;
 use crate::surface_ui::SurfaceUiRegistry;
+use app_host_kernel::services::surfaces::SurfaceBinding;
 
 mod activation;
 mod backend_policy;
@@ -306,6 +308,8 @@ pub struct AppManager {
     /// Host-stored app config delivered to packaged MCP backends with each
     /// tool call. Unset in hosts that never deliver config.
     app_config: Option<Weak<Mutex<HostConfigService>>>,
+    /// Files app surfaces handed over for their own backends.
+    surface_files: Arc<SurfaceFiles>,
 }
 
 /// Everything that can be prepared without touching kernel state. In
@@ -333,6 +337,8 @@ pub(crate) struct ActivationPreparation {
     kernel_invoker: Option<KernelInvokerClient>,
     data_dir_override: Option<PathBuf>,
     app_config: Option<Weak<Mutex<HostConfigService>>>,
+    /// Files app surfaces handed over for their own backends.
+    surface_files: Arc<SurfaceFiles>,
 }
 
 pub(crate) struct DataMigrationPreparation {
@@ -508,6 +514,7 @@ impl AppManager {
             failures: BTreeMap::new(),
             clients: BTreeMap::new(),
             app_config: None,
+            surface_files: Arc::default(),
         })
     }
 
@@ -515,6 +522,22 @@ impl AppManager {
     /// Activations prepared afterwards read the current value on every call.
     pub fn set_app_config_source(&mut self, config: &Arc<Mutex<HostConfigService>>) {
         self.app_config = Some(Arc::downgrade(config));
+    }
+
+    /// The files app surfaces have handed over, shared with every backend
+    /// activated by this manager.
+    pub(crate) fn surface_files(&self) -> Arc<SurfaceFiles> {
+        self.surface_files.clone()
+    }
+
+    /// Hold a file for an open surface, as its page does over the bridge.
+    /// Returns the value of the action's `file` input.
+    pub fn hold_surface_file(
+        &self,
+        binding: &SurfaceBinding,
+        content: Vec<u8>,
+    ) -> Result<String, String> {
+        self.surface_files.hold(binding, content)
     }
 
     /// In-memory manager for tests (no persistence).
@@ -534,6 +557,7 @@ impl AppManager {
             failures: BTreeMap::new(),
             clients: BTreeMap::new(),
             app_config: None,
+            surface_files: Arc::default(),
         }
     }
 
@@ -1314,6 +1338,7 @@ impl AppManager {
             kernel_invoker,
             data_dir_override: None,
             app_config: self.app_config.clone(),
+            surface_files: self.surface_files.clone(),
         })
     }
 

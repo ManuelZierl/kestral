@@ -555,25 +555,27 @@ curl.exe -fL https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416
 
 1. Use `chat` for ordinary Chat threads or replace it with a named identity's
    exact `identity.…` app ID. Install `dist` from **Apps**. Keep the
-   management permissions exclusive to Documents. Sending a file segment is
-   `silent` because nothing becomes searchable, and listing is `silent` because
-   it only reads this library's names; preview, indexing and removal keep
-   per-use approval.
+   management permissions exclusive to Documents. Preview and indexing are
+   `notify` and listing is `silent`, because Kestral already asks you to confirm
+   every one of these clicks in its own window. To be asked in trusted chrome as
+   well, change them to per-use approval in **Settings → Permissions**. Removal
+   keeps per-use approval.
 2. Choose the source. For a file on the host, register it or its folder in
-   **Settings → File resources**, allow **Documents** to **Read in parts** and
-   enter the **Resource ID**, plus the relative path for a folder. Or use **Or
-   choose a file on this device**; its copy uses resource ID `device`
-   and the file name. Entering a Resource ID or path afterwards drops the
-   chosen file. Pick the format and select **Preview**. Documents moves
-   the file in 512 KiB parts. Kestral asks you to confirm each part, and to
-   approve each read of a file resource. The
-   progress bar and status line show which part or stage is running. If a file
-   resource changes meanwhile, the preview stops and nothing is indexed; try
-   again once the file is no longer being written. Check the
-   sample, the unread regions and the target principal, then **Index preview**
-   within two minutes. **Cancel preview** stops sending parts and discards the
-   selection; an active parser can finish locally but its result won't be
-   indexed automatically.
+   **Settings → File resources** and allow **Documents** to **Read** it, for a
+   folder also **List files**. It then appears under **Registered file or
+   folder**; select **Update list** if Documents was already open. The list
+   shows only what you allowed Documents to use. For a folder, **Show files**
+   lists its files. Select **Read file**; Kestral asks once, naming the file and
+   its size, and reads it completely. Or use **Or choose a file on this
+   device**, which needs no question yet. Choosing one kind drops the other.
+   Check the format and select **Preview**. Kestral asks once more, now for
+   sending that whole file to the Documents backend, and names it again; for a
+   file from this device it can only state the size. If a file changes while it
+   is read, nothing is kept; try again once it is no longer being written. Check
+   the sample, the unread regions and the target principal, then **Index
+   preview** within two minutes. **Cancel preview** discards the preview; an
+   active parser can finish locally but its result won't be indexed
+   automatically.
 3. In **Settings → Permissions → Add permission**, grant only the chosen
    principal `memory.query` from Documents with `memory-ns:chat` or the
    matching `memory-ns:identity.…` resource. Keep per-use approval. In a
@@ -589,9 +591,10 @@ curl.exe -fL https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416
    **Remove**. A failed step shows the reason, for example a damaged file, too
    many text parts or an expired preview.
    Repeat preview and indexing to replace a copy at the same ID and path.
-   **Remove indexed copy** removes the searchable rows, not the original,
-   backups, prior answers or preview/search artifacts. To remove a device copy,
-   choose the same file again or enter resource ID `device` and its file name.
+   **Remove indexed copy** removes the searchable rows of the chosen file, not
+   the original, backups, prior answers or preview/search artifacts. The list
+   also removes copies of files from this device and of files that are no longer
+   registered.
    Revoking file access does not remove copies. Purge artifacts separately.
 
 Open **Settings → App settings → Document budgets** to lower the maximum file
@@ -601,9 +604,9 @@ to searches after the next indexing, because the search runs without the
 settings screen). Other limits are fixed: 50 PDF pages (adjustable downward),
 8 megapixels per raster, 16 MiB expanded Office data, 8,192 chunks per file and
 65,536 per library. A parser has 30 CPU seconds, 40 seconds elapsed and 768 MiB
-of memory. The
-library stages parts in an anonymous temporary file and streams parser output
-to disk, so it never holds a whole file or extraction in memory.
+of memory. Kestral
+holds the chosen file in memory until you leave Documents, choose another file
+or ten minutes pass; the library streams parser output to disk.
 
 Documents reports regions it did not read instead of guessing them. The preview
 lists them under **Not read (needs vision)**, up to 256 per file. Each search

@@ -722,6 +722,7 @@ fn commands_without_refresh_scopes_are_reads_or_deliberate_exceptions() {
         "export_portable_profile",
         "managed_data_request",
         "open_surface",
+        "put_surface_file_part",
         "put_surface_state",
         // Changes routine state, which no scope covers yet.
         "set_routine_paused",
