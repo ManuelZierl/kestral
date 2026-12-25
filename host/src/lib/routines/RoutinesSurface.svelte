@@ -10,6 +10,7 @@
   import { openActivity, openArtifact } from "$lib/stores/navigation";
   import { approvalsAnswered, routineReview } from "$lib/stores/routineReview";
   import { capabilityLabel } from "$lib/system/capabilityLabel";
+  import { listenHostStateScope } from "$lib/hostTransport";
   import {
     createRoutine,
     deleteRoutine,
@@ -61,11 +62,20 @@
     return loadingInFlight;
   }
 
-  // An answer given in trusted chrome shows at once. A load already running may
-  // have read the list before the answer, so another one follows it.
+  // A load already running may have read the list before the change, so another
+  // one follows it.
+  const reload = () => void (loadingInFlight ?? Promise.resolve()).then(load);
+
+  // An answer given in trusted chrome shows at once.
   onMount(() => approvalsAnswered.subscribe((count) => {
-    if (count) void (loadingInFlight ?? Promise.resolve()).then(load);
+    if (count) reload();
   }));
+
+  // So does a change made in another browser of this host.
+  onMount(() => {
+    const listening = listenHostStateScope("routines", reload);
+    return () => void listening.then((stop) => stop());
+  });
 
   onMount(() => {
     void load();

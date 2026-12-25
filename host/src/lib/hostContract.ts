@@ -3,7 +3,7 @@
 
 import type { JsonObject, JsonValue } from "./api";
 
-export type HostStateScope = "apps" | "artifacts" | "chat" | "config" | "grants" | "mcp-export" | "profiles" | "publisher-trust" | "records" | "system-reset";
+export type HostStateScope = "apps" | "artifacts" | "chat" | "config" | "grants" | "mcp-export" | "profiles" | "publisher-trust" | "records" | "routines" | "system-reset";
 
 export interface HostCommands {
   app_surface_events: {
@@ -116,7 +116,7 @@ export interface HostCommands {
   create_routine: {
     args: { request: RoutineSpec };
     result: void;
-    refreshes: ["apps", "grants", "records"];
+    refreshes: ["apps", "grants", "records", "routines"];
   };
   delete_chat_thread: {
     args: { threadId: string };
@@ -151,7 +151,7 @@ export interface HostCommands {
   delete_routine: {
     args: { id: string };
     result: void;
-    refreshes: ["records"];
+    refreshes: ["records", "routines"];
   };
   disconnect_mcp_server: {
     args: { serverId: string };
@@ -479,7 +479,7 @@ export interface HostCommands {
   resolve_routine_approval: {
     args: { runId: string; approved: boolean };
     result: void;
-    refreshes: ["artifacts", "records"];
+    refreshes: ["artifacts", "records", "routines"];
   };
   revoke_grant: {
     args: { grantId: string };
@@ -545,6 +545,7 @@ export interface HostCommands {
   set_routine_paused: {
     args: { id: string; paused: boolean };
     result: void;
+    refreshes: ["routines"];
   };
   start_llm_oauth: {
     args: { connectorId: string };
@@ -583,7 +584,7 @@ export interface HostCommands {
   test_routine: {
     args: { id: string };
     result: void;
-    refreshes: ["artifacts", "records"];
+    refreshes: ["artifacts", "records", "routines"];
   };
   transcribe_chat_audio: {
     args: { provider: string; requestId: string; recording: Recording };
@@ -618,7 +619,7 @@ export interface HostCommands {
   update_routine: {
     args: { id: string; request: RoutineSpec };
     result: void;
-    refreshes: ["apps", "grants", "records"];
+    refreshes: ["apps", "grants", "records", "routines"];
   };
   upsert_connector_config: {
     args: { connector: ConnectorConfigView; acknowledgeDataEgress: boolean };
