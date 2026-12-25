@@ -692,7 +692,7 @@ The `manifest` can declare:
 | `capabilities` | Named actions through which this app, Chat, or another granted caller can do work. Each has an input and optional output JSON Schema plus an effect classification used for risk presentation and own-surface confirmation policy. |
 | `surfaces` | Focused panels, cards, forms, pickers, or dashboards that emit declared intents. |
 | `agents`, `skills`, `assistant_profiles`, `automations` | Data contributions interpreted by capable userland apps; the kernel does not become an agent or scheduler. Skills are reviewed, enabled, and digested by Chat but never grant authority. Assistant profiles reference locally declared skills and only suggest capabilities or an engine contract. |
-| `connectors` | Names and descriptions of required secrets, never secret values. |
+| `connectors` | Names and descriptions of required secrets, never secret values. The owner enters each value under **Settings → Apps**; packaged stdio backends receive it with each call (see [Backend kinds](#backend-kinds)). |
 | `artifact_types` | Schemas for durable outputs that the kernel stamps with provenance and other granted apps can compose through artifact capabilities. |
 | `artifacts.query` / `artifacts.read` | Read-only artifact access exposed by the bundled artifact browser app. Query returns metadata and provenance only; read returns bounded content for an exact authorized artifact ID. |
 | `extension_points` | Versioned contextual presentation seams exposed to other apps. |
@@ -786,6 +786,19 @@ remounts contributed surfaces when the active resource or observed revision
 changes, so the init context cannot silently refer to a previous conversation
 snapshot. A thread resource ID identifies the scope to request; it does not
 grant access.
+
+Chat's `thread-principal-actions` v1 extension point is mounted in the same
+place, for apps that keep data per person or role. Its context is
+`{ thread_id, resource_id, revision, principal }`, where `principal` is `chat`
+for an ordinary conversation or the `identity.<uuid>` ID of the
+[named identity]({{ internal_link_prefix }}{% link permissions-and-files.md %}#named-identities)
+the conversation belongs to. Kestral remounts the surface when the principal
+changes, which is possible only before the first message. Contribute one surface
+to this point or to `thread-actions`, not both, or it appears twice. The
+principal is context, not authority: it says whose conversation this is, while
+the app's own grants decide what it may read or write. Skip the conversation
+instead of falling back to `chat` when you hold nothing for its principal. Use
+`thread-actions` when you do not need the principal.
 
 ### Chat thread reads
 
@@ -1373,7 +1386,44 @@ A saved change applies to the next call without a restart. The host validates
 saved settings against the declared schema, but the backend must still validate
 what it receives. Settings are not secret: they are plain host config shown in
 **Settings**, and the app's own surface can read and write them through the
-surface bridge. Apps without a config section receive no `_meta`.
+surface bridge. An app without a config section does not receive this key.
+
+A packaged `mcp-stdio` or `executable` backend whose manifest declares
+`connectors` also receives its own secrets with every `tools/call`, as
+`params._meta["kestral/app-secrets"]`:
+
+```json
+{
+  "connectors": [{
+    "name": "example-service",
+    "description": "API key, sent only to https://api.example.com.",
+    "secret_names": ["example_api_key"]
+  }]
+}
+```
+
+```json
+{"_meta": {"kestral/app-secrets": {"example_api_key": "…"}}}
+```
+
+- **Settings → Apps** shows one write-only field per `secret_names` entry. The
+  value goes to the operating system credential vault, and the app's surfaces
+  cannot read it.
+- The object holds only names this manifest lists in `secret_names` and only
+  values the owner has stored. A missing name means the owner has not entered
+  it; fail with an error that names the setting. `secret_prefixes` entries are
+  not delivered.
+- A saved or cleared value applies to the next call. Read the key from each
+  call instead of keeping it, and do not write it to files or to standard
+  error, which the host can pass on to its own diagnostics.
+- Send a secret only to a fixed destination and never follow a redirect with
+  it.
+- The host replaces verbatim copies of a delivered secret of four or more
+  characters in results and error text with `[redacted]`. This catches
+  accidents only: an encoded, split or shortened copy is not recognized.
+- An `mcp-streamable-http` backend is a separate network party and never
+  receives secrets. Neither do agent workers, app-data migration commands, or
+  the backend's environment and arguments.
 
 The general executable contract is deliberately MCP stdio rather than a second
 backend RPC protocol. The language-neutral host therefore only selects and runs
@@ -1687,9 +1737,9 @@ Kestral checkout.
 
 ## Current parity limit
 
-Packaged MCP backends do not yet receive broker-mediated own secrets, initiate
-child Runs, consume minimized host events, or propose multiple independently
-typed artifacts through the child protocol. Build those behaviors through
+Packaged MCP backends do not yet initiate child Runs, consume minimized host
+events, or propose multiple independently typed artifacts through the child
+protocol. Packaged `mcp-streamable-http` backends receive no secrets. Build those behaviors through
 host-mediated capabilities rather than bypassing the boundary.
 
 Kestral 0.1 accepts package directories, public HTTPS Git repositories, and

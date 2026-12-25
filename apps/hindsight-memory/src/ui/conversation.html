@@ -109,9 +109,28 @@ async function finishSync(result, fingerprint, summary) {
   if (operation) await applyContext(operation);
 }
 
+const isIdentity = () => context.principal !== "chat";
+
+// Storing in Chat's memory instead would mix two principals, so an identity's
+// conversation without its own namespace is skipped.
+function describeSkip(result) {
+  return result.available_namespaces > 0
+    ? "Memory is paused: this identity has several namespaces. Choose one with Change namespace."
+    : "Memory is skipped: this conversation's identity has no memory namespace. Create one for it in Hindsight Memory.";
+}
+
+// Earlier versions could not see identities and stored such conversations in
+// Chat's memory. Only the owner decides whether to delete those copies.
+function describeForeign(result) {
+  if (!result.foreign_captures?.length) return "";
+  const titles = [...new Set(result.foreign_captures.map((entry) => entry.namespace_title))].join(", ");
+  return ` An earlier copy of this conversation is still in another principal's memory (${titles}). Forget that source in Hindsight Memory to remove it.`;
+}
+
 function describe(result) {
   const parts = [];
   if (result.excluded) return "Memory is off for this conversation.";
+  if (result.capture.status === "no-namespace") return describeSkip(result) + describeForeign(result);
   const capture = { retained: "conversation stored", updated: "conversation updated", unchanged: "conversation already stored", empty: "nothing to store yet", failed: `not stored (${result.capture.error})` }[result.capture.status];
   if (capture) parts.push(capture);
   const recall = result.recall.status === "ok"
@@ -122,7 +141,7 @@ function describe(result) {
         ? "this namespace is not available to Chat"
         : null;
   if (recall) parts.push(recall);
-  return parts.length ? `Memory (${result.namespace}): ${parts.join("; ")}.` : "Automatic memory is off. Turn it on in Hindsight Memory.";
+  return parts.length ? `Memory (${result.namespace}): ${parts.join("; ")}.${describeForeign(result)}` : "Automatic memory is off. Turn it on in Hindsight Memory.";
 }
 
 function renderToggle(excluded) {
@@ -143,7 +162,7 @@ async function sync() {
   if (!capture && !recall) {
     // Recalled context from before the switch was turned off must not stay.
     if (saved.value?.injected) {
-      const result = await own("sync_thread", { thread_id: context.thread_id, title: "", capture: false, recall: false, messages: [], retract_context: true }, "Remove recalled memories from this conversation");
+      const result = await own("sync_thread", { thread_id: context.thread_id, principal: context.principal, title: "", capture: false, recall: false, messages: [], retract_context: true }, "Remove recalled memories from this conversation");
       await finishSync(result, null, "Automatic memory is off. Turn it on in Hindsight Memory.");
     }
     return show("Automatic memory is off. Turn it on in Hindsight Memory.", "muted");
@@ -152,22 +171,26 @@ async function sync() {
   const last = messages[messages.length - 1];
   // Injecting context bumps the thread revision and remounts this card; the
   // fingerprint of completed messages stops that from syncing again.
-  const fingerprint = `${capture}|${recall}|${messages.length}|${last ? last.message_id : "none"}`;
+  // An identity's conversation carries its principal, so one an earlier
+  // version synced to Chat's memory syncs again under the right owner.
+  const fingerprint = `${capture}|${recall}|${messages.length}|${last ? last.message_id : "none"}${isIdentity() ? `|${context.principal}` : ""}`;
   if (saved.value?.fingerprint === fingerprint) return show(saved.value.summary ?? "Memory is up to date.", "muted");
   if (messages.length === 0) return show("Memory will start after the first reply.", "muted");
   show("Updating memory…", "muted");
-  const result = await own("sync_thread", { thread_id: context.thread_id, title, capture, recall, messages, retract_context: saved.value?.injected === true }, "Update memory for this conversation");
+  const result = await own("sync_thread", { thread_id: context.thread_id, principal: context.principal, title, capture, recall, messages, retract_context: saved.value?.injected === true }, "Update memory for this conversation");
   const summary = describe(result);
-  await finishSync(result, fingerprint, summary);
+  const skipped = result.capture.status === "no-namespace";
+  // A skip is not saved as done, so a namespace created later is used.
+  await finishSync(result, skipped ? null : fingerprint, summary);
   renderToggle(result.excluded);
-  show(summary, result.capture.status === "failed" || result.recall.status === "failed" ? "warn" : "");
+  show(summary, skipped || result.foreign_captures?.length || result.capture.status === "failed" || result.recall.status === "failed" ? "warn" : "");
 }
 
 $("#toggle").addEventListener("click", async () => {
   const excluded = $("#toggle").dataset.excluded !== "true";
   $("#toggle").disabled = true;
   try {
-    const policy = await own("set_thread_policy", { thread_id: context.thread_id, excluded }, excluded ? "Turn memory off for this conversation" : "Turn memory on for this conversation");
+    const policy = await own("set_thread_policy", { thread_id: context.thread_id, principal: context.principal, excluded }, excluded ? "Turn memory off for this conversation" : "Turn memory on for this conversation");
     const removeContext = excluded && saved.value?.injected === true;
     await saveState({ ...saved.value, excluded, injected: removeContext ? false : saved.value?.injected === true, fingerprint: null });
     if (removeContext) await applyContext({ kind: "remove", item_id: CONTEXT_ITEM, revision: policy.context_revision });
@@ -184,7 +207,11 @@ $("#namespace").addEventListener("click", async () => {
   try {
     const status = await own("status", {}, "List memory namespaces");
     const select = $("#namespace-select");
-    select.replaceChildren(...status.namespaces.filter((ns) => ns.chat_access && ns.principal === "chat").map((ns) => Object.assign(document.createElement("option"), { value: ns.namespace, textContent: ns.title })));
+    const option = (value, textContent) => Object.assign(document.createElement("option"), { value, textContent });
+    const usable = status.namespaces.filter((ns) => ns.chat_access && ns.principal === context.principal);
+    if (usable.length === 0) return show(isIdentity() ? "This conversation's identity has no available memory namespace. Create one for it in Hindsight Memory." : "No namespace is available to Chat.", "warn");
+    select.replaceChildren(option("", "Choose a namespace"), ...usable.map((ns) => option(ns.namespace, ns.title)));
+    select.value = "";
     select.hidden = false;
     select.focus();
   } catch (error) {
@@ -193,8 +220,9 @@ $("#namespace").addEventListener("click", async () => {
 });
 
 $("#namespace-select").addEventListener("change", async (event) => {
+  if (event.target.value === "") return;
   try {
-    const policy = await own("set_thread_policy", { thread_id: context.thread_id, namespace: event.target.value }, "Use another memory namespace for this conversation");
+    const policy = await own("set_thread_policy", { thread_id: context.thread_id, principal: context.principal, namespace: event.target.value }, "Use another memory namespace for this conversation");
     const injected = saved.value?.injected === true;
     await saveState({ ...saved.value, fingerprint: null, injected: false });
     // Context recalled from the previous namespace must not outlive the switch.
@@ -209,7 +237,7 @@ $("#namespace-select").addEventListener("change", async (event) => {
 window.appHost.onInit(async (init) => {
   context = init.extensionContext;
   try {
-    if (!context?.thread_id || !context?.resource_id) throw new Error("no conversation context");
+    if (!context?.thread_id || !context?.resource_id || !context?.principal) throw new Error("no conversation context");
     saved = (await window.appHost.getState(stateKey())) ?? { revision: 0, value: null };
     await sync();
   } catch (error) {

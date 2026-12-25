@@ -153,22 +153,32 @@ async fn activate_managed_app_checked(
             .map_err(|error| format!("app approval task failed: {error}"))?;
     let surface_ui = host.surface_ui.clone();
     let manager = host.app_manager.clone();
+    let config = host.config.clone();
     let result = with_kernel_blocking(host.kernel.clone(), move |kernel| {
-        let mut manager = manager
-            .lock()
-            .map_err(|_| "app manager lock poisoned".to_string())?;
-        let mut surface_ui = surface_ui
-            .lock()
-            .map_err(|_| "surface UI registry lock poisoned".to_string())?;
-        manager
-            .commit_kernel_activation(
-                kernel,
-                &mut surface_ui,
-                &app_id,
-                approval,
-                activation.continuation,
-            )
-            .map_err(|error| error.reason)
+        let owner = activation.continuation.app_id.clone();
+        with_manager_and_surfaces(&manager, &surface_ui, |manager, surface_ui| {
+            manager
+                .commit_kernel_activation(
+                    kernel,
+                    surface_ui,
+                    &app_id,
+                    approval,
+                    activation.continuation,
+                )
+                .map_err(|error| error.reason)
+        })?;
+        // The manager lock is free again: other paths take config before it.
+        let Err(error) = restore_app_secrets(kernel, &config, &owner) else {
+            return Ok(());
+        };
+        let error = format!("stored secrets could not be read: {error}");
+        let undone = with_manager_and_surfaces(&manager, &surface_ui, |manager, surface_ui| {
+            manager.undo_kernel_activation(kernel, surface_ui, &app_id)
+        });
+        Err(match undone {
+            Ok(()) => error,
+            Err(rollback) => format!("{error}; activation rollback failed: {rollback}"),
+        })
     })
     .await;
     if let Err(error) = result {
@@ -178,6 +188,36 @@ async fn activate_managed_app_checked(
         return Err(error);
     }
     Ok(())
+}
+
+fn with_manager_and_surfaces<T>(
+    manager: &Mutex<AppManager>,
+    surface_ui: &Mutex<SurfaceUiRegistry>,
+    change: impl FnOnce(&mut AppManager, &mut SurfaceUiRegistry) -> Result<T, String>,
+) -> Result<T, String> {
+    let mut manager = manager
+        .lock()
+        .map_err(|_| "app manager lock poisoned".to_string())?;
+    let mut surface_ui = surface_ui
+        .lock()
+        .map_err(|_| "surface UI registry lock poisoned".to_string())?;
+    change(&mut manager, &mut surface_ui)
+}
+
+fn restore_app_secrets(
+    kernel: &mut Kernel,
+    config: &Mutex<HostConfigService>,
+    app_id: &AppId,
+) -> Result<(), String> {
+    let names = kernel
+        .installed_app(app_id)
+        .map_err(|error| error.to_string())?
+        .manifest
+        .declared_secret_names();
+    config
+        .lock()
+        .map_err(|_| "config lock poisoned".to_string())?
+        .restore_app_secrets(kernel, app_id, names)
 }
 
 async fn prepare_journaled_activation(

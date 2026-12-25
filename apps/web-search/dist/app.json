@@ -1,7 +1,7 @@
 {
   "format_version": 1,
   "id": "com.ma-zierl.web-search",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "display_name": "Web Search",
   "description": "Search the web through a service you choose and read selected result pages.",
   "license": "MIT",
@@ -110,6 +110,15 @@
         ]
       }
     ],
+    "connectors": [
+      {
+        "name": "brave-search",
+        "secret_names": [
+          "brave_api_key"
+        ],
+        "description": "API key for the brave search service. It is sent only to https://api.search.brave.com. Brave's standard terms do not allow storing results, and Kestral keeps them as artifacts, so check that your plan includes storage rights."
+      }
+    ],
     "config_declarations": [
       {
         "name": "search",
@@ -133,9 +142,10 @@
               "enum": [
                 "wikipedia",
                 "stackoverflow",
-                "searxng"
+                "searxng",
+                "brave"
               ],
-              "description": "Where searches are sent. searxng also needs the address below. Chat and the model cannot change it."
+              "description": "Where searches are sent. searxng also needs the address below, brave the API key saved in these settings. Chat and the model cannot change it."
             },
             "searxng_url": {
               "type": "string",
@@ -257,7 +267,7 @@
   "integrity": {
     "algorithm": "sha256",
     "assets": {
-      "backend/server.mjs": "sha256-b155d5adda8e5c56984ea630236b1ed701423a018165512e2ca6fe24ea4a5055"
+      "backend/server.mjs": "sha256-f84644607c8e076bdbab4b010827719dbaf01596049d64e5048803f4a62eb8f6"
     }
   }
 }

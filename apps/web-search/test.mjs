@@ -7,7 +7,7 @@ import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import {
-  CONFIG_META_KEY, defaults, fetchPage, get, pageText, publicIPv4, readBody, search, settings,
+  BRAVE_KEY, CONFIG_META_KEY, SECRETS_META_KEY, defaults, fetchPage, get, pageText, publicIPv4, readBody, search, settings,
 } from "./dist/backend/server.mjs";
 
 const signal = new AbortController().signal;
@@ -95,6 +95,70 @@ test("SearXNG is queried only at the configured address and unsafe results are d
   }
 });
 
+test("Brave receives the owner's key only at its fixed address", async () => {
+  const config = settings({ backend: "brave", max_results: 2 });
+  const key = "BSA-test-key-0123456789";
+  const secrets = { [BRAVE_KEY]: ` ${key}\n` };
+  const requests = [];
+  const answer = response => (url, options) => { requests.push({ url, options }); return response; };
+  const found = ok({ type: "search", query: { original: "x" }, web: { results: [
+    { url: "http://plain.example/", title: "Plain", description: "x" },
+    { url: "https://news.example/a", title: "News &amp; more", description: "Fresh <strong>report</strong>" },
+    { url: "https://second.example/", title: "Second", description: "Two" },
+    { url: "https://third.example/", title: "Over budget" },
+  ] } });
+  const result = await search({ query }, { signal, config, secrets, fetch: answer(found) });
+  const [{ url, options }] = requests;
+  assert.equal(url.origin + url.pathname, "https://api.search.brave.com/res/v1/web/search");
+  assert.equal(url.searchParams.get("q"), query);
+  assert.equal(url.searchParams.get("count"), "2");
+  assert.ok(!url.href.includes(key), "the key never enters a URL");
+  assert.deepEqual(options.headers, { Accept: "application/json", "X-Subscription-Token": key });
+  assert.equal(options.ownerDestination, false);
+  assert.equal(result.backend, "brave");
+  assert.deepEqual(result.sources.map(source => [source.url, source.excerpt]),
+    [["https://news.example/a", "Fresh report"], ["https://second.example/", "Two"]]);
+  assert.ok(!JSON.stringify(result).includes(key));
+  assert.deepEqual((await search({ query }, { signal, config, secrets, fetch: answer(ok({ query: {} })) })).sources, []);
+
+  // The answer Brave gave an invalid key on 2026-12-22.
+  const refused = { status: 422, body: Buffer.from('{"error":{"code":"SUBSCRIPTION_TOKEN_INVALID","status":422},"type":"ErrorResponse"}') };
+  for (const [response, message] of [
+    [refused, /refused the saved API key/], [{ status: 422, body: Buffer.from("{}") }, /HTTP 422/],
+    [{ status: 429, body: Buffer.alloc(0) }, /quota/], [{ status: 302, location: "https://evil.example/", body: Buffer.alloc(0) }, /redirects are disabled/],
+    [ok({}), /Invalid search result list/],
+  ]) await assert.rejects(search({ query }, { signal, config, secrets, fetch: answer(response) }), error => {
+    assert.match(error.message, message);
+    return !error.message.includes(key);
+  });
+  const sent = requests.length;
+  for (const bad of [undefined, {}, { [BRAVE_KEY]: "  " }, { [BRAVE_KEY]: "bad key\r\nHost: evil.example" }]) {
+    await assert.rejects(search({ query }, { signal, config, secrets: bad, fetch: answer(found) }),
+      error => /API key/.test(error.message) && !error.message.includes("evil"));
+  }
+  assert.equal(requests.length, sent, "nothing is sent without a usable key");
+
+  // No other service ever receives it.
+  for (const backend of ["wikipedia", "stackoverflow", "searxng"]) {
+    await search({ query }, { signal, config: settings({ backend, searxng_url: "http://localhost:1" }), secrets,
+      fetch: (_, { headers }) => { assert.equal(headers, undefined); return ok({ batchcomplete: true, items: [], results: [] }); } });
+  }
+});
+
+test("a redirect receives no request headers", async () => {
+  const headers = [];
+  const server = await local((request, response) => {
+    headers.push([request.url, request.headers["x-subscription-token"]]);
+    response.writeHead(302, { Location: "/elsewhere" }).end();
+  });
+  try {
+    await get(new URL("/first", server.url), { signal, maxBytes: 1024, ownerDestination: true, headers: { "X-Subscription-Token": "k" } });
+    assert.deepEqual(headers, [["/first", "k"]]);
+  } finally {
+    server.close();
+  }
+});
+
 test("network guards refuse private destinations, oversized bodies and slow servers", async () => {
   const server = await local((request, response) => {
     if (request.url === "/large") return response.end(Buffer.alloc(17 * 1024));
@@ -159,10 +223,28 @@ test("pages are read only after a search returned them, within the same site", a
   assert.equal(pageText("<svg><text>x</text></svg>a &bogus; &#0;"), "a &bogus; &#0;");
 });
 
+test("page text prefers the main content over site navigation", () => {
+  const long = "Body text. ".repeat(40).trim();
+  const site = body => `<body><header>Site <nav>Home About</nav></header>${body}<footer>Imprint</footer></body>`;
+  assert.equal(pageText(site(`<main><header><h1>Title</h1></header><nav>Contents</nav><p>${long}</p><aside>Related</aside></main>`)), `Title ${long}`);
+  assert.equal(pageText(site(`<div role="main"><div>One</div> <div role="navigation"><div>Skip</div></div>${long}</div><p>After</p>`)), `One ${long}`);
+  assert.equal(pageText(site(`<article>${long}</article><aside><article>Teaser</article></aside>`)), long);
+  assert.equal(pageText(site(`<p>${long}</p>`)), long);
+  // Empty or token landmarks do not hide the page.
+  assert.equal(pageText(`<main id="app"></main><nav>Menu</nav><div>${long}</div>`), long);
+  assert.equal(pageText(`<main>Loading</main><div>${long}</div>`), `Loading ${long}`);
+  assert.equal(pageText("<nav>Only a menu</nav>"), "Only a menu");
+  // Unclosed and cut markup hides nothing after it.
+  assert.equal(pageText(`<nav>Menu<p>${long}</p>`), `Menu ${long}`);
+  assert.equal(pageText(`<nav>Menu<main>${long}`), long);
+  assert.equal(pageText(`<main>${long}<nav>cut</main><p>After</p>`), `${long} cut`);
+  assert.equal(pageText(`<main>${long}</main></main></nav><p>After</p>`), long);
+});
+
 test("page text survives hostile, cut and unclosed markup", async () => {
   // Quadratic matching here would block the time limit and cancellation.
   const started = performance.now();
-  for (const unclosed of ["<!--", "<svg ", "<script>", "<a ", "<title"]) pageText(unclosed.repeat(2 ** 21 / unclosed.length));
+  for (const unclosed of ["<!--", "<svg ", "<script>", "<a ", "<title", "<nav>a", "<main>a", "<main>a<nav>b</main>", "<nav>a</nav>", "<div role=main>a<div role=navigation>b", "<p role ", "<p role="]) pageText(unclosed.repeat(2 ** 21 / unclosed.length));
   assert.ok(performance.now() - started < 5000);
   assert.equal(pageText("<head><title>T</title><body>Omitted end tags<script>const secret ="), "Omitted end tags");
   assert.equal(pageText(`<script>"<!--"</script>Kept <img src="data:${"A".repeat(5000)}">1 < 2`), "Kept 1 < 2");
@@ -235,6 +317,9 @@ test("the MCP loop serves one call at a time, honours cancellation and reads set
   const found = await call(5, "web.search", { query: "fast" });
   assert.equal(found.structuredContent.backend, "searxng");
   assert.equal(found.structuredContent.sources[0].url, "https://one.example/");
+
+  const keyless = await call(9, "web.search", { query: "fast" }, { [CONFIG_META_KEY]: { ...defaults, backend: "brave" }, [SECRETS_META_KEY]: {} });
+  assert.match(keyless.content[0].text, /Search failed: Save a Brave Search API key/);
 
   const invalid = await call(6, "web.search", { query: "fast" }, { [CONFIG_META_KEY]: { backend: "bing" } });
   assert.match(invalid.content[0].text, /Search failed: Search service must be one of/);

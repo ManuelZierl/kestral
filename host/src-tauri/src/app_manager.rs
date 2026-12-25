@@ -1434,6 +1434,22 @@ impl AppManager {
         Ok(())
     }
 
+    /// Take back a committed activation that cannot be completed. The screens
+    /// and the backend session go first, so they never outlive a kernel error;
+    /// the kernel then drops the app with its grants in both directions. The
+    /// caller still holds the backend client and shuts it down.
+    pub(crate) fn undo_kernel_activation(
+        &mut self,
+        kernel: &mut Kernel,
+        surface_ui: &mut SurfaceUiRegistry,
+        id: &str,
+    ) -> Result<(), String> {
+        let app_id = AppId::new(id);
+        surface_ui.remove_app(&app_id);
+        self.clients.remove(id);
+        kernel.uninstall(&app_id).map_err(|error| error.to_string())
+    }
+
     /// Remove an app from the kernel and stop everything host-side that carried
     /// its authority: backend session, sandboxed UI bundles. The kernel handles
     /// grants (both directions), runs, surfaces, and broker secrets.
