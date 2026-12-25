@@ -15,6 +15,10 @@ export interface HostCommands {
     result: AppStatusView[];
     refreshes: ["apps", "artifacts", "chat", "config", "grants", "records"];
   };
+  arm_microphone_capture: {
+    args: {};
+    result: void;
+  };
   artifact_retention: {
     args: {};
     result: Record<string, number>;

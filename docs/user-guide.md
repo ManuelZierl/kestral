@@ -381,9 +381,36 @@ Dictation needs a microphone, a browser or webview with `MediaRecorder`
 and microphone access, and a granted `speech.transcribe` provider. Use a
 trusted HTTPS origin for browser access. A reverse proxy that sends a
 `Permissions-Policy` header must allow `microphone=(self)`, as in the
-[browser deployment example]({{ internal_link_prefix }}{% link deployment-modes.md %}). Native webview
-permissions and mobile recording formats vary; these environments are not
-yet qualified.
+[browser deployment example]({{ internal_link_prefix }}{% link deployment-modes.md %}).
+
+| Where Kestral runs | Format sent to the provider | Checked with |
+|---|---|---|
+| Chromium browser | WebM, Opus | A fake microphone, the browser client and `host-server` |
+| Windows desktop app (WebView2) | WebM, Opus | A fake microphone and the real desktop app |
+| Linux desktop app (WebKitGTK) | Ogg, Opus | A virtual microphone, the `.deb` and the AppImage |
+| Safari on iOS, Chrome on Android, Firefox, desktop Safari | Chosen from what the browser offers | Not checked |
+
+In the desktop app, pressing **Dictate** is the permission: Kestral opens the
+microphone for that recording and stores no permission. Operating-system
+microphone settings still apply. In a browser, the browser asks you and may
+remember the answer.
+
+On Linux, the AppImage contains the audio plugins that recording needs. The
+`.deb` recommends `gstreamer1.0-plugins-bad`, which `apt` normally installs with
+it. Without that package **Dictate** reports that no audio format is supported.
+
+To check a phone, open Kestral through its HTTPS address, then:
+
+1. Press **Dictate** and refuse the microphone. Kestral must report the denied
+   permission and keep your draft.
+2. Allow the microphone, record a sentence, press **Stop** and check that the
+   browser's microphone indicator goes out.
+3. Press **Transcribe**, approve it, and check that all words arrive at the
+   cursor and nothing is sent.
+4. Record again and press **Cancel**; then record once more, switch to
+   another app while recording, and return.
+5. Turn off the network before **Transcribe**. Kestral must report an error and
+   keep both the draft and the clip.
 
 The [Local Dictation app](https://github.com/ManuelZierl/kestral/tree/main/apps/dictation)
 requires Node.js 22 on the host. Run a trusted Whisper-compatible server
@@ -397,19 +424,21 @@ and in the backend arguments. Only `http`
 or `https` URLs on `127.0.0.1` or `[::1]` are accepted; the build and the
 backend refuse any other host, credentials or fragments. To change it later,
 uninstall the app and install the rebuilt package. Choose a server that
-accepts your browser's WebM, MP4 or Ogg audio. Install the app's `dist`
+accepts WebM, MP4 or Ogg audio, as listed above. Install the app's `dist`
 directory under **Apps → Install an app**.
 It requires the unsafe native backend opt-in. Review its unsandboxed authority
 and grant Chat the requested approval-required transcription permission.
 
-Choose **Dictate**, allow microphone access, then **Stop**. Recording ends
+Choose **Dictate**, allow microphone access, then **Stop**. The Linux
+desktop app then shows **Finishing recording…** for about a second more, with
+the microphone still open, so the last words are kept. Recording ends
 after two minutes and clips over 720 KB are rejected. Choose a language or
 automatic detection. **Transcribe** sends audio to the host and the selected
 app for processing. Review the provider before approving; a different app
 may send audio off-device. The app uses host loopback only, keeps audio
 in memory and creates no recording artifact. Check the speech server's own
-retention policy. The transcript is inserted at the cursor for editing and is
-not sent as a Chat message until you send it.
+retention policy. The transcript is inserted at the cursor, separated from the
+words around it, and is not sent as a Chat message until you send it.
 
 On failure, retry the clip or choose **Cancel** to discard it. Switching
 threads discards the clip. Cancellation cannot undo already transmitted
@@ -420,8 +449,9 @@ a bounded preview of encoded audio.
 
 The [Web Search app](https://github.com/ManuelZierl/kestral/tree/main/apps/web-search)
 searches English Wikipedia articles, Stack Overflow questions, or the general
-web through a [SearXNG](https://docs.searxng.org/) instance you choose, and can
-read the text of a page a search returned. It is not a crawler. On the host,
+web through a [SearXNG](https://docs.searxng.org/) instance you choose or the
+[Brave Search API](https://brave.com/search/api/), and can read the text of a
+page a search returned. It is not a crawler. On the host,
 install Node.js 22. In **Apps → Install an app → Public Git URL**, enter
 `https://github.com/ManuelZierl/kestral/tree/main/apps/web-search`. This unsigned network backend runs
 **unsandboxed** and requires the host's unsafe native backend opt-in. Review
@@ -432,12 +462,21 @@ limits**, then select **Save**. Chat and the model cannot change it.
 
 | Setting | Meaning | Default and bounds |
 |---|---|---|
-| **Search service** | A menu of `wikipedia`, `stackoverflow` and `searxng`. A failed search names the next step. | `wikipedia` |
+| **Search service** | A menu of `wikipedia`, `stackoverflow`, `searxng` and `brave`. A failed search names the next step. | `wikipedia` |
 | **SearXNG address** | Your SearXNG instance, used by `searxng`. It must allow JSON output (`search.formats` includes `json`). Use `https://`, or `http://` only for `localhost` or `127.0.0.1`. | empty |
 | **Results per search** | Most sources one search returns | 3, from 1 to 5 |
 | **Time limit in seconds** | Limit for one search or page read | 10, from 1 to 30 |
 | **Response size limit in KiB** | Most data one search or page read downloads. A larger search response fails; a larger page is read up to this point. | 512, from 16 to 2048 |
 | **Page text limit in characters** | Most page text one read keeps | 6000, from 500 to 20000 |
+
+The `brave` service needs your own API key. Enter it under
+**brave-search credentials** in the same settings and select **Save key**.
+Kestral stores the key in your operating system's credential vault, passes it to
+this app only while a call runs, and the app sends it only to `https://api.search.brave.com`,
+never after a redirect. Brave may charge for requests. Its
+[standard terms](https://api-dashboard.search.brave.com/terms-of-service) do not
+allow storing search results, and Kestral keeps results as artifacts, so use a
+plan with storage rights or choose another service.
 
 Open **Web Search → Search** to submit a public query directly, or **Read a
 result** with the exact URL of a source an earlier search returned. To let
@@ -453,16 +492,16 @@ so keep both grants approval-required.
 The selected service receives the query; each result's site receives a page
 request when you approve reading it. The selected Chat provider can receive
 excerpts and page text, which are untrusted and may contain misleading
-instructions. Wikipedia and Stack Overflow are contacted only through their
-fixed HTTPS APIs. The SearXNG address is your own configuration: it may be on
+instructions. Wikipedia, Stack Overflow and Brave Search are contacted only
+through their fixed HTTPS APIs. The SearXNG address is your own configuration: it may be on
 your local network, and query text cannot change it. Search redirects are
 refused. Pages are read only over HTTPS from public addresses, only when a
 search since Web Search last started returned that exact URL, and follow at
-most three redirects within the same site. Each excerpt is limited to 900
+most three redirects within the same site. When a page marks its main content,
+its menus, sidebars and footers are left out of the text. Each excerpt is limited to 900
 characters. Cancellation cannot recall an already transmitted query. Network
 errors, rate limits, invalid settings and missing tools do not produce
-evidence. API-key services such as the Brave Search API are not supported,
-because packaged app backends cannot receive stored credentials.
+evidence, and neither does a missing or refused Brave key.
 
 **Retrieved sources** shows provider-supplied excerpts, authors, timestamps
 and links from search and page artifacts attached to that reply. Matching

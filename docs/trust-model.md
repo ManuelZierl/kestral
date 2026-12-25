@@ -136,6 +136,17 @@ authority. A sandboxed app surface does not sandbox its backend.
   names, and broker-filtered snapshots expose values only to the authorized
   invocation boundary. Clearing a secret applies to later invocations; it does
   not revoke a value already copied into an in-flight invocation snapshot.
+- **Packaged backend secrets:** a packaged stdio backend receives the values
+  the owner stored for the secret names its own manifest declares. They come
+  from the broker snapshot of the invocation being served and travel over that
+  process's private pipe with the call, never in its environment, arguments,
+  capability input, Run records, or a surface. Packaged HTTP endpoints receive
+  none. The host removes verbatim copies from results and errors before they
+  become Run output or artifacts. This is protection against accidents: a
+  backend that holds a secret can encode it, write it to disk or its error
+  stream, or send it anywhere its operating-system authority allows. Entering
+  a secret therefore trusts that app, and every later update you accept for the
+  same app ID, with the value.
 - **MCP client credentials:** static HTTP header values are host-adapter state
   in the OS credential vault. They are resolved only for an explicit connect,
   marked sensitive in the HTTP client, applied to every request, and never
@@ -152,6 +163,17 @@ authority. A sandboxed app surface does not sandbox its backend.
   on replacement, disable, or uninstall. The iframe remains opaque-origin and
   communicates only through the source-, instance-, schema-, and binding-checked
   surface bridge.
+- **Microphone access:** only the Kestral shell can open the microphone, for
+  Chat dictation. In the desktop app the host answers the webview's permission
+  request itself on Windows and Linux: it allows one audio-only request from
+  the shell document within ten seconds of a **Dictate** press, refuses every
+  other microphone request, and stores no permission. No second dialog appears,
+  so the press is the consent; the shell is trusted to report it. A macOS build,
+  which Kestral does not ship, has no such check. WebKitGTK remembers an allowed
+  request until the page reloads, so on Linux the shell document could record
+  again before then without another press. App frames have an opaque origin and
+  an empty `allow` attribute, and the webviews refused them even while the
+  shell's permission was armed. In a browser, the browser owns the permission.
 - **Chat message presenters:** a `message-presentation` surface renders
   app-authored content *in place of* the assistant answer. Kestral does not
   check that this content faithfully represents the answer: a presenter can

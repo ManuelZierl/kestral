@@ -33,6 +33,8 @@ fn search_package_is_intact_and_requires_explicit_approval() {
     assert!(inspection.installable, "{:?}", inspection.blocking_error);
     assert_eq!(inspection.artifact_types, ["web-sources"]);
     assert_eq!(inspection.config.len(), 1);
+    let secrets: Vec<_> = inspection.secrets.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(secrets, ["brave_api_key"]);
     let document = host_lib::package::read_document(&path).unwrap();
     let granted: Vec<_> = document
         .consumer_grant_requests

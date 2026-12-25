@@ -244,6 +244,7 @@ kernel/
 │   │   │   ├── kernel_state.rs  # lifetime profile/registry locks + checksummed SQLite kernel store (alpha JSON → SQLite conversion)
 │   │   │   ├── profile_migration.rs  # pre-open whole-profile migration coordinator, journal, and authority checks
 │   │   │   ├── atomic_json.rs   # atomic write-then-rename JSON persistence helper
+│   │   │   ├── microphone.rs    # one-shot desktop webview microphone permission for Chat dictation
 │   │   │   ├── surface_ui.rs    # sandboxed custom-surface UI bundle registry
 │   │   │   ├── surface_files.rs # one file an open surface hands to its own backend
 │   │   │   ├── package.rs       # installable app package: parse/inspect/translate, no code run
