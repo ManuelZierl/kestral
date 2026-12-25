@@ -177,6 +177,12 @@
             There is no undo. Kestral preserves this profile's identity so other profiles and
             profile selection continue to work, then restarts with empty profile data.
           </p>
+          {#if isRemoteTransport()}
+            <p>
+              Every passkey is removed too, so no browser stays signed in. Run
+              <code>host-server owner pair</code> on the host afterwards to use this console again.
+            </p>
+          {/if}
           <label for="reset-confirmation">
             Type <code>{confirmationPhrase}</code> to enable reset
           </label>

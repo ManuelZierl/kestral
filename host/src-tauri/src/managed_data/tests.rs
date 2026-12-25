@@ -1721,6 +1721,19 @@ fn v2_metadata_only_document_update_preserves_content_and_updates_snapshot_metad
         )
         .unwrap();
 
+    // The owner's description of a document quotes its metadata and size only.
+    let described =
+        store.describe_entry(&super::document_resource_id(&app, "scenes", &document_id));
+    assert_eq!(
+        serde_json::to_value(described).unwrap(),
+        json!({
+            "state": "found",
+            "fields": [{"name": "title", "value": "Before", "truncated": false}],
+            "omitted": 0,
+            "content_bytes": content.len(),
+        })
+    );
+
     let before = store
         .request_v2(
             &app,

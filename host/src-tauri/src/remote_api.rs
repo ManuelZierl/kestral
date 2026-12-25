@@ -275,6 +275,7 @@ impl TrustedChrome for RemoteChrome {
                 expires_at: expiry(),
                 prompt,
                 facts: Box::new(facts),
+                input: Arc::new(input),
             },
         )
     }
@@ -738,6 +739,13 @@ async fn dispatch(
             .await
         ),
         "list_timed_out_requests" => output(crate::list_timed_out_requests(state!())),
+        "get_approval_input" => output(crate::get_approval_input(
+            state!(),
+            argument(&arguments, "requestId")?,
+        )),
+        "get_app_data_entry" => {
+            done!(crate::get_app_data_entry(state!(), argument(&arguments, "resourceId")?).await)
+        }
         "dismiss_timed_out_request" => {
             crate::dismiss_timed_out_request(state!(), argument(&arguments, "requestId")?);
             output(())
@@ -1196,6 +1204,8 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "has_mcp_http_auth_secret"
         | "check_credential_store"
         | "list_timed_out_requests"
+        | "get_approval_input"
+        | "get_app_data_entry"
         | "dismiss_timed_out_request"
         | "has_secret"
         | "inspect_git_package"

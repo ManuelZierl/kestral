@@ -193,3 +193,18 @@ describe("string choices", () => {
     expect(() => collectJsonObject(schema, { mode: "quick" })).toThrow("must be one of safe, fast");
   });
 });
+
+describe("optional properties that may be null", () => {
+  const schema = (required: string[]) => ({
+    type: "object",
+    properties: { path: { type: ["string", "null"] }, limit: { type: ["integer", "null"], minimum: 1 } },
+    required,
+  });
+
+  it("need a form that leaves them out", () => {
+    expect(supportsJsonSchemaForm(schema([]))).toBe(false);
+    expect(supportsJsonSchemaForm(schema([]), { omitNull: true })).toBe(true);
+    expect(supportsJsonSchemaForm(schema(["path"]), { omitNull: true })).toBe(false);
+    expect(collectJsonObject(schema([]), { path: "", limit: "5" })).toEqual({ limit: 5 });
+  });
+});

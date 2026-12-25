@@ -22,6 +22,7 @@
   import { identities, refreshIdentities } from "$lib/stores/identities";
 
   let profiles = $state<ConnectorConfigView[]>([]);
+  let profilesKnown = $state(false);
   let loading = $state(true);
   let error = $state<string | null>(null);
   let formError = $state<string | null>(null);
@@ -60,7 +61,10 @@
     try {
       await Promise.all([
         refreshIdentities(),
-        listConnectorConfigs().then((next) => (profiles = next)),
+        listConnectorConfigs().then((next) => {
+          profiles = next;
+          profilesKnown = true;
+        }),
       ]);
     } catch (failure) {
       error = String(failure);
@@ -288,6 +292,10 @@
           {/if}
           {#if !agentApps.some((app) => app.manifest.app_id === identity.agent_app_id)}
             <p class="error" role="status">Cannot run: its agent app is turned off or not installed.</p>
+          {:else if profilesKnown && !profiles.some((profile) => profile.id === identity.profile_id)}
+            <p class="error" role="status">
+              Cannot run: its model connector {identity.profile_id} was deleted. Edit the identity and choose another one.
+            </p>
           {:else if missingRequests(identity).length > 0}
             <div class="actions" role="status">
               <p class="error">Cannot run: permission missing.</p>

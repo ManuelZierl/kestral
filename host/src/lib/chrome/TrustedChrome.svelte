@@ -12,11 +12,13 @@
     resolveApproval,
     resolveInstallApproval,
     resolveLlmOAuthPrompt,
+    type ApprovalFacts,
     type ApprovalResolution,
     listArtifacts,
     listIdentities,
     listInstalledApps,
     listTrustedFileResources,
+    getApprovalInput,
     type ChromeRequest,
   } from "$lib/api";
   import {
@@ -54,12 +56,17 @@
     firstSentence,
     hostActionTitle,
     mentionedSubjects,
+    resourceRows,
     scopeText,
-    sizeLabel,
     type ApprovalDirectory,
   } from "$lib/chrome/approvalSubjects";
   import { artifacts } from "$lib/stores/artifacts";
   import { identities } from "$lib/stores/identities";
+  import { apps } from "$lib/stores/apps";
+  import { grantUseLabel, holderLabel } from "$lib/system/actionLabel";
+  import ExactInput from "$lib/chrome/ExactInput.svelte";
+  import InputFacts from "$lib/chrome/InputFacts.svelte";
+  import StoredEntries from "$lib/chrome/StoredEntries.svelte";
 
   interface Props {
     onReady: () => void;
@@ -121,31 +128,57 @@
       ? routineApprovals[0]
       : undefined,
   );
+  const nextRoutineExpiry = $derived(
+    routineApprovals.map((item) => item.expires_at).sort((a, b) => Date.parse(a) - Date.parse(b))[0],
+  );
   // The host's records, used to name what a request is about.
-  let directory = $state<ApprovalDirectory>(EMPTY_DIRECTORY);
+  let directory = $state<ApprovalDirectory>({ ...EMPTY_DIRECTORY, incomplete: true });
+  const installedName = (appId: string) => directory.apps.find((app) => app.id === appId)?.display_name;
+  const DIRECTORY_RETRY_MS = 1000;
 
-  /** A list that cannot be read just now keeps what is already known. */
-  async function read<T>(load: () => Promise<T[]>, known: T[]): Promise<T[]> {
-    try {
-      return (await load()) ?? known;
-    } catch {
-      return known;
+  /** Reads the lists again. One that cannot be read just now keeps what is already known. */
+  async function loadDirectory(known: ApprovalDirectory): Promise<boolean> {
+    let failed = false;
+    async function read<T>(load: () => Promise<T[]>, previous: T[]): Promise<T[]> {
+      try {
+        return (await load()) ?? previous;
+      } catch {
+        failed = true;
+        return previous;
+      }
     }
-  }
-
-  async function loadDirectory(known: ApprovalDirectory) {
-    const [apps, artifactList, resources, identityList] = await Promise.all([
+    const [appList, artifactList, resources, identityList] = await Promise.all([
       read(() => listInstalledApps(), known.apps),
       read(() => listArtifacts(), known.artifacts.length > 0 ? known.artifacts : get(artifacts)),
       read(() => listTrustedFileResources(), known.resources),
       read(() => listIdentities(), known.identities.length > 0 ? known.identities : get(identities)),
     ]);
-    directory = { apps, artifacts: artifactList, resources, identities: identityList };
+    directory = {
+      apps: appList,
+      artifacts: artifactList,
+      resources,
+      identities: identityList,
+      // Lists read for an earlier request stay good enough to name things.
+      incomplete: failed && (known.incomplete ?? false),
+    };
+    return !failed;
   }
 
   const subjectKey = $derived(current?.request_id ?? currentRoutineApproval?.run_id);
   $effect(() => {
-    if (subjectKey !== undefined) void loadDirectory(untrack(() => directory));
+    if (subjectKey === undefined) return;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let closed = false;
+    const load = async () => {
+      if (!(await loadDirectory(untrack(() => directory))) && !closed) {
+        retry = setTimeout(() => void load(), DIRECTORY_RETRY_MS);
+      }
+    };
+    void load();
+    return () => {
+      closed = true;
+      clearTimeout(retry);
+    };
   });
 
   const scope = $derived(
@@ -181,10 +214,18 @@
   }
   const APPROVAL_SECONDS = 300;
 
-  function timeLeft(expiresAt: string): string {
+  function isSummarised(facts: ApprovalFacts | undefined): boolean {
+    return Boolean(facts?.file_write || facts?.model_request || facts?.binary?.length);
+  }
+
+  /** `limit` keeps a wrong clock in this browser from promising more time than there is. */
+  function timeLeft(expiresAt: string, limit = Infinity): string {
     const seconds = Math.ceil((Date.parse(expiresAt) - now) / 1000);
     if (!Number.isFinite(seconds)) return "a few minutes";
-    const left = Math.min(APPROVAL_SECONDS, Math.max(0, seconds));
+    const left = Math.min(limit, Math.max(0, seconds));
+    if (left >= 2 * 86_400) return `${Math.floor(left / 86_400)} days`;
+    if (left >= 2 * 3600) return `${Math.floor(left / 3600)} hours`;
+    if (left >= 3600) return `${Math.floor(left / 60)} minutes`;
     return `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
   }
 
@@ -664,7 +705,7 @@
 {#snippet origin(subject: ReturnType<typeof appSubject>)}
   {#if subject.provenance || subject.selfNamed}
     <p class="detail origin">
-      {subject.name}: {subject.provenance ?? "Not yet installed"}.{subject.selfNamed
+      {subject.name}: {subject.provenance ?? "Not installed yet"}.{subject.selfNamed
         ? " It chose this name itself."
         : ""}
     </p>
@@ -716,9 +757,12 @@
           {@render origin(holder)}
           <p class="grant-scope" class:wildcard={scope.wildcard || dataScopeIsBroad(current.prompt.data_scope)}>
             {title ?? scope.text}{provider.id === holder.id ? "" : ` · ${provider.name}`}
-            <code>{scope.code}</code>
+            {#if !title}<code>{scope.code}</code>{/if}
           </p>
           <p class="detail">Data scope: {data.summary}</p>
+          {#key current.request_id}
+            <StoredEntries ids={data.ids} appName={installedName} />
+          {/key}
           {#if scope.wildcard || dataScopeIsBroad(current.prompt.data_scope)}
             <p class="scope-warning">
               {scope.wildcard
@@ -729,7 +773,7 @@
           <p class="consequence">{conditionSummary(current.prompt.condition)}</p>
           <p class="consequence">{durationSummary(current.prompt.duration)}</p>
           <p class="detail"><span class="attribution">Reason given:</span> {current.prompt.reason}</p>
-          {@render exactIds([["App", holder.id], ["Provided by", provider.id], ...data.ids.map((id): [string, string] => ["Resource", id])])}
+          {@render exactIds([["App", holder.id], ["Action", scope.code], ...resourceRows(data.ids, directory)])}
         {:else if current.kind === "event-subscription"}
           <h2 id="chrome-title">Event subscription request</h2>
           {@const holder = appSubject(current.prompt.app_id, current.prompt.app_display_name, directory)}
@@ -749,7 +793,6 @@
           {@const title = hostActionTitle(ref)}
           {@const data = scopeText(current.prompt.data_scope, provider.id, directory)}
           {@const facts = current.facts}
-          {@const binary = facts?.binary ?? []}
           {@const mentioned = mentionedSubjects(current.prompt.input_summary, directory)}
           <h2 id="chrome-title">Allow this action once?</h2>
           <p>
@@ -759,48 +802,7 @@
           </p>
           {@render origin(holder)}
           {#if provider.id !== holder.id}{@render origin(provider)}{/if}
-          {#if facts?.file_write}
-            {@const write = facts.file_write}
-            <section class="approval-input" aria-label="File to be written">
-              <p class="consequence">
-                {write.replaces_existing === true
-                  ? "Replaces an existing file"
-                  : write.replaces_existing === false
-                    ? "Creates a new file"
-                    : "Kestral could not check whether this file already exists"}
-              </p>
-              <p>{write.relative_path ? "In folder" : "File"}: <strong>{write.resource_name}</strong></p>
-              {#if write.relative_path}<p>File name: <strong>{write.relative_path}</strong></p>{/if}
-              <strong>New content ({sizeLabel(write.bytes)})</strong>
-              {#if write.text === null}
-                <p class="detail">Not readable text.</p>
-              {:else}
-                <pre>{write.text}</pre>
-                {#if write.text_truncated}
-                  <p class="scope-warning">Only the beginning of the new content is shown.</p>
-                {/if}
-              {/if}
-            </section>
-          {/if}
-          {#each binary as item}
-            <p class="consequence">
-              Sends {sizeLabel(item.bytes)} of {item.media_type ?? "binary data"} to {provider.name}
-              (<code>{item.field}</code>).
-            </p>
-          {/each}
-          {#if facts?.model_request}
-            {@const request = facts.model_request}
-            <section class="approval-input" aria-label="Request summary">
-              {#if request.message !== null}
-                <strong>Message being sent</strong>
-                <pre>{request.message}{request.message_truncated ? "…" : ""}</pre>
-              {/if}
-              <p class="detail">
-                With {request.earlier_messages} earlier message{request.earlier_messages === 1 ? "" : "s"}
-                and {request.instruction_chars.toLocaleString("en-US")} characters of instructions.
-              </p>
-            </section>
-          {/if}
+          <InputFacts {facts} providerName={provider.name} />
           {#each mentioned.filter((subject) => !data.ids.includes(subject.id)) as subject (subject.id)}
             <p class="detail">The input refers to: {subject.name}</p>
           {/each}
@@ -808,6 +810,9 @@
             Provider-declared effect: {capabilityEffectSummary(current.prompt.effect)}
           </p>
           <p class="detail">Data scope: {data.summary}</p>
+          {#key current.request_id}
+            <StoredEntries ids={[...data.ids, ...mentioned.map((subject) => subject.id)]} appName={installedName} />
+          {/key}
           {#if !title}
             <p class="detail">
               <span class="attribution">The app describes this action as:</span>
@@ -817,45 +822,34 @@
           {#if current.prompt.goal !== `Invoke ${ref.provider}/${ref.capability}`}
             <p class="detail"><span class="attribution">The app says:</span> {current.prompt.goal}</p>
           {/if}
-          {#if facts?.file_write || facts?.model_request || binary.length > 0}
-            <details class="approval-details">
-              <summary>Exact input as JSON{current.prompt.input_summary_truncated ? " (first 4 KB only)" : ""}</summary>
-              <pre>{current.prompt.input_summary}</pre>
-            </details>
-          {:else}
-            <section
-              class="approval-input"
-              aria-label={current.prompt.input_summary_truncated
-                ? "Action input preview"
-                : "Exact action input"}
-            >
-              <strong>
-                {current.prompt.input_summary_truncated
-                  ? "Action input preview (first 4 KB)"
-                  : "Exact action input"}
-              </strong>
-              <pre>{current.prompt.input_summary}</pre>
-              {#if current.prompt.input_summary_truncated}
-                <p class="scope-warning">
-                  This input is larger than the approval preview. Only its first 4 KB are shown.
-                </p>
-              {/if}
-            </section>
-          {/if}
+          {@const requestId = current.request_id}
+          {#key requestId}
+            <ExactInput
+              text={current.prompt.input_summary}
+              truncated={current.prompt.input_summary_truncated}
+              summarised={isSummarised(facts)}
+              loadAll={() => getApprovalInput(requestId)}
+            />
+          {/key}
           {@render exactIds([
             ["App", holder.id],
             ["Action", `${ref.provider}/${ref.capability}`],
             ...(title || firstSentence(current.prompt.capability_description) === current.prompt.capability_description
               ? []
               : [["Full description", current.prompt.capability_description] as [string, string]]),
-            ...data.ids.map((id): [string, string] => ["Resource", id]),
+            ...resourceRows(data.ids, directory),
             ...mentioned
               .filter((subject) => !data.ids.includes(subject.id))
               .map((subject): [string, string] => [subject.name, subject.id]),
           ])}
         {:else if current.kind === "install-approval"}
           {@const feedOnly = current.prompt.grants.length === 0 && current.prompt.app_id.startsWith("routines.feed.")}
-          {#if feedOnly}
+          {@const installing = appSubject(current.prompt.app_id, current.prompt.app_display_name, directory)}
+          {#if !feedOnly && current.prompt.grants.length === 0}
+            <h2 id="chrome-title">Event subscription request</h2>
+            <p><strong>{installing.name}</strong> wants to be told about host events. It asks for no permissions.</p>
+            {@render origin(installing)}
+          {:else if feedOnly}
             <h2 id="chrome-title">Let routines react to events</h2>
             <p>The routine you are saving starts when these events happen.</p>
           {:else}
@@ -877,10 +871,10 @@
                 <label>
                   <input type="checkbox" bind:checked={installSelections[index]} disabled={deciding} />
                   <span class="grant-body">
-                    <span class="grant-holder">For {holder.name}{holder.provenance ? ` · ${holder.provenance}` : ""}</span>
+                    <span class="grant-holder">For {holder.name}{holder.provenance && !directory.incomplete ? ` · ${holder.provenance}` : ""}</span>
                     <span class="grant-headline">
                       {title ?? grantScope.text}{provider.id === holder.id ? "" : ` · ${provider.name}`}
-                      <code>{grantScope.code}</code>
+                      {#if !title}<code>{grantScope.code}</code>{/if}
                     </span>
                     <span class="grant-datascope">Data scope: {data.summary}</span>
                     {#if grantScope.wildcard || dataScopeIsBroad(grant.data_scope)}
@@ -894,15 +888,20 @@
                     <span class="detail">Reason given: {grant.reason}</span>
                   </span>
                 </label>
+                {#key current.request_id}
+                  <StoredEntries ids={data.ids} appName={installedName} />
+                {/key}
               </li>
             {/each}
           </ul>
           {@render exactIds([
             ["App", current.prompt.app_id],
-            ...current.prompt.grants.flatMap((grant): [string, string][] =>
-              grant.data_scope.kind === "resources"
-                ? grant.data_scope.resource_ids.map((id): [string, string] => ["Resource", id])
+            ...current.prompt.grants.flatMap((grant): [string, string][] => [
+              ["Action", scopeSummary(grant.scope).code],
+              ...(grant.data_scope.kind === "resources"
+                ? resourceRows(grant.data_scope.resource_ids, directory)
                 : []),
+            ]),
           ])}
           {#if current.prompt.event}
             <p class="detail event-note">
@@ -931,7 +930,7 @@
         </p>
       {/if}
 
-      <p class="timeout-note">Left unanswered, this is denied automatically in {timeLeft(current.expires_at)}.</p>
+      <p class="timeout-note">Left unanswered, this is denied automatically in {timeLeft(current.expires_at, APPROVAL_SECONDS)}.</p>
 
       <div class="chrome-actions">
         <button class="defer" type="button" onclick={deferCurrent} disabled={deciding}>
@@ -951,7 +950,9 @@
           disabled={deciding || nothingSelected}
           aria-describedby={nothingSelected ? "chrome-nothing-selected" : undefined}
         >
-          {deciding ? "Working…" : approveLabel(current.kind)}
+          {deciding ? "Working…" : approveLabel(
+            current.kind === "install-approval" && current.prompt.grants.length === 0 ? "event-subscription" : current.kind,
+          )}
         </button>
       </div>
     </div>
@@ -993,20 +994,32 @@
           <p class="detail"><span class="attribution">The app describes this action as:</span> {firstSentence(currentRoutineApproval.description)}</p>
         {/if}
         <p class="detail">Provider-declared effect: {capabilityEffectSummary(currentRoutineApproval.effect)}</p>
-        <p class="detail">Data scope: {scopeText(currentRoutineApproval.data_scope, provider.id, directory).summary}</p>
-        <section class="approval-input" aria-label="Routine action input">
-          {#each mentionedSubjects(JSON.stringify(currentRoutineApproval.input), directory) as subject (subject.id)}
-            <p>Refers to {subject.name}</p>
-          {/each}
-          <strong>Exact inputs</strong>
-          <pre>{JSON.stringify(currentRoutineApproval.input, null, 2)}</pre>
-        </section>
-        {@render exactIds([["Permission holder", holder.id], ["Action", `${ref.provider}/${ref.capability}`]])}
+        {@const data = scopeText(currentRoutineApproval.data_scope, provider.id, directory)}
+        {@const mentioned = mentionedSubjects(JSON.stringify(currentRoutineApproval.input), directory)
+          .filter((subject) => !data.ids.includes(subject.id))}
+        <p class="detail">Data scope: {data.summary}</p>
+        {#each mentioned as subject (subject.id)}
+          <p class="detail">The input refers to: {subject.name}</p>
+        {/each}
+        {#key currentRoutineApproval.run_id}
+          <StoredEntries ids={[...data.ids, ...mentioned.map((subject) => subject.id)]} appName={installedName} />
+        {/key}
+        <InputFacts facts={currentRoutineApproval.facts} providerName={provider.name} />
+        <ExactInput
+          text={JSON.stringify(currentRoutineApproval.input, null, 2)}
+          summarised={isSummarised(currentRoutineApproval.facts)}
+        />
+        {@render exactIds([
+          ["Permission holder", holder.id],
+          ["Action", `${ref.provider}/${ref.capability}`],
+          ...resourceRows(data.ids, directory),
+          ...mentioned.map((subject): [string, string] => [subject.name, subject.id]),
+        ])}
         {/if}
         <p class="detail">Expires: <time datetime={currentRoutineApproval.expires_at}>{new Date(currentRoutineApproval.expires_at).toLocaleString()}</time></p>
         {#if routineApprovalError}<p class="decision-error" role="alert">{routineApprovalError}</p>{/if}
       </div>
-      <p class="timeout-note">This request expires automatically if unanswered.</p>
+      <p class="timeout-note">Left unanswered, this expires in {timeLeft(currentRoutineApproval.expires_at)}.</p>
       <div class="chrome-actions">
         <button class="defer" type="button" onclick={deferCurrent} disabled={routineApprovalBusy}>
           Review later
@@ -1028,7 +1041,11 @@
     </span>
     {#if queue.length > 0}
       <span class="pending-hint">
-        Whatever is waiting for this answer stays unavailable. Denied automatically in {timeLeft(queue[0].expires_at)}.
+        Whatever is waiting for this answer stays unavailable. Denied automatically in {timeLeft(queue[0].expires_at, APPROVAL_SECONDS)}.
+      </span>
+    {:else if nextRoutineExpiry}
+      <span class="pending-hint">
+        A routine waits for your answer. The next request expires in {timeLeft(nextRoutineExpiry)}.
       </span>
     {/if}
     <button type="button" class="approve" onclick={reviewPending}>Review pending approvals</button>
@@ -1178,15 +1195,16 @@
           type="button"
           class="notice-link"
           onclick={() => openNoticeActivity(notice)}
-          aria-label={`View activity: ${notice.notice.app_id} used ${notice.notice.capability.provider}/${notice.notice.capability.capability}`}
+          title={`${notice.notice.app_id}: ${notice.notice.capability.provider}/${notice.notice.capability.capability}`}
+          aria-label={`View activity: ${grantUseLabel(notice.notice, { apps: $apps, identities: $identities })}`}
         >
-          {notice.notice.app_id} used {notice.notice.capability.provider}/{notice.notice.capability.capability}
+          {grantUseLabel(notice.notice, { apps: $apps, identities: $identities })}
         </button>
           <button
             type="button"
             class="notice-settings"
             onclick={() => openNoticePermission(notice)}
-            aria-label={`Open the permission used by ${notice.notice.app_id}`}
+            aria-label={`Open the permission used by ${holderLabel(notice.notice.app_id, { apps: $apps, identities: $identities })}`}
             title="Open permission settings"
           >
             <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
@@ -1299,7 +1317,6 @@
     cursor: pointer;
     min-height: 1.5rem;
   }
-  .approval-details pre,
   .approval-details dd {
     overflow-wrap: anywhere;
     white-space: pre-wrap;
@@ -1312,25 +1329,6 @@
   }
   .approval-details dd {
     margin: 0 0 0.5em;
-  }
-  .approval-input {
-    margin: 0.75rem 0;
-    padding: 0.6rem 0.7rem;
-    border: 1px solid var(--color-chrome-panel-border);
-    border-radius: 8px;
-    background: var(--color-chrome-panel-bg);
-  }
-  .approval-input pre {
-    max-height: 12rem;
-    margin: 0.4rem 0 0;
-    overflow: auto;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    color: var(--color-chrome-text);
-    font-size: 0.78rem;
-  }
-  .approval-input .scope-warning {
-    margin: 0.5rem 0 0;
   }
   .decision-error {
     padding: 0.5rem 0.65rem;

@@ -16,7 +16,7 @@ export interface JsonSchemaField {
 }
 
 interface PropertySchema {
-  type?: string;
+  type?: string | string[];
   title?: string;
   description?: string;
   minLength?: number;
@@ -77,7 +77,17 @@ function isStringMenu(property: PropertySchema): boolean {
     && property.enum.every((option) => typeof option === "string" && option !== "");
 }
 
-export function supportsJsonSchemaForm(schema: JsonObject): boolean {
+/** The one scalar type of a property that may also be `null`, else null. */
+function nullableScalar(type: PropertySchema["type"]): string | null {
+  if (!Array.isArray(type) || type.length !== 2 || !type.includes("null")) return null;
+  return type.find((entry) => entry !== "null") ?? null;
+}
+
+/**
+ * `omitNull` also accepts optional properties that may be `null`: the form
+ * leaves an empty one out. Only for a form that offers JSON for the rest.
+ */
+export function supportsJsonSchemaForm(schema: JsonObject, { omitNull = false } = {}): boolean {
   if (schema.type !== "object"
     || usesSchemaComposition(schema)
     || usesUnsupportedObjectFormKeyword(schema)) return false;
@@ -95,14 +105,18 @@ export function supportsJsonSchemaForm(schema: JsonObject): boolean {
     && schema.required.some((name) => typeof name !== "string" || !propertyNames.has(name))) {
     return false;
   }
-  return Object.values(properties).every((property) => {
+  const required = new Set(Array.isArray(schema.required) ? schema.required : []);
+  return Object.entries(properties).every(([name, property]) => {
     if (typeof property !== "object" || property === null || Array.isArray(property)) return false;
     const propertySchema = property as PropertySchema & Record<string, unknown>;
+    const type = omitNull && !required.has(name)
+      ? nullableScalar(propertySchema.type) ?? propertySchema.type
+      : propertySchema.type;
     return !usesSchemaComposition(propertySchema)
       && !usesUnsupportedPropertyFormKeyword(propertySchema)
       && (!("enum" in propertySchema) || isStringMenu(propertySchema))
-      && typeof propertySchema.type === "string"
-      && supportedFieldTypes.has(propertySchema.type);
+      && typeof type === "string"
+      && supportedFieldTypes.has(type);
   });
 }
 
@@ -148,7 +162,7 @@ export function schemaFields(schema: JsonObject): JsonSchemaField[] {
   return Object.entries(properties).map(([name, property]) => ({
     name,
     title: property.title ?? name,
-    type: property.type ?? "string",
+    type: nullableScalar(property.type) ?? (property.type as string | undefined) ?? "string",
     input: property["x-kestral-input"] === "multiline" ? "multiline" : "single-line",
     description: property.description ?? "",
     required: required.has(name),
