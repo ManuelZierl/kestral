@@ -135,8 +135,9 @@ async function passkey(purpose) {
     await phone.mobile("sendBiometricMatch", { type: "faceId", match: true });
   } else {
     await phone.tap("This device");
-    await sleep(3_000);
-    await phone.describe(`passkey-${purpose}-2`);
+    await until("the screen lock", () => phone.native(async () =>
+      (await phone.call("GET", "/source")).includes("Use your screen lock")));
+    await sleep(1_000);
     adb("shell", "input", "text", PIN);
     adb("shell", "input", "keyevent", "66");
   }

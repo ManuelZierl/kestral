@@ -63,7 +63,7 @@ jobs:
         run: |
           npm install --global "appium@$APPIUM_VERSION"
           appium driver install uiautomator2@10.12.0
-          nohup appium --allow-insecure uiautomator2:chromedriver_autodownload > "$RUNNER_TEMP/appium.log" 2>&1 &
+          nohup appium --address 127.0.0.1 --allow-insecure uiautomator2:chromedriver_autodownload > "$RUNNER_TEMP/appium.log" 2>&1 &
           curl --fail --silent --retry 60 --retry-delay 1 --retry-all-errors http://127.0.0.1:4723/status
       - name: Use Chat
         timeout-minutes: 25
@@ -101,13 +101,19 @@ jobs:
         run: |
           npm install --global "appium@$APPIUM_VERSION"
           appium driver install xcuitest@13.13.1
-          nohup appium > "$RUNNER_TEMP/appium.log" 2>&1 &
+          appium driver run xcuitest download-wda -- --kind=sim --platform=iOS --outdir="$RUNNER_TEMP/wda"
+          nohup appium --address 127.0.0.1 > "$RUNNER_TEMP/appium.log" 2>&1 &
           curl --fail --silent --retry 60 --retry-delay 1 --retry-all-errors http://127.0.0.1:4723/status
+      - name: Start an iPhone
+        run: |
+          udid="$(xcrun simctl list devices available --json | jq -r '.devices["com.apple.CoreSimulator.SimRuntime.iOS-26-5"][] | select(.name == "iPhone 17e").udid')"
+          xcrun simctl bootstatus "$udid" -b
+          echo "IPHONE=$udid" >> "$GITHUB_ENV"
       - name: Use Chat
         timeout-minutes: 40
         run: |
           node scripts/qualification/mobile/journey.mjs --platform ios --host-server target/debug/host-server --output evidence \
-            --capabilities '{"appium:deviceName":"iPhone 17e","appium:platformVersion":"26.5"}'
+            --capabilities "{\"appium:udid\":\"$IPHONE\",\"appium:usePreinstalledWDA\":true,\"appium:prebuiltWDAPath\":\"$(echo "$RUNNER_TEMP"/wda/*.app)\"}"
       - if: always()
         run: cp "$RUNNER_TEMP"/*.log evidence/ || true
       - uses: actions/upload-artifact@v6
