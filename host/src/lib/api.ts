@@ -851,7 +851,8 @@ export interface InstallApprovalPrompt {
 
 export interface ApprovalFacts {
   file_write?: {
-    resource_name: string;
+    /** `null` when the host could not look it up. */
+    resource_name: string | null;
     relative_path: string;
     replaces_existing: boolean | null;
     bytes: number;
@@ -859,11 +860,15 @@ export interface ApprovalFacts {
     text_truncated: boolean;
   };
   binary?: Array<{ field: string; media_type: string | null; bytes: number }>;
+  /** The input with binary data replaced by its size. */
+  outline?: { text: string; truncated: boolean };
   model_request?: {
     message: string | null;
     message_truncated: boolean;
     earlier_messages: number;
     instruction_chars: number;
+    /** Names of input fields the summary does not describe. */
+    other_fields: string[];
   };
 }
 
@@ -1819,6 +1824,9 @@ export type ApprovalResolution = "recorded" | "already-allowed" | "already-refus
 export const resolveApproval = (requestId: number, approved: boolean) =>
   invoke<ApprovalResolution>("resolve_approval", { requestId, approved });
 /** Permission requests denied because nobody answered in time. */
+/** The complete input of an action awaiting approval; `null` once it is settled. */
+export const getApprovalInput = (requestId: number) =>
+  invoke<string | null>("get_approval_input", { requestId });
 export const listTimedOutRequests = () => invoke<ChromeRequest[]>("list_timed_out_requests");
 export const dismissTimedOutRequest = (requestId: number) =>
   invoke<void>("dismiss_timed_out_request", { requestId });

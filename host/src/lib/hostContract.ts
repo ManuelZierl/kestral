@@ -187,6 +187,10 @@ export interface HostCommands {
     args: { appId: string };
     result: JsonObject;
   };
+  get_approval_input: {
+    args: { requestId: number };
+    result: string | null;
+  };
   get_chat_prompt_preview: {
     args: { candidateConfig?: JsonObject | null; threadId?: string | null };
     result: ChatPromptPreview;
@@ -800,6 +804,7 @@ export interface AppThemeColor {
 export interface ApprovalFacts {
   file_write?: FileWriteFacts;
   binary?: BinaryFacts[];
+  outline?: InputOutline;
   model_request?: ModelRequestFacts;
 }
 
@@ -1423,7 +1428,7 @@ export interface FileResourceView {
 }
 
 export interface FileWriteFacts {
-  resource_name: string;
+  resource_name: string | null;
   relative_path: string;
   replaces_existing: boolean | null;
   bytes: number;
@@ -1557,6 +1562,11 @@ export type Initiator =
   | { kind: "app"; app_id: string; reason: string }
   | { kind: "run"; app_id: string; parent_run_id: string }
   | { kind: "delegated-run"; app_id: string; parent_run_id: string; delegated_by: string };
+
+export interface InputOutline {
+  text: string;
+  truncated: boolean;
+}
 
 export interface InstallApprovalPrompt {
   app_id: string;
@@ -1900,6 +1910,7 @@ export interface ModelRequestFacts {
   message_truncated: boolean;
   earlier_messages: number;
   instruction_chars: number;
+  other_fields: string[];
 }
 
 export type ModelVariant =
@@ -1989,6 +2000,7 @@ export interface Pending {
   data_scope: DataScope;
   expires_at: string;
   origin: Origin;
+  facts: ApprovalFacts;
 }
 
 export type PermissionProposalSubmission =

@@ -837,7 +837,10 @@ fn remote_chrome_replay_retains_only_a_capability_approval_wake_up_id() {
         grant_id: GrantId::new("grant-1"),
         run_id: RunId::new("run-1"),
         goal: "Save a note".into(),
-        input: Default::default(),
+        input: json!({"secret": "do-not-replay"})
+            .as_object()
+            .unwrap()
+            .clone(),
     };
 
     let approval = std::thread::spawn(move || chrome.approve_capability(prompt));
@@ -880,7 +883,16 @@ fn remote_chrome_replay_retains_only_a_capability_approval_wake_up_id() {
         .unwrap()
         .contains("do-not-replay"));
 
+    // The complete input is there on request, and only while it is needed.
+    assert!(!serde_json::to_string(&pending.pending_requests())
+        .unwrap()
+        .contains("\"input\":"));
+    assert_eq!(
+        pending.input(request_id).unwrap()["secret"],
+        "do-not-replay"
+    );
     pending.resolve(request_id, false).unwrap();
+    assert!(pending.input(request_id).is_none());
     assert_eq!(approval.join().unwrap(), ApprovalDecision::Denied);
     let _ = std::fs::remove_file(notice_path);
 }

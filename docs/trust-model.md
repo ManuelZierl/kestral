@@ -57,7 +57,8 @@ authority. A sandboxed app surface does not sandbox its backend.
 - **Informed per-use approval:** trusted chrome receives a preparation-time
   snapshot of the provider's capability description and declared effect, the
   exact requested data scope, and up to the first 4 KB of the validated JSON
-  input. A larger input is visibly marked as truncated. The input preview is
+  input. A larger input is visibly marked as truncated, and the owner can load
+  the complete input from the pending approval while it waits. The input is
   carried only by the pending approval and is not copied into the ledger. In
   remote mode the replay feed stores only a wake-up ID; the full prompt comes
   from the authoritative current-pending endpoint.

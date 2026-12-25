@@ -670,9 +670,12 @@ Before approving, verify:
 Dialogs use names and keep ids under **Ids and details**. Below the name of an
 app that does not ship with Kestral, the dialog says where it comes from and
 that the app chose the name itself. A file write shows the folder, the file
-name, whether it replaces a file and the new text; binary input is described by
-type and size. A request to a model or agent shows the message being sent, with
-the JSON under **Exact input as JSON**. **Exact input** shows what is sent.
+name, whether it replaces a file and the new text; if Kestral cannot tell, it
+says that the file may be replaced. Binary input is described by type and size,
+next to the other fields. A request to a model or agent shows the message being
+sent and names the other fields of the input. The JSON itself is under **Exact
+action input** or **Exact input as JSON**. A large one starts as a preview of
+its first 4 KB; **Show complete input** loads the rest.
 **Grant selected** stays unavailable until something is ticked.
 
 **Escape** or **Review later** sets a request aside without answering it; the

@@ -25,6 +25,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::agent_worker::KernelInvokerClient;
+use crate::approval_facts::{ApprovalFacts, ApprovalSources};
 use crate::config::HostConfigService;
 use crate::identities;
 use crate::startup_grants::PermissionMemory;
@@ -40,6 +41,7 @@ pub(crate) struct RoutineHost {
     pub(crate) config: Arc<Mutex<HostConfigService>>,
     pub(crate) identities: Arc<Mutex<identities::Store>>,
     pub(crate) permission_memory: Arc<PermissionMemory>,
+    pub(crate) approval_sources: ApprovalSources,
 }
 
 fn app_id() -> AppId {
@@ -643,6 +645,8 @@ pub(crate) struct Pending {
     data_scope: DataScope,
     expires_at: DateTime<Utc>,
     origin: Origin,
+    /// What the host knows about the input, stated next to it.
+    facts: ApprovalFacts,
 }
 
 /// What an approval will continue.
@@ -684,7 +688,16 @@ pub fn approvals(host: &RoutineHost) -> Result<Vec<Pending>, String> {
             data_scope: p.prompt.data_scope,
             expires_at: p.deadline,
             origin,
+            facts: ApprovalFacts::default(),
         });
+    }
+    // Looking at files must not hold the kernel or the routines.
+    drop(kernel);
+    drop(state);
+    for request in &mut pending {
+        request.facts = host
+            .approval_sources
+            .describe(&request.capability, &request.input);
     }
     Ok(pending)
 }

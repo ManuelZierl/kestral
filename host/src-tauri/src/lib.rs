@@ -2117,6 +2117,15 @@ fn list_timed_out_requests(host: HostState<'_>) -> Vec<chrome::ChromeRequest> {
     host.pending.timed_out()
 }
 
+/// The complete input of an action awaiting approval, for a dialog whose
+/// preview had to be cut. `None` once the request was answered or expired.
+#[tauri::command]
+fn get_approval_input(host: HostState<'_>, request_id: u64) -> Option<String> {
+    host.pending
+        .input(request_id)
+        .map(|input| approval_facts::pretty(&input))
+}
+
 #[tauri::command]
 fn dismiss_timed_out_request(host: HostState<'_>, request_id: u64) {
     host.pending.dismiss_timed_out(request_id);
@@ -2333,6 +2342,8 @@ fn build_host_with_lock(
         permission_memory: permission_memory.clone(),
         managed_app_transition: managed_app_transition.clone(),
     });
+    let approval_sources = approval_facts::ApprovalSources::default();
+    approval_sources.attach(file_resources.clone());
     let routines = Arc::new(routines::RoutineHost {
         store: Mutex::new(routines::Store::open(paths.root())?),
         chrome,
@@ -2341,6 +2352,7 @@ fn build_host_with_lock(
         config: config.clone(),
         identities: identity_store.clone(),
         permission_memory: permission_memory.clone(),
+        approval_sources,
     });
     Ok(Arc::new(Host {
         chat: Arc::new(chat_runtime::ChatHost {
@@ -2642,6 +2654,7 @@ pub fn run() {
             replace_grant,
             resolve_approval,
             list_timed_out_requests,
+            get_approval_input,
             dismiss_timed_out_request,
             resolve_install_approval,
             resolve_llm_oauth_prompt,
