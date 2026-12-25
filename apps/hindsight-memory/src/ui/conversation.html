@@ -31,8 +31,12 @@ const MAX_PAGES = 200;
 const $ = (selector) => document.querySelector(selector);
 let context = null;
 let saved = { revision: 0, value: null };
+let automatic = false;
 
 function show(text, kind = "") {
+  // Chat shows this beside its message box while the card is closed.
+  const state = kind === "warn" ? "Needs attention" : automatic && saved.value?.excluded !== true ? "On" : "Off";
+  window.appHost.publishExtensionState({ surface_summary: state });
   $("#summary").textContent = text;
   $("#summary").className = kind;
 }
@@ -157,6 +161,7 @@ async function sync() {
   const capture = config?.auto_capture === true;
   const recall = config?.auto_recall === true;
   const excluded = saved.value?.excluded === true;
+  automatic = capture || recall;
   renderToggle(excluded);
   if (excluded) return show("Memory is off for this conversation.");
   if (!capture && !recall) {
