@@ -105,6 +105,10 @@ async function type(text) {
   }
   await until("the typed text", async () => (await draft()).includes(text));
 }
+async function send(text) {
+  await type(text);
+  await phone.press("send message");
+}
 const threadListOpen = () => phone.web(() =>
   [...document.querySelectorAll('[aria-label="delete chat"]')].some((button) => button.checkVisibility()));
 async function newChat() {
@@ -336,9 +340,8 @@ try {
       await phone.tap("Customize and control Google Chrome");
       await sleep(2_000);
       await phone.describe("chrome-menu");
-      await phone.native(() => phone.call("POST", "/element", { using: "-android uiautomator",
-        value: 'new UiScrollable(new UiSelector().scrollable(true)).scrollIntoView(new UiSelector().text("Add to Home screen"))' }));
-      await phone.tap("Add to Home screen");
+      // Chrome renamed this entry.
+      await phone.tap("Install app", 10_000).catch(() => phone.tap("Add to Home screen"));
       await sleep(3_000);
       await phone.describe("chrome-add");
       await phone.tap("Install");

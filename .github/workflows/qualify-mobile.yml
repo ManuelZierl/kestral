@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: ["35", "36.1", "37.0"]
+        api: ["35", "36", "36.1", "37.0"]
         attempt: [a, b]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -61,6 +61,8 @@ jobs:
           (yes || true) | "$sdk/sdkmanager" emulator "$IMAGE" > /dev/null
           mkdir -p evidence "$ANDROID_AVD_HOME"
           echo no | "$sdk/avdmanager" create avd --name phone --package "$IMAGE" --device pixel_7
+          sed -i '/^disk.dataPartition.size/d' "$ANDROID_AVD_HOME/phone.avd/config.ini"
+          echo "disk.dataPartition.size=8G" >> "$ANDROID_AVD_HOME/phone.avd/config.ini"
           nohup "$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -feature -Vulkan -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 &
           timeout 600 "$ANDROID_HOME/platform-tools/adb" wait-for-device shell 'until [ "$(getprop sys.boot_completed)" = 1 ]; do sleep 2; done'
           # Other apps stop responding on a busy first start and would cover the page.
