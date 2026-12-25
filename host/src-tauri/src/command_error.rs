@@ -35,6 +35,9 @@ impl CommandError {
         }
     }
 
+    /// A busy lock. Only for a command that has not changed anything yet: the
+    /// frontend silently repeats the whole command. After an action, pass on
+    /// the message alone, which makes it a plain failure.
     pub fn lock<T>(error: std::sync::TryLockError<T>) -> Self {
         match error {
             std::sync::TryLockError::WouldBlock => Self {

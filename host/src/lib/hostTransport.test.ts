@@ -891,13 +891,15 @@ describe("a host that stops answering", () => {
     await expect(invokeHost("list_apps")).resolves.toEqual(["app"]);
   });
 
-  it("never repeats an action that a busy host refused", async () => {
+  it("repeats an action only while the busy host has not started it", async () => {
     const fetch = vi.fn();
     await signedIn(fetch);
-    fetch.mockResolvedValue(Response.json({ code: "kernel_busy", message: "busy", retryable: true }, { status: 409 }));
+    fetch
+      .mockResolvedValueOnce(Response.json({ code: "kernel_busy", message: "busy", retryable: true }, { status: 409 }))
+      .mockResolvedValueOnce(Response.json({ code: "command_failed", message: "busy", retryable: false }, { status: 409 }));
 
     await expect(invokeHost<unknown>("drain_event_inbox", { bindingId: "b", limit: 1 })).rejects.toThrow("busy");
-    expect(fetch).toHaveBeenCalledTimes(2); // The session check and the action.
+    expect(fetch).toHaveBeenCalledTimes(3); // The session check, the refusal and the one real attempt.
   });
 
   it("picks the session up again when the page was reloaded while the host was down", async () => {

@@ -9,7 +9,7 @@ import {
 } from "./commandError";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import type { HostCall, HostEventName, HostProgressArgs } from "./hostCall";
-import type { HostCommands, HostStateScope } from "./hostContract";
+import type { HostStateScope } from "./hostContract";
 import { openUrl as tauriOpenUrl } from "@tauri-apps/plugin-opener";
 import { createPasskey, getPasskey } from "$lib/remotePasskeys";
 import { writable } from "svelte/store";
@@ -60,20 +60,6 @@ const HOST_UNREACHABLE = "Can't reach your Kestral host.";
 export const HOST_UNREACHABLE_MESSAGE = `${HOST_UNREACHABLE} Retrying…`;
 const RECONNECT_MS = 2_000;
 const BUSY_RETRY_MS = [100, 200, 400, 800, 1_600, 3_200];
-type ReadCommand = {
-  [Name in keyof HostCommands]: HostCommands[Name] extends { refreshes: unknown } ? never : Name;
-}[keyof HostCommands];
-/** Reads the host refuses while it is busy. Asking again changes nothing. */
-const BUSY_RETRY_READS = [
-  "app_surface_events",
-  "event_inbox_status",
-  "ledger_records",
-  "list_app_artifacts",
-  "list_apps",
-  "list_artifacts",
-  "list_grants",
-  "plan_managed_app_transition",
-] as const satisfies readonly ReadCommand[];
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
 function markReachable(): void {
@@ -223,17 +209,15 @@ async function responseValue<T>(response: Response): Promise<T> {
 }
 
 /**
- * A busy host usually frees up within moments, and the owner has nothing to do
- * about it meanwhile, so a read is asked again. An action is not: repeating it
- * is the owner's decision.
+ * A busy host has done nothing yet, so asking again is safe. It usually frees
+ * up within moments, and the owner has nothing to do about it meanwhile.
  */
 export function invokeHost<T>(...[command, args]: HostCall<T>): Promise<T> {
   return invokeCommand<T>(command, args);
 }
 
 async function invokeCommand<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
-  const isRead = (BUSY_RETRY_READS as readonly string[]).includes(command);
-  for (const delay of isRead ? BUSY_RETRY_MS : []) {
+  for (const delay of BUSY_RETRY_MS) {
     try {
       return await invokeHostOnce<T>(command, args);
     } catch (error) {
