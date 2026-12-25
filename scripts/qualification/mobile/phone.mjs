@@ -32,7 +32,7 @@ function locate(label) {
   const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
   const top = document.elementFromPoint(x, y);
   if (!control.contains(top) || y > visualViewport.offsetTop + visualViewport.height) return null;
-  return { x, y };
+  return { x: x * devicePixelRatio, y: (y - visualViewport.offsetTop) * devicePixelRatio };
 }
 
 const platforms = {
@@ -135,13 +135,18 @@ export async function connectPhone({ platform, server, capabilities, output }) {
         last = next;
         return settled && next;
       }, timeoutMs);
-      // ChromeDriver feeds this into Chrome's own touch handling, as a finger would.
-      await call("POST", "/actions", { actions: [{ type: "pointer", id: "finger", parameters: { pointerType: "touch" }, actions: [
-        { type: "pointerMove", duration: 0, origin: "viewport", x: Math.round(point.x), y: Math.round(point.y) },
-        { type: "pointerDown", button: 0 },
-        { type: "pause", duration: 60 },
-        { type: "pointerUp", button: 0 },
-      ] }] });
+      // The page starts below Chrome's toolbar, or at the top of an installed app.
+      await phone.native(async () => {
+        const edge = async (using, value) => {
+          const found = Object.values(await call("POST", "/element", { using, value }))[0];
+          return call("GET", `/element/${found}/rect`);
+        };
+        const top = await edge("id", "com.android.chrome:id/control_container").then((bar) => bar.y + bar.height)
+          .catch(() => edge("accessibility id", "Web View").then((view) => view.y));
+        await call("POST", "/execute/sync", { script: "mobile: clickGesture", args: [{
+          x: Math.round(point.x), y: Math.round(top + point.y),
+        }] });
+      });
     },
     async sees(text, timeoutMs) {
       await until(JSON.stringify(text), () =>
