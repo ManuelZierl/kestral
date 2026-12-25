@@ -718,7 +718,8 @@ Run history, trusted notices, publisher trust decisions, tool and file-resource
 registrations, remote-owner credentials, and Kestral audit and update logs. The
 desktop host restarts automatically to apply the reset before opening any store.
 In backend-only mode, stop and restart the backend after scheduling the reset;
-the remote console must pair again.
+it also removes every passkey, so each browser must pair again with
+`host-server owner pair`.
 
 While a reset is scheduled, every page shows **Reset pending** with a **Cancel
 reset** button, and **System → Storage and reset** offers **Keep my data**. Either
