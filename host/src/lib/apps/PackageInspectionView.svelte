@@ -137,10 +137,8 @@
           {/each}
         </ul>
         <p class="muted small">
-          Nothing is allowed yet. After you choose install, Kestral asks you in its own dialog:
-          first for this app's permissions{inspection.grant_requests.some((grant) => grant.holder)
-            ? ", then in one list for what other apps may do with it"
-            : ""}.
+          Nothing is allowed yet. After you choose install, Kestral's own dialog lists all of them
+          once, and you choose which to allow before the app is installed.
         </p>
       {/if}
     </section>

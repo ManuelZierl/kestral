@@ -1377,3 +1377,156 @@ fn a_withheld_question_is_never_asked_and_issues_nothing() {
     assert!(chrome.grant_prompts.lock().unwrap().is_empty());
     assert!(kernel.grants_for(&notes_app()).is_empty());
 }
+
+fn chat_may_create_notes() -> (AppId, GrantRequest) {
+    (
+        chat_app(),
+        create_note_request(GrantCondition::Silent, GrantDuration::NonExpiring),
+    )
+}
+
+fn install_notes_for_chat(kernel: &mut Kernel, manifest: AppManifest) -> Result<(), KernelError> {
+    let mut prepared = kernel.prepare_install(seal(manifest), notes_handlers())?;
+    kernel.add_consumer_grants(&mut prepared, [chat_may_create_notes()])?;
+    kernel.commit_install(prepared.await_approval()).map(|_| ())
+}
+
+#[test]
+fn other_apps_permissions_are_asked_and_committed_with_the_install() {
+    let chrome = FakeChrome::new();
+    let store = InjectedStore::new(MemoryKernelStateStore::shared());
+    let mut kernel =
+        persistent_kernel(chrome.clone(), FixedClock::new(start_time()), store.clone());
+    install_chat(&mut kernel);
+
+    let mut prepared = kernel
+        .prepare_install(
+            seal(notes_manifest(GrantCondition::Silent)),
+            notes_handlers(),
+        )
+        .unwrap();
+    // A repeated request is one question.
+    kernel
+        .add_consumer_grants(
+            &mut prepared,
+            [chat_may_create_notes(), chat_may_create_notes()],
+        )
+        .unwrap();
+    let approval = prepared.await_approval();
+    let holders: Vec<_> = chrome
+        .grant_prompts
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|prompt| prompt.app_id.clone())
+        .collect();
+    assert_eq!(holders, [notes_app(), chat_app()]);
+    assert!(kernel.installed_app(&notes_app()).is_err());
+
+    // Whatever the owner allowed, a failed install leaves nothing behind.
+    store.fail_before_commit();
+    assert!(kernel.commit_install(approval).is_err());
+    assert!(kernel.installed_app(&notes_app()).is_err());
+    assert!(kernel.grants_for(&chat_app()).is_empty());
+
+    chrome.set_grant_decision(ApprovalDecision::Denied);
+    install_notes_for_chat(&mut kernel, notes_manifest(GrantCondition::Silent)).unwrap();
+    assert!(kernel.grants_for(&chat_app()).is_empty());
+    kernel.uninstall(&notes_app()).unwrap();
+
+    chrome.set_grant_decision(ApprovalDecision::Approved);
+    install_notes_for_chat(&mut kernel, notes_manifest(GrantCondition::Silent)).unwrap();
+    let grants = kernel.grants_for(&chat_app());
+    assert_eq!(grants.len(), 1);
+    assert_eq!(grants[0].origin, GrantOrigin::UserAdded);
+}
+
+#[test]
+fn other_apps_permissions_follow_what_the_install_keeps() {
+    let chrome = FakeChrome::new();
+    let clock = FixedClock::new(start_time());
+    let store = MemoryKernelStateStore::shared();
+    let restart = || persistent_kernel(chrome.clone(), clock.clone(), store.clone());
+    let asked = || std::mem::take(&mut *chrome.grant_prompts.lock().unwrap()).len();
+
+    let mut kernel = restart();
+    install_chat(&mut kernel);
+    install_notes_for_chat(&mut kernel, notes_manifest(GrantCondition::Silent)).unwrap();
+    assert_eq!(asked(), 2);
+
+    // The same app and a compatible update keep the grant, so nothing is asked.
+    let mut kernel = restart();
+    install_notes_for_chat(&mut kernel, notes_manifest(GrantCondition::Silent)).unwrap();
+    let mut updated = notes_manifest(GrantCondition::Silent);
+    updated.version = "1.0.1".into();
+    let mut kernel = restart();
+    install_notes_for_chat(&mut kernel, updated.clone()).unwrap();
+    assert_eq!(asked(), 0);
+    assert_eq!(kernel.grants_for(&chat_app()).len(), 1);
+
+    // A permission lost while the app was dormant is asked for again.
+    let grant = kernel.grants_for(&chat_app())[0].grant_id.clone();
+    kernel.revoke_grant(&grant).unwrap();
+    let mut kernel = restart();
+    install_notes_for_chat(&mut kernel, updated.clone()).unwrap();
+    assert_eq!(asked(), 1);
+    assert_eq!(kernel.grants_for(&chat_app()).len(), 1);
+
+    // Changed code revokes what others could do with it, then asks afresh.
+    updated.capabilities[0].description = "Create a note, differently".into();
+    let mut kernel = restart();
+    install_notes_for_chat(&mut kernel, updated).unwrap();
+    assert_eq!(asked(), 2);
+    assert_eq!(kernel.grants_for(&chat_app()).len(), 1);
+}
+
+#[test]
+fn an_install_cannot_ask_for_authority_beyond_its_own_capabilities() {
+    let (mut kernel, _, _) = test_kernel();
+    install_chat(&mut kernel);
+    let mut prepared = kernel
+        .prepare_install(
+            seal(notes_manifest(GrantCondition::Silent)),
+            notes_handlers(),
+        )
+        .unwrap();
+    let (chat, request) = chat_may_create_notes();
+    let over = |provider: AppId, capability: &str| GrantRequest {
+        scope: GrantScope::ExactCapability {
+            provider,
+            capability: CapabilityName::new(capability),
+        },
+        ..request.clone()
+    };
+
+    let mut ask = |holder: AppId, request| {
+        kernel
+            .add_consumer_grants(&mut prepared, [(holder, request)])
+            .unwrap_err()
+    };
+    assert!(matches!(
+        ask(notes_app(), request.clone()),
+        KernelError::ConsumerGrantMismatch(_)
+    ));
+    assert!(matches!(
+        ask(chat.clone(), over(chat_app(), "create_note")),
+        KernelError::ConsumerGrantMismatch(_)
+    ));
+    assert!(matches!(
+        ask(chat, over(notes_app(), "delete_note")),
+        KernelError::UndeclaredCapability { .. }
+    ));
+    assert!(matches!(
+        ask(AppId::new("absent"), request.clone()),
+        KernelError::UnknownApp(_)
+    ));
+
+    // The holder consented to is the one that must still be there.
+    kernel
+        .add_consumer_grants(&mut prepared, [chat_may_create_notes()])
+        .unwrap();
+    let approval = prepared.await_approval();
+    kernel.uninstall(&chat_app()).unwrap();
+    assert!(kernel.commit_install(approval).is_err());
+    assert!(kernel.installed_app(&notes_app()).is_err());
+}

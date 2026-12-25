@@ -210,8 +210,18 @@ pub struct PreparedInstall {
     mode: InstallMode,
     event_prompt: Option<EventSubscriptionPrompt>,
     grant_prompts: Vec<GrantIssuancePrompt>,
+    consumer_grants: Vec<ConsumerGrant>,
     provider_content_hashes: BTreeMap<AppId, Option<String>>,
     chrome: Arc<dyn TrustedChrome>,
+}
+
+/// A question about another app's use of the app being installed, asked and
+/// committed together with that install.
+struct ConsumerGrant {
+    holder: AppId,
+    holder_display_name: String,
+    holder_content_hash: String,
+    request: GrantRequest,
 }
 
 enum InstallMode {
@@ -300,7 +310,18 @@ impl PreparedInstall {
             app_id: self.sealed_manifest.manifest.app_id.clone(),
             app_display_name: self.sealed_manifest.manifest.display_name.clone(),
             event: self.event_prompt.clone(),
-            grants: self.grant_prompts.clone(),
+            grants: self
+                .grant_prompts
+                .iter()
+                .cloned()
+                .chain(self.consumer_grants.iter().map(|consumer| {
+                    issuance_prompt(
+                        &consumer.holder,
+                        &consumer.holder_display_name,
+                        &consumer.request,
+                    )
+                }))
+                .collect(),
         };
         let InstallApprovalDecision {
             event_decision,
@@ -314,17 +335,25 @@ impl PreparedInstall {
     }
 }
 
+fn issuance_prompt(
+    holder: &AppId,
+    display_name: &str,
+    request: &GrantRequest,
+) -> GrantIssuancePrompt {
+    GrantIssuancePrompt {
+        app_id: holder.clone(),
+        app_display_name: display_name.to_string(),
+        scope: request.scope.clone(),
+        data_scope: request.data_scope.clone(),
+        condition: request.condition,
+        duration: request.duration,
+        reason: request.reason.clone(),
+    }
+}
+
 impl PreparedGrant {
     pub fn await_approval(self) -> GrantApproval {
-        let prompt = GrantIssuancePrompt {
-            app_id: self.holder.clone(),
-            app_display_name: self.holder_display_name.clone(),
-            scope: self.request.scope.clone(),
-            data_scope: self.request.data_scope.clone(),
-            condition: self.request.condition,
-            duration: self.request.duration,
-            reason: self.request.reason.clone(),
-        };
+        let prompt = issuance_prompt(&self.holder, &self.holder_display_name, &self.request);
         let decision = self.chrome.confirm_grant(prompt);
         GrantApproval {
             prepared: self,
@@ -353,14 +382,8 @@ impl PreparedGrant {
             event: None,
             grants: prepared
                 .iter()
-                .map(|grant| GrantIssuancePrompt {
-                    app_id: grant.holder.clone(),
-                    app_display_name: grant.holder_display_name.clone(),
-                    scope: grant.request.scope.clone(),
-                    data_scope: grant.request.data_scope.clone(),
-                    condition: grant.request.condition,
-                    duration: grant.request.duration,
-                    reason: grant.request.reason.clone(),
+                .map(|grant| {
+                    issuance_prompt(&grant.holder, &grant.holder_display_name, &grant.request)
                 })
                 .collect(),
         };
@@ -882,14 +905,8 @@ impl Kernel {
             Err(error) => return Err(error),
         };
 
-        let prompt_for = |request: &GrantRequest| GrantIssuancePrompt {
-            app_id: manifest.app_id.clone(),
-            app_display_name: manifest.display_name.clone(),
-            scope: request.scope.clone(),
-            data_scope: request.data_scope.clone(),
-            condition: request.condition,
-            duration: request.duration,
-            reason: request.reason.clone(),
+        let prompt_for = |request: &GrantRequest| {
+            issuance_prompt(&manifest.app_id, &manifest.display_name, request)
         };
         // A manifest may list the same authority twice. Those requests are
         // indistinguishable — issuing one grant satisfies both — so asking the
@@ -964,13 +981,86 @@ impl Kernel {
             mode,
             event_prompt,
             grant_prompts,
+            consumer_grants: Vec::new(),
             provider_content_hashes,
             chrome: self.chrome.clone(),
         })
     }
 
+    /// Ask, in the same checklist as this install, whether other installed
+    /// apps may use the app being installed. Authority a holder keeps through
+    /// this install is not asked about again.
+    pub fn add_consumer_grants(
+        &self,
+        prepared: &mut PreparedInstall,
+        requests: impl IntoIterator<Item = (AppId, GrantRequest)>,
+    ) -> KernelResult<()> {
+        // What holders keep once this install is committed: nothing over a new
+        // or replaced app, and no more than before over an upgraded one.
+        let kept = match prepared.mode {
+            InstallMode::Fresh | InstallMode::Replace { .. } => None,
+            InstallMode::Rebind => Some(self.broker.clone()),
+            InstallMode::Upgrade { .. } => Some(
+                self.stage_declaration_upgrade(prepared.sealed_manifest.clone())?
+                    .1,
+            ),
+        };
+        let manifest = &prepared.sealed_manifest.manifest;
+        let provider = &manifest.app_id;
+        let mut consumers: Vec<ConsumerGrant> = Vec::new();
+        for (holder, request) in requests {
+            request.validate()?;
+            if request.reason.trim().is_empty() {
+                return Err(KernelError::GrantReasonRequired);
+            }
+            if holder == *provider || request.scope.provider() != provider {
+                return Err(KernelError::ConsumerGrantMismatch(provider.clone()));
+            }
+            if let GrantScope::ExactCapability { capability, .. } = &request.scope {
+                if !manifest
+                    .capabilities
+                    .iter()
+                    .any(|declaration| declaration.name == *capability)
+                {
+                    return Err(KernelError::UndeclaredCapability {
+                        app: provider.clone(),
+                        capability: capability.clone(),
+                    });
+                }
+            }
+            let installed = self.registry.app(&holder)?;
+            let held = kept.as_ref().is_some_and(|broker| {
+                broker.grants_for(&holder).into_iter().any(|grant| {
+                    grant.scope.includes(&request.scope)
+                        && grant.data_scope.covers(&request.data_scope)
+                        && grant.condition == request.condition
+                })
+            });
+            let asked = consumers.iter().any(|seen| {
+                seen.holder == holder
+                    && seen.request.scope == request.scope
+                    && seen.request.data_scope == request.data_scope
+                    && seen.request.condition == request.condition
+                    && seen.request.duration == request.duration
+            });
+            if held || asked {
+                continue;
+            }
+            consumers.push(ConsumerGrant {
+                holder_display_name: installed.manifest.display_name.clone(),
+                holder_content_hash: installed.content_hash.clone(),
+                holder,
+                request,
+            });
+        }
+        prepared.consumer_grants = consumers;
+        Ok(())
+    }
+
     /// Commit decisions collected by [`Kernel::prepare_install`]. All
-    /// authority and manifest state is checked again before the atomic commit.
+    /// authority and manifest state is checked again before the atomic commit,
+    /// which also holds what [`Kernel::add_consumer_grants`] asked: a failed
+    /// install leaves none of it. The results cover the manifest's own requests.
     pub fn commit_install(&mut self, approval: InstallApproval) -> KernelResult<Vec<IssueResult>> {
         let InstallApproval {
             prepared:
@@ -981,14 +1071,30 @@ impl Kernel {
                     mode,
                     event_prompt,
                     grant_prompts,
+                    consumer_grants,
                     provider_content_hashes,
                     chrome: _,
                 },
             event_decision,
-            grant_decisions,
+            mut grant_decisions,
         } = approval;
         let manifest = &sealed_manifest.manifest;
         self.require_provider_content_hashes(&provider_content_hashes)?;
+        for consumer in &consumer_grants {
+            if self.registry.app(&consumer.holder)?.content_hash != consumer.holder_content_hash {
+                return Err(KernelError::PreparedInstallStale);
+            }
+        }
+        // Chrome answers in the order it was asked: the app's own requests,
+        // then the other apps'. A list of the wrong length fails below.
+        let consumer_decisions =
+            grant_decisions.split_off(grant_prompts.len().min(grant_decisions.len()));
+        let complete = grant_decisions.len() == grant_prompts.len()
+            && consumer_decisions.len() == consumer_grants.len();
+        let consumer_answers: Vec<_> = consumer_grants
+            .into_iter()
+            .zip(consumer_decisions)
+            .collect();
         let app_id = manifest.app_id.clone();
         let grant_requests = manifest.grant_requests.clone();
 
@@ -1018,7 +1124,7 @@ impl Kernel {
                     return Err(KernelError::PreparedInstallStale);
                 }
                 self.validate_grant_requests(manifest, AbsentProvider::Tolerate)?;
-                if grant_decisions.len() != grant_prompts.len() {
+                if !complete {
                     return Err(KernelError::PreparedInstallStale);
                 }
 
@@ -1037,7 +1143,8 @@ impl Kernel {
                     &grant_prompts,
                     &grant_decisions,
                 );
-                if issued_any {
+                let consumer_issued = Self::issue_consumer_grants(&mut broker, &consumer_answers);
+                if issued_any || consumer_issued {
                     self.commit_parts(&self.registry, &self.ledger, &broker, &self.artifacts)?;
                     self.broker = broker;
                 }
@@ -1060,7 +1167,7 @@ impl Kernel {
                     return Err(KernelError::PreparedInstallStale);
                 }
                 self.validate_grant_requests(manifest, AbsentProvider::Tolerate)?;
-                if grant_decisions.len() != grant_prompts.len() {
+                if !complete {
                     return Err(KernelError::PreparedInstallStale);
                 }
 
@@ -1075,6 +1182,7 @@ impl Kernel {
                     &grant_prompts,
                     &grant_decisions,
                 );
+                Self::issue_consumer_grants(&mut broker, &consumer_answers);
                 self.commit_parts(&registry, &self.ledger, &broker, &self.artifacts)?;
                 self.registry = registry;
                 self.broker = broker;
@@ -1096,7 +1204,7 @@ impl Kernel {
                 if event_prompt.is_some() && event_decision != Some(ApprovalDecision::Approved) {
                     return Err(KernelError::EventSubscriptionDenied(app_id));
                 }
-                if grant_decisions.len() != grant_prompts.len() {
+                if !complete {
                     return Err(KernelError::PreparedInstallStale);
                 }
 
@@ -1111,6 +1219,7 @@ impl Kernel {
                     &grant_prompts,
                     &grant_decisions,
                 );
+                Self::issue_consumer_grants(&mut broker, &consumer_answers);
                 self.commit_parts(&registry, &self.ledger, &broker, &self.artifacts)?;
                 self.registry = registry;
                 self.broker = broker;
@@ -1134,6 +1243,8 @@ impl Kernel {
                 event_decision,
                 grant_prompts,
                 grant_decisions,
+                complete,
+                &consumer_answers,
             ),
         }
     }
@@ -1241,6 +1352,8 @@ impl Kernel {
         event_decision: Option<ApprovalDecision>,
         grant_prompts: Vec<GrantIssuancePrompt>,
         grant_decisions: Vec<ApprovalDecision>,
+        complete: bool,
+        consumer_answers: &[(ConsumerGrant, ApprovalDecision)],
     ) -> KernelResult<Vec<IssueResult>> {
         let app_id = sealed_manifest.manifest.app_id.clone();
         let grant_requests = sealed_manifest.manifest.grant_requests.clone();
@@ -1261,7 +1374,7 @@ impl Kernel {
         if event_prompt.is_some() && event_decision != Some(ApprovalDecision::Approved) {
             return Err(KernelError::EventSubscriptionDenied(app_id));
         }
-        if grant_decisions.len() != grant_prompts.len() {
+        if !complete {
             return Err(KernelError::PreparedInstallStale);
         }
 
@@ -1292,6 +1405,7 @@ impl Kernel {
             &grant_prompts,
             &grant_decisions,
         );
+        Self::issue_consumer_grants(&mut staged_broker, consumer_answers);
 
         // Commit exactly once. Until this returns Ok nothing is durable.
         self.commit_parts(
@@ -3052,6 +3166,24 @@ impl Kernel {
             results.push(result);
         }
         (results, issued_any)
+    }
+
+    /// Issue what the owner allowed other apps to do with the installed app.
+    fn issue_consumer_grants(
+        broker: &mut PermissionBroker,
+        answers: &[(ConsumerGrant, ApprovalDecision)],
+    ) -> bool {
+        let mut issued_any = false;
+        for (consumer, decision) in answers {
+            let result = broker.issue_with_decision(
+                &consumer.holder,
+                &consumer.request,
+                GrantOrigin::UserAdded,
+                *decision,
+            );
+            issued_any |= matches!(result, IssueResult::Issued(_));
+        }
+        issued_any
     }
 
     /// Validate the complete requested-authority set before installation mutates

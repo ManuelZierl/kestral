@@ -726,8 +726,10 @@ host-stored config through the surface bridge.
 
 Top-level `consumer_grant_requests` asks the host to grant another installed app
 access to capabilities provided by this package. This is useful when installing
-a provider should make a tool available to Chat or another known consumer. Each request still goes
-through trusted chrome and may be denied independently. Denial leaves the
+a provider should make a tool available to Chat or another known consumer. Kestral asks for
+these requests in the same trusted-chrome checklist as the app's own
+permissions, where each can be denied independently, and grants them in the same
+step as the installation; a cancelled or failed installation grants none. Denial leaves the
 provider active but that integration unavailable. Ordinary denied requests also
 do not have to abort installation; the app activates with the approved subset
 and must degrade honestly when optional authority is absent.

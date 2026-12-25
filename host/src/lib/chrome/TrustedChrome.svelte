@@ -868,7 +868,11 @@
             {#each current.prompt.grants as grant, index (index)}
               {@const grantScope = scopeSummary(grant.scope)}
               {@const holder = appSubject(grant.app_id, grant.app_display_name, directory)}
-              {@const provider = appSubject(grant.scope.provider, grant.scope.provider, directory)}
+              {@const provider = appSubject(
+                grant.scope.provider,
+                grant.scope.provider === current.prompt.app_id ? current.prompt.app_display_name : grant.scope.provider,
+                directory,
+              )}
               {@const title = grant.scope.kind === "exact-capability"
                 ? hostActionTitle({ provider: grant.scope.provider, capability: grant.scope.capability })
                 : null}
@@ -877,7 +881,13 @@
                 <label>
                   <input type="checkbox" bind:checked={installSelections[index]} disabled={deciding} />
                   <span class="grant-body">
-                    <span class="grant-holder">For {holder.name}{holder.provenance ? ` · ${holder.provenance}` : ""}</span>
+                    <span class="grant-holder">
+                      {#if grant.app_id === current.prompt.app_id}
+                        For {holder.name}{holder.provenance ? ` · ${holder.provenance}` : ""}
+                      {:else}
+                        Let {holder.name} use {provider.name}{holder.provenance ? ` · ${holder.name}: ${holder.provenance}` : ""}
+                      {/if}
+                    </span>
                     <span class="grant-headline">
                       {title ?? grantScope.text}{provider.id === holder.id ? "" : ` · ${provider.name}`}
                       <code>{grantScope.code}</code>

@@ -275,8 +275,8 @@ to activate unsandboxed native apps until the backend owner sets
 `KESTRAL_ALLOW_UNSAFE_NATIVE_BACKENDS=true`. On Windows this can be a user-level
 environment variable; on Ubuntu set it only in the backend service environment.
 The opt-in applies host-wide, so enable it only for inspected packages you
-trust. Install the extracted package through **Apps → Install an app → Local
-folder**.
+trust. Install the extracted package through **Apps → Install an app → Folder
+on the Kestral host**.
 
 ## Next steps
 
