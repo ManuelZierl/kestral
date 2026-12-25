@@ -36,6 +36,7 @@ export const settingsSchema = {
     backend: { type: "string", title: "Search service", enum: [...BACKENDS],
       description: "Where searches are sent. searxng also needs the address below, brave the API key saved in these settings. Chat and the model cannot change it." },
     searxng_url: { type: "string", title: "SearXNG address", maxLength: 2048,
+      "x-kestral-required-when": { backend: ["searxng"] },
       description: "Your SearXNG instance with JSON output enabled, used by the searxng service. Use https://, or http:// only for localhost." },
     max_results: { type: "integer", title: "Results per search", ...range("max_results") },
     timeout_seconds: { type: "integer", title: "Time limit in seconds", ...range("timeout_seconds") },
@@ -65,9 +66,9 @@ export const tools = [{
 
 /** Validate the owner's settings. A host that sends none gets the defaults. */
 export function settings(raw = defaults) {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Web Search settings are invalid");
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Web Search settings are invalid. Open them and save them again");
   const unknown = Object.keys(raw).find(key => !Object.hasOwn(defaults, key));
-  if (unknown) throw new Error(`Unknown Web Search setting: ${unknown}`);
+  if (unknown) throw new Error(`Unknown Web Search setting: ${unknown}. Open Web Search settings and save them again`);
   const config = { ...defaults, ...raw };
   if (!BACKENDS.includes(config.backend)) throw new Error(`Search service must be one of ${BACKENDS.join(", ")}`);
   for (const [key, [min, max]] of Object.entries(limits)) {
@@ -114,6 +115,8 @@ export function publicIPv4(ip) {
     && !(a === 203 && b === 0 && c === 113);
 }
 
+const NOT_PUBLIC = "Destination is not a public address, so nothing was sent. Choose another result, or check this computer's network settings";
+
 /**
  * One GET that never follows redirects, so `headers` reach no other host.
  * `ownerDestination` skips the public address check, and is set only for the
@@ -124,7 +127,7 @@ export function get(url, { signal, maxBytes, truncate = false, ownerDestination 
     // An address literal never reaches `lookup`, so check it here.
     const literal = url.hostname.replace(/^\[|\]$/g, "");
     if (!ownerDestination && isIP(literal) && !(isIP(literal) === 4 && publicIPv4(literal))) {
-      return reject(new Error("Destination is not a public address"));
+      return reject(new Error(NOT_PUBLIC));
     }
     const send = url.protocol === "https:" ? httpsRequest : httpRequest;
     const req = send(url, {
@@ -133,7 +136,7 @@ export function get(url, { signal, maxBytes, truncate = false, ownerDestination 
       lookup(host, _, done) {
         lookup(host, 4, (error, ip) => {
           if (error) return done(error);
-          if (!ownerDestination && !publicIPv4(ip)) return done(new Error("Destination is not a public address"));
+          if (!ownerDestination && !publicIPv4(ip)) return done(new Error(NOT_PUBLIC));
           done(null, ip, 4);
         });
       },
@@ -161,8 +164,13 @@ export async function readBody(stream, maxBytes, truncate = false) {
   return Buffer.concat(chunks).subarray(0, maxBytes);
 }
 
+/** An answer that does not have the promised form. */
+class Unreadable extends Error {
+  constructor(what) { super(`${what}. The search service may have changed or have a problem. Try again later, or choose another one in Web Search settings`); }
+}
+
 function plain(value, limit) {
-  if (typeof value !== "string") throw new Error("Missing source text");
+  if (typeof value !== "string") throw new Unreadable("Missing source text");
   return value.slice(0, 8192).replace(/<[^>]{0,512}>/g, " ").replace(/\s+/g, " ").trim().slice(0, limit);
 }
 
@@ -209,11 +217,12 @@ function searchRequest(config, query, limit) {
 }
 
 function searchSources(backend, data, limit) {
-  if (data.error || data.error_id) throw new Error("The search provider declined this query");
+  if (!data || typeof data !== "object") throw new Unreadable("Invalid search result list");
+  if (data.error || data.error_id) throw new Error("The search provider declined this query. Reword it, or choose another search service in Web Search settings");
   if (backend === "searxng" || backend === "brave") {
     // Brave echoes the query but leaves `web` out when nothing matched.
     const results = backend === "searxng" ? data.results : data.web ? data.web.results : data.query && [];
-    if (!Array.isArray(results)) throw new Error("Invalid search result list");
+    if (!Array.isArray(results)) throw new Unreadable("Invalid search result list");
     return results.flatMap(result => {
       const url = result && typeof result === "object" ? resultUrl(result.url) : null;
       if (!url) return [];
@@ -225,10 +234,10 @@ function searchSources(backend, data, limit) {
   }
   const wiki = backend === "wikipedia";
   const pages = wiki ? data.query?.pages ?? (data.batchcomplete ? [] : null) : data.items;
-  if (!Array.isArray(pages)) throw new Error("Invalid search result list");
+  if (!Array.isArray(pages)) throw new Unreadable("Invalid search result list");
   return pages.slice(0, limit).map(page => {
     const key = wiki ? page.pageid : page.question_id;
-    if (!Number.isSafeInteger(key) || key < 1) throw new Error("Invalid source identifier");
+    if (!Number.isSafeInteger(key) || key < 1) throw new Unreadable("Invalid source identifier");
     const url = wiki ? `https://en.wikipedia.org/?curid=${key}` : `https://stackoverflow.com/questions/${key}`;
     return source(url, plain(page.title, 240), plain(wiki ? page.extract : page.body, 900),
       wiki ? "Wikipedia contributors" : plain(page.owner?.display_name ?? "Stack Overflow contributor", 100));
@@ -258,14 +267,27 @@ function refusedSearch(backend, { status, body }) {
   return `Search returned HTTP ${status}; redirects are disabled. Choose another search service in Web Search settings`;
 }
 
+const REACHING = ["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ECONNRESET", "ENETUNREACH", "EHOSTUNREACH", "ETIMEDOUT"];
+const CERTIFICATE = /CERT|SELF_SIGNED|UNABLE_TO_VERIFY/;
+
 /** Network and time limit failures with the step that fixes them. */
-function explain(error, config, signal) {
+export function explain(error, { config, signal, tool }) {
   if (signal.reason?.name === "TimeoutError") {
     return `No answer within ${config.timeout_seconds} seconds. Try again, or raise the time limit in Web Search settings`;
   }
-  if (["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ECONNRESET", "ENETUNREACH", "EHOSTUNREACH", "ETIMEDOUT"].includes(error.code)) {
-    const where = config.backend === "searxng" ? "Check that SearXNG runs and check its address in Web Search settings" : "Check this computer's network connection";
-    return `Could not connect (${error.code}). ${where}`;
+  const own = tool === "web.search" && config.backend === "searxng";
+  // Node gives every connection failure a text code; errors of this app have none.
+  if (typeof error.code === "string" && error.code !== "ABORT_ERR") {
+    const page = tool === "web.fetch" ? ", or choose another result" : "";
+    if (CERTIFICATE.test(error.code)) {
+      return `The security certificate was not accepted (${error.code}). ${own
+        ? "Give SearXNG a certificate this computer trusts, or use http:// if it runs on this computer"
+        : `Check this computer's date and time, and whether a proxy or antivirus checks its connections${page}`}`;
+    }
+    const failed = REACHING.includes(error.code) ? "Could not connect" : "The connection failed";
+    return `${failed} (${error.code}). ${own
+      ? "Check that SearXNG runs and check its address in Web Search settings, including http:// or https://"
+      : `Check this computer's network connection${page}`}`;
   }
   if (/^Response exceeded/.test(error.message)) return `${error.message}. Raise the response size limit in Web Search settings`;
   return error.message;
@@ -275,7 +297,7 @@ export async function search(input, { signal, config = settings(), secrets, fetc
   const { query, limit = config.max_results } = input;
   if (typeof query !== "string" || !query.trim() || Array.from(query).length > 240 ||
       !Number.isInteger(limit) || limit < 1 || limit > 5) {
-    throw new Error("Invalid public search query or limit");
+    throw new Error("Invalid public search query or limit. Use 1 to 240 characters and at most 5 results");
   }
   const count = Math.min(limit, config.max_results);
   const url = searchRequest(config, query, count);
@@ -291,6 +313,7 @@ export async function search(input, { signal, config = settings(), secrets, fetc
   return { backend: config.backend, sources };
 }
 
+const ELSEWHERE = "Open it in your browser, or choose another result";
 const REDIRECTS = [301, 302, 303, 307, 308];
 const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'", nbsp: " " };
 
@@ -396,7 +419,7 @@ export async function fetchPage(input, { signal, config = settings(), fetch = ge
     response = await fetch(url, { signal, maxBytes: config.max_response_kib * 1024, truncate: true });
     if (!REDIRECTS.includes(response.status)) break;
     if (hop === 3 || typeof response.location !== "string" || !URL.canParse(response.location, url)) {
-      throw new Error("Page redirected too often or without a valid location");
+      throw new Error(`Page redirected too often or without a valid location. ${ELSEWHERE}`);
     }
     const next = new URL(response.location, url);
     if (next.origin !== start.origin || next.username || next.password) {
@@ -405,12 +428,12 @@ export async function fetchPage(input, { signal, config = settings(), fetch = ge
     url = next;
   }
   signal.throwIfAborted();
-  if (response.status !== 200) throw new Error(`Page returned HTTP ${response.status}`);
+  if (response.status !== 200) throw new Error(`Page returned HTTP ${response.status}. ${ELSEWHERE}`);
   const type = response.type.split(";")[0].trim().toLowerCase();
-  if (type !== "text/html" && type !== "text/plain") throw new Error("Page is not HTML or plain text");
+  if (type !== "text/html" && type !== "text/plain") throw new Error(`Page is not HTML or plain text. ${ELSEWHERE}`);
   const raw = new TextDecoder().decode(response.body, { stream: true });
   const text = (type === "text/html" ? pageText(raw) : raw.replace(/\s+/g, " ").trim()).slice(0, config.max_page_characters);
-  if (!text) throw new Error("Page has no readable text");
+  if (!text) throw new Error(`Page has no readable text. ${ELSEWHERE}`);
   const heading = type === "text/html" ? /<title\b[^>]{0,512}>([^<]{0,2048})<\/title>/i.exec(raw.slice(0, 262144))?.[1] : undefined;
   const title = (heading ? pageText(heading) : "").slice(0, 240) || url.hostname;
   return { backend: "page", sources: [source(url.href, title, text.slice(0, 900), url.hostname.slice(0, 100), text)] };
@@ -430,7 +453,7 @@ export function serve(input = process.stdin, output = process.stdout) {
     const { id, method, params } = message;
     if (method === "notifications/cancelled") calls.get(params?.requestId)?.abort();
     if (id == null) return;
-    if (method === "initialize") return send(id, { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "web-search", version: "0.3.0" } });
+    if (method === "initialize") return send(id, { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "web-search", version: "0.3.1" } });
     if (method === "tools/list") return send(id, { tools });
     if (method === "ping") return send(id, {});
     const controller = new AbortController();
@@ -439,7 +462,7 @@ export function serve(input = process.stdin, output = process.stdout) {
     try {
       const handler = method === "tools/call" ? handlers[params?.name] : undefined;
       if (!handler) throw new Error("Unknown search tool");
-      if (calls.size) throw new Error("A search is already in progress");
+      if (calls.size) throw new Error("A search is already in progress. Wait for it, then try again");
       calls.set(id, controller);
       config = settings(params._meta?.[CONFIG_META_KEY]);
       signal = AbortSignal.any([controller.signal, AbortSignal.timeout(config.timeout_seconds * 1000)]);
@@ -447,7 +470,7 @@ export function serve(input = process.stdin, output = process.stdout) {
       const result = await handler(params.arguments ?? {}, { signal, config, secrets, seen });
       send(id, { structuredContent: result, content: [{ type: "text", text: JSON.stringify(result) }] });
     } catch (error) {
-      send(id, { isError: true, content: [{ type: "text", text: `${action} failed: ${signal ? explain(error, config, signal) : error.message}` }] });
+      send(id, { isError: true, content: [{ type: "text", text: `${action} failed: ${signal ? explain(error, { config, signal, tool: params.name }) : error.message}` }] });
     } finally {
       if (calls.get(id) === controller) calls.delete(id);
     }

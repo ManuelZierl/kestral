@@ -463,7 +463,7 @@ limits**, then select **Save**. Chat and the model cannot change it.
 | Setting | Meaning | Default and bounds |
 |---|---|---|
 | **Search service** | A menu of `wikipedia`, `stackoverflow`, `searxng` and `brave`. A failed search names the next step. | `wikipedia` |
-| **SearXNG address** | Your SearXNG instance, used by `searxng`. It must allow JSON output (`search.formats` includes `json`). Use `https://`, or `http://` only for `localhost` or `127.0.0.1`. | empty |
+| **SearXNG address** | Your SearXNG instance. **Save** refuses `searxng` without it. It must allow JSON output (`search.formats` includes `json`). Use `https://`, or `http://` only for `localhost` or `127.0.0.1`. | empty |
 | **Results per search** | Most sources one search returns | 3, from 1 to 5 |
 | **Time limit in seconds** | Limit for one search or page read | 10, from 1 to 30 |
 | **Response size limit in KiB** | Most data one search or page read downloads. A larger search response fails; a larger page is read up to this point. | 512, from 16 to 2048 |

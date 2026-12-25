@@ -720,6 +720,17 @@ instead of being rounded. Model exact larger identifiers as strings.
 For a config schema string that needs line breaks, set
 `"x-kestral-input": "multiline"` on the property. The host renders that field
 as a multiline text area; unannotated strings remain single-line inputs.
+
+When a setting is needed only for some choices of another one, name them with
+`"x-kestral-required-when": { "backend": ["searxng"] }` on that property. If every
+named string setting has one of the listed values and this one is empty, **Save**
+is refused with a sentence built from the two titles, such as "SearXNG address is
+required when Search service is searxng". Saves from the app's own screen are held
+to the same rule. Settings that are already stored stay valid, so a later version
+can add the rule; hosts that do not know it ignore it, so the backend must still
+check. Standard conditional keywords (`if`, `allOf`, `dependentRequired`) remove
+the form instead.
+
 Array, object, and union-valued properties are not reduced to raw text inputs.
 If an app declares them, provide a standalone dashboard that edits the same
 host-stored config through the surface bridge.
