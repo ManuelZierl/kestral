@@ -3,6 +3,65 @@ use app_host_kernel::services::artifacts::{ArtifactStore, MAX_ARTIFACT_CONTENT_B
 use app_host_kernel::CapabilityAuthorizationView;
 
 #[test]
+fn separate_cloud_grant_blocks_local_artifact_even_after_preparation() {
+    let (mut kernel, _, _) = test_kernel();
+    install_notes(&mut kernel, GrantCondition::Silent);
+    install_chat(&mut kernel);
+    let run = chat_message_run(&mut kernel, "create private note");
+    let InvocationResult::Completed { artifacts, .. } = kernel
+        .invoke(&run, &create_note_ref(), obj(json!({"text":"private"})))
+        .unwrap()
+    else {
+        panic!("note was not stored")
+    };
+    let scope = resource_scope(&[artifacts[0].artifact_id.as_str()]);
+    let mut read = create_note_request(GrantCondition::Silent, GrantDuration::NonExpiring);
+    read.data_scope = scope.clone();
+    kernel.issue_grant(&chat_app(), &read).unwrap();
+    let request = app_host_kernel::invocation::InvocationRequest {
+        input: obj(json!({"text":"read"})),
+        data_scope: scope.clone(),
+    };
+    let app_host_kernel::PrepareInvocation::Prepared(token) = kernel
+        .prepare_invocation(&run, &create_note_ref(), request)
+        .unwrap()
+    else {
+        panic!("local read should prepare")
+    };
+    let mut provider = chat_manifest(AppId::new("models"), vec![]);
+    provider.grant_requests.clear();
+    provider.capabilities = notes_manifest(GrantCondition::Silent).capabilities;
+    kernel.install(seal(provider), notes_handlers()).unwrap();
+    kernel.set_egress_provider(AppId::new("models"), vec![ResourceId::new("local")]);
+    kernel
+        .issue_grant(
+            &chat_app(),
+            &GrantRequest {
+                scope: GrantScope::ExactCapability {
+                    provider: AppId::new("models"),
+                    capability: create_note(),
+                },
+                data_scope: resource_scope(&["cloud"]),
+                ..read
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        kernel.authorize_invocation(token.await_approval()).unwrap(),
+        app_host_kernel::AuthorizeInvocation::Refused(_)
+    ));
+    let blocked = kernel
+        .invoke_with_data_scope(&run, &create_note_ref(), scope, obj(json!({"text":"read"})))
+        .unwrap();
+    assert!(matches!(
+        blocked,
+        InvocationResult::Refused {
+            reason: RefusalReason::DataEgressBlocked
+        }
+    ));
+}
+
+#[test]
 fn resource_scoped_grant_reaches_the_handler() {
     let (mut kernel, _, _) = test_kernel();
     let seen_scope = Arc::new(Mutex::new(None::<DataScope>));
@@ -446,6 +505,26 @@ fn artifact_snapshot_query_is_stable_and_cursor_strict() {
 }
 
 #[test]
+fn purged_payload_is_not_readable_as_json_null() {
+    let mut artifact = artifact_with_id("artifact-1");
+    artifact.purge = Some(app_host_kernel::primitives::artifact::ArtifactPurge::V1 {
+        at: Utc::now(),
+        content_sha256: "a".repeat(64),
+    });
+    assert!(ArtifactStore::restore(vec![artifact.clone()]).is_err());
+    artifact.title = "Purged artifact".into();
+    artifact.content = json!(null);
+    let id = artifact.artifact_id.clone();
+    let store = ArtifactStore::restore(vec![artifact]).unwrap();
+    let resolver = store
+        .snapshot_resolver_for(&DataScope::resources(vec![ResourceId::new("artifact-1")]).unwrap());
+    assert!(matches!(
+        resolver.read(&id),
+        Err(KernelError::ArtifactPurged(_))
+    ));
+}
+
+#[test]
 fn artifact_snapshot_read_bounds_content() {
     let mut store = ArtifactStore::new();
     let mut artifact = artifact_with_id("artifact-1");
@@ -464,6 +543,7 @@ fn artifact_with_id(id: &str) -> app_host_kernel::primitives::artifact::Artifact
         artifact_type: ArtifactTypeName::new("note"),
         title: id.into(),
         content: json!({"text": id}),
+        purge: None,
         provenance: app_host_kernel::primitives::artifact::Provenance {
             run_id: new_run_id(),
             capability: CapabilityRef {
@@ -474,5 +554,7 @@ fn artifact_with_id(id: &str) -> app_host_kernel::primitives::artifact::Artifact
             produced_by: chat_app(),
             recorded_at: Utc::now(),
         },
+        data_class: Default::default(),
+        derived_from: Vec::new(),
     }
 }

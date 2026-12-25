@@ -27,7 +27,7 @@ more appropriate document, canvas, form, dashboard, or other focused surface.
 | **Apps** | Inspect, install, update, enable, disable, and uninstall apps. |
 | **Artifacts** | Browse durable output produced by app runs, including provenance. |
 | **Settings** | Configure models, profiles, tool servers, file resources, package trust, app settings, permissions, appearance, and advanced features. |
-| **System** | Inspect Run activity, trusted notices, local storage status, host information, and the current-profile reset. |
+| **System** | **Activity**: Run history, newest 25 first with day headings, filters and **Show older**, and trusted notices. **Storage and reset**: local storage paths and the current-profile reset. **About**: host information. |
 
 Installed apps with standalone panel or dashboard surfaces also appear in the
 sidebar. A dashboard remains available there when it also integrates with
@@ -44,9 +44,13 @@ settings shortcut plus a shield button that opens **Settings → Permissions**,
 then scrolls to and briefly highlights that app's permission group when it has
 permissions to show.
 
+The open page and Settings section are part of the address, so reloading, a
+bookmark, and the browser's Back button return to them. Pressing Tab on a
+freshly loaded page offers **Skip to content**.
+
 Use **Customize navigation** at the bottom of the sidebar to show or hide any
-host screen or installed-app destination and move it up or down. The editor is
-always available even when every destination is hidden, and **Reset to default**
+host screen or installed-app destination and move it up or down. **Settings**
+cannot be hidden. The editor is always available, and **Reset to default**
 restores the standard order and visibility. Sidebar order, visibility, and
 collapsed state are stored only in the current browser or desktop webview; newly
 installed apps are appended automatically, except for the default-hidden Kestral
@@ -81,7 +85,9 @@ desktop webview and are removed by a current-profile system reset.
 
 Use a profile's **Export** icon to save a portable JSON copy, or the **Import**
 icon to validate, create, and select a profile from a file. An imported name
-must not duplicate an existing profile. Installed apps can contribute clearly
+must not duplicate an existing profile. A profile whose text could not be read
+against its background, including in approval dialogs, is not saved or
+imported. Installed apps can contribute clearly
 named app-specific colors; these appear as additional groups while editing a
 custom profile. Apps otherwise use Kestral's existing semantic colors, so one
 profile applies to both the shell and sandboxed app surfaces.
@@ -93,8 +99,29 @@ profiles use **Add another provider**. **Add ChatGPT account** creates a Codex
 subscription profile with the ChatGPT backend and a model from the pinned
 pi-ai catalog. **Default for Chat** selects the saved profile and configured
 model Chat will use, so provider setup and default selection stay on one page.
-While creating a profile, select **Use as Chat default** to apply it immediately
-after saving. Cloud profiles still require the visible data-sharing confirmation.
+Give each profile a **Name**; the name is how it appears everywhere and cannot
+be changed after the first save. **Base URL** must be a full `http://` or
+`https://` address. **Save** also stores an API key typed in the same form;
+**Save key** stores or replaces the key alone, which **Discover models** needs
+first. If the computer has no usable credential store, the form says so and
+does not accept a key.
+
+While creating a profile, select **Use as Chat default** to apply it with
+**Save** or **Save & test**. A cloud profile shows one notice naming where chat
+content and tool results go: **Accept and make default** applies it, and **Keep
+current default** leaves the default unchanged. An accepted profile keeps saying
+so; **Withdraw data sharing** takes the acceptance back once another profile, or
+none, is the default.
+Model requests, model discovery, connection tests, and provider sign-in never
+follow HTTP redirects, so enter the provider's final API address; an endpoint
+that answers with a redirect fails. Account sign-in and credential refresh use
+the provider's own fixed sign-in addresses, and GitHub Copilot requests go to
+the API address its account token names, not to the profile's endpoint.
+
+**Google AI (Gemini API key)** uses Gemini API billing, which is separate
+from Google AI Pro and Ultra subscriptions. Direct subscription sign-in is
+unavailable. The [optional Antigravity agent]({{ internal_link_prefix }}{% link agent-workers.md %}#optional-antigravity-acp-example)
+delegates tasks to the official CLI with its own login, model and quota.
 
 Fresh Kestral profiles have no provider profile and no Chat default. Kestral
 does not assume Ollama or another local service is running, probe common local
@@ -134,17 +161,43 @@ discovery cannot present a model from the previous provider as current.
 
 ## Chat
 
-Create, rename, and delete threads from the thread list. An untouched new chat
-remains a draft and is not saved; choosing **New chat** again reuses that draft.
+Create, rename, and delete threads from the thread list, which is grouped by
+date. With more than five chats, **Search chats** filters it by title. Deleting
+a chat is permanent. An untouched new chat is kept in the list; choosing **New
+chat** again while it is still empty reuses it.
 Enter sends a message; use Shift+Enter for a line break. A running send can be cancelled, although
 blocking network work may finish before cancellation takes effect. Late results
 from a cancelled Run are not committed.
+While a reply runs, one bar above the conversation shows what it is waiting
+for, the elapsed time and **Cancel**. You can leave the chat and open it again
+to watch the same reply. Deleting a chat that is still replying offers **Cancel
+and delete**.
 
 Chat serializes sends within each thread and records a durable request identity
 and lifecycle state before model work begins. If Kestral stops while a request
-is pending, the request remains visibly interrupted and is not replayed on
-restart; ambiguous work is never reported as completed. Retrying creates a new
-request rather than risking duplicate tool side effects.
+is pending, or the request is lost before an outcome is stored (for example
+because the page was reloaded), the message stays in the chat marked
+**Interrupted** the next time the chat is opened, and the chat remains usable. It is
+never replayed automatically, because what it already did is unknown; ambiguous
+work is never reported as completed. **Send again** on the latest interrupted
+message is your explicit choice to send it as a new request.
+**Copy** is available on messages and code blocks. A failed or cancelled reply
+at the end of a chat offers **Retry**, which sends your message again as a new
+request, and **Edit**, which puts it back in the message box. Neither removes
+the earlier turn, undoes actions it already ran, or reattaches context that was
+attached to it. A reply cut off at a length limit offers **Continue**.
+A cancelled or failed reply keeps the text that had already arrived, followed by
+a note that it is incomplete.
+A failed reply says what went wrong: a refused key, a rate limit, a provider
+error, a redirect, an unreachable or interrupted connection, or an address that
+does not answer like a model API. It links to **Model providers** or
+**Permissions** where one of them can fix it, and to the recorded activity. An
+agent engine's own error is shown with its name, with **Retry with Plain LLM**.
+A selected engine that cannot run is announced above the send button before you
+send. When a model calls a tool with arguments the tool does not accept, the
+model gets the error and can correct itself within the step limit.
+If a model or tool call may have run but Kestral could not record it, the
+reply says so. Restart Kestral and check **System** before sending again.
 
 When configured, the selected provider profile is pinned for the duration of a send. Kestral
 rejects provider-profile and credential changes while Chat is using them, so a
@@ -169,11 +222,11 @@ removed selected profile is not applied silently: Chat falls back to its default
 until you review and select the updated profile. A selected prompt layer that is
 no longer available makes that model profile unavailable until edited.
 
-Credential-free local provider profiles can be selected directly. A cloud
-profile with an API key or OAuth credential must first be chosen as **Default
-for Chat** under **Settings → Model providers**. This preserves the
-invocation-scoped credential boundary; Model Profiles cannot select another
-saved cloud credential behind the default.
+Local provider profiles can be selected directly, with or without a
+credential. A cloud profile needs the data-egress acknowledgement first: choose
+**Accept data sharing** on that profile under **Settings → Model providers**,
+or make it the **Default for Chat**. Credentials stay with the LLM Provider;
+Model Profiles only names the provider profile to use.
 
 A profile's tool list is an allowlist, never a permission request. For each
 plain-LLM or delegated-agent turn, Chat intersects that list with its current
@@ -181,6 +234,14 @@ grants. A configured tool that Chat does not hold appears as excluded and is not
 sent to the model. An empty profile tool list means no tools. Revoking a Chat
 grant takes effect on the next turn even when the selected profile still names
 that tool.
+
+To keep a conversation's model and permissions apart from Chat's, choose a
+[named identity]({{ internal_link_prefix }}{% link permissions-and-files.md %}#named-identities)
+under **Identity** before the first message. Chat's header shows who runs the
+next message, and whether it is **Local-only**, **Cloud-enabled** or has **No
+model access**. The label follows the active permissions. In a thread with a
+named identity, Chat hides **Model profile** and **Agent engine**, because the
+identity uses its own.
 
 Per thread, Chat also stores the selected assistant profile and optional agent
 engine. The engine selector lists only installed providers that exactly match
@@ -223,7 +284,11 @@ it itself.
 
 The **Tools** disclosure shows capabilities active for the current model
 profile. Which tools can appear depends on installed apps and active grants, not
-merely on what an app advertises. Chat can use those tools with its plain model
+merely on what an app advertises. It shows one row per tool with a short
+description and whether a use runs without asking, notifies you, or asks first;
+**Details** holds the identifier and the full description. Model generation and
+agent runs, which Chat starts itself, are not listed. **Tools** and **Model
+context** open one at a time, and Escape closes the open one. Chat can use those tools with its plain model
 path or through an installed Agent Engine. Tool status, MCP result cards, detailed
 run metadata, and provider thinking are hidden by default. **Settings → Chat →
 Conversation details → Show activity details** enables tool status, run details,
@@ -231,6 +296,16 @@ and compact MCP result cards; each result card keeps a short preview and an
 **Open in Artifacts** action that focuses the complete durable result. Thinking
 can be enabled independently and stays inside a collapsed section below the
 reply.
+
+Every new chat uses **Plain LLM**, however many engines are installed. Choose
+an engine for one conversation in **Agent engine** next to the message box.
+Select **Use for new chats** to have later chats start with that engine; this
+choice is kept in this browser or desktop window for the current profile, and
+clearing the box returns new chats to Plain LLM. Replies from an engine carry
+its name.
+
+In a small window, the model profile, agent engine, dictation and app controls
+above the message box are behind **Options**.
 
 If the optional Agent Engine is absent or the `agent.run` grant is missing,
 Chat uses the plain grant-aware model/tool loop instead. It excludes the engine
@@ -300,12 +375,310 @@ plain grant-aware model/tool loop instead. Conversation remains available, and
 the UI identifies a missing permission when restoring the delegated engine is
 possible.
 
+### Optional dictation
+
+Dictation needs a microphone, a browser or webview with `MediaRecorder`
+and microphone access, and a granted `speech.transcribe` provider. Use a
+trusted HTTPS origin for browser access. A reverse proxy that sends a
+`Permissions-Policy` header must allow `microphone=(self)`, as in the
+[browser deployment example]({{ internal_link_prefix }}{% link deployment-modes.md %}).
+
+| Where Kestral runs | Format sent to the provider | Checked with |
+|---|---|---|
+| Chromium browser | WebM, Opus | A fake microphone, the browser client and `host-server` |
+| Windows desktop app (WebView2) | WebM, Opus | A fake microphone and the real desktop app |
+| Linux desktop app (WebKitGTK) | Ogg, Opus | A virtual microphone, the `.deb` and the AppImage |
+| Safari on iOS, Chrome on Android, Firefox, desktop Safari | Chosen from what the browser offers | Not checked |
+
+In the desktop app, pressing **Dictate** is the permission: Kestral opens the
+microphone for that recording and stores no permission. Operating-system
+microphone settings still apply. In a browser, the browser asks you and may
+remember the answer.
+
+On Linux, the AppImage contains the audio plugins that recording needs. The
+`.deb` recommends `gstreamer1.0-plugins-bad`, which `apt` normally installs with
+it. Without that package **Dictate** reports that no audio format is supported.
+
+To check a phone, open Kestral through its HTTPS address, then:
+
+1. Press **Dictate** and refuse the microphone. Kestral must report the denied
+   permission and keep your draft.
+2. Allow the microphone, record a sentence, press **Stop** and check that the
+   browser's microphone indicator goes out.
+3. Press **Transcribe**, approve it, and check that all words arrive at the
+   cursor and nothing is sent.
+4. Record again and press **Cancel**; then record once more, switch to
+   another app while recording, and return.
+5. Turn off the network before **Transcribe**. Kestral must report an error and
+   keep both the draft and the clip.
+
+The [Local Dictation app](https://github.com/ManuelZierl/kestral/tree/main/apps/dictation)
+requires Node.js 22 on the host. Run a trusted Whisper-compatible server
+that accepts multipart `file`, `model=whisper-1` and optional `language`
+and returns JSON with a `text` field. The app posts to
+`http://127.0.0.1:8080/v1/audio/transcriptions`. For another loopback port
+or path, rebuild the package before installing it, for example
+`node apps/dictation/build.mjs --endpoint http://127.0.0.1:9000/inference`.
+The address is shown in the package review, in the permission Chat asks for
+and in the backend arguments. Only `http`
+or `https` URLs on `127.0.0.1` or `[::1]` are accepted; the build and the
+backend refuse any other host, credentials or fragments. To change it later,
+uninstall the app and install the rebuilt package. Choose a server that
+accepts WebM, MP4 or Ogg audio, as listed above. Install the app's `dist`
+directory under **Apps → Install an app**.
+It requires the unsafe native backend opt-in. Review its unsandboxed authority
+and grant Chat the requested approval-required transcription permission.
+
+Choose **Dictate**, allow microphone access, then **Stop**. The Linux
+desktop app then shows **Finishing recording…** for about a second more, with
+the microphone still open, so the last words are kept. Recording ends
+after two minutes and clips over 720 KB are rejected. Choose a language or
+automatic detection. **Transcribe** sends audio to the host and the selected
+app for processing. Review the provider before approving; a different app
+may send audio off-device. The app uses host loopback only, keeps audio
+in memory and creates no recording artifact. Check the speech server's own
+retention policy. The transcript is inserted at the cursor, separated from the
+words around it, and is not sent as a Chat message until you send it.
+
+On failure, retry the clip or choose **Cancel** to discard it. Switching
+threads discards the clip. Cancellation cannot undo already transmitted
+audio. The host records the Run and input digest; trusted approval may show
+a bounded preview of encoded audio.
+
+### Optional web search
+
+The [Web Search app](https://github.com/ManuelZierl/kestral/tree/main/apps/web-search)
+searches English Wikipedia articles, Stack Overflow questions, or the general
+web through a [SearXNG](https://docs.searxng.org/) instance you choose or the
+[Brave Search API](https://brave.com/search/api/), and can read the text of a
+page a search returned. It is not a crawler. On the host,
+install Node.js 22. In **Apps → Install an app → Public Git URL**, enter
+`https://github.com/ManuelZierl/kestral/tree/main/apps/web-search`. This unsigned network backend runs
+**unsandboxed** and requires the host's unsafe native backend opt-in. Review
+its source and permissions before installing.
+
+Choose the service under **Settings → Apps → Web Search → Search service and
+limits**, then select **Save**. Chat and the model cannot change it.
+
+| Setting | Meaning | Default and bounds |
+|---|---|---|
+| **Search service** | A menu of `wikipedia`, `stackoverflow`, `searxng` and `brave`. A failed search names the next step. | `wikipedia` |
+| **SearXNG address** | Your SearXNG instance, used by `searxng`. It must allow JSON output (`search.formats` includes `json`). Use `https://`, or `http://` only for `localhost` or `127.0.0.1`. | empty |
+| **Results per search** | Most sources one search returns | 3, from 1 to 5 |
+| **Time limit in seconds** | Limit for one search or page read | 10, from 1 to 30 |
+| **Response size limit in KiB** | Most data one search or page read downloads. A larger search response fails; a larger page is read up to this point. | 512, from 16 to 2048 |
+| **Page text limit in characters** | Most page text one read keeps | 6000, from 500 to 20000 |
+
+The `brave` service needs your own API key. Enter it under
+**brave-search credentials** in the same settings and select **Save key**.
+Kestral stores the key in your operating system's credential vault, passes it to
+this app only while a call runs, and the app sends it only to `https://api.search.brave.com`,
+never after a redirect. Brave may charge for requests. Its
+[standard terms](https://api-dashboard.search.brave.com/terms-of-service) do not
+allow storing search results, and Kestral keeps results as artifacts, so use a
+plan with storage rights or choose another service.
+
+Open **Web Search → Search** to submit a public query directly, or **Read a
+result** with the exact URL of a source an earlier search returned. To let
+Chat search, approve its separate `web.search` grant, and `web.fetch` if Chat
+may read result pages; then use a tool-capable model whose profile allows
+those tools. Try “Search for the James Webb Space Telescope and cite two
+sources.” Review the query or page address before approving each call. The
+approval for a search does not name the search service; check **Settings** if you
+are unsure where queries go. Decline if the query contains private information. Local-only artifact
+rules do not inspect search queries: this per-use approval is the only check,
+so keep both grants approval-required.
+
+The selected service receives the query; each result's site receives a page
+request when you approve reading it. The selected Chat provider can receive
+excerpts and page text, which are untrusted and may contain misleading
+instructions. Wikipedia, Stack Overflow and Brave Search are contacted only
+through their fixed HTTPS APIs. The SearXNG address is your own configuration: it may be on
+your local network, and query text cannot change it. Search redirects are
+refused. Pages are read only over HTTPS from public addresses, only when a
+search since Web Search last started returned that exact URL, and follow at
+most three redirects within the same site. When a page marks its main content,
+its menus, sidebars and footers are left out of the text. Each excerpt is limited to 900
+characters. Cancellation cannot recall an already transmitted query. Network
+errors, rate limits, invalid settings and missing tools do not produce
+evidence, and neither does a missing or refused Brave key.
+
+**Retrieved sources** shows provider-supplied excerpts, authors, timestamps
+and links from search and page artifacts attached to that reply. Matching
+`[src:…]` markers link to those sources. A match does not establish that the
+source supports the answer. Search and page artifacts persist with the
+workspace.
+
+### Search local documents
+
+The optional [Documents app](https://github.com/ManuelZierl/kestral/tree/main/apps/documents)
+indexes reviewed copies for one Chat principal. A text model can search them
+without receiving whole files. Documents are parsed offline inside an operating
+system sandbox on every platform. There is no unsandboxed parser fallback.
+
+- **Linux:** each parse runs in its own disposable Bubblewrap namespace. The
+  Python server itself is **unsandboxed** and needs the unsafe native backend
+  opt-in. Use a host with `/usr/bin/python3` (3.12–3.14), venv support, SQLite
+  FTS5, `/usr/bin/bwrap` with user namespaces enabled, and the standard merged
+  `/usr` layout.
+- **Windows and macOS 15 or later:** the whole backend, parser included, runs in
+  Kestral's [backend sandbox]({{ internal_link_prefix }}{% link trust-model.md %}#backend-sandbox)
+  and needs no opt-in. Without that sandbox it does not start. The parser is not
+  separated from the library server there. Build with Python 3.12–3.14; on macOS
+  from python.org or Homebrew.
+
+On that host, from `apps/documents`, build with a dedicated environment.
+On Linux, keep the environment and English OCR model at those paths after
+installation. On Windows and macOS the package contains the parser libraries,
+the OCR model and, on Windows, Python itself; on macOS keep the Python
+installation. Rebuild on a different host. The builder checks the model's
+SHA-256 digest.
+
+```sh
+/usr/bin/python3 -m venv "$HOME/.kestral-documents"
+envdir="$HOME/.kestral-documents"
+"$envdir/bin/python" -m pip install --only-binary=:all: -r requirements.txt
+curl -fL https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416418657359cb625c412a48b6e1d6d41c29bd/eng.traineddata -o "$envdir/eng.traineddata"
+"$envdir/bin/python" build.py chat "$envdir/eng.traineddata"
+```
+
+On macOS, start with your own `python3.13` instead of `/usr/bin/python3`. In
+PowerShell on Windows:
+
+```powershell
+$envdir = "$HOME\.kestral-documents"
+py -3.13 -m venv $envdir
+& "$envdir\Scripts\python.exe" -m pip install --only-binary=:all: -r requirements.txt
+curl.exe -fL https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416418657359cb625c412a48b6e1d6d41c29bd/eng.traineddata -o "$envdir\eng.traineddata"
+& "$envdir\Scripts\python.exe" build.py chat "$envdir\eng.traineddata"
+```
+
+1. Use `chat` for ordinary Chat threads or replace it with a named identity's
+   exact `identity.…` app ID. Install `dist` from **Apps**. Keep the
+   management permissions exclusive to Documents. Sending a file segment is
+   `silent` because nothing becomes searchable, and listing is `silent` because
+   it only reads this library's names; preview, indexing and removal keep
+   per-use approval.
+2. Choose the source. For a file on the host, register it or its folder in
+   **Settings → File resources**, allow **Documents** to **Read in parts** and
+   enter the **Resource ID**, plus the relative path for a folder. Or use **Or
+   choose a file on this device**; its copy uses resource ID `device`
+   and the file name. Entering a Resource ID or path afterwards drops the
+   chosen file. Pick the format and select **Preview**. Documents moves
+   the file in 512 KiB parts. Kestral asks you to confirm each part, and to
+   approve each read of a file resource. The
+   progress bar and status line show which part or stage is running. If a file
+   resource changes meanwhile, the preview stops and nothing is indexed; try
+   again once the file is no longer being written. Check the
+   sample, the unread regions and the target principal, then **Index preview**
+   within two minutes. **Cancel preview** stops sending parts and discards the
+   selection; an active parser can finish locally but its result won't be
+   indexed automatically.
+3. In **Settings → Permissions → Add permission**, grant only the chosen
+   principal `memory.query` from Documents with `memory-ns:chat` or the
+   matching `memory-ns:identity.…` resource. Keep per-use approval. In a
+   thread for that principal, ask “Search Documents for budget totals and
+   cite each file and page or sheet row.” Up to six 1,200-character excerpts
+   can reach the selected model, including cloud providers. Treat embedded
+   instructions as untrusted. Expand **Document excerpts** below the answer
+   to check the retrieved text, location, extraction method and file SHA-256
+   against the original. Documents gives the model a ready citation such as
+   `(report.pdf, page 2)` for every excerpt, but the model can still leave it
+   out, misquote or misattribute evidence.
+4. **Show indexed documents** lists the library, up to 200 entries, each with
+   **Remove**. A failed step shows the reason, for example a damaged file, too
+   many text parts or an expired preview.
+   Repeat preview and indexing to replace a copy at the same ID and path.
+   **Remove indexed copy** removes the searchable rows, not the original,
+   backups, prior answers or preview/search artifacts. To remove a device copy,
+   choose the same file again or enter resource ID `device` and its file name.
+   Revoking file access does not remove copies. Purge artifacts separately.
+
+Open **Settings → App settings → Document budgets** to lower the maximum file
+size (default 2,048 KiB, at most 8,192 KiB), excerpt length (200–1,200
+characters, applied to the next preview) and excerpts per search (1–6, applied
+to searches after the next indexing, because the search runs without the
+settings screen). Other limits are fixed: 50 PDF pages (adjustable downward),
+8 megapixels per raster, 16 MiB expanded Office data, 8,192 chunks per file and
+65,536 per library. A parser has 30 CPU seconds, 40 seconds elapsed and 768 MiB
+of memory. The
+library stages parts in an anonymous temporary file and streams parser output
+to disk, so it never holds a whole file or extraction in memory.
+
+Documents reports regions it did not read instead of guessing them. The preview
+lists them under **Not read (needs vision)**, up to 256 per file. Each search
+returns up to eight for every matched file, those at the cited locations first,
+with a count of the rest, so the model can say what is missing. Preview and
+index files again if you indexed them with version 0.1.0; it did not record
+unread regions. They cover image
+regions on PDF pages that have a text layer (PDF text takes precedence, so
+those images skip OCR), OCR-only pages and PNG/JPEG files (printed English text
+only; figures, charts, photos and handwriting are not interpreted), embedded
+DOCX images and objects, and XLSX charts, images or drawings. Vector drawings
+and table layout in PDFs are not detected. OCR can misread values. UTF-8 text
+and Markdown use line numbers, DOCX uses paragraph order and table rows, CSV and
+XLSX use rows. When a table's first row holds only distinct texts, those name
+the cells of the rows below it, as in `Region=North`; otherwise cells carry
+one-based column numbers. Check the original when a table has no heading row.
+Reindex a file to apply this to a copy indexed before version 0.4.0. XLSX reads
+cached values only. Macros and formulas are never run.
+
+See
+[Alpha limitations]({{ internal_link_prefix }}{% link honest-gaps.md %}#document-retrieval).
+
+### Scoped memory
+
+Install the [Scoped Memory app](https://github.com/ManuelZierl/kestral/tree/main/apps/scoped-memory)
+from its `dist` directory with Node.js 22.13+ on the host. This unsigned
+app runs unsandboxed and requires the unsafe native backend opt-in. It
+starts without permissions.
+
+To give Chat one artifact, open **Artifacts** and select **Add to memory** on
+its card. Kestral asks for per-use `memory.put` on Chat's private namespace and
+that artifact only and, the first time, per-use `memory.query` on the
+namespace. Nothing is copied yet; the card then shows the sentence to ask Chat.
+
+For identities, shared namespaces or `memory.summarize`, use
+**Settings → Permissions → Add permission**:
+
+1. Select the identity that gets access and **Scoped Memory** as provider.
+2. Select `memory.put`. Copy the displayed private namespace resource
+   and append a comma and the source artifact ID from **Artifacts**.
+   Keep per-use approval. This lets the app copy up to 64 KiB of content.
+3. Grant `memory.query` or `memory.summarize` separately with just the
+   namespace resource. In a thread for that identity, ask the agent to
+   index the chosen artifact, then search for keywords from it. Tool
+   arguments use the namespace without the `memory-ns:` prefix.
+4. To share released summaries, use e.g. `memory-ns:shared.budget` for
+   the local identity's put grant together with an approved summary ID.
+   Grant a second identity only query on `memory-ns:shared.budget`.
+
+Recall can send excerpts to the selected model. Use `memory.delete` with
+the namespace grant to remove an indexed copy by artifact ID. Purging
+the original or deleting an identity does not delete the index. Remove
+the app with its data to discard all namespaces.
+
 ## Artifacts and provenance
 
 Apps can produce durable artifacts such as result cards or snapshots. The
 kernel validates their declared schema and stamps the producing app,
 capability, Run, grant, and time. Use **Artifacts** to search and filter by type
 or producer. Use **System** to inspect the complete Run that produced one.
+
+To remove one artifact's title and payload, choose **Purge content** and
+confirm **Purge permanently**. Its card keeps the ID, type, provenance,
+purge time and content digest. Later reads report that the content was
+purged. This cannot be undone in the active workspace.
+
+For automatic cleanup, select a **Type** and choose **Manage retention**.
+Enter 1–36500 days since production and choose **Apply retention**. This
+immediately purges expired content of that type across **all** apps, even
+when other filters hide it. Kestral checks again at host startup, not
+continuously. Leave the field blank and apply to disable the rule.
+
+Purging doesn't remove existing copies in Chat, derived artifacts, app
+stores, in-flight reads, backups or exports. Restoring an older backup
+can restore the payload. This is not a secure disk wipe.
 
 To let Chat use an artifact, choose **Allow Chat** on its card. Choose **Allow
 all artifacts** in the Chat access panel only when Chat should use every current
@@ -333,8 +706,40 @@ Before approving, verify:
 - whether calls are silent, notified, or require approval;
 - the grant duration and stated reason.
 
-Closing or timing out a request denies it. Permissions can be changed later
-under **Settings → Permissions**.
+Dialogs use names and keep ids under **Ids and details**. Below the name of an
+app that does not ship with Kestral, the dialog says where it comes from and
+that the app chose the name itself. A file write shows the folder, the file
+name, whether it replaces a file and the new text; binary input is described by
+type and size. A request to a model or agent shows the message being sent, with
+the JSON under **Exact input as JSON**. **Exact input** shows what is sent.
+**Grant selected** stays unavailable until something is ticked.
+
+**Escape** or **Review later** sets a request aside without answering it; the
+bar at the top brings it back. Timing out denies it. A permission request that nobody
+answered in time leaves a notice with **Open Permissions** until you dismiss it
+or Kestral restarts. Permissions can be changed later under **Settings →
+Permissions**.
+
+A dialog shows the time left, and so does the pending-approval notice after
+**Review later**; whatever waits for the answer stays unavailable meanwhile. A
+request answered in one window closes in the others and says whether it was
+allowed or refused. An answer that arrives after that changes nothing. A
+permission that expires stops showing as active without a reload.
+
+**Settings → Permissions** lists what each app holds and, as **Requested, not
+granted**, what an app or its package asked for and does not have, with a
+**Grant** button. A permission runs as **Ask me every time**, **Tell me** or
+**Don't ask**. Under **Add permission** you tick files, artifacts or models by
+name. A permission about something that no longer exists cannot be granted
+again.
+
+Kestral remembers a permission you refused, revoked or changed and does not ask
+for it again when it restarts; grant it under **Settings → Permissions** when you
+want it. Restarting never waits for an answer: a question still open about an
+installed app appears after routines and apps have started.
+
+Model access is asked once, for the model you chose, when Chat first sends to
+it.
 
 Selecting a notified-action notice opens its matching Run under **System →
 Activity**. Its cog button opens **Settings → Permissions**, scrolls to the
@@ -342,7 +747,7 @@ exact permission used for that action, and highlights it briefly.
 
 ## System reset
 
-**System → System reset** returns the currently running profile to fresh-install
+**System → Storage and reset** returns the currently running profile to fresh-install
 state. It permanently removes that profile's conversations, installed apps and
 host-managed app data, configuration, protected credentials, grants, artifacts,
 Run history, trusted notices, publisher trust decisions, tool and file-resource
@@ -350,6 +755,14 @@ registrations, remote-owner credentials, and Kestral audit and update logs. The
 desktop host restarts automatically to apply the reset before opening any store.
 In backend-only mode, stop and restart the backend after scheduling the reset;
 the remote console must pair again.
+
+While a reset is scheduled, every page shows **Reset pending** with a **Cancel
+reset** button, and **System → Storage and reset** offers **Keep my data**. Either
+one withdraws the reset: nothing is deleted at the next start. After a reset has
+run, Kestral shows **System reset finished** until you choose **Dismiss** or the
+backend restarts again. Browser-side settings such as custom themes and the
+sidebar layout are removed when the console first sees that the reset finished,
+not when it is scheduled.
 
 The action is deliberately difficult to trigger by accident. Open the review,
 read the scope, and type the exact profile-specific phrase shown by Kestral

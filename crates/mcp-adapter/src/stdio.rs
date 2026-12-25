@@ -7,27 +7,57 @@
 //! and forwards parsed messages over a channel so every wait has a real
 //! timeout — a hung server fails the request, never the host.
 
-#[cfg(windows)]
-use std::ffi::OsStr;
+mod process;
+mod stderr;
+pub use process::SandboxedProcess;
+use process::{build_command, process_tree_cleanup_support, BackendProcess, SandboxLaunch};
 use std::io::{BufReader, Read, Write};
-use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::Mutex;
-#[cfg(windows)]
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+pub use stderr::StderrTail;
 
 use serde_json::{json, Value};
 
 use crate::errors::McpError;
 use crate::transport::{McpTransport, RequestOptions};
 
+// Exactly one OS sandbox launcher is compiled in. Each exposes `probe` and
+// `launch`; `launch` fails rather than starting an unconfined process.
+#[cfg_attr(
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    path = "stdio/linux_sandbox.rs"
+)]
+#[cfg_attr(windows, path = "stdio/windows_sandbox.rs")]
+#[cfg_attr(target_os = "macos", path = "stdio/macos_sandbox.rs")]
+#[cfg_attr(
+    not(any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        windows,
+        target_os = "macos"
+    )),
+    path = "stdio/unsupported_sandbox.rs"
+)]
+mod platform;
+
+#[cfg(any(windows, target_os = "macos"))]
+mod containment_probe;
+
 /// How long a cancel probe can go unchecked while waiting on the channel.
 const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const WRITE_QUEUE_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const NOTIFY_TIMEOUT: Duration = Duration::from_secs(10);
+/// A cancelled caller waits at most this long for the announcement to be sent.
+const CANCEL_ANNOUNCE_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Depth of the reader thread's response queue.
 ///
@@ -37,8 +67,6 @@ const NOTIFY_TIMEOUT: Duration = Duration::from_secs(10);
 /// of growing for the life of the connection.
 const INCOMING_QUEUE_LIMIT: usize = 4;
 const OUTGOING_QUEUE_LIMIT: usize = 8;
-#[cfg(windows)]
-const STDERR_DIAGNOSTIC_BYTES: usize = 16 * 1024;
 
 enum IncomingMessage {
     Message(Value),
@@ -55,9 +83,8 @@ struct WriteRequest {
 ///
 /// `Unsandboxed` provides process-tree cleanup and environment minimization,
 /// but makes no claim of filesystem or network sandboxing. `Sandboxed` is a
-/// request for deny-by-default filesystem and network policy; this crate probes
-/// that request and fails closed because the current dependencies do not
-/// enforce it.
+/// request for deny-by-default filesystem and network policy; only the
+/// dedicated platform launcher may satisfy that request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NativeBackendLaunchPolicy {
     Unsandboxed,
@@ -136,7 +163,7 @@ impl SandboxFeatureSupport {
     }
 }
 
-/// Process lifetime containment is the only native control we currently have.
+/// Process cleanup used by the ordinary (unsandboxed) launcher.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProcessTreeCleanupSupport {
     #[cfg(windows)]
@@ -149,44 +176,18 @@ pub enum ProcessTreeCleanupSupport {
 
 /// Probe the current platform and dependencies for native backend sandboxing.
 ///
-/// Honest result: the current transport can isolate process lifetime. On
-/// Windows, sandboxed AppContainer launch is available through the dedicated
-/// launcher below; other platforms remain unsupported for sandboxed native
-/// backends.
+/// The probe starts a real process under the launch policy. A successful probe
+/// does not override errors in a particular package launch.
 pub fn native_backend_sandbox_support() -> NativeBackendSandboxSupport {
+    let feature = match platform::probe() {
+        Ok(()) => SandboxFeatureSupport::Supported,
+        Err(reason) => SandboxFeatureSupport::Unsupported { reason },
+    };
+    // One launcher enforces both dimensions, so neither is ever claimed alone.
     NativeBackendSandboxSupport {
-        filesystem: native_filesystem_sandbox_support(),
-        network: native_network_sandbox_support(),
+        filesystem: feature,
+        network: feature,
         process_cleanup: process_tree_cleanup_support(),
-    }
-}
-
-#[cfg(windows)]
-fn native_filesystem_sandbox_support() -> SandboxFeatureSupport {
-    SandboxFeatureSupport::Unsupported {
-        reason: "Windows AppContainer backend launch is not yet proven on this build",
-    }
-}
-
-#[cfg(not(windows))]
-fn native_filesystem_sandbox_support() -> SandboxFeatureSupport {
-    SandboxFeatureSupport::Unsupported {
-        reason:
-            "no OS filesystem sandbox API is wired for read-only payload plus writable app data",
-    }
-}
-
-#[cfg(windows)]
-fn native_network_sandbox_support() -> SandboxFeatureSupport {
-    SandboxFeatureSupport::Unsupported {
-        reason: "Windows AppContainer backend launch is not yet proven on this build",
-    }
-}
-
-#[cfg(not(windows))]
-fn native_network_sandbox_support() -> SandboxFeatureSupport {
-    SandboxFeatureSupport::Unsupported {
-        reason: "no deny-by-default network sandbox API is wired for native backends",
     }
 }
 
@@ -203,8 +204,7 @@ pub struct StdioTransport {
     outgoing: Mutex<Option<mpsc::SyncSender<WriteRequest>>>,
     incoming: Mutex<mpsc::Receiver<IncomingMessage>>,
     next_request_id: AtomicU64,
-    #[cfg(windows)]
-    stderr_forwarder: Mutex<Option<JoinHandle<()>>>,
+    stderr: StderrTail,
 }
 
 impl StdioTransport {
@@ -226,7 +226,13 @@ impl StdioTransport {
         if let Some(dir) = working_dir {
             command_builder.current_dir(dir);
         }
-        Self::spawn_command(command, command_builder)
+        Self::spawn_command(command, command_builder, true)
+    }
+
+    /// The last lines the server wrote to standard error, for diagnosing a
+    /// failed launch or handshake. The handle outlives the transport.
+    pub fn stderr_tail(&self) -> StderrTail {
+        self.stderr.clone()
     }
 
     /// Launch a packaged backend with no inherited environment except the
@@ -247,41 +253,52 @@ impl StdioTransport {
         )
     }
 
-    /// Launch a native backend in a real Windows AppContainer. Unsupported
-    /// platforms fail closed before starting a process.
+    /// Launch a packaged backend with the platform's OS isolation. Unsupported
+    /// environments never fall back to an ordinary package process.
     pub fn spawn_sandboxed(
-        app_container_name: &str,
+        app_id: &str,
         command: &str,
         args: &[&str],
         payload_dir: &Path,
         data_dir: &Path,
-        environment: &[(&str, &str)],
     ) -> Result<Self, McpError> {
-        #[cfg(windows)]
-        {
-            Self::spawn_windows_sandboxed(WindowsSandboxedLaunch::new(
-                app_container_name,
-                command,
-                args,
-                payload_dir,
-                data_dir,
-                environment,
-            )?)
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = (
-                app_container_name,
-                command,
-                args,
-                payload_dir,
-                data_dir,
-                environment,
-            );
-            Err(McpError::Transport(
-                "sandboxed native backend launch requires Windows AppContainer".into(),
-            ))
-        }
+        // Linux resolves commands from the mounted system runtime directories
+        // only. Elsewhere interpreters normally live outside the system
+        // directories, so the resolved executable itself becomes readable.
+        let readable_files = if cfg!(target_os = "linux") {
+            Vec::new()
+        } else {
+            vec![PathBuf::from(command)]
+        };
+        Self::from_sandboxed(platform::launch(&SandboxLaunch {
+            owner: app_id,
+            command,
+            args,
+            payload_dir: Some(payload_dir),
+            readable_files: &readable_files,
+            data_dir: Some(data_dir),
+        })?)
+    }
+
+    /// Launch a configured stdio server with deny-by-default network and a
+    /// read-only view of its explicitly referenced files. Unlike packaged
+    /// backends, configured servers have no payload directory, so absolute
+    /// executable/script paths are made readable individually by the platform
+    /// launcher.
+    pub fn spawn_sandboxed_stdio(
+        command: &str,
+        args: &[&str],
+        data_dir: &Path,
+    ) -> Result<Self, McpError> {
+        let command = resolve_stdio_command(command)?;
+        Self::from_sandboxed(platform::launch(&SandboxLaunch {
+            owner: "mcp-stdio",
+            command: &command,
+            args,
+            payload_dir: None,
+            readable_files: &stdio_files(&command, args)?,
+            data_dir: Some(data_dir),
+        })?)
     }
 
     /// Request a native launch policy. `Sandboxed` is fail-closed: unsupported
@@ -295,7 +312,7 @@ impl StdioTransport {
     ) -> Result<Self, McpError> {
         if let NativeBackendLaunchPolicy::Sandboxed(request) = policy {
             return Err(McpError::Transport(format!(
-                "native sandboxed backend launch requires the AppContainer launcher; this launch path is unsandboxed (filesystem={}, network={})",
+                "native sandboxed backend launch requires a dedicated launcher; this launch path is unsandboxed (filesystem={}, network={})",
                 request.filesystem_label(),
                 request.network_label(),
             )));
@@ -312,15 +329,27 @@ impl StdioTransport {
             }
         }
         command_builder.envs(environment.iter().copied());
-        Self::spawn_command(command, command_builder)
+        Self::spawn_command(command, command_builder, true)
     }
 
-    fn spawn_command(command: &str, mut command_builder: Command) -> Result<Self, McpError> {
+    /// `forward_stderr` repeats the server's log on the host console. Sandboxed
+    /// servers stay off the console; only their tail is kept.
+    fn spawn_command(
+        command: &str,
+        mut command_builder: Command,
+        forward_stderr: bool,
+    ) -> Result<Self, McpError> {
+        command_builder.stderr(Stdio::piped());
         let mut child = command_builder.spawn().map_err(|error| {
             McpError::Transport(format!("failed to spawn '{command}': {error}"))
         })?;
         let stdin: Box<dyn Write + Send> = Box::new(child.stdin.take().expect("stdin is piped"));
         let stdout: Box<dyn Read + Send> = Box::new(child.stdout.take().expect("stdout is piped"));
+        let stderr = StderrTail::drain(
+            child.stderr.take().expect("stderr is piped"),
+            forward_stderr,
+        );
+        let process = BackendProcess::ordinary(child)?;
         let outgoing = spawn_writer_thread(stdin);
 
         // The reader thread owns stdout: responses go to the channel,
@@ -329,42 +358,31 @@ impl StdioTransport {
         let (sender, receiver) = mpsc::sync_channel::<IncomingMessage>(INCOMING_QUEUE_LIMIT);
         spawn_reader_thread(stdout, outgoing.clone(), sender);
 
-        #[cfg(windows)]
-        let stderr_forwarder = Mutex::new(child.stderr.take().map(spawn_stderr_drain));
-
         Ok(Self {
-            process: Mutex::new(Some(BackendProcess::Child(child))),
+            process: Mutex::new(Some(process)),
             outgoing: Mutex::new(Some(outgoing)),
             incoming: Mutex::new(receiver),
             next_request_id: AtomicU64::new(1),
-            #[cfg(windows)]
-            stderr_forwarder,
+            stderr,
         })
     }
 
-    #[cfg(windows)]
-    fn spawn_windows_sandboxed(launch: WindowsSandboxedLaunch<'_>) -> Result<Self, McpError> {
-        let spawned = launch.spawn()?;
-        let WindowsSandboxedProcess {
-            stdin,
-            stdout,
-            stderr,
-            backend,
-        } = spawned;
-
-        let outgoing = spawn_writer_thread(Box::new(stdin.into_file()) as Box<dyn Write + Send>);
+    fn from_sandboxed(mut sandboxed: SandboxedProcess) -> Result<Self, McpError> {
+        let missing = || McpError::Transport("sandboxed process has no standard streams".into());
+        let outgoing = spawn_writer_thread(sandboxed.take_stdin().ok_or_else(missing)?);
         let (sender, receiver) = mpsc::sync_channel::<IncomingMessage>(INCOMING_QUEUE_LIMIT);
-        spawn_reader_thread(stdout.into_file(), outgoing.clone(), sender);
-
-        let stderr_forwarder = Mutex::new(Some(spawn_stderr_drain(stderr.into_file())));
-
+        spawn_reader_thread(
+            sandboxed.take_stdout().ok_or_else(missing)?,
+            outgoing.clone(),
+            sender,
+        );
+        let stderr = StderrTail::drain(sandboxed.take_stderr().ok_or_else(missing)?, false);
         Ok(Self {
-            process: Mutex::new(Some(BackendProcess::Windows(backend))),
+            process: Mutex::new(Some(sandboxed.into_process())),
             outgoing: Mutex::new(Some(outgoing)),
             incoming: Mutex::new(receiver),
             next_request_id: AtomicU64::new(1),
-            #[cfg(windows)]
-            stderr_forwarder,
+            stderr,
         })
     }
 
@@ -443,6 +461,22 @@ impl StdioTransport {
     }
 }
 
+impl StdioTransport {
+    fn notify_within(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<(), McpError> {
+        let mut message = json!({"jsonrpc": "2.0", "method": method});
+        if !params.is_null() {
+            message["params"] = params;
+        }
+        let options = RequestOptions::with_timeout(timeout);
+        self.send_until(message, method, &options, Instant::now() + timeout)
+    }
+}
+
 impl McpTransport for StdioTransport {
     fn request(
         &self,
@@ -484,6 +518,13 @@ impl McpTransport for StdioTransport {
         )?;
         loop {
             if options.is_cancelled() {
+                // Best effort, so the server can stop working on the request
+                // instead of refusing the next one as busy.
+                let _ = self.notify_within(
+                    "notifications/cancelled",
+                    json!({"requestId": request_id, "reason": "client cancelled"}),
+                    CANCEL_ANNOUNCE_TIMEOUT,
+                );
                 return Err(McpError::Cancelled);
             }
             let remaining = deadline
@@ -521,19 +562,7 @@ impl McpTransport for StdioTransport {
     }
 
     fn notify(&self, method: &str, params: Value) -> Result<(), McpError> {
-        let mut message = json!({"jsonrpc": "2.0", "method": method});
-        if !params.is_null() {
-            message["params"] = params;
-        }
-        let options = RequestOptions::with_timeout(NOTIFY_TIMEOUT);
-        let deadline =
-            Instant::now()
-                .checked_add(options.timeout)
-                .ok_or_else(|| McpError::Timeout {
-                    method: method.to_string(),
-                    timeout: options.timeout,
-                })?;
-        self.send_until(message, method, &options, deadline)
+        self.notify_within(method, params, NOTIFY_TIMEOUT)
     }
 
     fn shutdown(&self) {
@@ -544,13 +573,6 @@ impl McpTransport for StdioTransport {
         }
         if let Ok(mut outgoing) = self.outgoing.lock() {
             let _ = outgoing.take();
-        }
-        #[cfg(windows)]
-        if let Ok(mut forwarder) = self.stderr_forwarder.lock() {
-            // The process was terminated above, so the bounded drainer will
-            // reach EOF. Detach rather than letting a blocked console sink
-            // hold shutdown indefinitely.
-            let _ = forwarder.take();
         }
     }
 }
@@ -564,8 +586,7 @@ impl Drop for StdioTransport {
 /// Spawns the reader thread that owns `stdout` for a stdio backend: responses
 /// go to `sender`, server-initiated pings are answered inline over
 /// `ping_stdin`, and notifications/anything unexpected are dropped. Ends
-/// when the pipe closes. Shared by the plain-child and Windows AppContainer
-/// launch paths, which differ only in the concrete stdout/stdin handle types.
+/// when the pipe closes. Shared by the plain-child and sandboxed launch paths.
 fn spawn_reader_thread(
     stdout: impl Read + Send + 'static,
     ping_outgoing: mpsc::SyncSender<WriteRequest>,
@@ -640,862 +661,6 @@ fn spawn_writer_thread(mut writer: Box<dyn Write + Send>) -> mpsc::SyncSender<Wr
     sender
 }
 
-#[cfg(windows)]
-fn spawn_stderr_drain(mut stderr: impl Read + Send + 'static) -> JoinHandle<()> {
-    std::thread::spawn(move || {
-        let mut diagnostic = Vec::with_capacity(STDERR_DIAGNOSTIC_BYTES);
-        let mut buffer = [0u8; 4096];
-        loop {
-            let read = match stderr.read(&mut buffer) {
-                Ok(0) | Err(_) => break,
-                Ok(read) => read,
-            };
-            let remaining = STDERR_DIAGNOSTIC_BYTES.saturating_sub(diagnostic.len());
-            diagnostic.extend_from_slice(&buffer[..read.min(remaining)]);
-        }
-        if !diagnostic.is_empty() {
-            eprint!("{}", String::from_utf8_lossy(&diagnostic));
-        }
-    })
-}
-
-fn build_command(command: &str, args: &[&str]) -> Command {
-    let mut built = Command::new(command);
-    built
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        // Server logs stay visible in the host's console.
-        .stderr(Stdio::inherit());
-    #[cfg(windows)]
-    {
-        // No flashing console window for the child on Windows.
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        built.creation_flags(CREATE_NO_WINDOW);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        built.process_group(0);
-    }
-    built
-}
-
-fn process_tree_cleanup_support() -> ProcessTreeCleanupSupport {
-    #[cfg(windows)]
-    {
-        ProcessTreeCleanupSupport::WindowsJobObjectKillOnClose
-    }
-    #[cfg(unix)]
-    {
-        ProcessTreeCleanupSupport::UnixProcessGroupKill
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        ProcessTreeCleanupSupport::Unsupported
-    }
-}
-
-enum BackendProcess {
-    Child(Child),
-    #[cfg(windows)]
-    Windows(WindowsBackendProcess),
-}
-
-impl BackendProcess {
-    fn shutdown(&mut self) {
-        match self {
-            Self::Child(child) => {
-                #[cfg(unix)]
-                unsafe {
-                    libc::kill(-(child.id() as i32), libc::SIGKILL);
-                }
-                #[cfg(windows)]
-                let _ = child.kill();
-                #[cfg(not(any(unix, windows)))]
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-            #[cfg(windows)]
-            Self::Windows(process) => process.shutdown(),
-        }
-    }
-}
-
-#[cfg(windows)]
-struct WindowsBackendProcess {
-    process: WindowsHandle,
-    job: WindowsHandle,
-    thread: WindowsHandle,
-    guards: WindowsSandboxGuards,
-}
-
-#[cfg(windows)]
-unsafe impl Send for WindowsBackendProcess {}
-
-#[cfg(windows)]
-unsafe impl Sync for WindowsBackendProcess {}
-
-#[cfg(windows)]
-impl WindowsBackendProcess {
-    fn shutdown(&mut self) {
-        unsafe {
-            let wait = windows_sys::Win32::System::Threading::WaitForSingleObject(
-                self.process.as_raw(),
-                250,
-            );
-            if wait == windows_sys::Win32::Foundation::WAIT_TIMEOUT {
-                let _ = windows_sys::Win32::System::JobObjects::TerminateJobObject(
-                    self.job.as_raw(),
-                    1,
-                );
-                let _ = windows_sys::Win32::System::Threading::WaitForSingleObject(
-                    self.process.as_raw(),
-                    windows_sys::Win32::System::Threading::INFINITE,
-                );
-            }
-        }
-        self.thread.close();
-        self.process.close();
-        self.job.close();
-        self.guards.acl_guards.clear();
-        let _ = self.guards.app_container_sid.take();
-    }
-}
-
-#[cfg(windows)]
-use std::os::windows::ffi::OsStrExt;
-
-#[cfg(windows)]
-struct WindowsHandle {
-    handle: windows_sys::Win32::Foundation::HANDLE,
-}
-
-#[cfg(windows)]
-unsafe impl Send for WindowsHandle {}
-
-#[cfg(windows)]
-unsafe impl Sync for WindowsHandle {}
-
-#[cfg(windows)]
-impl WindowsHandle {
-    fn new(handle: windows_sys::Win32::Foundation::HANDLE) -> Self {
-        Self { handle }
-    }
-
-    fn as_raw(&self) -> windows_sys::Win32::Foundation::HANDLE {
-        self.handle
-    }
-
-    fn into_file(mut self) -> std::fs::File {
-        use std::os::windows::io::FromRawHandle;
-        let handle = self.handle;
-        self.handle = std::ptr::null_mut();
-        unsafe { std::fs::File::from_raw_handle(handle as _) }
-    }
-
-    fn close(&mut self) {
-        if !self.handle.is_null() {
-            unsafe {
-                let _ = windows_sys::Win32::Foundation::CloseHandle(self.handle);
-            }
-            self.handle = std::ptr::null_mut();
-        }
-    }
-}
-
-#[cfg(windows)]
-impl Drop for WindowsHandle {
-    fn drop(&mut self) {
-        self.close();
-    }
-}
-
-#[cfg(windows)]
-struct WindowsAppContainerSid {
-    sid: windows_sys::Win32::Security::PSID,
-    name: Vec<u16>,
-    delete_profile_on_drop: bool,
-}
-
-#[cfg(windows)]
-impl WindowsAppContainerSid {
-    fn as_raw(&self) -> windows_sys::Win32::Security::PSID {
-        self.sid
-    }
-
-    fn preserve_profile(&mut self) {
-        self.delete_profile_on_drop = false;
-    }
-}
-
-#[cfg(windows)]
-impl Drop for WindowsAppContainerSid {
-    fn drop(&mut self) {
-        unsafe {
-            if self.delete_profile_on_drop {
-                let _ = windows_sys::Win32::Security::Isolation::DeleteAppContainerProfile(
-                    self.name.as_ptr(),
-                );
-            }
-            if !self.sid.is_null() {
-                let _ = windows_sys::Win32::Security::FreeSid(self.sid);
-            }
-        }
-    }
-}
-
-#[cfg(windows)]
-struct WindowsDirectoryAclGuard {
-    path: Vec<u16>,
-    original_dacl: *mut windows_sys::Win32::Security::ACL,
-    security_descriptor: windows_sys::Win32::Security::PSECURITY_DESCRIPTOR,
-}
-
-#[cfg(windows)]
-unsafe impl Send for WindowsDirectoryAclGuard {}
-
-#[cfg(windows)]
-unsafe impl Sync for WindowsDirectoryAclGuard {}
-
-#[cfg(windows)]
-impl Drop for WindowsDirectoryAclGuard {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = set_file_dacl(self.path.as_ptr(), self.original_dacl);
-            let _ = windows_sys::Win32::Foundation::LocalFree(self.security_descriptor as _);
-        }
-    }
-}
-
-#[cfg(windows)]
-struct WindowsSandboxGuards {
-    app_container_sid: Option<WindowsAppContainerSid>,
-    acl_guards: Vec<WindowsDirectoryAclGuard>,
-}
-
-#[cfg(windows)]
-struct WindowsSandboxedLaunch<'a> {
-    app_container_name: &'a str,
-    command: &'a str,
-    args: &'a [&'a str],
-    payload_dir: &'a Path,
-    data_dir: &'a Path,
-    environment: &'a [(&'a str, &'a str)],
-}
-
-#[cfg(windows)]
-impl<'a> WindowsSandboxedLaunch<'a> {
-    fn new(
-        app_container_name: &'a str,
-        command: &'a str,
-        args: &'a [&'a str],
-        payload_dir: &'a Path,
-        data_dir: &'a Path,
-        environment: &'a [(&'a str, &'a str)],
-    ) -> Result<Self, McpError> {
-        Ok(Self {
-            app_container_name,
-            command,
-            args,
-            payload_dir,
-            data_dir,
-            environment,
-        })
-    }
-
-    fn spawn(self) -> Result<WindowsSandboxedProcess, McpError> {
-        use std::mem::{size_of, zeroed};
-        use windows_sys::Win32::Foundation::CloseHandle;
-        use windows_sys::Win32::Security::Isolation::{
-            CreateAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
-        };
-        use windows_sys::Win32::Storage::FileSystem::{
-            FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES,
-            FILE_TRAVERSE,
-        };
-        use windows_sys::Win32::System::JobObjects::{
-            AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-            SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        };
-        use windows_sys::Win32::System::Threading::{
-            CreateProcessW, DeleteProcThreadAttributeList, InitializeProcThreadAttributeList,
-            ResumeThread, UpdateProcThreadAttribute, CREATE_NO_WINDOW, CREATE_SUSPENDED,
-            CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST,
-            PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-            PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, STARTUPINFOEXW,
-        };
-
-        let app_container_name_w = to_wide_str(self.app_container_name);
-        let mut sid = ensure_app_container_sid(
-            &app_container_name_w,
-            CreateAppContainerProfile,
-            DeriveAppContainerSidFromAppContainerName,
-        )?;
-
-        let mut acl_guards = apply_traverse_acls(
-            &[self.payload_dir, self.data_dir],
-            sid.as_raw(),
-            FILE_TRAVERSE | FILE_READ_ATTRIBUTES,
-        )?;
-        acl_guards.extend(apply_acl_tree(
-            self.payload_dir,
-            sid.as_raw(),
-            FILE_GENERIC_READ | FILE_GENERIC_EXECUTE,
-            FILE_GENERIC_READ | FILE_GENERIC_EXECUTE,
-        )?);
-        acl_guards.extend(apply_acl_tree(
-            self.data_dir,
-            sid.as_raw(),
-            FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE,
-            FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE,
-        )?);
-        let mut stdin_read = WindowsHandle::new(std::ptr::null_mut());
-        let mut stdin_write = WindowsHandle::new(std::ptr::null_mut());
-        let mut stdout_read = WindowsHandle::new(std::ptr::null_mut());
-        let mut stdout_write = WindowsHandle::new(std::ptr::null_mut());
-        let mut stderr_read = WindowsHandle::new(std::ptr::null_mut());
-        let mut stderr_write = WindowsHandle::new(std::ptr::null_mut());
-        create_pipe_pair(&mut stdin_read, &mut stdin_write)?;
-        create_pipe_pair(&mut stdout_read, &mut stdout_write)?;
-        create_pipe_pair(&mut stderr_read, &mut stderr_write)?;
-
-        let mut attr_size = 0usize;
-        unsafe {
-            let _ = InitializeProcThreadAttributeList(std::ptr::null_mut(), 2, 0, &mut attr_size);
-        }
-        let mut attr_buf = vec![0u8; attr_size];
-        let attr_list = attr_buf.as_mut_ptr() as LPPROC_THREAD_ATTRIBUTE_LIST;
-        unsafe {
-            if InitializeProcThreadAttributeList(attr_list, 2, 0, &mut attr_size) == 0 {
-                return Err(McpError::Transport(format!(
-                    "initialize process attribute list failed: {}",
-                    last_error()
-                )));
-            }
-        }
-
-        let handle_list = [
-            stdin_read.as_raw(),
-            stdout_write.as_raw(),
-            stderr_write.as_raw(),
-        ];
-        let mut security_capabilities = windows_sys::Win32::Security::SECURITY_CAPABILITIES {
-            AppContainerSid: sid.as_raw(),
-            Capabilities: std::ptr::null_mut(),
-            CapabilityCount: 0,
-            Reserved: 0,
-        };
-
-        unsafe {
-            if UpdateProcThreadAttribute(
-                attr_list,
-                0,
-                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
-                handle_list.as_ptr() as *mut _,
-                size_of::<[windows_sys::Win32::Foundation::HANDLE; 3]>(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            ) == 0
-            {
-                DeleteProcThreadAttributeList(attr_list);
-                return Err(McpError::Transport(format!(
-                    "install handle list attribute failed: {}",
-                    last_error()
-                )));
-            }
-            if UpdateProcThreadAttribute(
-                attr_list,
-                0,
-                PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES as usize,
-                &mut security_capabilities as *mut _ as *mut _,
-                size_of::<windows_sys::Win32::Security::SECURITY_CAPABILITIES>(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            ) == 0
-            {
-                DeleteProcThreadAttributeList(attr_list);
-                return Err(McpError::Transport(format!(
-                    "install AppContainer attribute failed: {}",
-                    last_error()
-                )));
-            }
-        }
-
-        let mut environment_vars: Vec<(String, String)> = self
-            .environment
-            .iter()
-            .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
-            .collect();
-        for name in [
-            "LOCALAPPDATA",
-            "PATH",
-            "SystemDrive",
-            "SystemRoot",
-            "TEMP",
-            "TMP",
-            "WINDIR",
-        ] {
-            if let Some(value) = std::env::var_os(name) {
-                if let Some(value) = value.to_str() {
-                    environment_vars.push((name.to_string(), value.to_string()));
-                }
-            }
-        }
-        environment_vars.sort_by(|left, right| {
-            left.0
-                .to_ascii_lowercase()
-                .cmp(&right.0.to_ascii_lowercase())
-        });
-        let environment = to_environment_block_owned(&environment_vars);
-        let mut command_line = to_wide_str(&build_command_line(self.command, self.args));
-        let application_name = to_wide_str(self.command);
-        let mut current_directory = to_wide_os(self.payload_dir.as_os_str());
-
-        let mut startup: STARTUPINFOEXW = unsafe { zeroed() };
-        let mut desktop = to_wide_str("winsta0\\default");
-        startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
-        startup.lpAttributeList = attr_list;
-        startup.StartupInfo.lpDesktop = desktop.as_mut_ptr();
-        startup.StartupInfo.dwFlags = windows_sys::Win32::System::Threading::STARTF_USESTDHANDLES;
-        startup.StartupInfo.hStdInput = stdin_read.as_raw();
-        startup.StartupInfo.hStdOutput = stdout_write.as_raw();
-        startup.StartupInfo.hStdError = stderr_write.as_raw();
-
-        let mut process_info: PROCESS_INFORMATION = unsafe { zeroed() };
-        unsafe {
-            if CreateProcessW(
-                application_name.as_ptr(),
-                command_line.as_mut_ptr(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                1,
-                EXTENDED_STARTUPINFO_PRESENT
-                    | CREATE_SUSPENDED
-                    | CREATE_NO_WINDOW
-                    | CREATE_UNICODE_ENVIRONMENT,
-                environment.as_ptr() as *const _,
-                current_directory.as_mut_ptr(),
-                &startup.StartupInfo,
-                &mut process_info,
-            ) == 0
-            {
-                DeleteProcThreadAttributeList(attr_list);
-                return Err(McpError::Transport(format!(
-                    "create AppContainer backend failed: {}",
-                    last_error()
-                )));
-            }
-
-            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-            if job.is_null() {
-                let _ = windows_sys::Win32::System::Threading::TerminateProcess(
-                    process_info.hProcess,
-                    1,
-                );
-                let _ = CloseHandle(process_info.hThread);
-                let _ = CloseHandle(process_info.hProcess);
-                DeleteProcThreadAttributeList(attr_list);
-                return Err(McpError::Transport(format!(
-                    "create backend Job Object failed: {}",
-                    last_error()
-                )));
-            }
-
-            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = zeroed();
-            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            if SetInformationJobObject(
-                job,
-                JobObjectExtendedLimitInformation,
-                &limits as *const _ as *const _,
-                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-            ) == 0
-                || AssignProcessToJobObject(job, process_info.hProcess) == 0
-            {
-                let _ = windows_sys::Win32::System::JobObjects::TerminateJobObject(job, 1);
-                let _ = CloseHandle(job);
-                let _ = windows_sys::Win32::System::Threading::TerminateProcess(
-                    process_info.hProcess,
-                    1,
-                );
-                let _ = CloseHandle(process_info.hThread);
-                let _ = CloseHandle(process_info.hProcess);
-                DeleteProcThreadAttributeList(attr_list);
-                return Err(McpError::Transport(format!(
-                    "contain backend in Job Object failed: {}",
-                    last_error()
-                )));
-            }
-
-            if ResumeThread(process_info.hThread) == u32::MAX {
-                let _ = windows_sys::Win32::System::JobObjects::TerminateJobObject(job, 1);
-                let _ = CloseHandle(job);
-                let _ = CloseHandle(process_info.hThread);
-                let _ = CloseHandle(process_info.hProcess);
-                DeleteProcThreadAttributeList(attr_list);
-                return Err(McpError::Transport(format!(
-                    "resume backend failed: {}",
-                    last_error()
-                )));
-            }
-            DeleteProcThreadAttributeList(attr_list);
-            sid.preserve_profile();
-
-            drop(stdin_read);
-            drop(stdout_write);
-            drop(stderr_write);
-
-            Ok(WindowsSandboxedProcess {
-                stdin: stdin_write,
-                stdout: stdout_read,
-                stderr: stderr_read,
-                backend: WindowsBackendProcess {
-                    process: WindowsHandle::new(process_info.hProcess),
-                    job: WindowsHandle::new(job),
-                    thread: WindowsHandle::new(process_info.hThread),
-                    guards: WindowsSandboxGuards {
-                        app_container_sid: Some(sid),
-                        acl_guards,
-                    },
-                },
-            })
-        }
-    }
-}
-
-#[cfg(windows)]
-struct WindowsSandboxedProcess {
-    stdin: WindowsHandle,
-    stdout: WindowsHandle,
-    stderr: WindowsHandle,
-    backend: WindowsBackendProcess,
-}
-
-#[cfg(windows)]
-fn create_pipe_pair(read: &mut WindowsHandle, write: &mut WindowsHandle) -> Result<(), McpError> {
-    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
-    use windows_sys::Win32::System::Pipes::CreatePipe;
-
-    unsafe {
-        let mut read_handle = std::ptr::null_mut();
-        let mut write_handle = std::ptr::null_mut();
-        let attrs = SECURITY_ATTRIBUTES {
-            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: std::ptr::null_mut(),
-            bInheritHandle: 1,
-        };
-        if CreatePipe(&mut read_handle, &mut write_handle, &attrs, 0) == 0 {
-            return Err(McpError::Transport(format!(
-                "create pipe failed: {}",
-                last_error()
-            )));
-        }
-        *read = WindowsHandle::new(read_handle);
-        *write = WindowsHandle::new(write_handle);
-        Ok(())
-    }
-}
-
-#[cfg(windows)]
-fn ensure_app_container_sid(
-    name: &[u16],
-    create: unsafe extern "system" fn(
-        windows_sys::core::PCWSTR,
-        windows_sys::core::PCWSTR,
-        windows_sys::core::PCWSTR,
-        *const windows_sys::Win32::Security::SID_AND_ATTRIBUTES,
-        u32,
-        *mut *mut core::ffi::c_void,
-    ) -> i32,
-    derive: unsafe extern "system" fn(
-        windows_sys::core::PCWSTR,
-        *mut *mut core::ffi::c_void,
-    ) -> i32,
-) -> Result<WindowsAppContainerSid, McpError> {
-    unsafe {
-        let mut sid: *mut core::ffi::c_void = std::ptr::null_mut();
-        let hr = create(
-            name.as_ptr(),
-            name.as_ptr(),
-            name.as_ptr(),
-            std::ptr::null(),
-            0,
-            &mut sid,
-        );
-        if hr == 0 {
-            return Ok(WindowsAppContainerSid {
-                sid: sid as _,
-                name: name.to_vec(),
-                delete_profile_on_drop: true,
-            });
-        }
-        if hr == 0x8007_00b7u32 as i32 {
-            let hr = derive(name.as_ptr(), &mut sid);
-            if hr != 0 {
-                return Err(McpError::Transport(format!(
-                    "derive AppContainer SID failed: {hr:#x}"
-                )));
-            }
-            return Ok(WindowsAppContainerSid {
-                sid: sid as _,
-                name: name.to_vec(),
-                delete_profile_on_drop: false,
-            });
-        }
-        Err(McpError::Transport(format!(
-            "create AppContainer profile failed: {hr:#x}"
-        )))
-    }
-}
-
-#[cfg(windows)]
-fn apply_directory_acl(
-    path: &Path,
-    sid: windows_sys::Win32::Security::PSID,
-    access_mask: u32,
-) -> Result<WindowsDirectoryAclGuard, McpError> {
-    apply_path_acl(
-        path,
-        sid,
-        access_mask,
-        windows_sys::Win32::Security::OBJECT_INHERIT_ACE
-            | windows_sys::Win32::Security::CONTAINER_INHERIT_ACE,
-    )
-}
-
-#[cfg(windows)]
-fn apply_path_acl(
-    path: &Path,
-    sid: windows_sys::Win32::Security::PSID,
-    access_mask: u32,
-    inheritance: u32,
-) -> Result<WindowsDirectoryAclGuard, McpError> {
-    use std::mem::zeroed;
-    use windows_sys::Win32::Security::Authorization::{
-        BuildTrusteeWithSidW, GetNamedSecurityInfoW, SetEntriesInAclW, EXPLICIT_ACCESS_W,
-        GRANT_ACCESS, SE_FILE_OBJECT,
-    };
-    use windows_sys::Win32::Security::{ACL, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
-
-    type Pacl = *mut ACL;
-
-    let path = to_wide_os(path.as_os_str());
-    unsafe {
-        let mut original_dacl: Pacl = std::ptr::null_mut();
-        let mut security_descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-        let status = GetNamedSecurityInfoW(
-            path.as_ptr(),
-            SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            &mut original_dacl,
-            std::ptr::null_mut(),
-            &mut security_descriptor,
-        );
-        if status != 0 {
-            return Err(McpError::Transport(format!(
-                "read directory security failed: {status}"
-            )));
-        }
-
-        let mut access: EXPLICIT_ACCESS_W = zeroed();
-        BuildTrusteeWithSidW(&mut access.Trustee, sid);
-        access.grfAccessPermissions = access_mask;
-        access.grfAccessMode = GRANT_ACCESS;
-        access.grfInheritance = inheritance;
-
-        let mut new_dacl: Pacl = std::ptr::null_mut();
-        let status = SetEntriesInAclW(1, &access, original_dacl, &mut new_dacl);
-        if status != 0 {
-            let _ = windows_sys::Win32::Foundation::LocalFree(security_descriptor as _);
-            return Err(McpError::Transport(format!(
-                "build directory ACL failed: {status}"
-            )));
-        }
-
-        let status = set_file_dacl(path.as_ptr(), new_dacl);
-        let _ = windows_sys::Win32::Foundation::LocalFree(new_dacl as _);
-        if status != 0 {
-            let _ = windows_sys::Win32::Foundation::LocalFree(security_descriptor as _);
-            return Err(McpError::Transport(format!(
-                "apply ACL to '{}' failed: {status}",
-                String::from_utf16_lossy(&path[..path.len().saturating_sub(1)])
-            )));
-        }
-
-        Ok(WindowsDirectoryAclGuard {
-            path,
-            original_dacl,
-            security_descriptor,
-        })
-    }
-}
-
-#[cfg(windows)]
-unsafe fn set_file_dacl(path: *const u16, dacl: *mut windows_sys::Win32::Security::ACL) -> u32 {
-    use std::mem::zeroed;
-    use windows_sys::Win32::Security::{
-        InitializeSecurityDescriptor, SetFileSecurityW, SetSecurityDescriptorDacl,
-        DACL_SECURITY_INFORMATION, SECURITY_DESCRIPTOR,
-    };
-
-    let mut descriptor: SECURITY_DESCRIPTOR = zeroed();
-    if InitializeSecurityDescriptor(&mut descriptor as *mut _ as _, 1) == 0
-        || SetSecurityDescriptorDacl(&mut descriptor as *mut _ as _, 1, dacl, 0) == 0
-        || SetFileSecurityW(
-            path,
-            DACL_SECURITY_INFORMATION,
-            &mut descriptor as *mut _ as _,
-        ) == 0
-    {
-        last_error()
-    } else {
-        0
-    }
-}
-
-#[cfg(windows)]
-fn apply_traverse_acls(
-    roots: &[&Path],
-    sid: windows_sys::Win32::Security::PSID,
-    access_mask: u32,
-) -> Result<Vec<WindowsDirectoryAclGuard>, McpError> {
-    let mut ancestors = std::collections::BTreeSet::new();
-    for root in roots {
-        let mut current = root.parent();
-        while let Some(path) = current {
-            if path.parent().and_then(Path::parent).is_none() {
-                break;
-            }
-            ancestors.insert(path.to_path_buf());
-            current = path.parent();
-        }
-    }
-    ancestors
-        .into_iter()
-        .map(|path| apply_path_acl(&path, sid, access_mask, 0))
-        .collect()
-}
-
-#[cfg(windows)]
-fn apply_acl_tree(
-    root: &Path,
-    sid: windows_sys::Win32::Security::PSID,
-    directory_access_mask: u32,
-    file_access_mask: u32,
-) -> Result<Vec<WindowsDirectoryAclGuard>, McpError> {
-    let mut guards = vec![apply_directory_acl(root, sid, directory_access_mask)?];
-    if root.is_dir() {
-        apply_acl_tree_children(root, sid, file_access_mask, &mut guards)?;
-    }
-    Ok(guards)
-}
-
-#[cfg(windows)]
-fn apply_acl_tree_children(
-    root: &Path,
-    sid: windows_sys::Win32::Security::PSID,
-    file_access_mask: u32,
-    guards: &mut Vec<WindowsDirectoryAclGuard>,
-) -> Result<(), McpError> {
-    for entry in std::fs::read_dir(root)
-        .map_err(|error| McpError::Transport(format!("read package directory failed: {error}")))?
-    {
-        let entry = entry
-            .map_err(|error| McpError::Transport(format!("read package entry failed: {error}")))?;
-        let file_type = entry.file_type().map_err(|error| {
-            McpError::Transport(format!("inspect package entry failed: {error}"))
-        })?;
-        let path = entry.path();
-        if file_type.is_symlink() {
-            return Err(McpError::Transport(format!(
-                "package symlinks are unsupported: {}",
-                path.display()
-            )));
-        }
-        if file_type.is_dir() {
-            guards.push(apply_directory_acl(&path, sid, file_access_mask)?);
-            apply_acl_tree_children(&path, sid, file_access_mask, guards)?;
-        } else if file_type.is_file() {
-            guards.push(apply_directory_acl(&path, sid, file_access_mask)?);
-        }
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
-fn to_wide_str(value: &str) -> Vec<u16> {
-    value.encode_utf16().chain(Some(0)).collect()
-}
-
-#[cfg(windows)]
-fn to_wide_os(value: &OsStr) -> Vec<u16> {
-    value.encode_wide().chain(Some(0)).collect()
-}
-
-#[cfg(windows)]
-fn build_command_line(command: &str, args: &[&str]) -> String {
-    let mut parts = Vec::with_capacity(args.len() + 1);
-    parts.push(quote_windows_argument(command));
-    parts.extend(args.iter().map(|arg| quote_windows_argument(arg)));
-    parts.join(" ")
-}
-
-#[cfg(windows)]
-fn quote_windows_argument(argument: &str) -> String {
-    if argument.is_empty() {
-        return "\"\"".into();
-    }
-    if !argument.chars().any(|ch| ch.is_whitespace() || ch == '"') {
-        return argument.to_string();
-    }
-    let mut quoted = String::from("\"");
-    let mut backslashes = 0usize;
-    for ch in argument.chars() {
-        match ch {
-            '\\' => {
-                backslashes += 1;
-                quoted.push('\\');
-            }
-            '"' => {
-                quoted.extend(std::iter::repeat_n('\\', backslashes + 1));
-                quoted.push('"');
-                backslashes = 0;
-            }
-            _ => {
-                backslashes = 0;
-                quoted.push(ch);
-            }
-        }
-    }
-    if backslashes > 0 {
-        quoted.extend(std::iter::repeat_n('\\', backslashes));
-    }
-    quoted.push('"');
-    quoted
-}
-
-#[cfg(windows)]
-fn to_environment_block_owned(environment: &[(String, String)]) -> Vec<u16> {
-    let mut block = Vec::new();
-    for (name, value) in environment {
-        block.extend(name.encode_utf16());
-        block.push('=' as u16);
-        block.extend(value.encode_utf16());
-        block.push(0);
-    }
-    block.push(0);
-    block
-}
-
-#[cfg(windows)]
-fn last_error() -> u32 {
-    unsafe { windows_sys::Win32::Foundation::GetLastError() }
-}
-
 /// A `node` invocation for an .mjs server script, the common case for
 /// JavaScript/TypeScript app authors.
 pub fn spawn_node_server(script: &Path) -> Result<StdioTransport, McpError> {
@@ -1505,34 +670,57 @@ pub fn spawn_node_server(script: &Path) -> Result<StdioTransport, McpError> {
     StdioTransport::spawn("node", &[script])
 }
 
-/// Stable AppContainer moniker derived from the app id. Host uninstall uses
-/// the same name to remove the profile.
-pub fn app_container_moniker(app_id: &str) -> String {
-    format!("Kestral.AppContainer.{app_id}")
-}
-
-#[cfg(windows)]
-pub fn delete_app_container_profile(app_container_name: &str) -> Result<(), McpError> {
-    use windows_sys::Win32::Security::Isolation::DeleteAppContainerProfile;
-
-    let name: Vec<u16> = app_container_name.encode_utf16().chain(Some(0)).collect();
-    unsafe {
-        let hr = DeleteAppContainerProfile(name.as_ptr());
-        if hr == 0 {
-            return Ok(());
-        }
-        if hr == 0x8007_0002u32 as i32 || hr == 0x8007_0006u32 as i32 {
-            return Ok(());
-        }
-        Err(McpError::Transport(format!(
-            "delete AppContainer profile failed: {hr:#x}"
-        )))
+/// Linux looks bare names up inside the sandbox. The other launchers need the
+/// host path up front because they grant access to that exact file.
+fn resolve_stdio_command(command: &str) -> Result<String, McpError> {
+    if cfg!(target_os = "linux") || Path::new(command).is_absolute() {
+        return Ok(command.to_owned());
     }
+    let mut names = vec![command.to_owned()];
+    if cfg!(windows) && Path::new(command).extension().is_none() {
+        names.insert(0, format!("{command}.exe"));
+    }
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .filter(|directory| directory.is_absolute())
+        .flat_map(|directory| names.iter().map(move |name| directory.join(name)))
+        .find(|candidate| candidate.is_file())
+        .and_then(|path| path.to_str().map(str::to_owned))
+        .ok_or_else(|| {
+            McpError::Transport(format!("sandboxed command not found on PATH: {command}"))
+        })
 }
 
-#[cfg(not(windows))]
-pub fn delete_app_container_profile(_app_container_name: &str) -> Result<(), McpError> {
-    Ok(())
+/// The host files a configured server names, and nothing else.
+fn stdio_files(command: &str, args: &[&str]) -> Result<Vec<PathBuf>, McpError> {
+    let mut files = Vec::new();
+    if Path::new(command).is_absolute() {
+        files.push(checked_stdio_file(Path::new(command))?);
+    }
+    for argument in args {
+        let path = Path::new(argument);
+        if path.is_absolute() && path.exists() {
+            files.push(checked_stdio_file(path)?);
+        } else if !path.is_absolute() && !argument.starts_with('-') {
+            return Err(McpError::Transport(
+                "sandboxed MCP stdio server requires absolute script and asset paths".into(),
+            ));
+        }
+    }
+    files.sort();
+    files.dedup();
+    Ok(files)
+}
+
+fn checked_stdio_file(path: &Path) -> Result<PathBuf, McpError> {
+    let target = std::fs::metadata(path)
+        .map_err(|error| McpError::Transport(format!("resolve MCP stdio path: {error}")))?;
+    if !target.is_file() {
+        return Err(McpError::Transport(format!(
+            "sandboxed MCP stdio path is not a regular file: {}",
+            path.display()
+        )));
+    }
+    Ok(path.to_owned())
 }
 
 #[cfg(test)]

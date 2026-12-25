@@ -1,8 +1,13 @@
+import { CommandError } from "$lib/commandError";
+import { unreceivedSend } from "$lib/chat/chatThreadsModel";
 import { render, screen, fireEvent } from "@testing-library/svelte";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import * as microphone from "./recording";
 import { get, type Writable } from "svelte/store";
 
-import type { ChatCompositionReceipt, ChatMessageView, ChatPromptPreview, ChatThread, ChatThreadSummary, HostConfig, InstalledApp } from "$lib/api";
+import type { Identity, ThreadIdentity, ChatCompositionReceipt, ChatMessageView, ChatPromptPreview, ChatThread, ChatThreadSummary, HostConfig, InstalledApp } from "$lib/api";
+import { newChatEngine } from "$lib/stores/newChatEngine";
+import { bindWorkspaceStorage } from "$lib/stores/workspace";
 import ChatSurface from "./ChatSurface.svelte";
 
 function receipt(
@@ -52,7 +57,7 @@ function promptPreview(modelId: string, layerTitle: string): ChatPromptPreview {
 
 vi.mock("$lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("$lib/api")>();
-  return { ...actual, availableCapabilitiesFor: vi.fn(async () => []), listChatProfiles: vi.fn(async () => []), listChatModelProfiles: vi.fn(async () => []), listChatAgentEngines: vi.fn(async () => []), getChatPromptPreview: vi.fn(async () => ({
+  return { ...actual, availableCapabilitiesFor: vi.fn(async () => []), listChatProfiles: vi.fn(async () => []), listChatModelProfiles: vi.fn(async () => []), listChatAgentEngines: vi.fn(async () => []), listIdentities: vi.fn(async () => []), bindThreadIdentity: vi.fn(async () => {}), getThreadIdentity: vi.fn(async () => ({ identity_id: null, display_name: "Chat", model_access: "local-only" })), getChatPromptPreview: vi.fn(async () => ({
     system_prompt: "system",
     digest: "digest",
     layers: [],
@@ -76,12 +81,16 @@ vi.mock("$lib/stores/chatThreads", async () => {
     chatDrafts,
     sendingChatThreadIds: writable(new Set()),
     streamingChatReplies: writable(new Map()),
+    chatSendNotices: writable(new Map()),
     ensureChatThread: vi.fn(async () => {}),
     createNewChatThread: vi.fn(async () => {}),
     deleteExistingChatThread: vi.fn(async () => {}),
+    cancelAndDeleteChatThread: vi.fn(async () => {}),
+    chatSendStartedAt: new Map(),
     renameExistingChatThread: vi.fn(async () => {}),
     selectChatThread: vi.fn(async () => {}),
     sendMessageToActiveThread: vi.fn(async () => {}),
+    sendMessageAgain: vi.fn(async () => {}),
     cancelMessageForActiveThread: vi.fn(async () => {}),
     setChatDraft: vi.fn((threadId, draft) => chatDrafts.update((current) => new Map(current).set(threadId, draft))),
     setChatDraftText: vi.fn((threadId, text) => chatDrafts.update((current) => {
@@ -108,10 +117,12 @@ const activeChatThread = chatStores.activeChatThread as Writable<ChatThread | nu
 const activeChatThreadId = chatStores.activeChatThreadId as Writable<string | null>;
 const chatDrafts = chatStores.chatDrafts as Writable<ReadonlyMap<string, import("$lib/stores/chatThreads").ChatDraft>>;
 const sendingChatThreadIds = chatStores.sendingChatThreadIds as Writable<ReadonlySet<string>>;
+const chatSendNotices = chatStores.chatSendNotices as Writable<ReadonlyMap<string, string>>;
 const ensureChatThread = vi.mocked(chatStores.ensureChatThread);
 const sendMessageToActiveThread = vi.mocked(chatStores.sendMessageToActiveThread);
 const renameExistingChatThread = vi.mocked(chatStores.renameExistingChatThread);
 const deleteExistingChatThread = vi.mocked(chatStores.deleteExistingChatThread);
+const cancelAndDeleteChatThread = vi.mocked(chatStores.cancelAndDeleteChatThread);
 const createNewChatThread = vi.mocked(chatStores.createNewChatThread);
 const selectChatAgentEngine = vi.mocked(chatStores.selectChatAgentEngine);
 const selectModelProfile = vi.mocked(chatStores.selectModelProfile);
@@ -120,11 +131,14 @@ const { pendingChromeRequests } = await import("$lib/stores/chromeState");
 const api = await import("$lib/api");
 const availableCapabilitiesFor = vi.mocked(api.availableCapabilitiesFor);
 const getChatPromptPreview = vi.mocked(api.getChatPromptPreview);
+const getThreadIdentity = vi.mocked(api.getThreadIdentity);
+const listIdentities = vi.mocked(api.listIdentities);
 const validateExtensionContext = vi.mocked(api.validateExtensionContext);
 const { apps } = await import("$lib/stores/apps");
+const { grantsRevision } = await import("$lib/stores/grants");
 const { hostConfig } = await import("$lib/stores/config");
 const { hostInitialized } = await import("$lib/stores/hostState");
-const { currentTab } = await import("$lib/stores/hostState");
+const { currentTab, records } = await import("$lib/stores/hostState");
 const { appSettingsTarget } = await import("$lib/stores/navigation");
 
 function installedChat(): InstalledApp {
@@ -242,6 +256,98 @@ beforeEach(() => {
 });
 
 describe("ChatSurface tool discovery", () => {
+  function enableDictation() {
+    seedActiveThread();
+    availableCapabilitiesFor.mockResolvedValue([{
+      provider_app_id: "speech", provider_display_name: "Speech", capability: "speech.transcribe",
+      description: "Local transcription", input_schema: {},
+      authorizations: [{ condition: "requires-approval", data_scope: {kind: "none"} }],
+    }]);
+    return vi.spyOn(microphone, "record").mockImplementationOnce(async (_, started) =>
+      new Promise(resolve => started(() => resolve({ audio_base64: "YWJj", mime_type: "audio/webm" }))));
+  }
+
+  it("folds the chat controls behind an Options button that announces its state", async () => {
+    render(ChatSurface);
+    const toggle = document.querySelector<HTMLButtonElement>(".options-toggle")!;
+    const options = document.getElementById(toggle.getAttribute("aria-controls")!)!;
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    await fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(options.classList.contains("open")).toBe(true);
+  });
+
+  it("keeps the draft on network failure and discards a late transcript after cancelling a retry", async () => {
+    const capture = enableDictation();
+    let finish!: (text: string) => void;
+    const pending = new Promise<string>(resolve => { finish = resolve; });
+    const transcribe = vi.spyOn(api, "transcribeChatAudio")
+      .mockRejectedValueOnce(new Error("Connection interrupted"))
+      .mockReturnValueOnce(pending);
+    const cancel = vi.spyOn(api, "cancelChatAudio").mockResolvedValueOnce(undefined);
+    try {
+      render(ChatSurface);
+      const composer = screen.getByLabelText("chat message") as HTMLTextAreaElement;
+      await fireEvent.input(composer, { target: { value: "private draft" } });
+      await fireEvent.click(await screen.findByText("Dictate"));
+      await fireEvent.click(await screen.findByText("Stop"));
+      await fireEvent.click(await screen.findByText("Transcribe"));
+      await screen.findByText(/Connection interrupted/);
+      expect(composer.value).toBe("private draft");
+      expect(transcribe).toHaveBeenCalledTimes(1);
+      await fireEvent.click(screen.getByText("Transcribe"));
+      expect(transcribe.mock.calls[1][1]).not.toBe(transcribe.mock.calls[0][1]);
+      await fireEvent.click(screen.getByText("Cancel"));
+      expect(cancel).toHaveBeenCalledWith(transcribe.mock.calls[1][1]);
+      finish("late result");
+      await pending;
+      await screen.findByText("Dictate");
+      expect(composer.value).toBe("private draft");
+      expect(sendMessageToActiveThread).not.toHaveBeenCalled();
+    } finally {
+      capture.mockRestore();
+      transcribe.mockRestore();
+      cancel.mockRestore();
+    }
+  });
+
+  it.each([
+    ["start end", 5, "start middle end"],
+    ["startend", 5, "start middle end"],
+    ["start.", 5, "start middle."],
+    ["", 0, "middle"],
+  ])("separates a trimmed transcript from the words around it in %j", async (text, cursor, expected) => {
+    const capture = enableDictation();
+    const transcribe = vi.spyOn(api, "transcribeChatAudio").mockResolvedValueOnce("middle");
+    render(ChatSurface);
+    const composer = screen.getByLabelText("chat message") as HTMLTextAreaElement;
+    await fireEvent.input(composer, { target: { value: text } });
+    composer.setSelectionRange(cursor, cursor);
+    await fireEvent.click(await screen.findByText("Dictate"));
+    await fireEvent.click(await screen.findByText("Stop"));
+    await fireEvent.click(await screen.findByText("Transcribe"));
+    await vi.waitFor(() => expect(composer.value).toBe(expected));
+    capture.mockRestore();
+    transcribe.mockRestore();
+  });
+
+  it("dictates at the cursor only after confirmation and preserves the editable draft", async () => {
+    const capture = enableDictation();
+    const transcribe = vi.spyOn(api, "transcribeChatAudio").mockResolvedValueOnce(" middle");
+    render(ChatSurface);
+    const composer = screen.getByLabelText("chat message") as HTMLTextAreaElement;
+    await fireEvent.input(composer, { target: { value: "start end" } });
+    composer.setSelectionRange(5, 5);
+    expect(capture).not.toHaveBeenCalled();
+    await fireEvent.click(await screen.findByText("Dictate"));
+    await fireEvent.click(await screen.findByText("Stop"));
+    expect(transcribe).not.toHaveBeenCalled();
+    await fireEvent.click(await screen.findByText("Transcribe"));
+    await vi.waitFor(() => expect(composer.value).toBe("start middle end"));
+    expect(sendMessageToActiveThread).not.toHaveBeenCalled();
+    capture.mockRestore();
+    transcribe.mockRestore();
+  });
   it("waits for authoritative host initialization before loading Chat configuration", async () => {
     hostInitialized.set(false);
     render(ChatSurface);
@@ -288,7 +394,7 @@ describe("ChatSurface tool discovery", () => {
 
   it("retries transient kernel contention while loading Chat choices", async () => {
     vi.spyOn(api, "listChatProfiles")
-      .mockRejectedValueOnce(new Error("kernel busy: another host operation owns the kernel"))
+      .mockRejectedValueOnce(new CommandError("kernel_busy", "kernel busy", true))
       .mockResolvedValue([]);
     vi.spyOn(api, "listChatAgentEngines").mockResolvedValue([]);
 
@@ -335,7 +441,7 @@ describe("ChatSurface tool discovery", () => {
 
   it("retries transient kernel contention while loading tools", async () => {
     availableCapabilitiesFor
-      .mockRejectedValueOnce(new Error("kernel busy: another host operation owns the kernel"))
+      .mockRejectedValueOnce(new CommandError("kernel_busy", "kernel busy", true))
       .mockResolvedValueOnce([]);
 
     render(ChatSurface);
@@ -366,6 +472,42 @@ describe("ChatSurface prompt context", () => {
     resolveFirst(promptPreview("stale-model", "Stale layer"));
     await vi.waitFor(() => expect(screen.queryByText("Stale layer")).toBeNull());
     expect(screen.getByText((content) => content.includes("current-model"))).toBeTruthy();
+  });
+
+  it("requests the preview once per real change, also when the panel is reopened", async () => {
+    getChatPromptPreview.mockResolvedValue(promptPreview("model", "Layer"));
+    seedActiveThread();
+    render(ChatSurface);
+    const toggle = screen.getByRole("button", { name: "Model context" });
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+    await fireEvent.click(toggle);
+    await settle();
+    await fireEvent.click(toggle);
+    await fireEvent.click(toggle);
+    await settle();
+    expect(getChatPromptPreview).toHaveBeenCalledTimes(2);
+
+    // Polling publishes equal objects again; that is not a change.
+    activeChatThread.update((current) => current && { ...current });
+    hostConfig.update((current) => current && { ...current });
+    await settle();
+    expect(getChatPromptPreview).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps one panel open at a time and closes it with Escape", async () => {
+    seedActiveThread();
+    render(ChatSurface);
+    const tools = screen.getByRole("button", { name: "Tools" });
+    const context = screen.getByRole("button", { name: "Model context" });
+
+    await fireEvent.click(tools);
+    await fireEvent.click(context);
+    expect(tools.getAttribute("aria-expanded")).toBe("false");
+    expect(context.getAttribute("aria-expanded")).toBe("true");
+
+    await fireEvent.keyDown(window, { key: "Escape" });
+    expect(context.getAttribute("aria-expanded")).toBe("false");
   });
 
   it("removes stale prompt details when the latest refresh fails", async () => {
@@ -405,7 +547,8 @@ describe("ChatSurface prompt context", () => {
     expect(await screen.findByText("Current authoritative prompt layers")).toBeTruthy();
     expect(screen.getByRole("region", { name: "Model context" })).toBeTruthy();
     expect(screen.getByText(/Stored app context is revalidated against its original Run and grant/)).toBeTruthy();
-    expect(screen.getAllByText("exact prompt").length).toBeGreaterThan(1);
+    // The prompt text appears once in the receipt, not again per layer.
+    expect(screen.getAllByText("exact prompt")).toHaveLength(1);
     expect(screen.getByText((content) => content.includes("digest-1"))).toBeTruthy();
     expect(screen.getByText("System prompt used")).toBeTruthy();
   });
@@ -554,6 +697,22 @@ describe("ChatSurface assistant profile selector", () => {
 });
 
 describe("ChatSurface agent engine selector", () => {
+  beforeEach(() => {
+    bindWorkspaceStorage("test-host", "profile");
+    localStorage.clear();
+  });
+
+  it("says before sending that an unavailable engine falls back to Plain LLM", async () => {
+    vi.spyOn(api, "listChatAgentEngines").mockResolvedValueOnce([]);
+    seedActiveThread(thread({ chat_agent_engine_ref: "com.example.agent" }));
+    render(ChatSurface);
+
+    expect(await screen.findByText("Using Plain LLM.")).toBeTruthy();
+    const selector = screen.getByRole("combobox", { name: "Agent engine" }) as HTMLSelectElement;
+    expect(selector.value).toBe("plain-llm");
+    expect(screen.getByRole("button", { name: "Open Apps" })).toBeTruthy();
+  });
+
   it("shows Plain LLM alongside one granted engine", async () => {
     vi.spyOn(api, "listChatAgentEngines").mockResolvedValueOnce([{
       app_id: "com.example.agent",
@@ -575,6 +734,41 @@ describe("ChatSurface agent engine selector", () => {
     expect(selectChatAgentEngine).toHaveBeenCalledWith("thread-1", "com.example.agent");
   });
 
+  it("keeps an engine for new chats only when asked, and names it on its replies", async () => {
+    vi.spyOn(api, "listChatAgentEngines").mockResolvedValueOnce([{
+      app_id: "com.example.agent",
+      display_name: "Example Agent",
+      version: "1.0.0",
+      contract: "agent.run",
+      features: [],
+      available: true,
+      availability_reason: null,
+    }]);
+    seedActiveThread();
+    render(ChatSurface);
+    await screen.findByRole("combobox", { name: "Agent engine" });
+    expect(screen.queryByRole("checkbox", { name: "Use for new chats" })).toBeNull();
+
+    activeChatThread.update((thread) => ({
+      ...thread!,
+      chat_agent_engine_ref: "com.example.agent",
+      messages: [
+        { ...thread!.messages[0], id: "u", role: "user", text: "hi", artifact_ids: [], run_id: null, status: "completed", client_request_id: "request-1" },
+        { ...thread!.messages[0], id: "a", role: "assistant", text: "hello", artifact_ids: [], run_id: null, status: "completed", client_request_id: undefined },
+      ],
+      prompt_receipts: { "request-1": { agent_engine_ref: "com.example.agent/agent.run", layers: [] } as never },
+    }));
+
+    const remember = await screen.findByRole("checkbox", { name: "Use for new chats" });
+    expect(newChatEngine()).toBeNull();
+    await fireEvent.click(remember);
+    expect(newChatEngine()).toBe("com.example.agent");
+    expect(screen.getByText("com.example.agent")).toBeTruthy();
+    expect(screen.queryByText("Assistant")).toBeNull();
+    await fireEvent.click(remember);
+    expect(newChatEngine()).toBeNull();
+  });
+
   it("reports an engine selection failure without hiding the current conversation", async () => {
     vi.spyOn(api, "listChatAgentEngines").mockResolvedValueOnce([{
       app_id: "com.example.agent",
@@ -585,7 +779,7 @@ describe("ChatSurface agent engine selector", () => {
       available: true,
       availability_reason: null,
     }]);
-    selectChatAgentEngine.mockRejectedValueOnce(new Error("kernel busy"));
+    selectChatAgentEngine.mockRejectedValueOnce(new CommandError("kernel_busy", "kernel busy", true));
     seedActiveThread();
     render(ChatSurface);
 
@@ -693,6 +887,29 @@ describe("ChatSurface composer", () => {
     });
   });
 
+  it("names a thread's identity only in the thread-principal-actions contract", async () => {
+    const identity = "identity.6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b";
+    const context = { thread_id: "thread-1", resource_id: "chat-thread-1", revision: 0 };
+    seedActiveThread();
+    render(ChatSurface);
+    await vi.waitFor(() => {
+      expect(validateExtensionContext).toHaveBeenCalledWith("chat", "thread-principal-actions", { ...context, principal: "chat" });
+    });
+
+    // Binding an identity before the first message keeps the revision.
+    vi.mocked(validateExtensionContext).mockClear();
+    const slots = document.querySelector(".composer-context");
+    expect(slots).not.toBeNull();
+    activeChatThread.set(thread({ identity_id: identity }));
+    await vi.waitFor(() => {
+      expect(validateExtensionContext).toHaveBeenCalledWith("chat", "thread-principal-actions", { ...context, principal: identity });
+    });
+    expect(document.querySelector(".composer-context"), "frames read their context once, so they remount").not.toBe(slots);
+    for (const [, point, value] of vi.mocked(validateExtensionContext).mock.calls) {
+      if (point !== "thread-principal-actions") expect(JSON.stringify(value)).not.toContain(identity);
+    }
+  });
+
   it("supplies the declared composer-context contract", async () => {
     seedActiveThread();
 
@@ -728,7 +945,7 @@ describe("ChatSurface composer", () => {
 
   it("restores the draft and shows a compact error when sending fails", async () => {
     seedActiveThread();
-    sendMessageToActiveThread.mockRejectedValueOnce(new Error("kernel busy"));
+    sendMessageToActiveThread.mockRejectedValueOnce(new CommandError("kernel_busy", "kernel busy", true));
     render(ChatSurface);
     const composer = screen.getByLabelText("chat message");
 
@@ -737,6 +954,54 @@ describe("ChatSurface composer", () => {
 
     expect(await screen.findByText(/Couldn't send your message/)).toBeTruthy();
     expect((composer as HTMLTextAreaElement).value).toBe("important message");
+  });
+
+  it("keeps text typed before the first conversation opened", async () => {
+    render(ChatSurface);
+    const composer = screen.getByLabelText("chat message") as HTMLTextAreaElement;
+    await fireEvent.input(composer, { target: { value: "typed early" } });
+
+    chatDrafts.set(new Map([["thread-1", { text: "recovered draft", contributions: [] }]]));
+    seedActiveThread();
+
+    await vi.waitFor(() => expect(get(chatDrafts).get("thread-1")?.text).toBe("recovered draft\n\ntyped early"));
+    expect(composer.value).toBe("recovered draft\n\ntyped early");
+  });
+
+  it("gives text typed while a new chat opens to that chat, not the old one", async () => {
+    seedActiveThread();
+    let opened!: () => void;
+    createNewChatThread.mockReturnValueOnce(new Promise((resolve) => { opened = resolve as () => void; }));
+    render(ChatSurface);
+    const composer = screen.getByLabelText("chat message") as HTMLTextAreaElement;
+
+    await fireEvent.click(screen.getByRole("button", { name: "New chat" }));
+    await fireEvent.input(composer, { target: { value: "for the new chat" } });
+    await fireEvent.keyDown(composer, { key: "Enter" });
+    expect(sendMessageToActiveThread).not.toHaveBeenCalled();
+
+    seedActiveThread({ ...thread(), id: "thread-2" });
+    opened();
+    await vi.waitFor(() => expect(get(chatDrafts).get("thread-2")?.text).toBe("for the new chat"));
+    expect(get(chatDrafts).get("thread-1")?.text ?? "").toBe("");
+    expect(composer.value).toBe("for the new chat");
+  });
+
+  it("explains an undelivered message once and returns its text", async () => {
+    seedActiveThread();
+    const outcome = unreceivedSend(true);
+    chatSendNotices.set(new Map([["thread-1", outcome.message]]));
+    sendMessageToActiveThread.mockRejectedValueOnce(outcome);
+    render(ChatSurface);
+    const composer = screen.getByLabelText("chat message") as HTMLTextAreaElement;
+
+    await fireEvent.input(composer, { target: { value: "lost on the way" } });
+    await fireEvent.keyDown(composer, { key: "Enter" });
+
+    await vi.waitFor(() => expect(composer.value).toBe("lost on the way"));
+    expect(screen.getAllByText(/did not receive your last message/)).toHaveLength(1);
+    expect(screen.queryByText(/Couldn't send your message/)).toBeNull();
+    chatSendNotices.set(new Map());
   });
 
   it("restores failed context without discarding text typed during the send", async () => {
@@ -853,7 +1118,7 @@ describe("ChatSurface thread management", () => {
 
   it("keeps the rename editor open with an error when renaming fails", async () => {
     seedActiveThread();
-    renameExistingChatThread.mockRejectedValueOnce(new Error("kernel busy"));
+    renameExistingChatThread.mockRejectedValueOnce(new CommandError("kernel_busy", "kernel busy", true));
     render(ChatSurface);
 
     await fireEvent.click(screen.getByLabelText("rename chat"));
@@ -880,16 +1145,16 @@ describe("ChatSurface thread management", () => {
 
   it("deletes only after confirmation and keeps the confirm open on failure", async () => {
     seedActiveThread();
-    deleteExistingChatThread.mockRejectedValueOnce(new Error("kernel busy"));
+    deleteExistingChatThread.mockRejectedValueOnce(new CommandError("kernel_busy", "kernel busy", true));
     render(ChatSurface);
 
     await fireEvent.click(screen.getByLabelText("delete chat"));
-    expect(screen.getByText("Delete this chat?")).toBeTruthy();
+    expect(screen.getByText("Delete this chat permanently? This cannot be undone.")).toBeTruthy();
     expect(deleteExistingChatThread).not.toHaveBeenCalled();
 
     await fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     expect(await screen.findByText(/Couldn't delete the chat/)).toBeTruthy();
-    expect(screen.getByText("Delete this chat?")).toBeTruthy();
+    expect(screen.getByText("Delete this chat permanently? This cannot be undone.")).toBeTruthy();
 
     await fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     await vi.waitFor(() => {
@@ -909,16 +1174,30 @@ describe("ChatSurface thread management", () => {
     expect(screen.queryByText(/Couldn't create a new chat/)).toBeNull();
   });
 
-  it("marks threads that are still working on a reply", async () => {
+  it("marks only other threads in the list as working, the open one has its own indicator", async () => {
     const active = thread();
     seedActiveThread(active);
     sendingChatThreadIds.set(new Set([active.id]));
     render(ChatSurface);
 
-    await vi.waitFor(() => {
-      expect(screen.getByTitle("Working on a reply")).toBeTruthy();
-    });
-    expect(get(sendingChatThreadIds).has(active.id)).toBe(true);
+    expect(await screen.findByText("Waiting for the reply")).toBeTruthy();
+    expect(screen.queryByTitle("Working on a reply")).toBeNull();
+    expect(screen.queryByText("Working")).toBeNull();
+    expect(screen.queryByText("Thinking")).toBeNull();
+  });
+
+  it("explains that a running chat is stopped before it is deleted", async () => {
+    const active = thread();
+    seedActiveThread(active);
+    sendingChatThreadIds.set(new Set([active.id]));
+    render(ChatSurface);
+
+    await fireEvent.click(screen.getByLabelText("delete chat"));
+    expect(screen.getByText(/still replying/)).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "Cancel and delete" }));
+
+    expect(cancelAndDeleteChatThread).toHaveBeenCalledWith(active.id);
+    expect(deleteExistingChatThread).not.toHaveBeenCalled();
   });
 });
 
@@ -955,6 +1234,54 @@ describe("ChatSurface empty state", () => {
     expect(screen.queryByText("Create a note")).toBeNull();
   });
 
+  it("never replaces typed text with a starter idea", async () => {
+    seedActiveThread();
+    render(ChatSurface);
+    const composer = screen.getByLabelText("chat message") as HTMLTextAreaElement;
+    await fireEvent.input(composer, { target: { value: "my own words" } });
+    await fireEvent.click(screen.getByText("Draft a message"));
+
+    expect(composer.value).toBe("my own words");
+    expect(document.activeElement).toBe(composer);
+  });
+
+  it("enables Send for text typed before the first chat existed", async () => {
+    render(ChatSurface);
+    await fireEvent.input(screen.getByLabelText("chat message"), { target: { value: "early" } });
+    seedActiveThread();
+
+    await vi.waitFor(() =>
+      expect((screen.getByLabelText("send message") as HTMLButtonElement).disabled).toBe(false));
+    expect((screen.getByLabelText("chat message") as HTMLTextAreaElement).value).toBe("early");
+  });
+
+  it("offers Retry and Edit after a failed reply", async () => {
+    seedActiveThread(thread({
+      messages: [
+        chatMessage({ id: "m1", role: "user", text: "Plan the trip" }),
+        chatMessage({ id: "m2", role: "assistant", text: "No reply.", status: "failed" }),
+      ],
+    }));
+    render(ChatSurface);
+
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    expect((screen.getByLabelText("chat message") as HTMLTextAreaElement).value).toBe("Plan the trip");
+  });
+
+  it("offers Continue on a reply cut off at a length limit", () => {
+    seedActiveThread(thread({
+      messages: [
+        chatMessage({ id: "m1", role: "user", text: "Tell me everything" }),
+        chatMessage({ id: "m2", role: "assistant", text: "Part", status: "completed" }),
+        chatMessage({ id: "m3", role: "system", text: "This reply was cut off because the model reached its limit.", status: "completed" }),
+      ],
+    }));
+    render(ChatSurface);
+
+    expect(screen.getByRole("button", { name: "Continue" })).toBeTruthy();
+  });
+
   it("renders conversation messages once they exist", () => {
     seedActiveThread(
       thread({
@@ -967,5 +1294,167 @@ describe("ChatSurface empty state", () => {
 
     expect(screen.queryByText("Ask anything")).toBeNull();
     expect(screen.getByText("What's on my list?")).toBeTruthy();
+  });
+
+  it("offers to send an interrupted turn again and never does so by itself", async () => {
+    seedActiveThread(
+      thread({
+        messages: [
+          chatMessage({ id: "m1", role: "user", text: "Book the room", status: "interrupted" }),
+        ],
+      }),
+    );
+    render(ChatSurface);
+
+    expect(screen.getByText(/was not sent again/)).toBeTruthy();
+    expect(chatStores.sendMessageAgain).not.toHaveBeenCalled();
+    await fireEvent.click(screen.getByRole("button", { name: "Send again" }));
+
+    expect(chatStores.sendMessageAgain).toHaveBeenCalledWith("Book the room");
+  });
+});
+
+describe("ChatSurface after a reply stopped", () => {
+  const message = (id: string, text: string) => ({
+    id,
+    role: "assistant" as const,
+    text,
+    status: "cancelled" as const,
+    run_id: "run-1",
+    artifact_ids: [],
+    created_at: "2026-07-01T10:00:00Z",
+    completed_at: null,
+  });
+  const stopped = () =>
+    thread({
+      messages: [
+        message("partial", "tok0 tok1"),
+        message("note", "The reply above is incomplete. Request cancelled."),
+      ],
+    });
+
+  it("shows the kept text and its explanation as one reply", () => {
+    seedActiveThread(stopped());
+    const { container } = render(ChatSurface);
+
+    expect(container.querySelectorAll("article.entry")).toHaveLength(1);
+    expect(screen.getAllByText("Cancelled")).toHaveLength(1);
+    expect(screen.getByText("The reply above is incomplete. Request cancelled.")).toBeTruthy();
+  });
+
+  it("keeps a reader who was at the end there when the ledger adds reply actions", async () => {
+    seedActiveThread(stopped());
+    const scrollTo = vi.mocked(Element.prototype.scrollTo);
+    render(ChatSurface);
+    await vi.waitFor(() => expect(scrollTo).toHaveBeenCalled());
+
+    scrollTo.mockClear();
+    records.set([]);
+    await vi.waitFor(() => expect(scrollTo).toHaveBeenCalled());
+  });
+
+  it("does not move a reader who scrolled up when the ledger changes", async () => {
+    seedActiveThread(stopped());
+    const scrollTo = vi.mocked(Element.prototype.scrollTo);
+    const { container } = render(ChatSurface);
+    await vi.waitFor(() => expect(scrollTo).toHaveBeenCalled());
+    const log = container.querySelector(".log") as HTMLElement;
+    Object.defineProperty(log, "scrollHeight", { configurable: true, value: 2000 });
+    Object.defineProperty(log, "clientHeight", { configurable: true, value: 500 });
+    await fireEvent.scroll(log);
+
+    scrollTo.mockClear();
+    records.set([]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(scrollTo).not.toHaveBeenCalled();
+  });
+});
+
+describe("ChatSurface identity", () => {
+  const finance: Identity = {
+    id: "identity-finance",
+    display_name: "Finance",
+    agent_app_id: "engine",
+    profile_id: "llm-provider/finance",
+    instructions: "",
+    skills: [],
+    zone: "local",
+    model_access: "local-only",
+  };
+  const asChat = (model_access: ThreadIdentity["model_access"]): ThreadIdentity =>
+    ({ identity_id: null, display_name: "Chat", model_access });
+  const asFinance = (model_access: ThreadIdentity["model_access"]): ThreadIdentity =>
+    ({ identity_id: finance.id, display_name: "Finance", model_access });
+  const badge = () => screen.getByLabelText("Active identity").textContent?.replace(/\s+/g, " ").trim();
+
+  beforeEach(() => {
+    listIdentities.mockResolvedValue([finance]);
+    getThreadIdentity.mockResolvedValue(asChat("local-only"));
+  });
+
+  it("names Chat and its own zone on an unbound thread", async () => {
+    getThreadIdentity.mockResolvedValue(asChat("cloud-enabled"));
+    seedActiveThread();
+    render(ChatSurface);
+    await vi.waitFor(() => expect(badge()).toBe("Chat Cloud-enabled"));
+    expect(screen.getByRole("option", { name: "Finance · Local-only" })).toBeTruthy();
+  });
+
+  it("updates the zone when grants change", async () => {
+    getThreadIdentity.mockResolvedValue(asFinance("local-only"));
+    seedActiveThread(thread({ identity_id: finance.id }));
+    render(ChatSurface);
+    await vi.waitFor(() => expect(badge()).toBe("Finance Local-only"));
+    getThreadIdentity.mockResolvedValue(asFinance("none"));
+    grantsRevision.update((revision) => revision + 1);
+    await vi.waitFor(() => expect(badge()).toBe("Finance No model access"));
+  });
+
+  it("never shows one thread's answer on another", async () => {
+    seedActiveThread(thread({ identity_id: finance.id }));
+    let late!: (value: ThreadIdentity) => void;
+    getThreadIdentity.mockReturnValue(new Promise((resolve) => (late = resolve)));
+    render(ChatSurface);
+    await vi.waitFor(() => expect(getThreadIdentity).toHaveBeenCalledWith("thread-1"));
+    getThreadIdentity.mockReturnValue(new Promise(() => {}));
+    seedActiveThread(thread({ id: "thread-2" }));
+    late(asFinance("local-only"));
+    await vi.waitFor(() => expect(getThreadIdentity).toHaveBeenCalledWith("thread-2"));
+    expect(screen.queryByLabelText("Active identity")).toBeNull();
+  });
+
+  it("removes the zone when the host cannot confirm it", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    seedActiveThread();
+    render(ChatSurface);
+    await vi.waitFor(() => expect(badge()).toBe("Chat Local-only"));
+    getThreadIdentity.mockRejectedValue(new Error("unreachable"));
+    grantsRevision.update((revision) => revision + 1);
+    await vi.waitFor(() => expect(screen.queryByLabelText("Active identity")).toBeNull());
+  });
+
+  it("hides Chat's model and engine choices, which a bound thread ignores", async () => {
+    vi.mocked(api.listChatAgentEngines).mockResolvedValueOnce([{
+      app_id: "engine", display_name: "Engine", version: "1", contract: "agent.run",
+      features: [], available: true, availability_reason: null,
+    }]);
+    getThreadIdentity.mockResolvedValue(asFinance("local-only"));
+    seedActiveThread(thread({ identity_id: finance.id }));
+    render(ChatSurface);
+    await screen.findByText(/always uses engine with llm-provider\/finance/);
+    expect(screen.queryByLabelText("Agent engine")).toBeNull();
+  });
+
+  it("stops a chat whose identity was deleted", async () => {
+    getThreadIdentity.mockResolvedValue({ identity_id: "identity-gone", display_name: null, model_access: "none" });
+    const gone = thread({ identity_id: "identity-gone", messages: [chatMessage({ id: "m1", role: "user", text: "hi" })] });
+    chatDrafts.set(new Map([[gone.id, { text: "next", contributions: [] }]]));
+    seedActiveThread(gone);
+    render(ChatSurface);
+    await screen.findByText(/identity was deleted. You can still read the chat/);
+    expect(badge()).toBe("Deleted identity No model access");
+    expect(screen.queryByRole("button", { name: "Tools" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Model context" })).toBeNull();
+    expect((screen.getByLabelText("send message") as HTMLButtonElement).disabled).toBe(true);
   });
 });

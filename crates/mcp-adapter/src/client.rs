@@ -5,6 +5,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use app_host_kernel::invocation::InvocationContext;
 use serde_json::{json, Value};
 
 use crate::bridge::McpToolCall;
@@ -13,7 +14,13 @@ use crate::protocol::{
     extract_tool_result, is_supported_protocol_version, parse_tool, validate_tools,
     McpToolDefinition, LATEST_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS,
 };
-use crate::transport::{McpTransport, RequestOptions};
+use crate::transport::{CancelProbe, McpTransport, RequestOptions};
+
+/// Produces the `_meta` object sent with each `tools/call`, if any, from the
+/// invocation being served. An error fails that call before anything is sent.
+pub type ToolCallMeta = Arc<
+    dyn Fn(&InvocationContext) -> Result<Option<app_host_kernel::JsonObject>, String> + Send + Sync,
+>;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
@@ -25,6 +32,13 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_TOOL_LIST_PAGES: usize = 1_000;
 const MAX_TOOLS: usize = 10_000;
 const MAX_TOOL_DISCOVERY_BYTES: usize = 16 * 1024 * 1024;
+
+fn discovery_options(cancel: &Option<CancelProbe>) -> RequestOptions {
+    RequestOptions {
+        timeout: HANDSHAKE_TIMEOUT,
+        cancel: cancel.clone(),
+    }
+}
 
 /// A ready (initialized) MCP session. Construction performs the handshake;
 /// a value of this type always represents a server that answered it.
@@ -38,6 +52,14 @@ impl McpClient {
     /// Perform the MCP initialize handshake and protocol-version
     /// negotiation over the given transport.
     pub fn connect(transport: Box<dyn McpTransport>) -> Result<Self, McpError> {
+        Self::connect_cancellable(transport, None)
+    }
+
+    /// [`Self::connect`] that gives up as soon as `cancel` reports true.
+    pub fn connect_cancellable(
+        transport: Box<dyn McpTransport>,
+        cancel: Option<CancelProbe>,
+    ) -> Result<Self, McpError> {
         let result = transport.request(
             "initialize",
             json!({
@@ -45,7 +67,7 @@ impl McpClient {
                 "capabilities": {},
                 "clientInfo": {"name": "ai-app-host", "version": env!("CARGO_PKG_VERSION")},
             }),
-            &RequestOptions::with_timeout(HANDSHAKE_TIMEOUT),
+            &discovery_options(&cancel),
         )?;
         let (negotiated, server_name) = match validate_initialize_result(&result) {
             Ok(validated) => validated,
@@ -76,6 +98,14 @@ impl McpClient {
     /// All advertised tools, following `nextCursor` pagination, with every
     /// schema validated before anything can reach an install path.
     pub fn list_tools(&self) -> Result<Vec<McpToolDefinition>, McpError> {
+        self.list_tools_cancellable(None)
+    }
+
+    /// [`Self::list_tools`] that gives up as soon as `cancel` reports true.
+    pub fn list_tools_cancellable(
+        &self,
+        cancel: Option<CancelProbe>,
+    ) -> Result<Vec<McpToolDefinition>, McpError> {
         let mut tools = Vec::new();
         let mut cursor: Option<String> = None;
         let mut seen_cursors = std::collections::HashSet::new();
@@ -85,11 +115,9 @@ impl McpClient {
                 Some(cursor) => json!({"cursor": cursor}),
                 None => json!({}),
             };
-            let result = self.transport.request(
-                "tools/list",
-                params,
-                &RequestOptions::with_timeout(HANDSHAKE_TIMEOUT),
-            )?;
+            let result =
+                self.transport
+                    .request("tools/list", params, &discovery_options(&cancel))?;
             let page = result
                 .get("tools")
                 .and_then(Value::as_array)
@@ -163,11 +191,23 @@ impl McpClient {
         arguments: &app_host_kernel::JsonObject,
         options: &RequestOptions,
     ) -> Result<Value, McpError> {
-        let result = self.transport.request(
-            "tools/call",
-            json!({"name": tool, "arguments": arguments}),
-            options,
-        )?;
+        self.call_tool_with_meta(tool, arguments, None, options)
+    }
+
+    /// Invoke one tool with request `_meta`. The caller owns the meta keys;
+    /// the server receives them beside, never inside, the tool arguments.
+    pub fn call_tool_with_meta(
+        &self,
+        tool: &str,
+        arguments: &app_host_kernel::JsonObject,
+        meta: Option<&app_host_kernel::JsonObject>,
+        options: &RequestOptions,
+    ) -> Result<Value, McpError> {
+        let mut params = json!({"name": tool, "arguments": arguments});
+        if let Some(meta) = meta {
+            params["_meta"] = Value::Object(meta.clone());
+        }
+        let result = self.transport.request("tools/call", params, options)?;
         extract_tool_result(tool, &result)
     }
 
@@ -176,6 +216,11 @@ impl McpClient {
     /// the installed handlers exist, and honors the invocation's
     /// cooperative cancellation while waiting on the server.
     pub fn as_tool_call(self: &Arc<Self>) -> McpToolCall {
+        self.as_tool_call_with_meta(Arc::new(|_| Ok(None)))
+    }
+
+    /// Like [`Self::as_tool_call`], with `_meta` read fresh for every call.
+    pub fn as_tool_call_with_meta(self: &Arc<Self>, meta: ToolCallMeta) -> McpToolCall {
         let client = self.clone();
         Arc::new(move |tool, arguments, context| {
             let cancellation = context.cancellation.clone();
@@ -183,8 +228,9 @@ impl McpClient {
                 timeout: CALL_TIMEOUT,
                 cancel: Some(Arc::new(move || cancellation.is_cancelled())),
             };
+            let meta = meta(context)?;
             client
-                .call_tool(tool, arguments, &options)
+                .call_tool_with_meta(tool, arguments, meta.as_ref(), &options)
                 .map_err(|error| error.to_string())
         })
     }

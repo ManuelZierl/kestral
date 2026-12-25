@@ -1,11 +1,21 @@
+import { HostUnreachableError, isKernelBusy } from "$lib/commandError";
+import type { HostStateChanged } from "$lib/hostContract";
 import { get, writable } from "svelte/store";
-import { bootstrapStartupApps, ledgerRecords, type LedgerRecord } from "$lib/api";
-import { listenHostEvent } from "$lib/hostTransport";
-import { ensureChatThread, refreshChatThreads } from "$lib/stores/chatThreads";
-import { refreshApps } from "$lib/stores/apps";
-import { refreshArtifacts } from "$lib/stores/artifacts";
-import { refreshConfig } from "$lib/stores/config";
-import { refreshGrants } from "$lib/stores/grants";
+import { bootstrapStartupApps, getActiveKestralProfile, ledgerRecords, type LedgerRecord } from "$lib/api";
+import { isRemoteTransport, listenHostEvent, reconnectRemoteEvents, remoteUrlDefault } from "$lib/hostTransport";
+import { chatDrafts, ensureChatThread, reconcileSends, refreshChatThreads, resetChatThreads } from "$lib/stores/chatThreads";
+import { holdDrafts } from "$lib/stores/tabDrafts";
+import { refreshApps, resetApps } from "$lib/stores/apps";
+import { refreshArtifacts, resetArtifacts } from "$lib/stores/artifacts";
+import { refreshConfig, resetConfig } from "$lib/stores/config";
+import { refreshGrants, resetGrants } from "$lib/stores/grants";
+import { resetIdentities } from "$lib/stores/identities";
+import { refreshSystemReset, resetSystemResetStatus } from "./systemReset";
+import { bindWorkspaceStorage, endWorkspaceSession, workspaceSession, isWorkspaceBound } from "./workspace";
+import { fileResources, fileResourcesLoaded } from "./fileResources";
+import { trustedNotices } from "./trustedNotices";
+import { pendingChromeRequests, startedOAuthSessions, oauthSessionResults } from "./chromeState";
+import { activityTarget, appSettingsTarget, artifactTarget, permissionTarget, settingsSection } from "./navigation";
 
 export type Tab = "chat" | "apps" | "stuff" | "settings" | "system";
 
@@ -54,31 +64,36 @@ export function refreshRecords(): Promise<void> {
   return refresh;
 }
 
+function reportRefreshError(error: unknown): void {
+  // A busy or unreachable host is shown by the connection status, if at all.
+  if (isKernelBusy(error) || error instanceof HostUnreachableError) return;
+  shellError.set(String(error));
+}
+
 async function refreshHostOnce(includeRecords: boolean) {
+  const session = workspaceSession();
   try {
     // Kernel reads use a non-blocking mutex. Sequence them so one poll cannot
     // manufacture its own `kernel busy` failures under the split transport.
-    await refreshApps();
-    await refreshArtifacts();
-    await refreshGrants();
-    if (includeRecords) await refreshRecords();
-    await refreshConfig();
-    await refreshChatThreads();
+    for (const refresh of [refreshApps, refreshArtifacts, refreshGrants,
+      ...(includeRecords ? [refreshRecords] : []), refreshConfig, refreshChatThreads]) {
+      await refresh();
+      if (session !== workspaceSession()) return;
+    }
     // Keep a latched bootstrap failure visible; only a clean state clears it.
     shellError.set(bootstrapError);
   } catch (error) {
-    const message = String(error);
-    if (!message.includes("kernel busy")) {
-      shellError.set(message);
-    }
+    if (session !== workspaceSession()) return;
+    reportRefreshError(error);
   }
 }
 
 export function refreshHost(options: { includeRecords?: boolean } = {}): Promise<void> {
+  const session = workspaceSession();
   const includeRecords = options.includeRecords ?? true;
   if (refreshInFlight) {
     return includeRecords && !refreshIncludesRecords
-      ? refreshInFlight.then(() => refreshRecords())
+      ? refreshInFlight.then(() => session === workspaceSession() ? refreshRecords() : undefined)
       : refreshInFlight;
   }
   refreshIncludesRecords = includeRecords;
@@ -93,26 +108,30 @@ export function refreshHost(options: { includeRecords?: boolean } = {}): Promise
 }
 
 async function refreshChangedState(scopes: ReadonlySet<StateScope>): Promise<void> {
+  const session = workspaceSession();
   if (refreshInFlight) await refreshInFlight;
+  if (session !== workspaceSession()) return;
   try {
-    if (scopes.has("apps")) await refreshApps();
-    if (scopes.has("artifacts")) await refreshArtifacts();
-    if (scopes.has("grants")) await refreshGrants();
-    if (scopes.has("records") && get(currentTab) === "system") await refreshRecords();
-    if (scopes.has("config")) await refreshConfig();
-    if (scopes.has("chat")) await refreshChatThreads();
+    const reads = { apps: refreshApps, artifacts: refreshArtifacts, grants: refreshGrants,
+      records: refreshRecords, config: refreshConfig, chat: refreshChatThreads };
+    for (const scope of STATE_SCOPES) {
+      if (!scopes.has(scope) || (scope === "records" && get(currentTab) !== "system")) continue;
+      await reads[scope]();
+      if (session !== workspaceSession()) return;
+    }
     shellError.set(bootstrapError);
   } catch (error) {
-    const message = String(error);
-    if (!message.includes("kernel busy")) shellError.set(message);
+    if (session !== workspaceSession()) return;
+    reportRefreshError(error);
   }
 }
 
 function queueStateRefresh(scopes: Iterable<StateScope>): void {
   for (const scope of scopes) pendingScopes.add(scope);
   if (invalidationInFlight) return;
+  const session = workspaceSession();
   const refresh = (async () => {
-    while (pendingScopes.size > 0) {
+    while (session === workspaceSession() && pendingScopes.size > 0) {
       const next = new Set(pendingScopes);
       pendingScopes.clear();
       await refreshChangedState(next);
@@ -140,20 +159,44 @@ function refreshVisibleHost(): void {
   void refreshHost({ includeRecords: get(currentTab) === "system" });
 }
 
+/// The page may have been suspended or moved to another network. Nothing
+/// reports work or events lost in between, so read them again.
+function resumeHost(): void {
+  if (document.visibilityState !== "visible") return;
+  if (isRemoteTransport()) {
+    reconnectRemoteEvents();
+    reconcileSends();
+  }
+  refreshVisibleHost();
+}
+
 export async function initializeHost() {
   if (initialized) return;
+  const session = workspaceSession();
   initialized = true;
   hostInitialized.set(false);
   bootstrapError = null;
   bootstrapFailed.set(false);
   shellError.set(null);
   try {
+    const host = isRemoteTransport() ? remoteUrlDefault().replace(/\/+$/, "") : "desktop";
+    const profile = await getActiveKestralProfile();
+    if (session !== workspaceSession()) return;
+    bindWorkspaceStorage(host, profile.profile_id);
+    // Before any stored chat state is read, and without holding back startup.
+    await refreshSystemReset().catch((error) => console.error("Read reset status failed", error));
+    if (session !== workspaceSession()) return;
     await refreshConfig();
+    if (session !== workspaceSession()) return;
     await bootstrapStartupApps();
+    if (session !== workspaceSession()) return;
     await refreshHost();
+    if (session !== workspaceSession()) return;
     await ensureChatThread();
+    if (session !== workspaceSession()) return;
     hostInitialized.set(true);
   } catch (error) {
+    if (session !== workspaceSession()) return;
     const message = `Bootstrap failed: ${String(error)}`;
     // Log too: the banner may be replaced by later UI, but the console record
     // survives for diagnosis.
@@ -169,23 +212,69 @@ export async function initializeHost() {
 
 export function startPolling() {
   if (poller || stateUnlisten) return;
+  const session = workspaceSession();
   stateUnlisten = Promise.all([
-    listenHostEvent<{ scopes?: unknown }>("host-state:changed", stateChanged),
-    listenHostEvent("host-remote:event-gap", () => queueStateRefresh(STATE_SCOPES)),
+    listenHostEvent<HostStateChanged>("host-state:changed", (payload) => {
+      if (session === workspaceSession()) stateChanged(payload);
+    }),
+    listenHostEvent("host-remote:event-gap", () => {
+      if (session !== workspaceSession()) return;
+      reconcileSends();
+      queueStateRefresh(STATE_SCOPES);
+    }),
   ]).then(([unlistenState, unlistenGap]) => () => {
     unlistenState();
     unlistenGap();
   });
   poller = setInterval(refreshVisibleHost, SAFETY_REFRESH_MS);
-  document.addEventListener("visibilitychange", refreshVisibleHost);
+  document.addEventListener("visibilitychange", resumeHost);
+  window.addEventListener("online", resumeHost);
+  window.addEventListener("pageshow", resumeHost);
 }
 
 export function stopPolling() {
   if (poller) clearInterval(poller);
   poller = null;
-  document.removeEventListener("visibilitychange", refreshVisibleHost);
+  document.removeEventListener("visibilitychange", resumeHost);
+  window.removeEventListener("online", resumeHost);
+  window.removeEventListener("pageshow", resumeHost);
   const unlisten = stateUnlisten;
   stateUnlisten = null;
   void unlisten?.then((stop) => stop());
   pendingScopes.clear();
+}
+
+export function disconnectWorkspace() {
+  if (isWorkspaceBound()) holdDrafts(get(chatDrafts));
+  endWorkspaceSession();
+  stopPolling();
+  initialized = false;
+  bootstrapError = null;
+  recordsSequence += 1;
+  recordsRefreshInFlight = refreshInFlight = invalidationInFlight = null;
+  hostInitialized.set(false);
+  bootstrapFailed.set(false);
+  currentTab.set("chat");
+  settingsSection.set("general");
+  activeAppId.set(null);
+  shellError.set(null);
+  records.set([]);
+  recordsLoaded.set(false);
+  resetChatThreads();
+  resetApps();
+  resetArtifacts();
+  resetGrants();
+  resetConfig();
+  resetIdentities();
+  resetSystemResetStatus();
+  fileResources.set([]);
+  fileResourcesLoaded.set(false);
+  trustedNotices.set([]);
+  pendingChromeRequests.set(0);
+  startedOAuthSessions.set([]);
+  oauthSessionResults.set([]);
+  activityTarget.set(null);
+  appSettingsTarget.set(null);
+  artifactTarget.set(null);
+  permissionTarget.set(null);
 }

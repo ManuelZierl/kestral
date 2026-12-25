@@ -15,8 +15,13 @@ nav_order: 2
 
 This list is an optional discovery aid for focused independent apps, not a
 host-controlled marketplace. Curated apps are useful starting points for
-growing a personal workspace beyond Chat. They are not bundled with Kestral and
-remain separate products maintained and released from their own repositories.
+growing a personal workspace beyond Chat. None of them is bundled with Kestral.
+
+The apps below are written by the Kestral maintainer and live in the
+[`apps/`](https://github.com/ManuelZierl/kestral/tree/main/apps) folder of the
+Kestral repository. That folder gives them no special rights: they are reviewed,
+installed and granted permissions like any other app. Apps by other authors stay
+in their authors' own repositories.
 
 {: .warning }
 Curated does not mean sandboxed, security-audited, or endorsed without
@@ -26,20 +31,30 @@ the full authority of your operating-system account outside Kestral's grants.
 
 ## App list
 
-The `v0.1.0-alpha.1` curated list contains five optional apps:
-
-| App | Focus | Repository |
+| App | Focus | Address for **Public Git URL** |
 |---|---|---|
-| Chat Export | Download the current Chat conversation as Markdown, text, JSON, or safe HTML. | [ManuelZierl/kestral-chat-export](https://github.com/ManuelZierl/kestral-chat-export) |
-| Kestral Pi (installed as **Agent Engine (pi)**) | Add an optional agent engine that routes model and tool calls through Kestral. Its native backend requires explicit unsafe-backend opt-in. | [ManuelZierl/kestral-pi](https://github.com/ManuelZierl/kestral-pi) |
-| Excalidraw (installed as **Whiteboard**) | Keep multiple local canvases in Kestral-managed app data and review proposed canvas operations. | [ManuelZierl/kestral-excalidraw](https://github.com/ManuelZierl/kestral-excalidraw) |
-| Model Profiles | Save reusable model, prompt, generation, and tool configurations for Chat. | [ManuelZierl/kestral-model-profiles](https://github.com/ManuelZierl/kestral-model-profiles) |
-| Goal Chat | Work toward a goal while keeping the current solution, decisions, constraints, questions, and assumptions explicit. | [ManuelZierl/kestral-goal-chat](https://github.com/ManuelZierl/kestral-goal-chat) |
+| Chat Export | Download the current Chat conversation as Markdown, text, JSON, or safe HTML. | [apps/chat-export](https://github.com/ManuelZierl/kestral/tree/main/apps/chat-export) |
+| Kestral Pi (installed as **Agent Engine (pi)**) | Add an optional agent engine that routes model and tool calls through Kestral. Its native backend requires explicit unsafe-backend opt-in. | [apps/pi](https://github.com/ManuelZierl/kestral/tree/main/apps/pi) |
+| Excalidraw (installed as **Whiteboard**) | Keep multiple local canvases in Kestral-managed app data and review proposed canvas operations. | [apps/excalidraw](https://github.com/ManuelZierl/kestral/tree/main/apps/excalidraw) |
+| Model Profiles | Save reusable model, prompt, generation, and tool configurations for Chat. | [apps/model-profiles](https://github.com/ManuelZierl/kestral/tree/main/apps/model-profiles) |
+| Goal Chat | Work toward a goal while keeping the current solution, decisions, constraints, questions, and assumptions explicit. | [apps/goal-chat](https://github.com/ManuelZierl/kestral/tree/main/apps/goal-chat) |
+| Daily Review | Keep daily notes and nested tasks, with optional AI suggestions to review. | [apps/daily-review](https://github.com/ManuelZierl/kestral/tree/main/apps/daily-review) |
+| Web Search | Search Wikipedia, Stack Overflow or your own SearXNG instance from Chat. | [apps/web-search](https://github.com/ManuelZierl/kestral/tree/main/apps/web-search) |
+| Local Dictation | Turn recordings from Chat into text with a speech server on the same host. | [apps/dictation](https://github.com/ManuelZierl/kestral/tree/main/apps/dictation) |
+| Scoped Memory | Recall artifact copies that you approved one by one. | [apps/scoped-memory](https://github.com/ManuelZierl/kestral/tree/main/apps/scoped-memory) |
+| Hindsight Memory | Durable memory for Chat through a [Hindsight](https://github.com/hindsightai/hindsight) server you run. | [apps/hindsight-memory](https://github.com/ManuelZierl/kestral/tree/main/apps/hindsight-memory) |
 
-The alpha compatibility record applies only to the exact source commits and
-package digests retained with the release. Compatibility evidence proves the
-recorded package and lifecycle checks; it is not a security endorsement or a
-promise about later repository contents.
+Two more apps have to be built on the Kestral host first, because their package
+contains local paths: [Documents](https://github.com/ManuelZierl/kestral/tree/main/apps/documents)
+(see [Search local documents]({{ internal_link_prefix }}{% link user-guide.md %}#search-local-documents)) and
+[Antigravity](https://github.com/ManuelZierl/kestral/tree/main/apps/antigravity)
+(see [Agent workers]({{ internal_link_prefix }}{% link agent-workers.md %})).
+
+The first five apps were tested for `v0.1.0-alpha.1`. The
+alpha compatibility record applies only to the exact source commits and package
+digests retained with the release. Compatibility evidence proves the recorded
+package and lifecycle checks; it is not a security endorsement or a promise
+about later versions.
 
 ## Install a curated app
 
@@ -47,7 +62,8 @@ promise about later repository contents.
    requirements. Public Git installation also requires `git` on the machine
    running the Kestral host.
 2. Open **Apps → Install an app** and select **Public Git URL**.
-3. Enter the repository URL supplied by the publisher.
+3. Paste the address from the list, or the repository URL supplied by the
+   publisher.
 4. Choose **Review app**. Check publisher trust, how the app runs, and its
    requested permissions first. Open the technical details when you need the
    app ID, package contents, or compatibility information.
@@ -62,8 +78,8 @@ disable, and uninstall workflow.
 
 An app proposed for this list should:
 
-- have a public HTTPS Git repository with an installable `app.json` or
-  `dist/app.json` and a clear open-source license;
+- have a public HTTPS Git repository, or a folder in one, with an installable
+  `app.json` or `dist/app.json` and a clear open-source license;
 - declare a stable app ID, version, supported Kestral version, maintainer, and
   runtime requirements;
 - explain its purpose, data storage, deletion behavior, requested permissions,

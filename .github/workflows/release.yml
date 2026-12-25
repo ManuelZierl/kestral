@@ -62,16 +62,15 @@ jobs:
           node scripts/check-alpha-release-evidence.mjs --require-complete --release-commit "$GITHUB_SHA"
           node --test scripts/check-promoted-app-contracts.test.mjs
           node scripts/check-promoted-app-contracts.mjs --require-evidence --verify-remotes --release-commit "$GITHUB_SHA"
-      - name: Verify external app isolation
-        run: node scripts/check-reference-app-isolation.mjs
+      - name: Verify that Kestral does not depend on its apps
+        run: node scripts/check-app-isolation.mjs
       - name: Verify focused app scaffold
         run: node --test scripts/create-app.test.mjs
       - name: Verify packed app creator
         working-directory: packages/create-kestral-app
         run: npm test
-      - name: Qualify Daily Review package and behavior
-        working-directory: examples/daily-review
-        run: npm test
+      - name: Build and test each app outside the repository
+        run: node scripts/check-app.mjs
       - name: Test product budget checker
         run: node --test scripts/check-product-budgets.test.mjs
       - name: Install Tauri system dependencies
@@ -218,7 +217,7 @@ jobs:
       - name: Install Tauri system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev gstreamer1.0-plugins-bad
       - name: Install frontend toolchain and verify provider worker
         working-directory: host
         run: |
@@ -230,7 +229,7 @@ jobs:
         working-directory: host
         run: |
           cargo build --locked -p host --release --bin host-server
-          npm run tauri build -- --bundles appimage,deb
+          npm run tauri build -- --bundles appimage,deb --config src-tauri/tauri.appimage.conf.json
       - name: Smoke-test backend-only remote transport
         run: node scripts/smoke-host-server.mjs target/release/host-server
       - name: Package Linux artifacts
@@ -290,6 +289,8 @@ jobs:
           node scripts/check-product-budgets.mjs --platform linux --dir release-assets
           node scripts/check-product-budgets.mjs --platform windows --dir release-assets
       - name: Write CI provenance record
+        env:
+          SIGNING: ${{ github.event_name == 'push' && 'sigstore:RELEASE.sigstore.json' || 'unsigned (manual build)' }}
         run: |
           version="${{ inputs.version }}"
           if [ -z "$version" ]; then version="${GITHUB_REF_NAME#v}"; fi
@@ -301,7 +302,7 @@ jobs:
           workflow=https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}
           promoted_apps=PROMOTED-APPS.json
           runner=GitHub Actions
-          signing=unsigned
+          signing=${SIGNING}
           EOF
       - name: Write release checksums
         working-directory: release-assets
@@ -315,10 +316,46 @@ jobs:
           path: release-assets/*
           if-no-files-found: error
 
-  publish:
-    name: Publish GitHub prerelease
+  sign:
+    name: Sign release with GitHub OIDC
     if: github.event_name == 'push'
     needs: assemble
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: assembled-release
+          path: release-assets
+      - name: Check release and extract Windows binaries
+        run: &prepare-subjects |
+          (cd release-assets && sha256sum --strict --check SHA256SUMS.txt)
+          unzip -q release-assets/*-windows-x86_64-portable.zip kestral.exe host-server.exe -d windows-binaries
+          test -s windows-binaries/kestral.exe
+          test -s windows-binaries/host-server.exe
+      - name: Sign all payloads, checksums, provenance and portable executables
+        id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            release-assets/*
+            windows-binaries/*.exe
+      - name: Stage detached signature
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: cp "$BUNDLE" RELEASE.sigstore.json
+      - uses: actions/upload-artifact@v6
+        with:
+          name: release-signature
+          path: RELEASE.sigstore.json
+          if-no-files-found: error
+
+  publish:
+    name: Verify and publish GitHub release
+    needs: sign
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -327,9 +364,22 @@ jobs:
         with:
           name: assembled-release
           path: release-assets
-      - name: Verify downloaded release checksums
-        working-directory: release-assets
-        run: sha256sum --check SHA256SUMS.txt
+      - uses: actions/download-artifact@v7
+        with:
+          name: release-signature
+      - name: Check release and extract Windows binaries
+        run: *prepare-subjects
+      - name: Require a valid release signature for every subject
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for file in release-assets/* windows-binaries/*.exe; do
+            gh attestation verify "$file" --bundle RELEASE.sigstore.json \
+              --repo "$GITHUB_REPOSITORY" --deny-self-hosted-runners \
+              --cert-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@$GITHUB_REF" \
+              --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA"
+          done
+          mv RELEASE.sigstore.json release-assets/
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v3
         with:

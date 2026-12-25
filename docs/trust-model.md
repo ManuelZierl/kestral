@@ -12,10 +12,10 @@ nav_order: 1
 {:toc}
 
 {: .warning }
-Grants, Runs, and provenance constrain actions mediated by Kestral. Native app
-backends and stdio tool servers can act directly with the backend operating-system
-account's filesystem and network authority until process isolation exists. A
-sandboxed app surface does not sandbox its backend.
+Grants, Runs, and provenance constrain actions mediated by Kestral. Unsandboxed
+native app backends and stdio tool servers explicitly connected without
+isolation retain the backend operating-system account's filesystem and network
+authority. A sandboxed app surface does not sandbox its backend.
 
 ## Trust zones
 
@@ -26,7 +26,7 @@ sandboxed app surface does not sandbox its backend.
 | Host trusted chrome | Approval prompts, permission dialogs, app identity badges, dangerous-action confirmations, secret entry, data-access indicators, and warnings | Acting on behalf of an app without kernel mediation |
 | Remote owner console | Complete authenticated host administration and trusted approval presentation for the paired owner | Tenant isolation, capability-scoped integration, or ordinary app UI |
 | App surface | Displaying app content, emitting declared intents, and requesting user-owned downloads | Trusted prompts, direct execution, secrets, Tauri, direct filesystem or path access, kernel access, choosing a native download path, or imitating/overlaying trusted chrome |
-| App backend | Implementing declared capabilities | Conferring its own grants or provenance; native code is still OS-powerful in the 0.1 series |
+| App backend | Implementing declared capabilities | Conferring its own grants or provenance; unsandboxed native code keeps the OS account's authority |
 | Remote MCP client/server | Protocol messages and advertised metadata | Authority claims; grants remain authoritative |
 
 ## Enforced properties
@@ -50,13 +50,10 @@ sandboxed app surface does not sandbox its backend.
   boundary skips provider code if cancellation or its deadline is observed
   immediately before dispatch. After dispatch, cancellation is cooperative and
   cannot undo external side effects already performed.
-- **Direct human control:** a declared same-app action from the provider's live
-  surface is an explicit human command. It remains grant-checked and audited,
-  and does not add a `notify` notice. Under a `requires-approval` grant, only a
-  `read-only` or `local-write` action may treat that click as the approval;
-  `unspecified`, `external-write`, and `destructive` actions still enter trusted
-  chrome. Delegated cross-app, LLM, agent, automation, and programmatic calls
-  remain condition-gated.
+- **Surface consent:** a live binding authorizes submission of declared intents,
+  not approval. Same-provider surface actions suppress `notify` notices but
+  every `requires-approval` grant requires trusted chrome. The kernel checks
+  that the original binding is still open at authorization and finalization.
 - **Informed per-use approval:** trusted chrome receives a preparation-time
   snapshot of the provider's capability description and declared effect, the
   exact requested data scope, and up to the first 4 KB of the validated JSON
@@ -64,13 +61,24 @@ sandboxed app surface does not sandbox its backend.
   carried only by the pending approval and is not copied into the ledger. In
   remote mode the replay feed stores only a wake-up ID; the full prompt comes
   from the authoritative current-pending endpoint.
+- **What the dialog states itself:** dialogs name apps, files, folders,
+  artifacts and identities from the host's own records and keep the ids
+  available. For each app the host says where it comes from (part of Kestral, a
+  connected tool server, unsigned, or how its package signature verified). A
+  third-party app's name, description and reasons are shown as the app's own
+  words, and an artifact title as written by the app that produced it. For a
+  brokered file write the host states the target folder and file, whether a file
+  is already there, and the new text; for binary input, its declared type and
+  size. These statements are derived by the host from the validated input and
+  are not copied into the ledger or the stored approval. Whether a file exists
+  is read when the question is asked and can change before the write.
 - **Conservative custom-surface confirmation:** an iframe message alone cannot
   prove a human gesture. The host frame requires a physical confirmation in
   host-owned UI before forwarding every own-provider `read-only`/`local-write`
   invocation, including under `silent` and `notify` grants. The app cannot
   synthesize that confirmation. It is a frontend guard rather than a single-use
   attestation consumed by the kernel, and it does not verify provider-declared
-  effects. A single authoritative kernel policy remains the intended cleanup.
+  effects. A separate trusted approval can therefore follow this confirmation.
 - **Scoped audit:** invocation and approval records identify the exact requested
   data scope, not only the broader grant that covered it.
 - **Broad resource grants stay explicit:** an `all-resources` grant covers every
@@ -79,6 +87,22 @@ sandboxed app surface does not sandbox its backend.
   invoke with that wildcard; each invocation must still name exact resources.
 - **Kernel-written provenance:** apps propose content; the kernel stamps the
   producer, capability, Run, grant, and time after validating every artifact.
+- **Artifact egress classes:** artifacts are kernel-stamped `local-only` by
+  default. Only host-reviewed providers may declare a projection policy for
+  `standard` output, but it must also be marked as a projection and use a
+  `requires-approval` grant. The kernel links projected artifacts to exact
+  artifact resources read by the producing Run without copying raw content into
+  provenance.
+- **Cloud attachment boundary:** if the holder has any live cloud model
+  permission, including an exact cloud profile, it cannot resolve local-only
+  artifacts under silent or notify grants. Chat refuses direct attachment and
+  checks accepted artifact references again at send time.
+  Trusted Chrome approval is the only per-use boundary crossing. Wildcard or
+  unknown scopes remain conservative; missing classification is local-only.
+  Only LLM Provider permissions make a holder cloud-bound. Permissions for
+  other apps, bridged tool servers or native backends that can reach the
+  network do not, so a holder with only local model access can still pass
+  local-only content to such a capability under its ordinary grant.
 - **Artifact snapshots:** handlers receive only a read-only snapshot resolver
   scoped to the exact artifact resource IDs authorized for that invocation.
   Query can list only metadata and provenance; read returns bounded content for
@@ -100,6 +124,17 @@ sandboxed app surface does not sandbox its backend.
   names, and broker-filtered snapshots expose values only to the authorized
   invocation boundary. Clearing a secret applies to later invocations; it does
   not revoke a value already copied into an in-flight invocation snapshot.
+- **Packaged backend secrets:** a packaged stdio backend receives the values
+  the owner stored for the secret names its own manifest declares. They come
+  from the broker snapshot of the invocation being served and travel over that
+  process's private pipe with the call, never in its environment, arguments,
+  capability input, Run records, or a surface. Packaged HTTP endpoints receive
+  none. The host removes verbatim copies from results and errors before they
+  become Run output or artifacts. This is protection against accidents: a
+  backend that holds a secret can encode it, write it to disk or its error
+  stream, or send it anywhere its operating-system authority allows. Entering
+  a secret therefore trusts that app, and every later update you accept for the
+  same app ID, with the value.
 - **MCP client credentials:** static HTTP header values are host-adapter state
   in the OS credential vault. They are resolved only for an explicit connect,
   marked sensitive in the HTTP client, applied to every request, and never
@@ -116,6 +151,29 @@ sandboxed app surface does not sandbox its backend.
   on replacement, disable, or uninstall. The iframe remains opaque-origin and
   communicates only through the source-, instance-, schema-, and binding-checked
   surface bridge.
+- **Microphone access:** only the Kestral shell can open the microphone, for
+  Chat dictation. In the desktop app the host answers the webview's permission
+  request itself on Windows and Linux: it allows one audio-only request from
+  the shell document within ten seconds of a **Dictate** press, refuses every
+  other microphone request, and stores no permission. No second dialog appears,
+  so the press is the consent; the shell is trusted to report it. A macOS build,
+  which Kestral does not ship, has no such check. WebKitGTK remembers an allowed
+  request until the page reloads, so on Linux the shell document could record
+  again before then without another press. App frames have an opaque origin and
+  an empty `allow` attribute, and the webviews refused them even while the
+  shell's permission was armed. In a browser, the browser owns the permission.
+- **Chat message presenters:** a `message-presentation` surface renders
+  app-authored content *in place of* the assistant answer. Kestral does not
+  check that this content faithfully represents the answer: a presenter can
+  omit, reword, or invent text, and can draw its own controls that imitate
+  host ones, including a fake **Show original** link or fake "original" text
+  inside its frame. Only the host identity strip above the frame and the
+  host-rendered **Show original** control below it are trustworthy; that
+  control always reveals the unchanged stored answer, which remains the text
+  Chat keeps and replays to the model. Chat hands the message to a presenter
+  only after its frame completes the ready handshake and claims the message,
+  restores its own rendering on a reload, failure, hang, withdrawal, or
+  removal, and does not let the presenter hide its own frame.
 - **Observable native downloads:** a custom surface may request a download but
   cannot choose its path or read the resulting file. In native desktop mode the
   host resolves and creates the owner's download directory, chooses a
@@ -134,13 +192,31 @@ sandboxed app surface does not sandbox its backend.
   revoked without deleting issued facts, and a matching package must pass the
   normal verification and approval path before it can run again.
 - **Bundled declaration upgrades:** version and top-level presentation metadata
-  may change without uninstalling a bundled app. Every authority and behavioral
-  declaration must remain identical; otherwise the transition fails before the
-  manifest or existing grants change.
+  may change without uninstalling a bundled app. A candidate may additionally
+  **append** new unique extension-point declarations, but must preserve all
+  earlier points exactly (name, version, context schema, order). Advertising
+  another UI slot does not itself invoke a capability, reveal data, or issue a
+  grant. An already-installed, previously dormant contribution could become
+  mountable if its declared target/version matches; its installation and
+  permissions were separately reviewed. Every other authority or behavioral
+  declaration must remain identical. Removing, reordering, or changing an
+  existing point is rejected before the installed manifest or grants change.
+  At startup a dormant app takes this upgrade while it rebinds; a manifest
+  grant that is missing (for example, revoked because its provider was
+  replaced in the same startup) is re-requested through trusted chrome, never
+  reissued silently. At host startup these re-requests are asked after apps and
+  routines have started, and the host omits the ones the owner refused, revoked
+  or replaced (`declined-permissions.json`). That memory only suppresses a
+  question: it issues nothing and removes no grant, and Settings, Permissions
+  can still grant the permission. A model request that names no profile or
+  egress zone could authorize nothing and is never asked.
 - **Bounded event feed:** apps receive minimized host event views, not the raw
   trusted ledger and not cross-app RPC. `run-event` and `app-data-changed` are
   tagged envelopes with bounded, lossy delivery semantics; inbox overflow drops
-  old events and records the loss.
+  old events and records the loss. A live surface of an approved subscriber
+  can inspect and drain only its app's shared queue. The shell checks for
+  pending events outside the frame and sends a payload-free wake-up. A
+  subscription does not grant access to referenced content.
 - **Bounded progress:** transient progress requires a typed `kind`, is limited
   to 64 KiB and 120 events per second, is never persisted, and cancellation is
   requested if the host reports that its consumer disappeared.
@@ -149,7 +225,8 @@ sandboxed app surface does not sandbox its backend.
   silently overwriting another Run's work.
 - **Agent mediation:** agent model and tool callbacks become child Runs under
   the original initiating app's grants. The agent worker has no kernel handle,
-  credentials, or direct capability path.
+  credentials, or direct capability path. A callback that its agent stopped
+  waiting for never starts, even if its approval prompt is answered later.
 - **Prompt transparency:** the host's Chat system prompt is assembled from a
   visible immutable protocol layer, assistant instructions, explicit skills,
   and optional runtime context. Skills are descriptive only; they never confer
@@ -162,11 +239,14 @@ sandboxed app surface does not sandbox its backend.
   allowlist: Chat intersects them with its active grants on every plain or
   delegated turn. Missing, expired, or revoked grants remain unavailable, and
   an empty allowlist supplies no tools.
-- **No credential widening through profiles:** credential-free local model
-  profiles may be selected directly. A credential-bearing model profile is
-  usable only while it is the active Chat default, because each invocation
-  receives only that profile's broker-authorized synthetic credential alias.
-  Neither Chat nor Model Profiles reads a different saved credential.
+- **No credential widening through profiles:** each configured provider
+  profile's credential is held by the broker under an LLM Provider-owned
+  per-profile name (`llm_profile:<profile>:api_key` or `:oauth`). Only the LLM
+  Provider's handlers resolve those names; Chat and Model Profiles never read a
+  saved credential. Local profiles may be selected directly. A cloud profile
+  that is not the Chat default must first carry the owner's data-egress
+  acknowledgement, so selecting it through a model profile cannot bypass that
+  decision.
 
 Trusted chrome is technically outside app frames at all times. Apps cannot
 render approvals, identity, secret prompts, permission warnings, or data-access
@@ -196,6 +276,13 @@ only the transport topology. Vite proxies API requests to the loopback backend;
 it does not receive host filesystem, config, secret-store, worker, grant, or
 kernel authority. Those remain inside `host-server`, as they do behind the
 single-origin HTTPS proxy used for a split deployment.
+
+The opt-in Scoped Memory v1 adapter forwards an artifact snapshot only for
+`memory.put` with a matching namespace and artifact in the authorized
+resource set. The host checks the resource binding, but the memory app
+owns the index, isolation of stored copies and recall results. An
+unsandboxed backend can bypass those app policies. Memory recall is not
+a kernel-enforced declassification step or automatic purge cascade.
 
 ## Package integrity and publisher identity
 
@@ -238,7 +325,8 @@ product data under their documented lifecycle.
 
 System reset is host-owner administration, not an app capability. Sandboxed app
 surfaces cannot call Tauri or the remote owner API; a paired remote console has
-full owner authority and can schedule the same reset. The host requires an exact
+full owner authority and can schedule the same reset, or cancel one that has not
+run yet. The host requires an exact
 profile-specific confirmation phrase at the backend boundary, applies deletion
 before profile stores open on restart, clears indexed OS-vault credentials, and
 fails visibly while retaining the reset request if complete deletion cannot be
@@ -260,7 +348,11 @@ registers only the selected provider.
 OAuth is host-mediated: trusted chrome displays URLs, device codes, progress,
 and prompts. Opaque credential state returns directly to OS-backed profile
 storage, including token rotation on failed operations, and never passes through
-frontend state. Worker messages reject unknown fields and fail closed.
+frontend state. Generation and model listing serialize OAuth use per profile.
+Writeback checks the original profile and credential before replacing it;
+a stale worker or login cannot replace a different current credential.
+Connector and credential edits are excluded during active Chat sends.
+Worker messages reject unknown fields and fail closed.
 Cancellation requests graceful worker cancellation, then terminates the process
 after a bounded grace period; late output still cannot pass kernel finalization.
 
@@ -273,10 +365,51 @@ account eligibility, model availability, quota enforcement, and revocation;
 Kestral does not infer remaining quota or fall back to API-key billing.
 
 Profiles remain explicit authority and policy choices. Cloud profiles require
-the data-egress acknowledgement. Ambient AWS profiles, shared credential files,
+the data-egress acknowledgement. Changing the provider kind or effective
+endpoint invalidates the previous acknowledgement. Consent is bound to that
+configured destination: direct Settings probes reject redirects, and the
+provider worker refuses redirects for every HTTP request it makes, including
+generation and streaming, catalog discovery, and OAuth sign-in and refresh, so
+request content and credentials cannot be forwarded to another host. Amazon
+Bedrock's SDK uses Node's HTTP client, which does not follow redirects. Account
+sign-in and credential refresh go to the provider's fixed sign-in hosts, and
+GitHub Copilot requests go to the API host named by the account token; both are
+chosen by the pinned adapter, not by the profile's endpoint. Ollama and
+OpenAI-compatible endpoints at
+loopback, private or link-local IPv4 addresses, unique-local or link-local IPv6
+addresses, `localhost`, or `.local` hosts are treated as local. Other DNS
+hosts, including names that begin with private-address-looking labels such as
+`10.example.com`, require acknowledgement. This classification parses the
+configured URL; it is not a guarantee about DNS resolution or network routing.
+Grants for `llm-provider` capabilities (`llm.generate`, `llm.models.list`,
+`llm.models.refresh`) can be scoped through `DataScope::Resources` to exact
+provider profiles (`llm-profile:<connector_id>`) or egress zones
+(`llm-zone:local`, `llm-zone:cloud`). The `llm-provider` handlers re-verify
+`context.authorized_data_scope` against the resolved profile and zone before
+invoking any provider worker. Ambient AWS profiles, shared credential files,
 Vertex application-default credentials, and arbitrary provider environment
 lookup are disabled. A new multi-field credential form requires an explicit
 host config and secret schema before support is enabled.
+
+The first interactive Chat send without a covering permission asks for a
+grant to the selected profile. Legacy unscoped grants do not authorize a
+configured endpoint. Revoke exact profile grants before changing an endpoint.
+An identity's grants are distinct from Chat's and from the engine's. The
+**Local-only** and **Cloud-enabled** labels come from active LLM Provider grants.
+They do not limit what other granted apps, tool servers or native backends send.
+A local summary release requires review of the entire bounded text, source and
+recipient. Review is a human declassification decision, not a guarantee
+that a model removed sensitive details. Artifact labels apply to mediated artifact
+references, not arbitrary pasted text or direct native backend access.
+
+Routine definitions and parked requests include plaintext inputs in the
+profile. Use broker-managed credentials rather than embedding secrets.
+Trigger subscription grants no capability access. A scheduled invocation
+uses the chosen principal's ordinary permissions; approving a parked Run
+cannot restore a revoked grant or extend its deadline. The same holds for a
+step an agent requests inside a routine: the owner reviews its exact stored
+input, the answer covers that input once, and no answer means it never runs.
+The agent can propose further steps, but each needs its own permission.
 
 No provider is selected in a fresh profile. An unconfigured `llm.generate`
 invocation fails visibly without reading a credential, starting the provider
@@ -301,10 +434,79 @@ owner can edit or delete the saved server without contacting it.
 ## Residual native-code authority
 
 {: .warning }
-Native backends and stdio tool servers are trusted backend code in the 0.1
-series. They run as the backend operating-system account. Kernel grants
-constrain actions sent through the host, not direct OS filesystem or network
-access by that process. Sandboxed app UI does not make its backend sandboxed.
+Unsandboxed native backends and stdio tool servers explicitly connected without
+isolation run as the backend operating-system account. Kernel grants constrain
+actions sent through the host, not direct OS filesystem or network access by
+that process. Sandboxed app UI does not make its backend sandboxed.
+
+### Backend sandbox
+
+A packaged `mcp-stdio`, `executable`, or `agent-worker` backend with
+`authority_mode: "sandboxed"`, its app-data migration command, and every
+normally connected stdio tool server run inside the operating system's own
+sandbox:
+
+| | Linux x86-64 and ARM64 | Windows | macOS |
+|---|---|---|---|
+| Mechanism | Bubblewrap namespaces and a syscall filter | AppContainer without capabilities, in a Job Object | Seatbelt profile applied by `sandbox-exec` |
+| Readable | The package payload or the files a tool server names, plus the system binary and library directories | The same, plus whatever Windows opens to all app packages, such as the Windows and Program Files directories | The same, plus system frameworks, the command-line developer tools, `/Library/Frameworks`, and Homebrew program directories |
+| Writable | App data and private scratch space | App data and private scratch space | App data and private scratch space |
+| Network | No socket can be created | Denied by Windows, loopback included | Denied, Unix sockets included |
+| Other processes | Separate process view | Not openable; the Job Object ends all descendants | No signals or inspection; the process group is ended |
+
+An agent worker has no app data of its own. It gets the payload, the exact
+Node.js executable that the host selected, and scratch space that is discarded
+when it ends; all model and tool access goes through mediated callbacks.
+
+A sandboxed process receives no ambient environment, credentials, or file
+handles. Kestral reports sandbox support only after a real process has been
+started under the policy. On Windows and macOS that check also tries to read a
+file outside the sandbox and to connect to a listener on the host, and must fail
+at both. Windows repeats it before a launch when the last success is older than
+five minutes, because Windows services enforce the network rule and can be
+turned off. If the required isolation cannot be established, Kestral refuses to
+run the backend and states the reason. It never retries without the sandbox, and
+the unsafe-backend opt-in does not override the refusal.
+
+The sandbox trusts the operating system, its administrators, and the host
+filesystem. It does not:
+
+- limit CPU, memory, or disk use;
+- protect app data from other unsandboxed processes of the same account;
+- cover files on Windows volumes without access control lists (FAT, exFAT), or
+  files whose Windows permissions already admit all app packages;
+- separate a Windows process from the clipboard and other shared state of the
+  signed-in desktop session;
+- guarantee on macOS that a hostile process which leaves its process group ends
+  with the host. It stays confined, but can keep running.
+
+Apple has deprecated `sandbox-exec` and does not document its profile language.
+No supported replacement confines an arbitrary child process. If a macOS release
+removes or changes it, the check fails and sandboxed launches are refused.
+
+On Windows, Kestral adds a permission entry for the backend's own package
+identity to the payload, the app data, and each named file. That identity is
+derived from exactly those paths, so the entry gives no other app, and no other
+data revision of the same app, any access. Entries on named files are removed
+when the last process using them ends; a host crash can leave one behind.
+
+### Tool servers and residual unsandboxed code
+
+Because a configured stdio tool server has no declared payload, the launcher
+opens only the command and the absolute script and asset files that its
+configuration names, read-only, and gives the process a private writable data
+directory inside the profile, never a shared temporary path. Relative script and
+asset paths cannot be resolved in this mode. If the sandbox is unavailable, the
+command needs an unsupported layout, or the isolated server fails before it
+connects, Kestral refuses the normal connection and shows an explicit **Connect
+without isolation** choice beside the reason and the server's last error output.
+A command that does not exist gets no such choice. The choice is an owner
+confirmation of residual filesystem and network authority; it is never an
+automatic fallback.
+
+A package that declares `"unsandboxed"` activates in release builds only after
+the host-wide unsafe-backend opt-in, and every install and update review repeats
+the warning.
 
 Package-declared app-data migration commands are native backend code with the
 same authority mode as their app backend. They are not kernel capabilities and
@@ -416,8 +618,8 @@ not OS isolation from some other unsandboxed process running as the same account
 
 The host uses bounded process handling, strips ambient credentials from worker
 protocols, verifies packaged payloads, and surfaces the authority mode. Those
-controls contain failures and reduce accidental authority; they are not an OS
-sandbox.
+controls contain failures and reduce accidental authority; they are not the
+[backend sandbox](#backend-sandbox).
 
 Host-owned JSON files are owner-only on Unix. This prevents other local OS
 accounts from reading profile metadata through permissive default umasks, but

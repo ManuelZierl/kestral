@@ -11,6 +11,7 @@ use app_host_kernel::primitives::capability::{
 };
 use app_host_kernel::primitives::grant::{DataScope, GrantCondition, GrantDuration, GrantScope};
 use app_host_kernel::JsonObject;
+use app_host_kernel::PrepareInvocation;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -147,12 +148,48 @@ fn authorized_artifact_resource_ids(
         .collect()
 }
 
+fn is_purged(kernel: &Kernel, artifact_id: &str) -> bool {
+    kernel
+        .artifacts()
+        .any(|artifact| artifact.artifact_id.as_str() == artifact_id && artifact.purge.is_some())
+}
+
+/// Refuses a call that can only fail before anyone is asked to approve it.
+/// It takes the result of `prepare_invocation`, so only a holder whose grant
+/// already covers this artifact learns anything about it.
+pub(crate) fn refuse_accepted_call(
+    kernel: &Kernel,
+    capability: &CapabilityRef,
+    input: &JsonObject,
+    prepared: PrepareInvocation,
+) -> Result<PrepareInvocation, String> {
+    let PrepareInvocation::Prepared(token) = prepared else {
+        return Ok(prepared);
+    };
+    if capability.provider == artifacts_app_id()
+        && capability.capability == CapabilityName::new(ARTIFACTS_READ)
+    {
+        if let Some(artifact_id) = input.get("artifact_id").and_then(serde_json::Value::as_str) {
+            if is_purged(kernel, artifact_id) {
+                return Err(format!(
+                    "The content of artifact '{artifact_id}' was purged and can no longer be read."
+                ));
+            }
+        }
+    }
+    Ok(PrepareInvocation::Prepared(token))
+}
+
 pub fn contextualize_tools(kernel: &Kernel, available: &mut Vec<CapabilityUseView>) {
     available.retain_mut(|view| {
         if view.provider_app_id != artifacts_app_id() {
             return true;
         }
-        let resource_ids = authorized_artifact_resource_ids(kernel, &view.authorizations);
+        let mut resource_ids = authorized_artifact_resource_ids(kernel, &view.authorizations);
+        if view.capability == CapabilityName::new(ARTIFACTS_READ) {
+            // A purged artifact stays listed, but there is nothing left to read.
+            resource_ids.retain(|resource_id| !is_purged(kernel, resource_id.as_str()));
+        }
         if resource_ids.is_empty() {
             return false;
         }
@@ -278,6 +315,8 @@ fn default_limit() -> usize {
 
 fn query_capability() -> CapabilityDeclaration {
     CapabilityDeclaration {
+        output_data_class: None,
+        projection: false,
         name: CapabilityName::new(ARTIFACTS_QUERY),
         description: "List authorized artifact metadata without content".into(),
         input_schema: serde_json::from_value(json!({
@@ -341,6 +380,8 @@ fn query_capability() -> CapabilityDeclaration {
 
 fn read_capability() -> CapabilityDeclaration {
     CapabilityDeclaration {
+        output_data_class: None,
+        projection: false,
         name: CapabilityName::new(ARTIFACTS_READ),
         description: "Read one authorized artifact by exact id".into(),
         input_schema: serde_json::from_value(json!({

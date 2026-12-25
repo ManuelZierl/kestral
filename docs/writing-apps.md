@@ -83,7 +83,8 @@ the SHA-256 asset declarations after UI changes. Install `dist/` through
 The starter remains useful when model access is denied or unconfigured. Its UI
 has no direct network origin and it runs no backend process; pressing the model
 button is the only path that requests the exact
-`llm-provider/llm.generate` capability. The returned text stays visibly staged
+`llm-provider/llm.generate` capability. Its grant names the local and cloud
+model zones and asks for approval on every use. The returned text stays visibly staged
 until the person chooses **Add suggestion**. The generated safety test makes
 those defaults explicit so later authority changes are visible in code review.
 
@@ -135,6 +136,29 @@ format or a newer host floor is rejected. Unknown fields are rejected.
 Optional `publisher`, SPDX `license`, and `icon` fields are host metadata, not
 authority. Publisher identity becomes meaningful only when a detached signature
 verifies against the local trust store.
+
+## Package signature
+
+`app.signature.json` holds four strings and no other fields:
+
+```json
+{
+  "algorithm": "ed25519",
+  "key_id": "ed25519:<sha256 of the 32 public key bytes, lowercase hex>",
+  "public_key": "<base64 of the 32 public key bytes>",
+  "signature": "<base64 of the 64 signature bytes>"
+}
+```
+
+The signed bytes are the UTF-8 text `kestral-signature-v1`, the app ID and the
+package digest, each followed by one line feed (`\n`).
+
+The package digest is `sha256-` followed by the lowercase hex SHA-256 over
+`app.json` and every path in `integrity.assets`, in byte order of the paths. For
+each file, hash in order: the path length in bytes as an unsigned 64-bit
+little-endian integer, the path, the file length in the same form, and the file
+bytes. The signature file itself is not part of the digest. The review shows
+the digest under **Technical package details**.
 
 ## App-owned data
 
@@ -668,12 +692,12 @@ The `manifest` can declare:
 | `capabilities` | Named actions through which this app, Chat, or another granted caller can do work. Each has an input and optional output JSON Schema plus an effect classification used for risk presentation and own-surface confirmation policy. |
 | `surfaces` | Focused panels, cards, forms, pickers, or dashboards that emit declared intents. |
 | `agents`, `skills`, `assistant_profiles`, `automations` | Data contributions interpreted by capable userland apps; the kernel does not become an agent or scheduler. Skills are reviewed, enabled, and digested by Chat but never grant authority. Assistant profiles reference locally declared skills and only suggest capabilities or an engine contract. |
-| `connectors` | Names and descriptions of required secrets, never secret values. |
+| `connectors` | Names and descriptions of required secrets, never secret values. The owner enters each value under **Settings → Apps**; packaged stdio backends receive it with each call (see [Backend kinds](#backend-kinds)). |
 | `artifact_types` | Schemas for durable outputs that the kernel stamps with provenance and other granted apps can compose through artifact capabilities. |
 | `artifacts.query` / `artifacts.read` | Read-only artifact access exposed by the bundled artifact browser app. Query returns metadata and provenance only; read returns bounded content for an exact authorized artifact ID. |
 | `extension_points` | Versioned contextual presentation seams exposed to other apps. |
 | `extension_contributions` | A declared surface contributed to another app's extension point without creating direct app RPC. |
-| `config_declarations` | One host-stored config section in the 0.1 series. The generic host editor supports scalar fields; apps with structured values edit them through a standalone dashboard. |
+| `config_declarations` | One host-stored config section in the 0.1 series. The generic host editor supports scalar fields, and shows a string `enum` as a menu; apps with structured values edit them through a standalone dashboard. Packaged MCP backends receive the current value with each call (see [Backend kinds](#backend-kinds)). |
 | `grant_requests` | Permissions the app needs; requests confer no authority. |
 | `event_subscriptions` | Limited minimized host event topics, not cross-app RPC. |
 
@@ -754,11 +778,25 @@ contributed surface kinds are treated as inline-only unless the app declares a
 separate, non-contributed standalone surface.
 
 Chat's `thread-actions` v1 extension point is for small actions on the visible
-conversation. Its context is `{ thread_id, resource_id, revision }`. The host
+conversation. Chat shows them beside the message box, in one row with the
+agent engine and dictation controls. Its context is `{ thread_id, resource_id, revision }`. The host
 remounts contributed surfaces when the active resource or observed revision
 changes, so the init context cannot silently refer to a previous conversation
 snapshot. A thread resource ID identifies the scope to request; it does not
 grant access.
+
+Chat's `thread-principal-actions` v1 extension point is mounted in the same
+place, for apps that keep data per person or role. Its context is
+`{ thread_id, resource_id, revision, principal }`, where `principal` is `chat`
+for an ordinary conversation or the `identity.<uuid>` ID of the
+[named identity]({{ internal_link_prefix }}{% link permissions-and-files.md %}#named-identities)
+the conversation belongs to. Kestral remounts the surface when the principal
+changes, which is possible only before the first message. Contribute one surface
+to this point or to `thread-actions`, not both, or it appears twice. The
+principal is context, not authority: it says whose conversation this is, while
+the app's own grants decide what it may read or write. Skip the conversation
+instead of falling back to `chat` when you hold nothing for its principal. Use
+`thread-actions` when you do not need the principal.
 
 ### Chat thread reads
 
@@ -887,6 +925,56 @@ by an API key or OAuth credential is available only while it is the host's
 **Default for Chat**. The LLM Provider exposes only that active profile's
 synthetic broker alias to an invocation; the companion app and Chat do not read
 another profile's stored credential to make a selection work.
+
+### Chat message presentation (v1)
+
+Chat offers a distinct `message-presentation` extension point at contract
+version 1. This is for an optional, installed app that presents a completed
+assistant response **inside the existing Chat message**, rather than displaying
+an additional annotation card. It receives the same bounded completed-response
+context as `message-actions` v6, including `thread_id`, `resource_id`,
+`message_id`, `assistant_response_text`, and timestamped canonical parts.
+
+An app contributes a `card` surface normally, with
+`extension_point: "message-presentation"` and `contract_version: 1`.
+Only one compatible presenter is mounted for a message: the contribution with
+the lowest app ID, then surface name, compared by code unit. The display name
+does not affect selection. The app may publish:
+
+```json
+{ "kind": "message-presentation", "contract": 1, "handled": true }
+```
+
+Chat keeps rendering its own Markdown until both of these hold: the frame has
+completed the `window.appHost.ready()` handshake, and its latest
+`extension-state` is exactly that object. State published before `ready()` is
+remembered and takes effect once the frame is ready. Then the presenter's
+iframe becomes the visual representation and Chat offers **Show original** to
+inspect or copy the unchanged canonical answer. Publishing
+`"handled": false`, or any state that does not match the contract, hands the
+message back to Chat. So does a frame that reloads, fails to load, or misses
+the ready deadline; after a reload the frame must claim the message again.
+`surface_visible: false` is ignored for presenters, because hiding the frame
+would leave the message blank.
+
+The original text remains in the durable Chat transcript and is the text
+replayed to the LLM. A missing, disabled, incompatible, or uninstalled app
+cannot prevent native rendering. The app's UI is sandboxed; it never receives
+credentials or trusted-chrome authority through this display contract. See the
+[trust model]({{ internal_link_prefix }}{% link trust-model.md %}) for what a presenter can still
+misrepresent.
+
+When the user chooses **Show original**, Chat sends the presenter an event
+`{ "kind": "message-source-revealed", "contract": 1 }`. A presenter
+tracking which details were expanded should account for the original having
+become visible before asserting any details were hidden. The contract does
+**not** grant the plugin access to `llm.generate` or Chat injection:
+these require separately declared surface intents and approved grants.
+Presenters do not alter Chat generation or replace the stored message; a
+structured-output pass is a separately attributable capability invocation.
+
+This is a new extension point, not an expansion of the stable
+`message-actions` v6 annotation contract.
 
 ### Chat message text marks
 
@@ -1018,6 +1106,42 @@ bound may not exceed `total_words`. This remains extension UI state unless the
 app includes a bounded interpretation in text accepted through
 `chat.inject_user_context`; raw geometry is never available to inject.
 
+### Speech transcription providers
+
+Chat's **Dictate** control lists apps whose `speech.transcribe` capability
+Chat holds under a grant with data scope `none`. The host invokes it as Chat
+with exactly `audio_base64` (standard base64, at most 960,000 characters),
+`mime_type` (`audio/webm`, `audio/mp4` or `audio/ogg`) and `language` (`auto`
+or a two-letter lowercase code). The result must contain a non-empty `text`
+string of at most 32,000 bytes. The input is always owner-recorded composer
+audio: `speech.transcribe` is never offered to Chat's model or a delegated
+agent as a tool. Request `requires-approval` and describe in the capability
+where audio is sent.
+
+### Search source citations
+
+Chat renders **Retrieved sources** from `web-sources` artifacts attached to an
+assistant reply when the artifact was produced by the provider's own
+`web.search` or `web.fetch` capability. Content is
+`{ "backend": string, "sources": [...] }` with at most five sources. Each
+source has a 16-character lowercase hex `id`, `title` (at most 240
+characters), canonical `https://` `url` without credentials, `excerpt` (at
+most 900 characters), `author` (at most 100 characters) and parseable
+`retrieved_at`; invalid sources are skipped. Other fields, such as the full
+page `text` a `web.fetch` result gives the model, are not displayed. Markers
+`[src:<id>]` in the rendered reply link to a matching source. A search query
+leaves Kestral as model-written input with data scope `none`, so local-only
+artifact egress checks do not apply to it; request `requires-approval` so the
+owner reviews each query.
+
+Chat also displays **Document excerpts** for attached `document-evidence`
+artifacts from the producer's `memory.query`. The `sources` array contains
+at most six records. Each supplies `resource_id`, `path` (empty for a
+registered file), `location`, `method`, lowercase hexadecimal file `sha256`,
+nonnegative integer chunk `offset` and `excerpt` (up to 1,200 Unicode code
+points). Chat displays these provider-reported values as text, never as
+file links. Attachment does not certify the provider's extraction or claims.
+
 ### Chat contributions
 
 Chat persists draft contributions as canonical host-owned records. Each record
@@ -1137,12 +1261,17 @@ grant, never as an invocation data scope. State that breadth in `reason`.
 Prefer exact capabilities and `requires-approval` for external writes or
 destructive effects.
 
+Model access through `llm-provider` capabilities must be resource-scoped. Name
+the egress zones the app may use (`llm-zone:local`, `llm-zone:cloud`) or, for a
+known profile, `llm-profile:<connector_id>`. An unscoped `none` grant does not
+authorize any model profile. A surface `invoke` without a data scope is resolved
+by the host to the profile the provider will use, so the grant must cover that
+profile or its zone.
+
 Grant interaction conditions are delegation policy. A declared capability
 invoked by a person from that provider's live surface remains grant-checked and
 audited, but the host does not emit a `notify` notice. Under a
-`requires-approval` grant, the direct click counts as approval only when the
-declared effect is `read-only` or `local-write`. `unspecified`, `external-write`,
-and `destructive` effects still require trusted chrome. The same capability
+`requires-approval` grant, all effects require trusted chrome. The same capability
 keeps its configured condition when another app, an LLM or agent flow,
 automation, or other programmatic initiator invokes it. Apps should still
 provide an in-surface confirmation for an irreversible direct action when
@@ -1155,6 +1284,38 @@ including under `silent` or `notify` grants. This conservative alpha guard is
 independent of frontend grant snapshots and is not a kernel-consumed gesture
 token. It does not prove actual effects or permit relabeling external or
 destructive work as `local-write`.
+
+## Scoped Memory v1
+
+The [Scoped Memory app](https://github.com/ManuelZierl/kestral/tree/main/apps/scoped-memory)
+implements four package MCP tools. Opt in on each capability with
+`"x-kestral-memory-v1": true` at the root of its input schema. Use a closed
+object with required string `namespace` (1–128 ASCII letters, digits,
+periods, underscores or hyphens) and the additional field below.
+
+| Capability | Additional input | Example output |
+|---|---|---|
+| `memory.put` | `artifact_id` | `artifact_id`, `source_run`, `indexed_run` |
+| `memory.query` | `query` | `namespace`, `facts` with excerpts up to 4000 UTF-16 units |
+| `memory.summarize` | `query` | Same, with extractive previews up to 280 units |
+| `memory.delete` | `artifact_id` | `deleted` count in this namespace |
+
+Tool dispatch requests `memory-ns:<namespace>` as an exact resource.
+Put additionally requires the original artifact ID **in the same grant**.
+The host package handler checks the requested set against both fields
+before calling the backend. It overwrites `_kestral` with `caller` (the
+invoking app or identity ID) and `run_id`. For put only, `_kestral.source`
+is the authorized artifact snapshot with content, provenance, class and
+derivation links. Purged, unknown and oversized sources fail. The backend
+must accept these additional host fields, never declare them as user inputs.
+
+Its SQLite FTS5 index stores a copy per namespace and artifact.
+Repeated put replaces it. Searches match all 1–16 keyword tokens, returning
+up to eight ranked facts with `artifact_id`, `source_run`, `writer`,
+`indexed_run`, `excerpt` and `truncated`. Private namespaces must equal the
+caller. Names starting with `shared.` admit only the writer's standard
+`identity-summary` artifacts for put. Grant readers query or summarize only.
+See [using memory]({{ internal_link_prefix }}{% link user-guide.md %}#scoped-memory).
 
 ## Backend kinds
 
@@ -1169,13 +1330,98 @@ destructive work as `local-write`.
 See [Agent workers]({{ internal_link_prefix }}{% link agent-workers.md %}) for the complete version 1
 message contract, limits, callback mediation, progress, and cancellation rules.
 
-Native backend kinds declare `authority_mode`. In the 0.1 series,
-OS sandboxing is not proven and production packages using unsandboxed native
-backends require the host's explicit unsafe-backend opt-in. Do not describe a
-backend as sandboxed unless the target host reports that support.
+Native backend kinds declare `authority_mode`. `"sandboxed"` is available for
+`mcp-stdio`, `executable`, and `agent-worker` backends and for app-data migration
+commands. The contract is the same on every platform:
+
+- The payload is readable at `APP_HOST_PAYLOAD_DIR`; nothing in it is writable.
+- App data is writable at `APP_HOST_DATA_DIR`, which is also the working
+  directory. An `agent-worker` has no app data: that variable is absent and the
+  process starts in its scratch space.
+- Scratch space is private and temporary. Use the platform's temporary
+  directory (`TMPDIR`, or `TEMP` on Windows; `os.tmpdir()` in Node.js).
+- There is no network, not even localhost, and no ambient environment, home
+  directory, or credentials. Child processes run inside the same sandbox.
+- Paths may be remapped. Use the variables above, not host paths.
+
+Runtime files that the payload does not contain must come from the locations a
+platform allows:
+
+| Platform | Requirements | Commands and runtimes outside the payload |
+|---|---|---|
+| Linux x86-64, ARM64 | Bubblewrap 0.8 or newer at `/usr/bin/bwrap`, Linux 5.11 or newer, and a policy that permits its user namespaces and syscall filter | Under `/usr/bin` or `/bin` |
+| Windows | An NTFS or ReFS volume and the running Windows Firewall services | The resolved command itself, plus files that Windows opens to all app packages, such as Program Files |
+| macOS | `/usr/bin/sandbox-exec` | The resolved command itself, `/usr/bin`, `/bin`, the command-line developer tools, `/Library/Frameworks`, and Homebrew's program directories |
+
+On Windows, parent directories of the payload cannot be inspected, so code that
+resolves its own real path fails. Kestral sets `NODE_PRESERVE_SYMLINKS` and
+`NODE_PRESERVE_SYMLINKS_MAIN` for Node.js. The `NUL` device is unavailable
+there, and Node.js cannot create the pipes that `child_process` uses by default:
+start child processes with `stdio: "inherit"`, because a piped call does not
+return and an ignored stream prevents the start. A payload or app-data directory
+that contains a symbolic link or junction is refused there.
+
+Kestral supplies the Node.js runtime for a sandboxed `agent-worker`. Bundle the
+worker's dependencies in the payload.
+
+If the sandbox is not available, activation or launch is refused with the
+reason; there is no fallback. Production packages using `"unsandboxed"` still
+require the host's explicit unsafe-backend opt-in. Configured standalone stdio
+servers use the same sandbox by default; their script and asset paths must be
+absolute. An owner may explicitly choose the visible **Connect without
+isolation** action when that policy cannot run. See
+[Backend sandbox]({{ internal_link_prefix }}{% link trust-model.md %}#backend-sandbox)
+for the exact boundary and its limits.
 
 At activation, MCP-backed packages must advertise tools matching their static
 capability declarations. A mismatch blocks activation.
+
+A packaged MCP backend whose manifest declares a config section receives the
+owner's current host-stored settings with every `tools/call`, beside the
+arguments, as `params._meta["kestral/app-config"]`. Until the owner saves
+settings, it receives the declaration's `default`, or `{}` when there is none.
+A saved change applies to the next call without a restart. The host validates
+saved settings against the declared schema, but the backend must still validate
+what it receives. Settings are not secret: they are plain host config shown in
+**Settings**, and the app's own surface can read and write them through the
+surface bridge. An app without a config section does not receive this key.
+
+A packaged `mcp-stdio` or `executable` backend whose manifest declares
+`connectors` also receives its own secrets with every `tools/call`, as
+`params._meta["kestral/app-secrets"]`:
+
+```json
+{
+  "connectors": [{
+    "name": "example-service",
+    "description": "API key, sent only to https://api.example.com.",
+    "secret_names": ["example_api_key"]
+  }]
+}
+```
+
+```json
+{"_meta": {"kestral/app-secrets": {"example_api_key": "…"}}}
+```
+
+- **Settings → Apps** shows one write-only field per `secret_names` entry. The
+  value goes to the operating system credential vault, and the app's surfaces
+  cannot read it.
+- The object holds only names this manifest lists in `secret_names` and only
+  values the owner has stored. A missing name means the owner has not entered
+  it; fail with an error that names the setting. `secret_prefixes` entries are
+  not delivered.
+- A saved or cleared value applies to the next call. Read the key from each
+  call instead of keeping it, and do not write it to files or to standard
+  error, which the host can pass on to its own diagnostics.
+- Send a secret only to a fixed destination and never follow a redirect with
+  it.
+- The host replaces verbatim copies of a delivered secret of four or more
+  characters in results and error text with `[redacted]`. This catches
+  accidents only: an encoded, split or shortened copy is not recognized.
+- An `mcp-streamable-http` backend is a separate network party and never
+  receives secrets. Neither do agent workers, app-data migration commands, or
+  the backend's environment and arguments.
 
 The general executable contract is deliberately MCP stdio rather than a second
 backend RPC protocol. The language-neutral host therefore only selects and runs
@@ -1239,6 +1485,11 @@ namespace, or declared host-managed domain data. Keep the entry self-contained
 and do not depend on host component
 internals. The HTML entry must be UTF-8 and cannot exceed 32 MiB.
 
+Response and progress messages include the originating `instanceId`. The
+surface client ignores messages tagged for another binding and rejects pending
+requests when a new instance initializes. Closing a frame stops further
+retries and replies; it does not undo actions already submitted to the host.
+
 From package-route lookup through surface opening, host-context loading, iframe
 load, and the `ready` handshake, Kestral keeps its shared animated loading mark
 visible and the partial frame concealed. The frame must call
@@ -1270,6 +1521,42 @@ equals `expected`; otherwise it returns `{ kind: "conflict", current }` without
 writing. Merge against `current` and retry with that exact object as the next
 expected value. The host validates every proposed configuration against the
 app's declared schema before comparing or persisting it.
+
+### Subscribed event inbox
+
+Declare `event_subscriptions` in the manifest, for example
+`["run-ended", "app-data-changed"]`. Installation requires trusted approval.
+Run topics are `run-started`, `run-ended`, `capability-invoked`,
+`capability-completed`, `capability-failed`, `invocation-refused`,
+`invocation-cancelled`, `approval-requested`, `approval-granted`,
+`approval-denied`, `approval-expired` and `artifact-produced`. These
+subscriptions can include other apps' activity. They do not authorize any
+capability or content read.
+
+On desktop and in the remote browser shell, a subscribed custom surface uses
+the following `window.appHost` methods. The host checks the live binding;
+there is no caller-supplied app ID.
+
+- `inboxStatus()` resolves to `{ queued_events, dropped_events }` without
+  consuming anything. The queue holds the newest 256 events. Overflow drops
+  the oldest and increments the cumulative counter, which survives drains.
+- `onInboxReady(callback)` registers a wake-up with no payload. After
+  `ready()`, the host checks immediately and roughly once per second while
+  the frame is open. Notifications repeat while work remains. Designate one
+  consumer per app and avoid overlapping drains or triggering new Runs in
+  response to your own activity.
+- `drainInbox()` takes all queued events in order. All surfaces of the same
+  app share one queue, so an empty array after a wake-up is possible.
+  `kind: "run-event"` carries `topic`, `run_id`, `actor` and nullable
+  `capability`, `artifact_id`, `terminal_state`. `kind: "app-data-changed"`
+  carries `provider_app_id`, `resource_ref`, `revision` and `change_kind`.
+  Neither contains content, goals or raw ledger entries. `listEvents()` is
+  a separate, non-consuming history of the app's own Runs.
+
+Events queue even with no surface open. Wake-ups do not launch a backend.
+Delivery is best effort: a lost drain response is not replayed. Reconcile
+from authorized state after a gap. Restart, uninstall or provider replacement
+of the subscribing app discards its queue and loss counter.
 
 ### Colors and Appearance
 
@@ -1409,15 +1696,16 @@ empty) and the surface gets no network access at all.
 
 ## Build and test
 
-An app repository owns its compiler/runtime dependencies, lockfiles, tests,
+An app owns its compiler/runtime dependencies, lockfiles, tests,
 reproducible package build, notices, and release artifacts. It may consume a
 versioned Kestral crate, schema, or SDK through a normal package-manager or Git
-dependency. Do not resolve tools or source files from a Kestral checkout: the
-host and app repositories must be buildable and testable independently.
+dependency. Do not resolve tools or source files from a Kestral checkout: host
+and app must be buildable and testable independently. Kestral's own apps in
+`apps/` follow the same rule although they share the repository.
 
 The build output is an installable directory containing `app.json` and every
 integrity-listed asset. Install it through **Apps → Install an app**. Kestral
-does not install or start source-built examples in a normal profile.
+does not install or start apps from `apps/` by itself.
 
 Before distributing a package:
 
@@ -1431,28 +1719,29 @@ Before distributing a package:
    uninstall with both keep-data and purge-data choices.
 6. Verify the custom surface at 320 CSS pixels and keyboard-only operation.
 7. Inspect Runs and artifacts for correct attribution.
-8. Run these checks in the app repository's own CI from a clean immutable
+8. Run these checks in the app's own CI from a clean immutable
    commit. If the app is promoted for a Kestral release, publish a format-1
    evidence document matching
    `schemas/external-app-release-evidence.schema.json`. Pin the exact source
    commit, Kestral package digest, host commit/version, workflow, platforms, and
    concrete observation for every lifecycle check.
 
-Kestral's release record stores only the external repository, commit, package
-digest, evidence URL, and evidence SHA-256. Core CI validates those records and
-exact extension versions without resolving the app repository or package. A
+Kestral's release record stores only the repository, commit, package digest,
+evidence URL, and evidence SHA-256, and CI validates those records and exact
+extension versions. A
 normal app test may consume a versioned Kestral schema or SDK through a pinned
 Git or package-manager dependency; it must not depend on a developer's local
 Kestral checkout.
 
 ## Current parity limit
 
-Packaged MCP backends do not yet receive broker-mediated own secrets, initiate
-child Runs, consume minimized host events, or propose multiple independently
-typed artifacts through the child protocol. Build those behaviors through
+Packaged MCP backends do not yet initiate child Runs, consume minimized host
+events, or propose multiple independently typed artifacts through the child
+protocol. Packaged `mcp-streamable-http` backends receive no secrets. Build those behaviors through
 host-mediated capabilities rather than bypassing the boundary.
 
-Kestral 0.1 accepts package directories and public HTTPS Git repositories.
+Kestral 0.1 accepts package directories, public HTTPS Git repositories, and
+folders in them.
 The `.ahpkg` archive form is a reserved transport design, not an implemented
-install source. Runtime restart policies and full native process sandboxing are
-also outside the current package guarantee.
+install source. Runtime restart policies and a cross-platform native process
+sandbox are also outside the current package guarantee.

@@ -1,9 +1,11 @@
 <script lang="ts">
+  import { revealForm } from "$lib/a11y/reveal";
   import { startLlmOAuth, type ConnectorConfigView } from "$lib/api";
   import ConnectorSettingsPanel from "$lib/settings/ConnectorSettingsPanel.svelte";
   import { validateConnectorConfig } from "$lib/settings/configValidation";
   import {
     CHATGPT_CODEX_DEFAULT_MODEL,
+    connectorIdForName,
     connectorIsCloud,
     connectorKindSemantics,
     connectorProfileName,
@@ -42,8 +44,9 @@
     runDraftModelDiscovery,
     saveConnector,
     saveHostPatch,
+    saveSecret,
   } from "$lib/stores/config";
-  import { onDestroy } from "svelte";
+  import { onDestroy, tick } from "svelte";
   import {
     forgetOAuthSessionResult,
     oauthSessionResults,
@@ -56,6 +59,8 @@
   let nextDraftKey = 0;
   let pendingDefaultLlmConnectorId = $state<string | null>(null);
   let policyMessage = $state<string | null>(null);
+  // The card whose "Use as Chat default" is waiting for acceptance.
+  let pendingFromCard = $state(false);
   const oauthSessionTargets = new Map<string, {
     cardKey: string;
     accountLabel: string;
@@ -72,7 +77,8 @@
     $connectorConfigs.filter((connector) => connector.id.startsWith("llm-provider/")),
   );
   const selectedDefaultLlmConnectorId = $derived(
-    pendingDefaultLlmConnectorId ?? defaultConnectorId ?? "",
+    // A choice made on a card leaves the selector showing what is still true.
+    (pendingFromCard ? null : pendingDefaultLlmConnectorId) ?? defaultConnectorId ?? "",
   );
   const activeCloudPolicy = $derived(
     selectedCloudLlmPolicy($hostConfig, $connectorConfigs, defaultConnectorId),
@@ -117,26 +123,45 @@
     return cards.find((card) => card.key === key);
   }
 
+  let addActions = $state<HTMLElement | null>(null);
+
+  /** The new card is the one just above the buttons that made it. */
+  async function revealNewCard() {
+    await tick();
+    const card = addActions?.previousElementSibling;
+    if (card instanceof HTMLElement) revealForm(card);
+  }
+
   function addProfile() {
     nextDraftKey += 1;
     cards = [...cards, createDraftConnectorCard(blankLlmProviderProfile(), `draft:${nextDraftKey}`)];
+    void revealNewCard();
   }
 
   function addChatGptProfile() {
     nextDraftKey += 1;
     const draft = blankLlmProviderProfile();
+    const taken = new Set([
+      ...providerConfigs.map((connector) => connector.id),
+      ...cards.map((card) => card.draft.id),
+    ]);
+    let name = "ChatGPT";
+    for (let number = 2; taken.has(connectorIdForName(name)); number += 1) name = `ChatGPT ${number}`;
     cards = [...cards, createDraftConnectorCard({
       ...draft,
+      id: connectorIdForName(name),
       kind: "openai-codex",
       base_url: connectorKindSemantics("openai-codex").defaultBaseUrl,
       default_model: CHATGPT_CODEX_DEFAULT_MODEL,
       default_variant: null,
       default_text_verbosity: null,
     }, `draft:${nextDraftKey}`)];
+    void revealNewCard();
   }
 
-  async function updateDefaultLlmProfile(connectorId: string) {
+  async function updateDefaultLlmProfile(connectorId: string, fromCard = false) {
     policyMessage = null;
+    pendingFromCard = fromCard;
     if (connectorId === "") {
       pendingDefaultLlmConnectorId = null;
       try {
@@ -219,6 +244,14 @@
           { ...card, oauthStatus: "connected" },
           `${target.accountLabel} connected.`,
         ));
+      } else if (result.status === "cancelled") {
+        updateCard(target.cardKey, (card) => ({
+          ...card,
+          busy: false,
+          message: "Sign-in cancelled.",
+          messageKind: null,
+          oauthStatus: target.previousStatus,
+        }));
       } else {
         updateCard(target.cardKey, (card) => saveFailure(
           { ...card, oauthStatus: target.previousStatus },
@@ -242,13 +275,98 @@
     void refreshOAuthStatus(key);
   }
 
+  function offersCloudAcceptance(card: ConnectorProfileCard): boolean {
+    const connector = card.persistedConnector;
+    return !!connector
+      && connector.id !== defaultConnectorId
+      && connectorIsCloud(connector)
+      && !($hostConfig?.host.cloud_llm_egress_accepted_profiles.includes(connector.id) ?? false);
+  }
+
+  async function acceptCloudProfile(connectorId: string) {
+    if (!$hostConfig) return;
+    policyMessage = null;
+    try {
+      await saveHostPatch({
+        host: {
+          cloud_llm_egress_accepted_profiles: acknowledgeCloudLlmProfile(
+            $hostConfig.host.cloud_llm_egress_accepted_profiles,
+            connectorId,
+          ),
+        },
+      });
+    } catch (error) {
+      policyMessage = String(error);
+    }
+  }
+
   function requiresCloudAcceptance(card: ConnectorProfileCard): boolean {
     return card.persistedConnector?.id === defaultConnectorId
       && connectorIsCloud(card.draft)
       && !($hostConfig?.host.cloud_llm_egress_accepted_profiles.includes(card.draft.id) ?? false);
   }
 
-  async function saveCard(key: string, acknowledgeDataEgress = false, makeDefault = false) {
+  function withdrawable(card: ConnectorProfileCard): boolean {
+    const connector = card.persistedConnector;
+    return !!connector
+      && connector.id !== defaultConnectorId
+      && ($hostConfig?.host.cloud_llm_egress_accepted_profiles.includes(connector.id) ?? false);
+  }
+
+  async function withdrawCloudProfile(connectorId: string) {
+    if (!$hostConfig) return;
+    policyMessage = null;
+    try {
+      await saveHostPatch({
+        host: {
+          cloud_llm_egress_accepted_profiles: $hostConfig.host.cloud_llm_egress_accepted_profiles
+            .filter((accepted) => accepted !== connectorId),
+        },
+      });
+    } catch (error) {
+      policyMessage = String(error);
+    }
+  }
+
+  /** Saves the profile and then, if one was typed, its key. Returns null after
+   *  reporting a failure on the card. */
+  async function persistCard(
+    key: string,
+    normalized: ConnectorConfigView,
+    apiKey: string,
+    acknowledgeDataEgress: boolean,
+  ): Promise<ConnectorConfigView | null> {
+    const current = findCard(key);
+    if (current && !current.persistedConnector
+      && providerConfigs.some((connector) => connector.id === normalized.id)) {
+      updateCard(key, (card) => saveFailure(card, "A profile with this name already exists."));
+      return null;
+    }
+    updateCard(key, (card) => beginSave(card, normalized));
+    let saved: ConnectorConfigView;
+    try {
+      saved = await saveConnector(normalized, acknowledgeDataEgress);
+    } catch (error) {
+      updateCard(key, (card) => saveFailure(card, String(error)));
+      return null;
+    }
+    const secretName = saved.secret_refs.api_key;
+    if (apiKey.trim() !== "" && secretName) {
+      try {
+        await saveSecret("llm-provider", secretName, apiKey);
+      } catch (error) {
+        // Stay in the editor, where the typed key still is.
+        updateCard(key, (card) => saveFailure(
+          beginEdit(saveSuccess(card, saved, null)),
+          `The profile was saved, but the key was not: ${String(error)}`,
+        ));
+        return null;
+      }
+    }
+    return saved;
+  }
+
+  async function saveCard(key: string, acknowledgeDataEgress = false, makeDefault = false, apiKey = "") {
     const current = findCard(key);
     if (!current) {
       return;
@@ -263,17 +381,20 @@
       return;
     }
 
-    updateCard(key, (card) => beginSave(card, normalized));
-    try {
-      const saved = await saveConnector(normalized, acknowledgeDataEgress);
-      updateCard(key, (card) => saveSuccess(card, saved, "Saved"));
-      if (makeDefault) await updateDefaultLlmProfile(saved.id);
-    } catch (error) {
-      updateCard(key, (card) => saveFailure(card, String(error)));
-    }
+    const saved = await persistCard(key, normalized, apiKey, acknowledgeDataEgress);
+    if (!saved) return;
+    updateCard(key, (card) => saveSuccess(card, saved, "Saved"));
+    if (makeDefault) await makeDefaultFromCard(saved.id);
   }
 
-  async function testCard(key: string) {
+  async function makeDefaultFromCard(connectorId: string) {
+    await updateDefaultLlmProfile(connectorId, true);
+    if (pendingDefaultLlmConnectorId !== connectorId) return;
+    await tick();
+    document.querySelector(".sharing.attention")?.scrollIntoView?.({ block: "nearest" });
+  }
+
+  async function testCard(key: string, makeDefault = false, apiKey = "") {
     const current = findCard(key);
     if (!current) {
       return;
@@ -293,14 +414,17 @@
       }
     }
 
-    updateCard(key, (card) => (normalized ? beginSave(card, normalized) : setBusy(card)));
+    if (normalized) {
+      const saved = await persistCard(key, normalized, apiKey, false);
+      if (!saved) return;
+      // Stay busy through the connection test so the card cannot be
+      // edited or deleted while the probe is in flight.
+      updateCard(key, (card) => saveSuccessKeepBusy(card, saved));
+      if (makeDefault) await makeDefaultFromCard(saved.id);
+    } else {
+      updateCard(key, setBusy);
+    }
     try {
-      if (normalized) {
-        const saved = await saveConnector(normalized);
-        // Stay busy through the connection test so the card cannot be
-        // edited or deleted while the probe is in flight.
-        updateCard(key, (card) => saveSuccessKeepBusy(card, saved));
-      }
       const result = await runConnectorTest(connectorId);
       updateCard(key, (card) => testSuccess(card, result.message));
     } catch (error) {
@@ -323,7 +447,8 @@
     }
     const apiKeySecretName =
       draft.kind !== "ollama" && !connectorUsesOAuth(draft.kind)
-        ? draft.secret_refs.api_key?.trim() || defaultApiKeySecretName(draft.id.trim())
+        ? draft.secret_refs.api_key?.trim()
+          || defaultApiKeySecretName(normalizeConnectorDraft(draft).id)
         : null;
 
     updateCard(key, setBusy);
@@ -433,7 +558,7 @@
             {/each}
           </select>
         </label>
-        {#if pendingCloudPolicy && !pendingCloudPolicy.acknowledged}
+        {#if pendingCloudPolicy && !pendingCloudPolicy.acknowledged && !pendingFromCard}
           <div class="warning" role="alert">
             <strong>Cloud profile</strong>
             <p>{pendingCloudPolicy.profileId}: chat content and tool results may leave this device.</p>
@@ -446,17 +571,15 @@
               </button>
             </div>
           </div>
-        {:else if activeCloudPolicy}
+        {:else if activeCloudPolicy && !activeCloudPolicy.acknowledged}
           <div class="warning">
             <strong>Cloud profile active</strong>
             <p>{activeCloudPolicy.profileId}: chat content and tool results may leave this device.</p>
-            {#if !activeCloudPolicy.acknowledged}
-              <div class="warning-actions">
-                <button type="button" onclick={() => acceptCloudDefault(activeCloudPolicy.connectorId)}>
-                  Accept
-                </button>
-              </div>
-            {/if}
+            <div class="warning-actions">
+              <button type="button" onclick={() => acceptCloudDefault(activeCloudPolicy.connectorId)}>
+                Accept
+              </button>
+            </div>
           </div>
         {/if}
         {#if policyMessage}
@@ -475,13 +598,23 @@
       {card}
       isDefault={card.persistedConnector?.id === defaultConnectorId}
       requiresCloudAcceptance={requiresCloudAcceptance(card)}
+      offersCloudAcceptance={offersCloudAcceptance(card)}
+      onAcceptCloud={() => card.persistedConnector && acceptCloudProfile(card.persistedConnector.id)}
+      cloudAccepted={$hostConfig?.host.cloud_llm_egress_accepted_profiles.includes(card.draft.id) ?? false}
+      onWithdrawCloud={withdrawable(card)
+        ? () => card.persistedConnector && withdrawCloudProfile(card.persistedConnector.id)
+        : undefined}
+      pendingDefault={pendingFromCard && !!card.persistedConnector
+        && pendingDefaultLlmConnectorId === card.persistedConnector.id}
+      onAcceptDefault={() => card.persistedConnector && acceptCloudDefault(card.persistedConnector.id)}
+      onKeepDefault={cancelPendingCloudDefault}
       onBeginEdit={() => editCard(card.key)}
       onDraftChange={(draft) => changeDraft(card.key, draft)}
-      onSave={(makeDefault) => saveCard(card.key, false, makeDefault)}
-      onAcceptCloudSave={(makeDefault) => saveCard(card.key, true, makeDefault)}
+      onSave={(makeDefault, apiKey) => saveCard(card.key, false, makeDefault, apiKey)}
+      onAcceptCloudSave={(makeDefault, apiKey) => saveCard(card.key, true, makeDefault, apiKey)}
       onCancel={() => cancelCard(card.key)}
       onDiscoverModels={() => discoverModelsForCard(card.key)}
-      onTest={() => testCard(card.key)}
+      onTest={(makeDefault, apiKey) => testCard(card.key, makeDefault, apiKey)}
       onSignIn={() => signInCard(card.key)}
       onDisconnect={() => disconnectCard(card.key)}
       onDelete={() => deleteCard(card.key)}
@@ -489,7 +622,7 @@
   {:else}
     <p class="empty-copy">No provider profiles configured.</p>
   {/each}
-  <div class="add-actions">
+  <div class="add-actions" bind:this={addActions}>
     <button class="add chatgpt" onclick={addChatGptProfile}>Add ChatGPT account</button>
     <button class="add" onclick={addProfile}>Add another provider</button>
   </div>

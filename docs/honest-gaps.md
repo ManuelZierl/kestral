@@ -5,6 +5,8 @@ parent: Operations
 nav_order: 3
 ---
 
+{% assign internal_link_prefix = "" %}{% assign jekyll_major = jekyll.version | split: "." | first %}{% if jekyll_major == "3" %}{% assign internal_link_prefix = site.baseurl %}{% endif %}
+
 # Alpha limitations
 
 The following limits are part of the `0.1.0-alpha.1` testing boundary, not
@@ -14,38 +16,65 @@ hidden fallback behavior.
 
 - Windows and Linux packages are built by CI, but this first alpha has limited
   clean-machine and distribution coverage. macOS artifacts are not produced.
-- Every native alpha artifact is unsigned. Windows SmartScreen can show
+  The Windows artifacts are qualified as a standard account on hosted virtual
+  machines only. The interactive installer pages, the SmartScreen prompt, a
+  machine without a WebView2 runtime, consumer editions and managed devices are
+  not covered.
+- `v0.1.0-alpha.1` is unsigned. The release workflow now provides detached
+  signatures only. Windows SmartScreen can show
   **Unknown publisher**, and managed application-control policy can block the
   installer, portable executable, application, or uninstaller completely.
   Signing trust and administrator rights are separate; the current-user NSIS
   and portable ZIP are not intended to require elevation.
 - Linux AppImage and server archives normally run without root; `.deb`
   installation normally requires root or `sudo`. Managed Linux policy and
-  package-source warnings can still apply.
+  package-source warnings can still apply. The `.deb` is qualified on clean
+  Ubuntu 22.04, 24.04 and 26.04 containers with a virtual display, not on other
+  distributions or on a physical desktop.
 - No MSI is published for the alpha because the current Tauri/WiX bundler
   rejects a non-numeric SemVer prerelease identifier.
 - The frontend dependency audit can still report moderate advisories in
   development tooling, including Vitest's mocker and the MCP SDK's Hono
   dependency. High-severity npm audit findings remain a release failure.
-- App packages install from directories or public HTTPS Git repositories.
+- App packages install from directories, public HTTPS Git repositories, or one
+  folder of such a repository. In a folder address the branch or tag name cannot
+  contain a slash.
   `.ahpkg` archive ingestion and private Git authentication are not supported.
 - External source-built apps can require their own runtimes; normal product
   startup does not.
 - The base installer bundles the provider worker, its pinned provider SDK graph,
-  and a Node runtime. External apps are independently built, tested, and
-  released. CI now enforces release-artifact size ceilings for the Linux
+  and a Node runtime. Apps are built and tested on their own and are not
+  part of the installer. CI now enforces release-artifact size ceilings for the Linux
   AppImage, Debian package, backend archive, browser client, Windows portable
-  archive, and NSIS installer. Cold and warm startup, idle CPU and memory,
-  per-worker resources, app startup, and time to first useful result still lack
-  published baselines and regression ceilings. "Lean" is therefore partly
-  release-gated, not yet a complete runtime performance contract.
+  archive, and NSIS installer. Complete release validation after
+  `0.1.0-alpha.1` also enforces p95 ceilings for fresh and retained desktop
+  startup to Chat input and for settled idle CPU and memory on Windows and
+  Linux. The published baselines for `0.1.0-alpha.1` come from hosted virtual
+  machines without a GPU, not from representative desktops. Per-worker
+  resources, app startup, and time to first useful result still lack published
+  baselines and regression ceilings. "Lean" is therefore partly release-gated,
+  not yet a complete runtime performance contract.
 
 ## Isolation and app runtime
 
 - Grants, Runs, and provenance cover actions mediated by Kestral. They do not
   observe or constrain direct actions by an unsandboxed native process.
-- Native app backends and stdio tool servers run as the backend OS user.
-  Filesystem and network access are not OS-sandboxed in the 0.1 series.
+- OS isolation covers backends that declare `sandboxed`, including agent
+  workers, their migrations, and configured stdio servers using the default
+  connection, on Linux x86-64 and ARM64, Windows, and macOS. It is proven by
+  automated adversarial tests on GitHub-hosted runners, not on a range of real
+  desktops. Kestral itself has no supported macOS release.
+- The sandbox sets no resource quotas. On Windows it does not separate the
+  clipboard and other shared state of the desktop session, or cover files that
+  are already open to all app packages. On macOS it depends on `sandbox-exec`,
+  which Apple has deprecated, and a hostile process can outlive the host while
+  staying confined.
+- In the Windows sandbox, a Node.js backend can start child processes only with
+  inherited `stdio`. A piped call hangs, and the `NUL` device is unavailable.
+- Existing packages keep the mode they declare. The packages under
+  `apps/` and `examples/` still declare `unsandboxed`, except Documents on Windows and macOS.
+- Configured stdio servers with relative script/asset paths require an explicit
+  owner choice to run without isolation.
 - Release builds require a user-level opt-in before any unsandboxed native app
   can activate. The opt-in is host-wide rather than scoped to one package.
 - Custom app UI is sandboxed in an opaque-origin iframe, but OS-level per-frame
@@ -59,10 +88,8 @@ hidden fallback behavior.
   host confirmation. This is a frontend guard, not a single-use attestation
   consumed by the kernel. Capability effects remain provider-declared, so the
   guard does not independently prove that the declared effect matches the
-  app's implementation. Cross-app, external-write,
-  destructive, and unspecified effects continue through normal kernel-owned
-  trusted chrome. The cleaner long-term fix is a single-use kernel-consumed
-  gesture attestation, or removal of the direct-surface approval shortcut.
+  app's implementation. A `requires-approval` grant always prompts separately
+  through trusted chrome, so these requests can require two confirmations.
 - App backends have no general crash-loop or automatic restart policy. The Apps
   screen exposes failed startup state and a manual retry that tears down the
   failed lifecycle and reactivates the same inspected revision through the
@@ -72,12 +99,85 @@ hidden fallback behavior.
   checked to be the same file the containment check saw, but a directory
   component replaced between resolution and open can still be followed
   consistently by both steps. Closing that window needs component-wise
-  `openat`/`O_NOFOLLOW` resolution. This is defence in depth rather than a live
-  escape: app backends are not OS-sandboxed (above), so a process able to win
-  the race can already read the file directly.
-- Packaged MCP backends do not yet receive broker-mediated own secrets,
-  initiate child Runs, consume minimized events, or propose multiple typed
-  artifacts through the child protocol.
+  `openat`/`O_NOFOLLOW` resolution. Treat a brokered directory as trusted if
+  another local process can modify its directory entries concurrently.
+- Packaged MCP backends do not yet initiate child Runs, consume minimized
+  events, or propose multiple typed artifacts through the child protocol.
+- A packaged stdio backend holds its own secrets in ordinary process memory
+  while it serves a call. The host redacts only verbatim copies, of at least
+  four characters, from results and errors. It does not recognize encoded,
+  split or shortened copies, or an earlier value that a backend kept after the
+  owner changed or cleared it. Text a backend writes to its error stream or
+  data directory is not checked. Packaged HTTP
+  backends cannot receive secrets at all.
+- The Web Search app's Brave Search service has been checked against
+  Brave's live endpoint only with an invalid key. Its result handling follows
+  Brave's documentation and has not been qualified with a paid key. Brave's
+  standard terms do not allow storing results, while Kestral keeps every
+  search result as an artifact.
+- Local-only content can reach a search service through model-written query
+  text. The cloud attachment egress check covers artifact resources, not the
+  text a model writes into a capability input with data scope `none`, so a
+  query such as Web Search's `web.search` can carry anything the model saw.
+  Only the per-use `requires-approval` review of each query protects it.
+- The Hindsight Memory app (`apps/hindsight-memory`) binds each
+  namespace to Chat or one named identity, and its memory tools require an
+  exact `memory-ns:<namespace>` grant held by that principal. Its dashboard
+  tools, such as `search` and `apply_retention`, are not namespace-scoped: a
+  holder granted one can use it on every namespace. Its automatic
+  capture and recall run under the app's own all-conversation Chat grants. The
+  app, not a grant, limits each conversation to namespaces of its own principal,
+  which Chat states through `thread-principal-actions`. Copies of identity
+  conversations that version 0.2.0 stored in Chat's memory stay until the owner
+  forgets them. The app reports a source as stored when Hindsight accepts it and
+  does not see a later extraction failure. Automatic recall applies to the
+  next Chat turn. Scheduled retention needs an owner-created routine and runs
+  only while Kestral runs. Its backend has been run against a real
+  Hindsight 1.3.3 server with API-key authentication and a small local model,
+  with synthetic exports only: import, recall, identity isolation and forgetting
+  worked, while `memory.summarize` exceeded the app's two-minute limit on that
+  slow machine. It has not been qualified with real provider exports.
+
+## Document retrieval
+
+These limits apply to the optional Documents app (`apps/documents`).
+
+- On Linux the Python library server is an unsandboxed native backend and only
+  its parser is confined, in a Bubblewrap namespace of its own. On Windows and
+  macOS both run in Kestral's backend sandbox, so a parser taken over by a
+  hostile document could also read or change that library's index, though not
+  other files or the network. macOS does not enforce a memory limit: the parser
+  checks its own use twenty times a second and stops above 768 MiB, which a
+  taken-over parser could disable.
+- Files are limited to the configured budget and an 8 MiB ceiling. Each
+  512 KiB part of a file resource needs one read approval and one confirmed
+  action under the custom-surface guard above; a file chosen on the device
+  needs only the latter. In browser-host mode that file is on the browser's
+  machine. Staged parts expire five minutes after the last one.
+- Ranged File Broker reads recognize a changed file by its identity, size and
+  timestamps, and refuse a file modified within the last two seconds. A program
+  that rewrites a file and restores all of these can go unnoticed. On Windows a
+  file that another program holds open for writing is refused.
+- Retrieval is keyword FTS5 search with English OCR. There is no semantic
+  search, visual reasoning, or language detection. Documents reports image
+  regions on PDF text pages, OCR-only pages and images, embedded DOCX images
+  and objects, and XLSX charts or drawings as unread regions in previews and
+  search results. Vector drawings and PDF table layout are not detected, and
+  Chat's **Document excerpts** panel does not display those regions.
+- The packaged MCP backend cannot stream progress to the surface, so
+  Documents shows per-part and per-stage status. A parser that has started
+  cannot be cancelled; it finishes within its limits and its result is not
+  indexed.
+- Documents does not yet use the app settings that Kestral sends with each
+  call. The excerpt-count budget therefore takes effect after the next indexing.
+- Grounded Chat answers were qualified only with small local text models, nine
+  questions and five short synthetic documents. The facts they gave were right,
+  but they left the source out of some answers and one model never finished the
+  question about an unread picture; the
+  [recorded results](https://github.com/ManuelZierl/kestral/tree/main/apps/documents#answers-from-a-real-model)
+  list them. Larger libraries, real documents and other models are untested.
+  Kestral does not verify that a model quotes or attributes an excerpt
+  correctly.
 
 ## Protocols and remote access
 
@@ -89,6 +189,9 @@ hidden fallback behavior.
 - Outbound MCP uses bearer-token profiles. OAuth protected-resource and
   audience validation are not implemented.
 - Backend/client split mode is single-owner and has no tenant isolation.
+- Split mode is qualified between two virtual machines with Chromium, a virtual
+  passkey and a scripted model, not with a physical second device, a home
+  router, other browsers or a hardware passkey.
 - A passkey-authenticated browser session authorizes the full owner command
   surface. There is no narrower read-only remote role; capability-scoped
   integrations must use MCP export profiles. Sessions are in-memory and a
@@ -98,6 +201,12 @@ hidden fallback behavior.
   feed. Under sustained event pressure the browser detects a sequence gap and
   refreshes authoritative state, but evicted transient progress cannot be
   reconstructed.
+- The browser client is tested in desktop Chromium with phone viewports.
+  Safari's engine is untested, iOS keyboard behavior is only simulated, and no
+  physical iOS or Android device has been qualified. The checklist is in
+  [Deployment modes]({{ internal_link_prefix }}{% link deployment-modes.md %}#what-has-been-checked).
+- The host keeps the text streamed so far only while a send runs. A backend
+  restart ends that send without a reply and marks the message as interrupted.
 - Event delivery remains lossy by design for the minimized host event feed and
   does not guarantee every `run-event` or `app-data-changed` envelope reaches
   every subscriber.
@@ -124,14 +233,13 @@ hidden fallback behavior.
 - A handler receives an invocation-scoped snapshot of its declared secrets.
   Clearing a secret prevents later invocations from resolving it but cannot
   claw the value back from work already in flight.
-- Durable kernel state rewrites the complete projection, making commits
-  O(total state).
+- Ledger appends are incremental. Recovery still loads the full ledger.
+  Administration and transitions involving parked approvals rewrite the
+  non-ledger projection, including the artifact collection.
 - Invocation input/result bodies are digest-only in the ledger, but artifacts
-  and app-owned stores still retain product content. There is no selective
-  artifact payload purge policy or encrypted per-payload audit store.
-- JSON Schemas are compiled per validation. Large long-lived profiles need
-  future validator caching; durable commits still rewrite the complete state
-  projection as described above.
+  and app-owned stores still retain product content. Artifact purge covers
+  the active snapshot, not copies or backups. Type retention runs on rule
+  changes and host startup. There is no encrypted per-payload audit store.
 - Failed app updates restore their retained source data revision automatically,
   and portable workspace import/export can restore a complete profile snapshot.
   There is still no browser for selecting and restoring one app-data revision. A code downgrade after
@@ -162,15 +270,26 @@ hidden fallback behavior.
   variants are shown only when that catalog or live adapter declares them.
   Text verbosity is shown only for models whose pinned adapter exposes a real
   payload mapping; it is not inferred from model names.
+- Provider egress consent is bound to the configured endpoint URL. Provider
+  traffic never follows HTTP redirects, so a provider that relies on one fails
+  instead of working. Local or cloud classification reads the configured host
+  name; it does not pin DNS resolution or network routing.
 - Kestral does not display remaining ChatGPT Codex subscription quota. OpenAI
   controls account eligibility, model access, quota limits, and revocation;
   exhausted or ineligible accounts fail as provider errors.
-- Kestral does not currently provide microphone capture, transcription, speech
-  synthesis, or playback. These belong in external apps, but sandboxed app
-  surfaces intentionally have no microphone authority today. A future device
-  contract must preserve visible activation, cancellation, attribution, bounded
-  retention, and explicit provider egress rather than restoring a privileged
-  Chat path.
+- Chat dictation records a bounded clip only after **Dictate** and sends it to
+  a granted `speech.transcribe` provider app; Kestral bundles no transcription
+  engine, speech synthesis, or playback. Capture is checked automatically in
+  Chromium, WebView2 and WebKitGTK, but only with synthetic microphones and a
+  fake speech server: no physical microphone, no iOS Safari or Android Chrome,
+  and no Firefox or macOS. WebKitGTK also offers AAC in MP4 but recorded empty
+  files with it, and it writes Opus into MP4 files that FFmpeg misreads, so
+  Kestral moves that Opus audio into Ogg. It can also cut or drop the last
+  second, so the microphone stays open for 1.2 seconds after **Stop** when
+  Kestral records that format. Sandboxed app
+  surfaces have no microphone authority. A future device contract must preserve
+  visible activation, cancellation, attribution, bounded retention, and
+  explicit provider egress rather than widening Chat's path.
 - Reading-opportunity observation is a coarse upper bound and has real blind
   spots. It cannot observe a response reached through a screen reader, a
   reader-mode view, or any path that does not scroll it through Chat's own log,
@@ -183,6 +302,25 @@ hidden fallback behavior.
   unflushed interval — this is not crash-complete telemetry. Time is credited
   only for intervals bounded by an observer tick, so a suspended or frozen tab
   contributes nothing rather than hours.
+- Chat mounts each installed message extension as its own sandboxed frame for
+  every eligible assistant message in the open thread. With both a
+  `message-actions` contribution and a `message-presentation` presenter
+  installed, a long thread runs two frames per completed response, each with
+  its own surface binding and context validation. There is no virtualization
+  or shared frame yet, so long threads cost proportionally more memory and
+  startup work.
+- Routine budgets apply to each routine separately. The only limit shared by
+  a holder's routines is a fixed cap of eight active routine Runs. Several
+  routines for one identity can together exceed any single routine's rolling,
+  child Run or failure budget.
+- An agent's working state lives only in its worker. If Kestral restarts while
+  an agent in a routine waits for an approval, the waiting step can still be
+  allowed and runs once, but the agent does not continue from there. Requests
+  for tools of a connected tool server end with the restart.
+- An approved routine step must finish before the deadline shown in the inbox.
+  A step allowed shortly before it can be cut off, and an external effect
+  already started cannot be undone.
+
 ## Intentionally absent
 
 Kestral is not an LLM provider, agent engine, chat runtime, workflow engine, or

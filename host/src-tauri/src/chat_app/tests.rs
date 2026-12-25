@@ -1,3 +1,5 @@
+use super::planning::{invocation_input, plain_llm_transcript, prepare_chat_message_with_prompt};
+use super::session::llm_generate_input;
 use super::*;
 use std::collections::BTreeMap;
 use std::fs;
@@ -11,6 +13,7 @@ use crate::test_app::{install_test_app, TestAppStore, TEST_APP_ID as TEST_PROVID
 use app_host_kernel::clock::FixedClock;
 use app_host_kernel::ids::ResourceId;
 use app_host_kernel::invocation::ProgressReporter;
+use app_host_kernel::manifest::GrantRequest;
 use app_host_kernel::primitives::grant::{DataScope, GrantScope};
 use app_host_kernel::services::chrome::{
     ApprovalDecision, CapabilityApprovalPrompt, ChromeNotice, ChromeNoticeError,
@@ -56,6 +59,31 @@ fn release_extension_contracts_match_the_chat_manifest() {
 }
 
 #[test]
+fn chat_declares_non_privileged_message_presentation_contract() {
+    let manifest = chat_manifest();
+    let presentation = manifest
+        .extension_points
+        .iter()
+        .find(|point| point.name.as_str() == "message-presentation")
+        .expect("Chat must expose a generic presenter extension point");
+    let annotations = manifest
+        .extension_points
+        .iter()
+        .find(|point| point.name.as_str() == "message-actions")
+        .expect("Chat must still expose the established annotation contract");
+
+    assert_eq!(presentation.contract_version, 1);
+    assert_eq!(annotations.contract_version, MESSAGE_ACTIONS_CONTRACT);
+    assert_eq!(presentation.context_schema, annotations.context_schema);
+    assert_eq!(presentation.context_schema["additionalProperties"], false);
+    assert!(presentation.context_schema["required"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|field| field == "assistant_response_text"));
+}
+
+#[test]
 fn chat_declares_resource_bound_thread_actions() {
     let manifest = chat_manifest();
     let point = manifest
@@ -67,6 +95,32 @@ fn chat_declares_resource_bound_thread_actions() {
     assert_eq!(
         point.context_schema["required"],
         json!(["thread_id", "resource_id", "revision"])
+    );
+    assert_eq!(point.context_schema["additionalProperties"], false);
+}
+
+#[test]
+fn only_the_separate_principal_point_names_a_threads_identity() {
+    let manifest = chat_manifest();
+    let names_principal: Vec<_> = manifest
+        .extension_points
+        .iter()
+        .filter(|point| {
+            point
+                .context_schema
+                .get("properties")
+                .and_then(Value::as_object)
+                .is_some_and(|properties| properties.contains_key("principal"))
+        })
+        .collect();
+    let [point] = names_principal[..] else {
+        panic!("exactly one extension point may name the principal: {names_principal:?}");
+    };
+    assert_eq!(point.name.as_str(), "thread-principal-actions");
+    assert_eq!(point.contract_version, THREAD_PRINCIPAL_ACTIONS_CONTRACT);
+    assert_eq!(
+        point.context_schema["required"],
+        json!(["thread_id", "resource_id", "revision", "principal"])
     );
     assert_eq!(point.context_schema["additionalProperties"], false);
 }
@@ -131,7 +185,7 @@ fn install_fake_agent_engine(
     kernel: Arc<Mutex<Kernel>>,
     engine: Arc<dyn crate::agent_worker::AgentEngine>,
 ) {
-    let invoker = crate::agent_worker::KernelInvokerClient::spawn(kernel.clone());
+    let invoker = crate::agent_worker::KernelInvokerClient::spawn(kernel.clone(), None);
     let handlers = crate::agent_worker::agent_worker_handlers(
         crate::agent_worker::test_agent_app_id(),
         invoker.clone(),
@@ -189,6 +243,8 @@ fn install_agent_provider(kernel: &mut Kernel, app_id: AppId) {
         description: "Test agent provider".into(),
         capabilities: vec![
             app_host_kernel::primitives::capability::CapabilityDeclaration {
+                output_data_class: None,
+                projection: false,
                 name: CapabilityName::new("agent.run"),
                 description: "Run the test agent.".into(),
                 input_schema: crate::agent_worker::supported_agent_run_input_schema()
@@ -275,7 +331,7 @@ impl crate::agent_worker::AgentEngine for ToolCallingEngine {
         if cancellation.is_cancelled() {
             return Err("agent cancelled".into());
         }
-        let outcome = bridge.invoke_tool(
+        let invocation = bridge.invoke_tool(
             &selected_tool.function.name,
             self.tool_arguments
                 .as_object()
@@ -284,7 +340,7 @@ impl crate::agent_worker::AgentEngine for ToolCallingEngine {
             Duration::from_secs(5),
             &|| cancellation.is_cancelled(),
         )?;
-        match (&self.expected, outcome) {
+        match (&self.expected, invocation.outcome) {
             (
                 ToolOutcomeExpectation::Completed,
                 crate::agent_worker_protocol::ToolInvocationOutcome::Completed(_),
@@ -448,7 +504,7 @@ fn chat_installs_as_ordinary_app() {
 
     let app = kernel.installed_app(&chat_app_id()).unwrap();
     assert_eq!(app.manifest.app_id, chat_app_id());
-    assert_eq!(app.manifest.version, "0.7.0");
+    assert_eq!(app.manifest.version, "0.7.2");
     assert_eq!(
         app.manifest
             .capabilities
@@ -558,6 +614,14 @@ fn chat_agent_engine_discovery_and_selection_require_a_live_grant() {
 
     assert!(list_chat_agent_engines(&kernel).unwrap()[0].available);
     assert!(resolve_chat_agent_engine_selection(&kernel, TEST_AGENT_APP_ID).is_ok());
+
+    // Being the only installed engine does not make it the choice for a new chat.
+    assert!(new_chat_engine(&kernel, None).is_none());
+    assert!(new_chat_engine(&kernel, Some("not-installed")).is_none());
+    assert_eq!(
+        new_chat_engine(&kernel, Some(TEST_AGENT_APP_ID)).unwrap().0,
+        TEST_AGENT_APP_ID
+    );
 }
 
 #[test]
@@ -964,6 +1028,43 @@ fn unconfigured_real_provider_fails_without_starting_a_backend() {
 }
 
 #[test]
+fn a_tool_call_with_wrong_arguments_goes_back_to_the_model() {
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    let (mut kernel, _) = make_kernel();
+    let tool_name = crate::tool_mapping::cap_ref_to_tool_name(&CapabilityRef {
+        provider: AppId::new(TEST_PROVIDER_APP_ID),
+        capability: CapabilityName::new("list"),
+    });
+    crate::llm_provider::install_fake_llm_provider_recording(
+        &mut kernel,
+        llm_tool_call(
+            &tool_name,
+            serde_json::json!({"unexpected": true}),
+            "Corrected.",
+        ),
+        Some(recorded.clone()),
+    )
+    .unwrap();
+    install_test_app(&mut kernel, Arc::new(Mutex::new(TestAppStore::default()))).unwrap();
+    install_chat_app(&mut kernel).unwrap();
+    issue_test_provider_grants_to_chat(&mut kernel);
+
+    let reply = handle_message(&mut kernel, "list my notes").unwrap();
+
+    assert_eq!(reply.text, "Corrected.");
+    let inputs = recorded.lock().unwrap();
+    assert_eq!(inputs.len(), 2);
+    assert!(inputs[1]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|message| message["role"] == "tool"
+            && message["content"]
+                .as_str()
+                .is_some_and(|content| content.contains("rejected invalid arguments"))));
+}
+
+#[test]
 fn plain_llm_chat_uses_tools_without_an_agent_engine() {
     let recorded = Arc::new(Mutex::new(Vec::new()));
     let (mut kernel, _) = make_kernel();
@@ -1044,6 +1145,8 @@ fn plain_chat_hides_and_injects_current_thread_tool_input() {
         description: "Test scoped reads".into(),
         capabilities: vec![
             app_host_kernel::primitives::capability::CapabilityDeclaration {
+                output_data_class: None,
+                projection: false,
                 name: capability.capability.clone(),
                 description: "Query current conversation records".into(),
                 input_schema: obj(json!({
@@ -1262,6 +1365,213 @@ fn cancelled_llm_call_returns_a_clear_cancellation_reply() {
 }
 
 #[test]
+fn empty_length_truncated_reasoning_reply_fails_with_clear_message_and_keeps_reasoning() {
+    let (mut kernel, _) = setup_chat_with_fake_llm(vec![serde_json::json!({
+        "message": {"role": "assistant", "content": ""},
+        "reasoning": "Working through the prompt until cut off",
+        "finish_reason": "length"
+    })]);
+    let ChatStart::Active(mut session) = prepare_chat_message(
+        &mut kernel,
+        &[],
+        "put this in my notes",
+        "test-thread",
+        DEFAULT_MAX_LLM_ITERATIONS,
+        Duration::from_secs(crate::agent_worker::DEFAULT_MAX_DURATION_SECS),
+        None,
+    )
+    .unwrap() else {
+        panic!("expected an active chat session");
+    };
+    let ChatStep::Execute(mut invocation) = session.prepare_next(&mut kernel).unwrap() else {
+        panic!("expected llm invocation");
+    };
+    let approval = invocation
+        .prepared
+        .take()
+        .expect("prepared invocation")
+        .await_approval();
+    let app_host_kernel::AuthorizeInvocation::Authorized(authorized) =
+        kernel.authorize_invocation(approval).unwrap()
+    else {
+        panic!("expected llm authorization");
+    };
+    let result = kernel.finalize_invocation(authorized.execute()).unwrap();
+    let reply = session
+        .finalize_next(&mut kernel, *invocation, result)
+        .unwrap()
+        .expect("expected final reply");
+
+    assert!(session.failed());
+    assert!(!reply.truncated);
+    assert!(reply.run_id.is_some());
+    assert!(reply.text.contains("length limit while thinking"));
+    assert_eq!(
+        reply.reasoning.as_deref(),
+        Some("Working through the prompt until cut off")
+    );
+}
+
+#[test]
+fn empty_stop_llm_reply_fails_instead_of_returning_blank_text() {
+    let (mut kernel, _) = setup_chat_with_fake_llm(vec![llm_reply("   ")]);
+    let ChatStart::Active(mut session) = prepare_chat_message(
+        &mut kernel,
+        &[],
+        "hello",
+        "test-thread",
+        DEFAULT_MAX_LLM_ITERATIONS,
+        Duration::from_secs(crate::agent_worker::DEFAULT_MAX_DURATION_SECS),
+        None,
+    )
+    .unwrap() else {
+        panic!("expected an active chat session");
+    };
+    let ChatStep::Execute(mut invocation) = session.prepare_next(&mut kernel).unwrap() else {
+        panic!("expected llm invocation");
+    };
+    let approval = invocation
+        .prepared
+        .take()
+        .expect("prepared invocation")
+        .await_approval();
+    let app_host_kernel::AuthorizeInvocation::Authorized(authorized) =
+        kernel.authorize_invocation(approval).unwrap()
+    else {
+        panic!("expected llm authorization");
+    };
+    let result = kernel.finalize_invocation(authorized.execute()).unwrap();
+    let reply = session
+        .finalize_next(&mut kernel, *invocation, result)
+        .unwrap()
+        .expect("expected final reply");
+
+    assert!(session.failed());
+    assert!(!reply.truncated);
+    assert!(reply.text.contains("empty reply"));
+}
+
+#[test]
+fn partial_length_truncated_llm_reply_preserves_text_and_marks_truncated() {
+    let (mut kernel, _) = setup_chat_with_fake_llm(vec![serde_json::json!({
+        "message": {"role": "assistant", "content": "Partial summary cut off mid-sentence"},
+        "reasoning": "Initial outline",
+        "finish_reason": "length"
+    })]);
+    let ChatStart::Active(mut session) = prepare_chat_message(
+        &mut kernel,
+        &[],
+        "summarize this lore",
+        "test-thread",
+        DEFAULT_MAX_LLM_ITERATIONS,
+        Duration::from_secs(crate::agent_worker::DEFAULT_MAX_DURATION_SECS),
+        None,
+    )
+    .unwrap() else {
+        panic!("expected an active chat session");
+    };
+    let ChatStep::Execute(mut invocation) = session.prepare_next(&mut kernel).unwrap() else {
+        panic!("expected llm invocation");
+    };
+    let approval = invocation
+        .prepared
+        .take()
+        .expect("prepared invocation")
+        .await_approval();
+    let app_host_kernel::AuthorizeInvocation::Authorized(authorized) =
+        kernel.authorize_invocation(approval).unwrap()
+    else {
+        panic!("expected llm authorization");
+    };
+    let result = kernel.finalize_invocation(authorized.execute()).unwrap();
+    let reply = session
+        .finalize_next(&mut kernel, *invocation, result)
+        .unwrap()
+        .expect("expected final reply");
+
+    assert!(!session.failed());
+    assert!(reply.truncated);
+    assert_eq!(reply.text, "Partial summary cut off mid-sentence");
+    assert_eq!(reply.reasoning.as_deref(), Some("Initial outline"));
+}
+
+#[test]
+fn empty_agent_reply_fails_instead_of_returning_blank_text() {
+    struct EmptyAgentEngine;
+    impl crate::agent_worker::AgentEngine for EmptyAgentEngine {
+        fn run(
+            &self,
+            _job: AgentJob,
+            _bridge: &dyn AgentHostBridge,
+            _progress: &ProgressReporter,
+            _cancellation: &app_host_kernel::invocation::CancellationHandle,
+        ) -> Result<AgentResult, String> {
+            Ok(AgentResult {
+                text: "   ".into(),
+                reasoning: Some("Ran out of room".into()),
+                finish_reason: AgentFinishReason::Stop,
+                turns: 1,
+                transcript: vec![],
+            })
+        }
+    }
+
+    let (mut kernel, _) = make_kernel();
+    install_fake_llm_provider(&mut kernel, vec![]).unwrap();
+    install_chat_app(&mut kernel).unwrap();
+    let kernel = Arc::new(Mutex::new(kernel));
+    install_fake_agent_engine(kernel.clone(), Arc::new(EmptyAgentEngine));
+    issue_test_agent_grant_to_chat(&mut kernel.lock().unwrap());
+
+    let start = {
+        let mut kernel = kernel.lock().unwrap();
+        prepare_chat_message(
+            &mut kernel,
+            &[],
+            "delegate this",
+            "test-thread",
+            DEFAULT_MAX_LLM_ITERATIONS,
+            Duration::from_secs(crate::agent_worker::DEFAULT_MAX_DURATION_SECS),
+            None,
+        )
+        .unwrap()
+    };
+    let ChatStart::Active(mut session) = start else {
+        panic!("expected an active chat session");
+    };
+    let ChatStep::Execute(mut invocation) =
+        session.prepare_next(&mut kernel.lock().unwrap()).unwrap()
+    else {
+        panic!("expected agent invocation");
+    };
+    let approval = invocation
+        .prepared
+        .take()
+        .expect("prepared invocation")
+        .await_approval();
+    let app_host_kernel::AuthorizeInvocation::Authorized(authorized) = kernel
+        .lock()
+        .unwrap()
+        .authorize_invocation(approval)
+        .unwrap()
+    else {
+        panic!("expected agent authorization");
+    };
+    let executed = authorized.execute();
+    let mut kernel_guard = kernel.lock().unwrap();
+    let result = kernel_guard.finalize_invocation(executed).unwrap();
+    let reply = session
+        .finalize_next(&mut kernel_guard, *invocation, result)
+        .unwrap()
+        .expect("expected final reply");
+
+    assert!(session.failed());
+    assert!(!reply.truncated);
+    assert!(reply.text.contains("Agent Engine returned an empty reply"));
+    assert_eq!(reply.reasoning.as_deref(), Some("Ran out of room"));
+}
+
+#[test]
 fn phased_chat_pins_the_llm_profile_for_every_llm_call() {
     let recorded = Arc::new(Mutex::new(Vec::new()));
     let (mut kernel, _) = make_kernel();
@@ -1272,6 +1582,24 @@ fn phased_chat_pins_the_llm_profile_for_every_llm_call() {
     )
     .unwrap();
     install_chat_app(&mut kernel).unwrap();
+    kernel
+        .issue_grant(
+            &chat_app_id(),
+            &GrantRequest {
+                scope: GrantScope::ExactCapability {
+                    provider: AppId::new(LLM_PROVIDER),
+                    capability: CapabilityName::new(LLM_GENERATE),
+                },
+                data_scope: DataScope::resources(vec![
+                    crate::llm_provider::llm_profile_resource_id("llm-provider/local-ollama"),
+                ])
+                .unwrap(),
+                condition: GrantCondition::Silent,
+                reason: "Pinned profile fixture".into(),
+                duration: GrantDuration::NonExpiring,
+            },
+        )
+        .unwrap();
 
     let start = prepare_chat_message(
         &mut kernel,
@@ -1430,7 +1758,10 @@ fn conversation_history_filters_ui_records_and_caps_length() {
         "[tool error] notes / write failed: disk full"
     );
     assert_eq!(history[2].role, "assistant");
-    assert_eq!(history[2].content, "Sorry, something went wrong");
+    assert_eq!(
+        history[2].content,
+        "[host status, not a model reply] Sorry, something went wrong"
+    );
     assert_eq!(history[3].role, "assistant");
     assert_eq!(history[3].content, "hello!");
 
@@ -1446,6 +1777,25 @@ fn conversation_history_filters_ui_records_and_caps_length() {
     assert_eq!(
         capped.last().unwrap().content,
         format!("turn {}", MAX_HISTORY_MESSAGES * 2 - 1)
+    );
+
+    let stopped = vec![
+        message(
+            ChatMessageRole::Assistant,
+            ChatMessageStatus::Cancelled,
+            "tok0 tok1",
+        ),
+        message(
+            ChatMessageRole::Assistant,
+            ChatMessageStatus::Cancelled,
+            "The reply above is incomplete. Request cancelled.",
+        ),
+    ];
+    let replayed = conversation_history(&stopped);
+    assert_eq!(replayed[0].content, "tok0 tok1");
+    assert_eq!(
+        replayed[1].content,
+        "[host status, not a model reply] The reply above is incomplete. Request cancelled."
     );
 
     let oversized = vec![message(
@@ -1653,6 +2003,83 @@ fn agent_run_calls_a_granted_provider_and_returns_artifacts() {
     );
 }
 
+struct SignedOutEngine;
+
+impl crate::agent_worker::AgentEngine for SignedOutEngine {
+    fn run(
+        &self,
+        _job: AgentJob,
+        _bridge: &dyn AgentHostBridge,
+        _progress: &ProgressReporter,
+        _cancellation: &app_host_kernel::invocation::CancellationHandle,
+    ) -> Result<AgentResult, String> {
+        Err("Sign in on the host first".into())
+    }
+}
+
+#[test]
+fn an_agent_engine_failure_shows_the_engines_own_message() {
+    let (kernel, _) = make_kernel();
+    let kernel = Arc::new(Mutex::new(kernel));
+    install_fake_agent_engine(kernel.clone(), Arc::new(SignedOutEngine));
+    {
+        let mut kernel = kernel.lock().unwrap();
+        install_test_app(&mut kernel, Arc::new(Mutex::new(TestAppStore::default()))).unwrap();
+        install_chat_app(&mut kernel).unwrap();
+        issue_test_agent_grant_to_chat(&mut kernel);
+        issue_test_provider_grants_to_chat(&mut kernel);
+    }
+
+    let reply =
+        drive_agent_chat_message(&kernel, "create a fixture item", DEFAULT_MAX_LLM_ITERATIONS)
+            .unwrap();
+
+    assert!(
+        reply
+            .text
+            .contains("could not complete this request. It reported: ")
+            && reply.text.contains("Sign in on the host first"),
+        "got: {}",
+        reply.text
+    );
+}
+
+#[test]
+fn a_refused_agent_run_is_reported_as_the_persons_decision() {
+    let (kernel, chrome) = make_kernel();
+    let kernel = Arc::new(Mutex::new(kernel));
+    install_fake_agent_engine(kernel.clone(), Arc::new(SignedOutEngine));
+    {
+        let mut kernel = kernel.lock().unwrap();
+        install_chat_app(&mut kernel).unwrap();
+        kernel
+            .issue_grant(
+                &chat_app_id(),
+                &GrantRequest {
+                    scope: GrantScope::ExactCapability {
+                        provider: AppId::new(TEST_AGENT_APP_ID),
+                        capability: CapabilityName::new(AGENT_RUN),
+                    },
+                    data_scope: DataScope::None,
+                    condition: GrantCondition::RequiresApproval,
+                    reason: "Ask before every agent run".into(),
+                    duration: GrantDuration::NonExpiring,
+                },
+            )
+            .unwrap();
+    }
+    chrome.set_capability_decision(ApprovalDecision::Denied);
+
+    let reply =
+        drive_agent_chat_message(&kernel, "do something", DEFAULT_MAX_LLM_ITERATIONS).unwrap();
+
+    assert!(
+        reply.text.starts_with("You did not allow this run, so "),
+        "got: {}",
+        reply.text
+    );
+}
+
 #[test]
 fn agent_run_writes_only_to_a_granted_file_resource() {
     let temp = TempDirectory::new("agent-file-broker");
@@ -1735,6 +2162,8 @@ fn agent_run_refusal_is_fed_back() {
             description: "Weather forecast provider".into(),
             capabilities: vec![
                 app_host_kernel::primitives::capability::CapabilityDeclaration {
+                    output_data_class: None,
+                    projection: false,
                     name: CapabilityName::new("get_forecast"),
                     description: "Get weather forecast for a city".into(),
                     input_schema: {
@@ -2132,6 +2561,7 @@ fn plain_and_delegated_inputs_use_the_exact_composed_prompt() {
 fn model_settings_reach_plain_and_delegated_provider_calls() {
     let settings = ChatModelSettings {
         provider_profile_ref: Some("llm-provider/research".into()),
+        provider_egress_zone: None,
         model: Some("model-a".into()),
         reasoning: Some("high".into()),
         temperature: Some(0.3),
@@ -2760,7 +3190,7 @@ fn agent_run_receives_requested_max_turns() {
 fn prompt_preview_includes_selected_profile_layers_and_custom_text() {
     let (mut kernel, _) = make_kernel();
     install_chat_app(&mut kernel).unwrap();
-    let prompt = current_prompt_preview_with_model_profile(
+    let prompt = current_prompt_preview_for(
         &kernel,
         &serde_json::json!({
             "use_default_instructions": true,
@@ -2785,6 +3215,7 @@ fn prompt_preview_includes_selected_profile_layers_and_custom_text() {
             layer_ids: vec!["assistant-instructions".into()],
             custom_texts: vec!["Extra prompt text".into()],
         }),
+        None,
     )
     .unwrap();
     assert!(prompt.layers.iter().any(|layer| layer.id == "protocol"));

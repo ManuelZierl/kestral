@@ -10,6 +10,8 @@ vi.mock("$lib/api", async (importOriginal) => {
     replaceGrant: vi.fn(async () => undefined),
     requestManifestGrant: vi.fn(async () => undefined),
     revokeGrant: vi.fn(async () => undefined),
+    listPackagePermissionRequests: vi.fn(async () => []),
+    requestPackagePermission: vi.fn(async () => undefined),
   };
 });
 
@@ -95,9 +97,34 @@ describe("GrantPolicyEditor", () => {
 
     const group = within(screen.getByRole("group", { name: "Permissions held by Notes" }));
     expect(group.getAllByText("Notes: create")).toHaveLength(1);
-    expect(group.getByText("Runs silently")).toBeTruthy();
+    expect(group.getByText("Don’t ask")).toBeTruthy();
     expect(group.getByText("1 earlier audit record")).toBeTruthy();
     expect(group.getByText("1 active")).toBeTruthy();
+  });
+
+  it("edits exact LLM resource scopes without widening them", async () => {
+    const llm = { ...notes, manifest: { ...notes.manifest, app_id: "llm-provider", display_name: "LLM Provider" } };
+    apps.set([notes, llm]);
+    grants.set([fact({
+      holder: "notes",
+      scope: { kind: "exact-capability", provider: "llm-provider", capability: "llm.generate" },
+      data_scope: { kind: "resources", resource_ids: ["llm-zone:local", "llm-profile:llm-provider/local"] },
+    })]);
+    render(GrantPolicyEditor);
+
+    await fireEvent.click(screen.getByRole("button", { name: /Edit LLM Provider: llm.generate/ }));
+    const editor = screen.getByRole("form", { name: /Edit LLM Provider: llm.generate/ });
+    for (const name of [/llm-zone:local/, /llm-profile:llm-provider\/local/, /llm-zone:cloud/]) {
+      await fireEvent.click(within(editor).getByRole("checkbox", { name }));
+    }
+    await fireEvent.click(within(editor).getByRole("button", { name: "Apply change" }));
+
+    await waitFor(() => expect(api.replaceGrant).toHaveBeenCalledWith(
+      "grant-1",
+      expect.objectContaining({
+        data_scope: { kind: "resources", resource_ids: ["llm-zone:cloud"] },
+      }),
+    ));
   });
 
   it("scrolls to, focuses, and briefly highlights a targeted permission", async () => {
@@ -186,7 +213,7 @@ describe("GrantPolicyEditor", () => {
   it("offers never-granted manifest requests with a one-click grant", async () => {
     render(GrantPolicyEditor);
 
-    expect(screen.getByText("Not granted")).toBeTruthy();
+    expect(screen.getByText("Requested, not granted")).toBeTruthy();
     await fireEvent.click(screen.getByRole("button", { name: "Grant Notes: create for Notes" }));
 
     expect(api.requestManifestGrant).toHaveBeenCalledWith("notes", notes.manifest.grant_requests[0]);
@@ -298,5 +325,68 @@ describe("GrantPolicyEditor", () => {
     expect(api.replaceGrant).toHaveBeenCalledWith("grant-1", expect.objectContaining({
       data_scope: { kind: "all-resources" },
     }));
+  });
+});
+
+describe("GrantPolicyEditor requested and unavailable permissions", () => {
+  it("lists what a package asks for on behalf of Chat and grants it", async () => {
+    const chat = { ...notes, manifest: { ...notes.manifest, app_id: "chat", display_name: "Chat", grant_requests: [] } };
+    apps.set([notes, chat]);
+    grants.set([]);
+    const entry = { app_id: "notes", holder: "chat", request: notes.manifest.grant_requests[0] };
+    vi.mocked(api.listPackagePermissionRequests).mockResolvedValue([entry]);
+    permissionTarget.set({ request: 41, kind: "app", appId: "notes" });
+    render(GrantPolicyEditor);
+
+    await fireEvent.click(await screen.findByRole("button", { name: "Grant Notes: create for Chat" }));
+
+    expect(screen.getByText("Asked for by Notes")).toBeTruthy();
+    expect(api.requestPackagePermission).toHaveBeenCalledWith(entry);
+  });
+
+  it("does not offer to grant an action the app no longer has", () => {
+    apps.set([notes]);
+    grants.set([fact({
+      status: "revoked",
+      origin: "user-added",
+      scope: { kind: "exact-capability", provider: "notes", capability: "shred" },
+    })]);
+    render(GrantPolicyEditor);
+
+    expect(screen.queryByRole("button", { name: /again/ })).toBeNull();
+    expect(screen.getByText(/no longer has this action/)).toBeTruthy();
+  });
+
+  it("says when the app asked about has no permissions", async () => {
+    const quiet = { ...notes, manifest: { ...notes.manifest, app_id: "quiet", display_name: "Quiet", grant_requests: [] } };
+    apps.set([quiet]);
+    grants.set([]);
+    permissionTarget.set({ request: 42, kind: "app", appId: "quiet" });
+    render(GrantPolicyEditor);
+
+    expect(await screen.findByText("Quiet holds no permissions and is not asking for any.")).toBeTruthy();
+  });
+
+  it("refuses another app's memory name at the field", async () => {
+    const memory = {
+      ...notes,
+      manifest: {
+        ...notes.manifest,
+        app_id: "memory",
+        display_name: "Memory",
+        capabilities: [{ ...notes.manifest.capabilities[0], name: "memory.query", input_schema: { "x-kestral-memory-v1": true } }],
+      },
+    };
+    apps.set([memory]);
+    grants.set([]);
+    render(GrantPolicyEditor);
+
+    const field = await screen.findByLabelText(/Memory and artifact ids/);
+    await waitFor(() => expect((field as HTMLInputElement).value).toBe("memory-ns:memory"));
+    await fireEvent.input(field, { target: { value: "memory-ns:other" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Issue grant" }));
+
+    expect(screen.getByText(/is not this app's memory/)).toBeTruthy();
+    expect(api.issueEditorGrant).not.toHaveBeenCalled();
   });
 });

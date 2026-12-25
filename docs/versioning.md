@@ -38,6 +38,12 @@ blobs, staged batches, and mutation receipts are new v2-owned state; malformed
 or unknown v2 state refuses startup. A published v2 state is not silently read
 by a v1 package.
 
+On the first chunk read, Kestral verifies the full document digest and keeps
+only 64 KiB block hashes for the most recently read blob in memory. Later
+reads check the file length and hash every block containing requested bytes.
+Corruption outside that range is detected when those blocks are read or on
+full profile validation. No cache files or new persistent formats are needed.
+
 V2 proposal bindings are part of the managed-data contract digest. Changing a
 proposal capability, artifact type, target binding, payload schema, or payload
 bound therefore participates in the normal managed-data contract compatibility
@@ -92,7 +98,7 @@ there is no time-based deprecation window in `0.1`.
 
 ## Release evidence contracts
 
-`release/promoted-apps.json` format 1 is the core-owned roster for external app
+`release/promoted-apps.json` format 1 is the core-owned roster for app
 compatibility claims. `schemas/external-app-release-evidence.schema.json` format
 1 is the app-owned result contract. Both are release metadata, not user data and
 not an app package format.
@@ -107,8 +113,8 @@ fields, missing checks, non-exact host or extension versions, dirty-source
 evidence, unreachable commits, changed evidence bytes, and any result other than
 `passed` fail release validation.
 
-Core CI does not import the external source or package to validate this record.
-The app repository owns its build and tests; the evidence producer owns the
+Validating this record does not build the app. The app owns its build and tests;
+the evidence producer owns the
 claim that the recorded package bytes completed the lifecycle run. Kestral's
 release workflow verifies the immutable pins and contract consistency rather
 than silently substituting another build.
@@ -128,24 +134,30 @@ new candidate and new external evidence.
 |---|---|
 | Host config storage envelope | v3 (config document v2) |
 | Secret reference index | v2 |
-| Durable kernel state | v1 |
+| Durable kernel state | SQLite v2; v1 JSON import and portable interchange |
 | Installed-app registry | v4 |
 | App update journal | v2 |
 | App-data active revision and backup index | v1 |
 | Profile migration journal | v1 |
 | Chat threads | v4 |
 | Trusted notices | v1 |
+| Declined permissions (`declined-permissions.json`) | v1 |
 | Publisher trust store | v1 |
 | File resources | v1 |
 | Profile registry, transition, and profile identity | v1 |
 | Remote owner passkeys | v1 |
 | Pending system reset | v1 |
-| Portable workspace archive and import journal | v1 |
+| Portable workspace archive | v1 |
+| Portable import journal | v2 (reads v1) |
 | Portable post-import recovery index | v1 |
 | MCP gateway audit event | v1 JSONL record |
+| Remembered tool server access (`mcp-remembered-access.json`) | v1, new after alpha.1; not part of portable archives |
 | Browser custom color profiles | v2 |
 | Browser sidebar layout | v2 |
-| Browser pending-send recovery | v1 |
+| Browser pending-send recovery | v2 |
+| Browser opt-in unsent text | v1, tab session only |
+| Named identities (`identities.json`) | v1 |
+| Routine definitions, budgets and history (`routines-v1.json`) | v1 |
 | Private surface state | v2 |
 | Host-managed app data | v1 records; v2 records, receipts, staged batches, and content-addressed document blobs |
 | App package | format 1 |
@@ -164,6 +176,8 @@ One owner parses and evolves each durable representation:
 | Secret-reference index and derived vault account identities | `config` | Profile root and OS credential vault |
 | Checksummed kernel projection | `kernel_state` with the kernel durable types | Profile root |
 | Chat threads and pending backend send markers | `chat_store` | Profile root |
+| Refused, revoked and replaced permissions; absent means none, and portable archives leave it behind | `startup_grants` | Profile root |
+| Named identities and routine state | `identities`, `routines` | Profile root |
 | Installed-app registry, revision records, payloads, and update journal | `app_manager` | Profile root |
 | App-data active revision and backup index | `app_data` | Profile root |
 | Opaque records inside an app-data revision | Its app publisher; host copies bytes only | Profile root |
@@ -176,9 +190,11 @@ One owner parses and evolves each durable representation:
 | Pending system reset | `system_reset` | Profile root |
 | Portable archive, staged import, and recovery index | `portable` | User-selected archive path, default root, and profile root |
 | MCP gateway audit | `mcp_gateway` | Profile root |
+| Remembered tool server access | `mcp::remembered_access` | Profile root |
 | Custom themes and preference | Frontend Appearance store | Device-local browser storage |
 | Sidebar order, visibility, and collapsed state | Frontend Sidebar store | Device-local browser storage |
 | Pending-send retry IDs and active-thread selection | Frontend Chat store | Device-local browser storage |
+| Opt-in unsent text | Frontend tab drafts | Browser session storage |
 
 Vault secret values are not copied into a profile candidate or backup. The
 coordinator validates the strict owner/name reference index and preserves its
@@ -192,11 +208,35 @@ is refused rather than converted to an empty retry map.
 
 Runtime authority is not a migration input. Restart recreates invocation and
 app workers; disconnects MCP sessions until an explicit reconnect; denies or
-abandons pending approvals, pairing/OAuth/WebAuthn ceremonies, and live owner
+abandons transient approvals, pairing/OAuth/WebAuthn ceremonies, and live owner
 sessions; rebuilds declared surfaces; discards leases and event inboxes; and
 interrupts transient progress and live streams. Kernel recovery closes active
-durable Runs once as `interrupted`, but does not restore the process, handler,
+durable Runs other than parked approvals once as `interrupted`, but does not restore the process, handler,
 approval, lease, stream, or session that had been executing them.
+
+The kernel snapshot's optional `pending_approvals` list defaults to empty.
+An explicitly parked request retains its validated input, exact scope, grant,
+provider seal, prompt and UTC deadline. Recovery rechecks consistency before
+opening the profile. Dispatch requires a rebound handler and revalidates the
+grant and deadline. This is a pending decision, never saved consent.
+A parked child Run stays active while its parent Runs end as `interrupted`.
+Approving it dispatches the stored request once; the parent never resumes.
+An interrupted routine is paused rather than replaying uncertain effects.
+
+Kernel state v1 gained the ledger event `approval-expired`, the Run terminal
+state `refused` and the refusal reason `approval-expired`. The change is
+additive: state written by earlier releases loads unchanged, and their expired
+requests keep the recorded `invocation-cancelled` outcome. A host that predates
+these values refuses a profile that contains them and leaves it untouched.
+
+Identity and routine files default to empty when absent. Existing threads
+without `identity_id` remain unbound; missing folder `watch_enabled` is false.
+A stored event trigger without `change_kinds` accepts every change kind.
+Unscoped model grants are not converted to wider authority. They stay stored
+but no longer authorize a model profile: Chat asks for its exact profile on the
+next interactive send, and an installed app holding only an unscoped
+`llm-provider` grant receives a visible `no-grant` refusal until the owner adds
+a profile or zone permission or installs an update that requests one.
 
 App package format 1 defines an optional `icon` as either an
 integrity-covered package image path or a validated name from Kestral's built-in
@@ -296,10 +336,25 @@ to `hidden`; all existing collapse, order, and other visibility choices remain
 unchanged. Version 2 then preserves an explicit choice to show that destination
 after its server is connected.
 
-Pending-send recovery v1 is also device-local. It stores only a thread-keyed
-idempotency request ID and exact message so a manual retry can reuse the same
-backend request identity. It is not a Run, grant, owner session, or authority to
-replay work automatically.
+Pending-send recovery v2 is device-local. The host address (or desktop) and
+authenticated profile ID scope the active thread and retry records. Each
+pending send stores a thread ID, request ID and SHA-256 digest of the text,
+not the text itself. A manual retry of that message reuses the request ID.
+No automatic replay occurs; **Send again** drops the retry record and sends a
+new request ID. A request still marked pending when the chat store loads, or
+when its chat has no running send, is marked interrupted using the existing
+chat store v4 status. The client clears entries for deleted threads
+and completed requests it observes. The unscoped v1 keys remain untouched:
+their owner cannot be verified. Check the original conversation before
+retrying a pre-upgrade send whose result was uncertain.
+
+Opt-in tab drafts use the separate `kestral.tab-drafts.v1` session storage
+key with a public random login identifier and `[scoped thread key, text]`
+pairs. The scope includes the host and active profile. When a session ends
+without **Sign out**, the entry is kept as `{"interrupted": true, "drafts": …}`
+for the next login in that tab. Otherwise a new login discards previous
+entries. This ID cannot authenticate a request. No draft text is
+included in pending-send recovery or portable workspace archives.
 
 Each MCP gateway audit line is a strict v1 envelope with `format_version`, an
 RFC 3339 `at` timestamp, and an `event` object whose required `event` name and
@@ -316,29 +371,47 @@ exact current protocol version is accepted.
 
 ## Crash behavior
 
-Host-owned JSON stores use atomic write, flush, and rename. Durable kernel state
-is one `format_version: 1` document containing `state_sha256` and the complete
-state projection. Unknown fields, unsupported versions, checksum errors,
+Host-owned JSON stores use atomic write, flush, and rename. Kernel state
+retains the historical `kernel-state-v1.json` path and lifetime lock to
+prevent older hosts from treating a migrated profile as empty. After
+migration this file is **SQLite**, not editable JSON. SQLite `user_version`
+2 stores a metadata projection, sequenced ledger rows and ID-keyed artifact
+rows. Each body has a SHA-256 checksum. Counts, row keys and ledger order
+are checked on load. Unknown fields, unsupported versions, checksum errors,
 duplicate identities, non-contiguous ledger sequences, invalid Runs, and
 artifact/provenance disagreement abort startup. Kestral never replaces corrupt
 state with an empty profile.
+
+Startup verifies the alpha.1 `format_version: 1` JSON envelope's
+`state_sha256` and replays its contents before conversion. It writes a
+sibling database, reopens it and compares the complete projection before
+atomic replacement. Interruption recovery can commit with that conversion.
+Failure before replacement preserves the original. Older hosts cannot
+read the migrated database. Portable export reads a consistent transaction
+and serializes v1 JSON; importing uses the same forward conversion.
+
+Run status and record positions are indexed in memory and rebuilt from the
+validated ledger on startup. Ordinary Run commits append rows, without
+copying prior events. SQLite uses a rollback journal and full synchronization;
+allow SQLite to recover a journal left by a crash. Never copy a running
+profile's database as a backup.
 
 On Unix, the shared host JSON persistence boundary creates files with mode
 `0600` and repairs existing files to that mode before reading them. This keeps
 configuration, secret-reference metadata, authentication records, lifecycle
 journals, and audit data private to the account running Kestral. Native app
 backends run as that same account in the 0.1 series, so file modes do not create
-an isolation boundary between Kestral and enabled native backend code.
+an isolation boundary between Kestral and unsandboxed native backend code.
 
 Profile registry v1 stores `selected_next_launch_profile_id` separately from
 the running process's immutable runtime profile identity. Profile creation and
 deletion use a v1 transition record so startup can remove an uncommitted
 created root or finish cleanup after a committed registry deletion.
 
-Each kernel mutation writes and syncs complete candidate service views before
+Each kernel mutation commits the affected service views before
 replacing memory. Invocation completion commits produced artifacts and their
-ledger events together. Failure before file replacement leaves the old file and
-memory unchanged. A post-replacement failure is indeterminate: the live kernel
+ledger events together. A successful rollback leaves the old state and
+memory unchanged. A commit or rollback with uncertain outcome is indeterminate: the live kernel
 refuses further durable transitions and requires restart rather than retrying
 from stale memory. Restart loads whichever checksummed transition is durable.
 
@@ -346,6 +419,23 @@ Ledger invocation and completion events store payload SHA-256 digests, not full
 input/result bodies. Every invocation, result, refusal, cancellation, and
 approval event includes its requested data-scope field. Missing digest or scope
 fields are invalid.
+
+The v1 kernel projection accepts an optional `artifact_retention_days` map
+from existing artifact type to 1–36500 whole days. Missing means no rules.
+Artifacts without a `purge` marker retain their original content, including
+JSON null. A marker with `version: "1"` records UTC `at` and the SHA-256
+of serialized JSON content in `content_sha256`. The title must then be
+`Purged artifact` and content must be null. The host rejects inconsistent
+markers. These additive defaults require no rewrite on read. Older readers
+that reject unknown fields cannot open snapshots containing rules or markers.
+Owner edits and affected tombstones commit together; startup applies existing
+rules after recovery. Migration validation alone does not run cleanup.
+
+Artifact egress classification is alpha-compatible: old artifact records omit
+`data_class` and `derived_from`, and deserialize as `local-only` with no source
+links. New local-only records omit both default fields when serialized, keeping
+the existing checksum projection stable. Only the kernel stamps `standard` and
+source links; artifact proposals cannot supply either.
 
 Startup first acquires the global profile-registry lock, resolves the selected
 identity, and acquires the selected profile lock. The profile migration
@@ -417,16 +507,28 @@ re-authentication.
 
 Fresh import creates a new managed identity under `profiles/<profile-id>/`,
 validates its current stores, commits it through the profile creation journal,
-and selects it for the next launch. Current-profile overwrite writes a v1 import
+and selects it for the next launch. Current-profile overwrite writes a v2 import
 journal and validated candidate, then runs before profile migration and before
 operational stores open. It retains the original under
 `.kestral-profile-backups/<transaction-id>/`; persisted phases make backup,
 commit, validation, and cleanup repeatable after interruption.
+The journal records the original operational files' digest before deletion.
+Profile identity, registry, other managed profiles and coordination files
+stay in place. Failure during removal, copying or validation switches the
+journal to `restoring`. Startup retries restoration without needing the
+candidate. A failed restore or mismatched backup stops startup with the
+journal and backup intact. After verified restoration, restart once more to
+open the original. A v1 staged request or verified pre-commit backup upgrades
+before replacement. An interrupted v1 commit without a verifiable original
+stops for manual recovery; completed imports are validated before cleanup.
+The portable archive and recovery index remain v1.
 
 A Run without `RunEnded` is durably closed once as `interrupted` before the host
 exposes recovered state. Pending invocations, leases, surfaces, event inboxes,
 and handler process state are not restored. Bundled and managed handlers rebind
-only when their recovered manifest bytes and content hash match.
+only when their recovered manifest bytes and content hash match, or, for a
+bundled app, when the new declaration passes the declaration-only upgrade rules
+below.
 
 Migration authority is monotonic. A source exact capability cannot become
 provider-wide; fixed resources cannot become `all-resources`; `notify` or
@@ -443,6 +545,18 @@ headless Linux host does not fall back to plaintext when Secret Service is
 unavailable or locked; it reports an error.
 
 ## App code and data
+
+The optional Scoped Memory example owns `memory.sqlite` in its versioned
+app-data revision (format 1, SQLite `user_version` 1). The FTS5 index
+stores namespace, artifact and Run IDs, writer and extracted content.
+No format transitions are declared.
+
+The optional Documents example owns `documents.sqlite` in its versioned
+app-data revision (format 1, SQLite `user_version` 1). On open, version 0.2.0
+or later adds unread-region and search-setting tables beside the FTS5 chunk index in one
+transaction. Version 0.1.0 ignores them, so reverting the app keeps the index
+usable. Version 0.3.0 changes no table. Any other `user_version` is refused. No package format transitions are
+declared.
 
 Managed app updates retain verified code revisions and can revert to a prior
 content-addressed payload without downloading it again. App configuration,
@@ -470,6 +584,12 @@ rollback phases so every boundary is idempotently recoverable after restart.
 The global **Settings → Kestral profiles → App-data backups** count controls
 retention, with a minimum and default of one prior revision per app. Old backups
 are pruned only after the replacement migration and code transition commit.
+During pruning the v1 index has an optional `retired` list of revision IDs
+disjoint from the active and retained revisions. The host commits that index
+before deleting any directory. If persistence is uncertain, it leaves the
+directories alone. Update recovery retries cleanup and clears the list after
+deletion. An interrupted older `.pruning-<revision-id>` rename is recoverable
+for an indexed backup whose normal directory is absent.
 There is no general restore UI yet. A lower code version is refused after an
 incompatible data migration unless the active newer package declares the exact
 reverse edge and tests it; code-only reversion with an unchanged data format
@@ -505,12 +625,48 @@ host-managed data. There is no general restore UI yet.
 
 Bundled apps have a separate declaration-only upgrade path. An installed Chat,
 LLM Provider, Artifacts, Permissions, or File Broker declaration may update its
-version, display name, or top-level description in place. Capability and data
-schemas, effects, surfaces, grants, connectors, config, artifacts, extensions,
-subscriptions, and every other behavioral declaration must remain identical.
-The atomic transition preserves grants, revocations, Runs, ledger records,
-artifacts, and app/config data; an incompatible declaration is refused without
-replacing the installed manifest.
+version, display name, or top-level description in place. It may also append
+new, uniquely named extension-point declarations to the **end** of its existing
+extension-point list, provided every previously offered point retains its exact
+name, version, schema, and position. This is additive UI integration, not a new
+capability or permission. Removing, reordering, or changing an existing point
+still requires a versioned migration.
+
+New capabilities may be appended to the end of the capability list under the
+same condition: every existing capability keeps its exact name, description,
+effect, schemas, and position. An added capability starts without any grant. A
+grant that covered every capability of the provider would silently widen, so the
+same atomic step revokes it and issues one grant for each capability it covered,
+with the same holder, resources, condition, origin, and expiry. The revoked
+grant stays in the history. Surfaces, grant requests, connectors, config,
+artifacts, contributions, subscriptions, and all other behavioral declarations
+must remain identical.
+
+File Broker 0.2.0 uses this rule to add `file.read-range`. Profiles written by
+0.1.0-alpha.1 keep their file permissions, and reading in parts needs a new one.
+An older Kestral that opens such a profile again does not know the added
+capability and replaces File Broker, which revokes every file permission.
+
+An added point may activate a previously installed dormant contribution whose
+exact contract matches. That contribution was separately reviewed at install
+and retains its own grants; no new grant or capability is issued by adding a
+point. The atomic transition preserves grants, revocations, Runs, ledger
+records, artifacts, and app/config data; the in-place upgrade itself refuses an
+incompatible declaration without replacing the installed manifest. In
+particular, existing profiles with Chat 0.7.0 (no `message-presentation` or
+`thread-principal-actions` point) and Chat 0.7.1 (no `thread-principal-actions`
+point) upgrade to Chat 0.7.2 without a destructive reinstall.
+
+At startup every recovered app is dormant until its handlers bind. A dormant
+bundled app whose new declaration passes these rules is upgraded in place in
+the same atomic step that rebinds it, and, exactly like a plain rebind, any
+manifest grant without an active grant behind it is re-requested through
+trusted chrome after startup, unless the owner earlier refused, revoked or
+replaced it. This matters when another bundled app is replaced in the same
+startup: replacing a provider revokes the grants other apps held over it, and
+the consumer's upgrade re-requests them instead of leaving them silently absent.
+A dormant bundled app whose declaration changed incompatibly is replaced and
+re-earns all of its authority through trusted chrome.
 
 The active revision and two newest retained revisions are preserved; older
 inactive payloads are pruned. Reversion uses the exact previously verified
@@ -540,6 +696,15 @@ accepted.
 
 The composition-receipt v3 shape is an embedded substructure of the Chat v4
 store, not an independently versioned persisted envelope.
+
+Chat's `message-presentation` extension contract is version 1, documented in
+[Writing apps]({{ internal_link_prefix }}{% link writing-apps.md %}). It shares
+the `message-actions` v6 context shape but is a separate contract.
+
+Chat's `thread-principal-actions` extension contract is version 1, documented in
+[Writing apps]({{ internal_link_prefix }}{% link writing-apps.md %}). It adds the
+thread's principal to the `thread-actions` v1 context as a separate contract, so
+existing `thread-actions` contributors neither change nor learn it.
 
 Chat's `model-profile-editor` extension contract is version 1. A provider must
 declare both the matching contribution and a `model-profiles` config section;

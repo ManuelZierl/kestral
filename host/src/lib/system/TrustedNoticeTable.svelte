@@ -7,6 +7,9 @@
     if (record.notice.kind === "grant-use") {
       return `${record.notice.app_id} used ${record.notice.capability.provider}/${record.notice.capability.capability}`;
     }
+    if (record.notice.kind === "routine-status") {
+      return `${record.notice.routine_name}: ${record.notice.message}`;
+    }
     return `Lease conflict on ${record.notice.resource}`;
   }
 
@@ -22,7 +25,7 @@
 </script>
 
 {#if $trustedNotices.length === 0}
-  <p class="empty">No trusted notices yet in this session.</p>
+  <p class="empty">No trusted notices yet.</p>
 {:else}
   <div class="list">
     {#each $trustedNotices as record}

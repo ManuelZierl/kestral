@@ -22,6 +22,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+rusqlite = { version = "0.44", features = ["bundled"] }
 app-host-kernel = { path = "../../crates/kernel" }
 mcp-adapter = { path = "../../crates/mcp-adapter" }
 tauri = { version = "2", features = [] }
@@ -31,12 +32,14 @@ tar = "0.4"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 axum = "0.8"
 futures-util = "0.3"
+process-wrap = { version = "11.1", features = ["std"] }
 tiny_http = "0.12"
 tokio = { version = "1", features = ["net", "rt-multi-thread", "sync", "time"] }
 jsonschema = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 chrono = { workspace = true }
+croner = "5.0.2"
 uuid = { workspace = true }
 sha2 = { workspace = true }
 semver = { workspace = true }
@@ -52,16 +55,24 @@ webauthn-rs = "0.5.5"
 libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# Same versions as tauri-runtime-wry: `microphone.rs` answers capture requests.
+webkit2gtk = "2.0"
 keyring = { version = "3.6.3", default-features = false, features = ["sync-secret-service", "crypto-rust"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3.6.3", default-features = false, features = ["apple-native"] }
 
 [target.'cfg(windows)'.dependencies]
+# Same versions as tauri-runtime-wry: `microphone.rs` answers capture requests.
+webview2-com = "0.38"
+windows-core = "0.61"
 windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem"] }
 keyring = { version = "3.6.3", default-features = false, features = ["windows-native"] }
 openssl = { version = "0.10", features = ["vendored"] }
 
 [dev-dependencies]
+heck = "0.5"
+serde_derive_internals = "0.29.1"
+syn = { version = "2", features = ["full", "visit"] }
 chrono = { workspace = true }
 host = { path = ".", features = ["test-fixtures"] }

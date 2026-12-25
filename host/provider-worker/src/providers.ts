@@ -23,13 +23,21 @@ const TEXT_VERBOSITY_LEVELS: TextVerbosity[] = ["low", "medium", "high"];
 function conservativeModel(provider: Provider, id: string, baseUrl?: string): Model<Api> {
   const template = provider.getModels()[0];
   if (!template) throw new Error(`provider ${provider.id} has no known API for custom model ${id}`);
-  return { id, name: id, api: template.api, provider: provider.id, baseUrl: baseUrl ?? provider.baseUrl ?? template.baseUrl, reasoning: false, input: ["text"], cost: ZERO_COST, contextWindow: 16_384, maxTokens: 4_096 };
+  // Leave contextWindow as 0 when the model's real window is unknown so pi-ai does not
+  // clamp max_tokens down against a guessed 16k limit (which shrinks to 1 token around 12k).
+  return { id, name: id, api: template.api, provider: provider.id, baseUrl: baseUrl ?? provider.baseUrl ?? template.baseUrl, reasoning: false, input: ["text"], cost: ZERO_COST, contextWindow: 0, maxTokens: 4_096 };
 }
+
+// Local servers such as Ollama need no key, but pi-ai refuses to send a request
+// without one. A request that carries the profile's own key overrides this.
+const KEYLESS_API_KEY = "unused";
 
 function customOpenAiProvider(config: ProviderConfig, modelId: string): Provider<"openai-completions"> {
   const baseUrl = config.base_url ?? (config.kind === "ollama" ? "http://127.0.0.1:11434/v1" : undefined);
   if (!baseUrl) throw new Error("open-ai-compatible requires provider.base_url");
-  const model: Model<"openai-completions"> = { id: modelId, name: modelId, api: "openai-completions", provider: config.kind, baseUrl, reasoning: false, input: ["text"], cost: ZERO_COST, contextWindow: 16_384, maxTokens: 4_096, compat: { supportsStore: false, supportsDeveloperRole: false, supportsReasoningEffort: false, supportsUsageInStreaming: false, maxTokensField: "max_tokens" } };
+  // Leave contextWindow as 0 when the server's real window is unknown so pi-ai does not
+  // clamp max_tokens down against a guessed 16k limit (which shrinks to 1 token around 12k).
+  const model: Model<"openai-completions"> = { id: modelId, name: modelId, api: "openai-completions", provider: config.kind, baseUrl, reasoning: false, input: ["text"], cost: ZERO_COST, contextWindow: 0, maxTokens: 4_096, compat: { supportsStore: false, supportsDeveloperRole: false, supportsReasoningEffort: false, supportsUsageInStreaming: false, maxTokensField: "max_tokens" } };
   return createProvider({
     id: config.kind,
     name: config.kind,
@@ -37,7 +45,7 @@ function customOpenAiProvider(config: ProviderConfig, modelId: string): Provider
     models: [model],
     refreshModels: async () => discoverOpenAiCompatibleModels(config, model),
     api: openAICompletionsApi(),
-    auth: { apiKey: { name: "Request API key", resolve: async ({ credential }) => ({ auth: { apiKey: credential?.key } }) } },
+    auth: { apiKey: { name: "Request API key", resolve: async () => ({ auth: { apiKey: KEYLESS_API_KEY } }) } },
   });
 }
 
@@ -55,7 +63,7 @@ async function discoverOpenAiCompatibleModels(
     : `${configuredBase.replace(/\/$/, "")}/models`;
   const headers = new Headers({ accept: "application/json" });
   if (config.api_key) headers.set("authorization", `Bearer ${config.api_key}`);
-  const response = await fetch(url, { headers, signal: AbortSignal.timeout(15_000) });
+  const response = await fetch(url, { headers, redirect: "error", signal: AbortSignal.timeout(15_000) });
   if (!response.ok) throw new Error(`model discovery returned HTTP ${response.status}`);
   const body: unknown = await response.json();
   if (typeof body !== "object" || body === null || Array.isArray(body)) throw new Error("model discovery response must be an object");

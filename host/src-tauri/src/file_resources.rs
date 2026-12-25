@@ -1,12 +1,14 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, SystemTime};
 
 use app_host_kernel::ids::{AppId, CapabilityName, ResourceId};
 use app_host_kernel::invocation::{CapabilityHandler, CapabilityOutcome, HandlerFailure};
-use app_host_kernel::kernel::Kernel;
+use app_host_kernel::kernel::{CapabilityUseView, Kernel, PrepareInvocation};
 use app_host_kernel::manifest::{AppManifest, GrantRequest};
 use app_host_kernel::primitives::capability::{
     CapabilityDeclaration, CapabilityEffect, CapabilityRef,
@@ -28,6 +30,9 @@ use crate::atomic_json::{
 const STORE_VERSION: u32 = 1;
 const FILE_BROKER_APP_ID: &str = "com.ma-zierl.host.file-broker";
 const MAX_READ_BYTES: usize = 1024 * 1024;
+/// Coarsest modification-time resolution of a supported filesystem (FAT). Two
+/// writes closer together than this can leave the same timestamp.
+const TIMESTAMP_RESOLUTION: Duration = Duration::from_secs(2);
 const MAX_WRITE_BYTES: usize = 1024 * 1024;
 const MAX_WRITE_BASE64_CHARS: usize = 4 * MAX_WRITE_BYTES.div_ceil(3);
 const MAX_DIRECTORY_ENTRIES: usize = 1024;
@@ -53,7 +58,12 @@ pub enum FileEntryKind {
 pub enum FileResourceStatus {
     Active,
     Removing,
+    /// The registered file or folder is no longer at its path.
+    Missing,
 }
+
+/// The registry as shared between the host, the broker's handlers and Chat.
+pub type SharedFileResources = Arc<Mutex<FileResourceRegistryService>>;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -63,6 +73,8 @@ pub struct FileResourceRecord {
     pub kind: FileResourceKind,
     pub canonical_path: String,
     pub created_at: DateTime<Utc>,
+    #[serde(default)]
+    pub watch_enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -73,6 +85,7 @@ pub struct FileResourceView {
     pub kind: FileResourceKind,
     pub created_at: DateTime<Utc>,
     pub status: FileResourceStatus,
+    pub watch_enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -81,6 +94,122 @@ pub struct TrustedFileResourceView {
     #[serde(flatten)]
     pub resource: FileResourceView,
     pub canonical_path: String,
+}
+
+const WATCH_INTERVAL: Duration = Duration::from_secs(2);
+const MAX_WATCH_ENTRIES: usize = MAX_DIRECTORY_ENTRIES;
+type FolderSnapshot = BTreeMap<String, WatchedFileState>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WatchedFileState {
+    size: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+fn folder_change(
+    previous: &BTreeMap<String, WatchedFileState>,
+    current: &BTreeMap<String, WatchedFileState>,
+) -> app_host_kernel::services::router::AppDataChangeKind {
+    use app_host_kernel::services::router::AppDataChangeKind::*;
+    match (
+        current.keys().any(|key| !previous.contains_key(key)),
+        previous.keys().any(|key| !current.contains_key(key)),
+    ) {
+        (true, false) => Created,
+        (false, true) => Deleted,
+        _ => Updated, // Modified files or mixed changes, including renames.
+    }
+}
+
+/// Bounded polling watcher for explicitly opted-in directory resources.
+///
+/// The watcher observes metadata only and publishes the directory's exact
+/// resource ID. It deliberately does not read file contents or depend on a
+/// window/frontend being open.
+pub struct FileResourceWatcher {
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl FileResourceWatcher {
+    pub fn start(
+        kernel: Arc<Mutex<Kernel>>,
+        registry: Arc<Mutex<FileResourceRegistryService>>,
+    ) -> Self {
+        use std::sync::atomic::Ordering;
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_thread = stop.clone();
+        let thread = thread::Builder::new()
+            .name("kestral-file-resource-watcher".into())
+            .spawn(move || {
+                let mut known = HashMap::<ResourceId, BTreeMap<String, WatchedFileState>>::new();
+                let mut revisions = HashMap::<ResourceId, u64>::new();
+                while !stop_thread.load(Ordering::Acquire) {
+                    let resources = match registry.lock() {
+                        Ok(registry) => registry.watched_directory_snapshots(),
+                        Err(_) => {
+                            thread::park_timeout(WATCH_INTERVAL);
+                            continue;
+                        }
+                    };
+                    for (resource_id, snapshot) in &resources {
+                        let snapshot = match snapshot {
+                            Ok(snapshot) => snapshot,
+                            Err(error) => {
+                                eprintln!("file resource watcher scan failed: {error}");
+                                // A failed directory scan may be incomplete.
+                                // Re-baseline this folder after recovery
+                                // instead of publishing a synthetic change;
+                                // other watched folders keep their events.
+                                known.remove(resource_id);
+                                continue;
+                            }
+                        };
+                        let previous = known.insert(resource_id.clone(), snapshot.clone());
+                        if let Some(previous) = previous {
+                            if previous != *snapshot {
+                                let revision = revisions.entry(resource_id.clone()).or_insert(0);
+                                *revision = revision.saturating_add(1);
+                                let change_kind = folder_change(&previous, snapshot);
+                                if let Ok(mut kernel) = kernel.lock() {
+                                    if let Err(error) = kernel.publish_app_data_change(
+                                        &file_broker_app_id(),
+                                        resource_id.as_str(),
+                                        *revision,
+                                        change_kind,
+                                    ) {
+                                        // The file broker may not be installed during early
+                                        // startup. The next poll still observes future changes.
+                                        eprintln!("file resource watcher publish failed: {error}");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    known
+                        .retain(|resource_id, _| resources.iter().any(|(id, _)| id == resource_id));
+                    revisions
+                        .retain(|resource_id, _| resources.iter().any(|(id, _)| id == resource_id));
+                    thread::park_timeout(WATCH_INTERVAL);
+                }
+            })
+            .expect("file resource watcher thread must start");
+        Self {
+            stop,
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for FileResourceWatcher {
+    fn drop(&mut self) {
+        use std::sync::atomic::Ordering;
+        self.stop.store(true, Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            thread.thread().unpark();
+            let _ = thread.join();
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -109,6 +238,20 @@ pub struct FileReadView {
     pub bytes_read: usize,
     pub total_bytes: u64,
     pub truncated: bool,
+    pub sha256: String,
+    pub content_base64: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileRangeView {
+    pub resource_id: ResourceId,
+    pub path: String,
+    pub offset_bytes: u64,
+    pub bytes_read: usize,
+    pub total_bytes: u64,
+    pub end_of_file: bool,
+    pub file_version: String,
     pub sha256: String,
     pub content_base64: String,
 }
@@ -147,6 +290,19 @@ pub struct FileResourceReadRequest {
     pub relative_path: Option<String>,
     #[serde(default)]
     pub limit_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileResourceRangeRequest {
+    pub resource_id: ResourceId,
+    #[serde(default)]
+    pub relative_path: Option<String>,
+    pub offset_bytes: u64,
+    #[serde(default)]
+    pub limit_bytes: Option<u64>,
+    #[serde(default)]
+    pub file_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -271,6 +427,129 @@ impl FileResourceRegistryService {
             .find(|resource| &resource.resource_id == resource_id)
     }
 
+    /// Name of the registered resource a write would go to, and whether
+    /// something is already at that place (`None` if that cannot be told).
+    pub(crate) fn write_target(
+        &self,
+        resource_id: &str,
+        relative_path: &str,
+    ) -> Option<(String, Option<bool>)> {
+        let resource = self.resource(&ResourceId::new(resource_id))?;
+        let replaces = resolve_target(
+            Path::new(&resource.canonical_path),
+            resource.kind,
+            Some(relative_path),
+            true,
+        )
+        .ok()
+        .and_then(|target| target.try_exists().ok());
+        Some((resource.display_name.clone(), replaces))
+    }
+
+    pub fn set_watch_enabled(
+        &mut self,
+        resource_id: &ResourceId,
+        enabled: bool,
+    ) -> Result<TrustedFileResourceView, String> {
+        let index = self
+            .document
+            .resources
+            .iter()
+            .position(|resource| &resource.resource_id == resource_id)
+            .ok_or_else(|| format!("unknown file resource: {resource_id}"))?;
+        if self.document.pending_removals.contains(resource_id) {
+            return Err(format!("file resource '{resource_id}' is being removed"));
+        }
+        if enabled && self.document.resources[index].kind != FileResourceKind::Directory {
+            return Err("file resource watching requires a directory resource".into());
+        }
+        let previous = self.document.clone();
+        self.document.resources[index].watch_enabled = enabled;
+        if let Err(error) = self.persist() {
+            if !error.is_indeterminate() {
+                self.document = previous;
+            }
+            return Err(error.into_message());
+        }
+        let record = self.document.resources[index].clone();
+        Ok(TrustedFileResourceView {
+            resource: self.view_for(&record),
+            canonical_path: record.canonical_path,
+        })
+    }
+
+    /// One unreadable folder (for example an unplugged drive) must not hide
+    /// changes in the other opted-in folders, so each scan result is separate.
+    fn watched_directory_snapshots(&self) -> Vec<(ResourceId, Result<FolderSnapshot, String>)> {
+        self.document
+            .resources
+            .iter()
+            .filter(|resource| {
+                resource.watch_enabled
+                    && resource.kind == FileResourceKind::Directory
+                    && !self
+                        .document
+                        .pending_removals
+                        .contains(&resource.resource_id)
+            })
+            .map(|resource| {
+                (
+                    resource.resource_id.clone(),
+                    Self::watched_directory_snapshot(resource),
+                )
+            })
+            .collect()
+    }
+
+    fn watched_directory_snapshot(resource: &FileResourceRecord) -> Result<FolderSnapshot, String> {
+        let root = Path::new(&resource.canonical_path);
+        resolve_existing_within_root(root, root)?;
+        let entries = fs::read_dir(root).map_err(|error| {
+            format!(
+                "read watched directory '{}' failed: {error}",
+                root.display()
+            )
+        })?;
+        let mut snapshot = BTreeMap::new();
+        for (index, entry) in entries.enumerate() {
+            if index == MAX_WATCH_ENTRIES {
+                return Err(format!(
+                    "watched directory '{}' contains more than {MAX_WATCH_ENTRIES} entries",
+                    root.display()
+                ));
+            }
+            let entry = entry.map_err(|error| {
+                format!(
+                    "read watched directory entry in '{}' failed: {error}",
+                    root.display()
+                )
+            })?;
+            let metadata = fs::symlink_metadata(entry.path()).map_err(|error| {
+                format!(
+                    "inspect watched file '{}' failed: {error}",
+                    entry.path().display()
+                )
+            })?;
+            if !metadata.file_type().is_file() {
+                continue;
+            }
+            let modified = metadata.modified().map_err(|error| {
+                format!(
+                    "inspect modification time for watched file '{}' failed: {error}",
+                    entry.path().display()
+                )
+            })?;
+            snapshot.insert(
+                entry.file_name().to_string_lossy().into_owned(),
+                WatchedFileState {
+                    size: metadata.len(),
+                    modified: Some(modified),
+                },
+            );
+        }
+        Ok(snapshot)
+    }
+
     pub fn active_resource(&self, resource_id: &ResourceId) -> Result<&FileResourceRecord, String> {
         let resource = self
             .resource(resource_id)
@@ -279,6 +558,54 @@ impl FileResourceRegistryService {
             return Err(format!("file resource '{resource_id}' is being removed"));
         }
         Ok(resource)
+    }
+
+    /// Fails when a call on this target cannot succeed: the registered item is
+    /// gone, or the file to read, list or delete is not there.
+    pub fn check_target(
+        &self,
+        resource_id: &ResourceId,
+        relative_path: Option<&str>,
+        write: bool,
+    ) -> Result<(), String> {
+        let resource = self.active_resource(resource_id)?;
+        let root = Path::new(&resource.canonical_path);
+        if !root.exists() {
+            return Err(format!(
+                "'{}' is missing: it was moved or deleted after it was added.",
+                resource.display_name
+            ));
+        }
+        if write {
+            return Ok(());
+        }
+        resolve_target(root, resource.kind, relative_path, false)
+            .map(drop)
+            .map_err(|_| {
+                format!(
+                    "'{}' has no file '{}'.",
+                    resource.display_name,
+                    relative_path.unwrap_or_default()
+                )
+            })
+    }
+
+    /// Replaces host paths in an error with the resource's name. Errors reach
+    /// the model and the app, which only ever know names and relative paths.
+    pub fn without_host_paths(&self, resource_id: &ResourceId, message: &str) -> String {
+        let Some(resource) = self.resource(resource_id) else {
+            return message.to_string();
+        };
+        let root = Path::new(&resource.canonical_path);
+        let message = message.replace(&resource.canonical_path, &resource.display_name);
+        match root.parent().filter(|parent| parent.parent().is_some()) {
+            // Temporary files of a single-file resource sit beside it.
+            Some(parent) => message.replace(
+                &format!("{}{}", parent.display(), std::path::MAIN_SEPARATOR),
+                "",
+            ),
+            None => message,
+        }
     }
 
     pub fn register_resource(&mut self, path: &Path) -> Result<TrustedFileResourceView, String> {
@@ -316,6 +643,7 @@ impl FileResourceRegistryService {
             kind,
             canonical_path,
             created_at: Utc::now(),
+            watch_enabled: false,
         };
         let previous = self.document.clone();
         self.document.resources.push(record.clone());
@@ -482,19 +810,8 @@ impl FileResourceRegistryService {
         limit_bytes: Option<u64>,
     ) -> Result<FileReadView, String> {
         let resource = self.active_resource(resource_id)?;
-        let root = PathBuf::from(&resource.canonical_path);
-        let target = resolve_target(&root, resource.kind, relative_path, false)?;
-        let mut file = File::open(&target)
-            .map_err(|error| format!("open file '{}' failed: {error}", target.display()))?;
-        let metadata = fs::symlink_metadata(&target)
-            .map_err(|error| format!("inspect file '{}' failed: {error}", target.display()))?;
-        if !metadata.is_file() {
-            return Err(format!(
-                "resource target '{}' is not a regular file",
-                target.display()
-            ));
-        }
-        ensure_same_file(&file, &metadata, &target)?;
+        let (mut file, metadata, target) =
+            open_regular_file(resource, relative_path, OpenOptions::new().read(true))?;
         let limit = limit_bytes
             .map(|value| value.min(MAX_READ_BYTES as u64) as usize)
             .unwrap_or(MAX_READ_BYTES);
@@ -513,6 +830,86 @@ impl FileResourceRegistryService {
             bytes_read: buffer.len(),
             total_bytes: metadata.len(),
             truncated,
+            sha256: format!("{:x}", Sha256::digest(&buffer)),
+            content_base64: STANDARD.encode(&buffer),
+        })
+    }
+
+    /// Read one bounded range of a file, starting anywhere.
+    ///
+    /// The first range returns a `file_version`. Later ranges must send it
+    /// back, and a range is returned only while the file still has it, so
+    /// ranges with one version are parts of one unchanged file.
+    pub fn read_range(&self, request: &FileResourceRangeRequest) -> Result<FileRangeView, String> {
+        if request.offset_bytes > 0 && request.file_version.is_none() {
+            return Err("reading past the start of a file requires its file_version".into());
+        }
+        let resource = self.active_resource(&request.resource_id)?;
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ};
+            // Windows can postpone a timestamp until the writer closes, so a
+            // range is never read while another process may write the file.
+            options.share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE);
+        }
+        let (mut file, _, target) =
+            open_regular_file(resource, request.relative_path.as_deref(), &options)?;
+        let changed = || {
+            format!(
+                "file '{}' changed while it was read in parts; start again from the beginning",
+                target.display()
+            )
+        };
+        let state = file_state(&file, &target)?;
+        let version = state.version(&resource.resource_id);
+        if request
+            .file_version
+            .as_ref()
+            .is_some_and(|expected| *expected != version)
+        {
+            return Err(changed());
+        }
+        if state.changed_within(TIMESTAMP_RESOLUTION, SystemTime::now()) {
+            return Err(format!(
+                "file '{}' was modified less than {} seconds ago; try again shortly",
+                target.display(),
+                TIMESTAMP_RESOLUTION.as_secs()
+            ));
+        }
+        if request.offset_bytes > state.size {
+            return Err(format!(
+                "offset {} is past the end of the {}-byte file '{}'",
+                request.offset_bytes,
+                state.size,
+                target.display()
+            ));
+        }
+        let limit = request
+            .limit_bytes
+            .unwrap_or(MAX_READ_BYTES as u64)
+            .min(MAX_READ_BYTES as u64);
+        let mut buffer = Vec::new();
+        file.seek(SeekFrom::Start(request.offset_bytes))
+            .and_then(|_| Read::by_ref(&mut file).take(limit).read_to_end(&mut buffer))
+            .map_err(|error| format!("read file '{}' failed: {error}", target.display()))?;
+        let end = request.offset_bytes + buffer.len() as u64;
+        // A write that overlapped this read changed the state or cut it short.
+        if file_state(&file, &target)? != state
+            || end != state.size.min(request.offset_bytes + limit)
+        {
+            return Err(changed());
+        }
+        Ok(FileRangeView {
+            resource_id: resource.resource_id.clone(),
+            path: request.relative_path.clone().unwrap_or_default(),
+            offset_bytes: request.offset_bytes,
+            bytes_read: buffer.len(),
+            total_bytes: state.size,
+            end_of_file: end == state.size,
+            file_version: version,
             sha256: format!("{:x}", Sha256::digest(&buffer)),
             content_base64: STANDARD.encode(&buffer),
         })
@@ -574,64 +971,34 @@ impl FileResourceRegistryService {
                 .unwrap_or("file"),
             Uuid::new_v4()
         ));
-        {
-            let mut temp = OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(&temp_path)
-                .map_err(|error| {
-                    format!(
-                        "create temporary file '{}' failed: {error}",
-                        temp_path.display()
-                    )
-                })?;
-            temp.write_all(&content).map_err(|error| {
+        let mut temp = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&temp_path)
+            .map_err(|error| {
                 format!(
-                    "write temporary file '{}' failed: {error}",
+                    "create temporary file '{}' failed: {error}",
                     temp_path.display()
                 )
             })?;
-            temp.sync_all().map_err(|error| {
-                format!(
-                    "sync temporary file '{}' failed: {error}",
+        let staged = temp.write_all(&content).and_then(|()| temp.sync_all());
+        drop(temp);
+        // Same-directory rename replaces the target in one operation on both
+        // Windows and Unix. Never move the original aside for a second rename.
+        if let Err(error) = staged.and_then(|()| self.writer.rename(&temp_path, &target)) {
+            let mut message = format!("replace file '{}' failed: {error}", target.display());
+            if let Err(cleanup) = self.writer.remove_file(&temp_path) {
+                message.push_str(&format!(
+                    "; remove temporary file '{}' failed: {cleanup}",
                     temp_path.display()
-                )
-            })?;
-        }
-        let backup_path = if replaced {
-            let backup_path = target.with_file_name(format!(
-                ".{}.{}.bak",
-                target
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or("file"),
-                Uuid::new_v4()
-            ));
-            fs::rename(&target, &backup_path).map_err(|error| {
-                let _ = fs::remove_file(&temp_path);
-                format!(
-                    "prepare replacement for '{}' failed: {error}",
-                    target.display()
-                )
-            })?;
-            Some(backup_path)
-        } else {
-            None
-        };
-        if let Err(error) = fs::rename(&temp_path, &target) {
-            if let Some(backup_path) = &backup_path {
-                let _ = fs::rename(backup_path, &target);
-                let _ = fs::remove_file(backup_path);
+                ));
             }
-            let _ = fs::remove_file(&temp_path);
-            return Err(format!(
-                "replace file '{}' failed: {error}",
-                target.display()
-            ));
+            return Err(message);
         }
-        if let Some(backup_path) = &backup_path {
-            let _ = fs::remove_file(backup_path);
-        }
+        self.writer.sync_parent_dir(&target).map_err(|error| format!(
+            "file '{}' was written but durability is indeterminate: {error}; check contents before retrying",
+            target.display()
+        ))?;
         Ok(FileWriteView {
             resource_id: resource.resource_id.clone(),
             path: relative_path.unwrap_or("").to_string(),
@@ -690,9 +1057,12 @@ impl FileResourceRegistryService {
                 .contains(&resource.resource_id)
             {
                 FileResourceStatus::Removing
+            } else if !Path::new(&resource.canonical_path).exists() {
+                FileResourceStatus::Missing
             } else {
                 FileResourceStatus::Active
             },
+            watch_enabled: resource.watch_enabled,
         }
     }
 }
@@ -704,6 +1074,7 @@ pub enum FileResourceGrantOperation {
     Read,
     CreateOrReplace,
     Delete,
+    ReadRange,
 }
 
 impl FileResourceGrantOperation {
@@ -713,6 +1084,7 @@ impl FileResourceGrantOperation {
             Self::Read => "file.read",
             Self::CreateOrReplace => "file.create-or-replace",
             Self::Delete => "file.delete",
+            Self::ReadRange => "file.read-range",
         }
     }
 }
@@ -735,7 +1107,9 @@ pub fn constrain_tool_schema_to_grants(
     input_schema: &JsonObject,
     data_scopes: &[DataScope],
 ) -> JsonObject {
-    if capability.provider != file_broker_app_id() {
+    // A grant on all resources names none, so there is nothing to narrow to.
+    if capability.provider != file_broker_app_id() || data_scopes.contains(&DataScope::AllResources)
+    {
         return input_schema.clone();
     }
     let mut resource_ids = data_scopes
@@ -765,10 +1139,12 @@ pub fn file_broker_app_id() -> AppId {
     AppId::new(FILE_BROKER_APP_ID)
 }
 
+/// Existing profiles upgrade in place and keep their file grants only while
+/// new capabilities are appended and the ones before them stay unchanged.
 pub fn file_broker_manifest() -> AppManifest {
     AppManifest {
         app_id: file_broker_app_id(),
-        version: "0.1.0".into(),
+        version: "0.2.0".into(),
         display_name: "File Broker".into(),
         description: "Host-owned brokered file access for trusted resources.".into(),
         capabilities: vec![
@@ -792,6 +1168,11 @@ pub fn file_broker_manifest() -> AppManifest {
                 "Delete a file inside a registered resource",
                 CapabilityEffect::Destructive,
             ),
+            capability(
+                "file.read-range",
+                "Read one part of a registered file resource. Start at offset 0, then send the returned file_version with each later offset. Fails if the file changed in between.",
+                CapabilityEffect::ReadOnly,
+            ),
         ],
         surfaces: vec![],
         agents: vec![],
@@ -810,6 +1191,8 @@ pub fn file_broker_manifest() -> AppManifest {
 
 fn capability(name: &str, description: &str, effect: CapabilityEffect) -> CapabilityDeclaration {
     CapabilityDeclaration {
+        output_data_class: None,
+        projection: false,
         name: CapabilityName::new(name),
         description: description.into(),
         input_schema: capability_input_schema(name),
@@ -837,6 +1220,18 @@ fn capability_input_schema(name: &str) -> JsonObject {
                 "limit_bytes": {"type": ["integer", "null"], "minimum": 1}
             },
             "required": ["resource_id"],
+            "additionalProperties": false
+        }),
+        "file.read-range" => json!({
+            "type": "object",
+            "properties": {
+                "resource_id": {"type": "string"},
+                "relative_path": {"type": ["string", "null"]},
+                "offset_bytes": {"type": "integer", "minimum": 0},
+                "limit_bytes": {"type": ["integer", "null"], "minimum": 1},
+                "file_version": {"type": ["string", "null"], "maxLength": 64}
+            },
+            "required": ["resource_id", "offset_bytes"],
             "additionalProperties": false
         }),
         "file.create-or-replace" => json!({
@@ -905,6 +1300,22 @@ fn capability_output_schema(name: &str) -> JsonObject {
             "required": ["resource_id", "path", "bytes_read", "total_bytes", "truncated", "sha256", "content_base64"],
             "additionalProperties": false
         }),
+        "file.read-range" => json!({
+            "type": "object",
+            "properties": {
+                "resource_id": {"type": "string"},
+                "path": {"type": "string"},
+                "offset_bytes": {"type": "integer"},
+                "bytes_read": {"type": "integer"},
+                "total_bytes": {"type": "integer"},
+                "end_of_file": {"type": "boolean"},
+                "file_version": {"type": "string"},
+                "sha256": {"type": "string"},
+                "content_base64": {"type": "string"}
+            },
+            "required": ["resource_id", "path", "offset_bytes", "bytes_read", "total_bytes", "end_of_file", "file_version", "sha256", "content_base64"],
+            "additionalProperties": false
+        }),
         "file.create-or-replace" => json!({
             "type": "object",
             "properties": {
@@ -949,7 +1360,11 @@ pub fn file_broker_handlers(
     );
     handlers.insert(
         CapabilityName::new("file.delete"),
-        boxed_handler(registry, FileOperation::Delete),
+        boxed_handler(registry.clone(), FileOperation::Delete),
+    );
+    handlers.insert(
+        CapabilityName::new("file.read-range"),
+        boxed_handler(registry, FileOperation::ReadRange),
     );
     handlers
 }
@@ -959,18 +1374,137 @@ enum FileOperation {
     Read,
     Write,
     Delete,
+    ReadRange,
 }
 
-fn boxed_handler(
-    registry: Arc<Mutex<FileResourceRegistryService>>,
-    operation: FileOperation,
-) -> CapabilityHandler {
-    Box::new(move |input, context| match operation {
-        FileOperation::List => handle_list(&registry, input, context),
-        FileOperation::Read => handle_read(&registry, input, context),
-        FileOperation::Write => handle_write(&registry, input, context),
-        FileOperation::Delete => handle_delete(&registry, input, context),
+fn boxed_handler(registry: SharedFileResources, operation: FileOperation) -> CapabilityHandler {
+    Box::new(move |input, context| {
+        let result = match operation {
+            FileOperation::List => handle_list(&registry, input, context),
+            FileOperation::Read => handle_read(&registry, input, context),
+            FileOperation::Write => handle_write(&registry, input, context),
+            FileOperation::Delete => handle_delete(&registry, input, context),
+            FileOperation::ReadRange => handle_read_range(&registry, input, context),
+        };
+        result.map_err(|HandlerFailure(message)| {
+            match (input_resource_id(input), registry.lock()) {
+                (Some(id), Ok(registry)) => {
+                    HandlerFailure(registry.without_host_paths(&id, &message))
+                }
+                _ => HandlerFailure(message),
+            }
+        })
     })
+}
+
+fn input_resource_id(input: &JsonObject) -> Option<ResourceId> {
+    input
+        .get("resource_id")
+        .and_then(serde_json::Value::as_str)
+        .map(ResourceId::new)
+}
+
+/// Refuses a file call that can only fail before anyone is asked to approve it.
+/// It takes the result of `prepare_invocation`, so only a holder whose grant
+/// already covers the resource learns anything about it.
+pub(crate) fn refuse_accepted_call(
+    registry: Option<&SharedFileResources>,
+    capability: &CapabilityRef,
+    input: &JsonObject,
+    prepared: PrepareInvocation,
+) -> Result<PrepareInvocation, String> {
+    let PrepareInvocation::Prepared(token) = prepared else {
+        return Ok(prepared);
+    };
+    if capability.provider == file_broker_app_id() {
+        if let (Some(registry), Some(id)) = (registry, input_resource_id(input)) {
+            let registry = registry
+                .lock()
+                .map_err(|_| "file resource registry lock poisoned".to_string())?;
+            registry.check_target(
+                &id,
+                input
+                    .get("relative_path")
+                    .and_then(serde_json::Value::as_str),
+                capability.capability.as_str() == "file.create-or-replace",
+            )?;
+        }
+    }
+    Ok(PrepareInvocation::Prepared(token))
+}
+
+/// Keeps a tool description bounded however many resources are registered.
+const MAX_NAMED_RESOURCES: usize = 50;
+
+/// Tells the model which file or folder each authorized id stands for, so it
+/// does not have to guess. Host paths are never included.
+pub(crate) fn name_tool_resources(
+    registry: Option<&SharedFileResources>,
+    available: &mut [CapabilityUseView],
+) {
+    let Some(Ok(registry)) = registry.map(|registry| registry.lock()) else {
+        return;
+    };
+    for view in available {
+        if view.provider_app_id != file_broker_app_id() {
+            continue;
+        }
+        let mut ids = view
+            .authorizations
+            .iter()
+            .filter_map(|authorization| match &authorization.data_scope {
+                DataScope::Resources { resource_ids } => Some(resource_ids),
+                DataScope::None | DataScope::AllResources => None,
+            })
+            .flatten()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>();
+        // A grant on all resources covers whatever is registered now.
+        if view
+            .authorizations
+            .iter()
+            .any(|authorization| authorization.data_scope == DataScope::AllResources)
+        {
+            ids.extend(
+                registry
+                    .document
+                    .resources
+                    .iter()
+                    .map(|resource| resource.resource_id.clone())
+                    .filter(|id| registry.active_resource(id).is_ok()),
+            );
+        }
+        let unlisted = ids.len().saturating_sub(MAX_NAMED_RESOURCES);
+        let mut names = ids
+            .iter()
+            .take(MAX_NAMED_RESOURCES)
+            .filter_map(|id| {
+                let resource = registry.view_for(registry.resource(id)?);
+                let kind = match resource.kind {
+                    FileResourceKind::File => "file",
+                    FileResourceKind::Directory => "folder",
+                };
+                let missing = match resource.status {
+                    FileResourceStatus::Missing => ", missing",
+                    _ => "",
+                };
+                Some(format!(
+                    "{id} is the {kind} {}{missing}",
+                    serde_json::Value::String(resource.display_name)
+                ))
+            })
+            .collect::<Vec<_>>();
+        if unlisted > 0 {
+            names.push(format!("{unlisted} more are not listed"));
+        }
+        if !names.is_empty() {
+            view.description = format!(
+                "{}. Registered resources: {}.",
+                view.description,
+                names.join("; ")
+            );
+        }
+    }
 }
 
 fn handle_list(
@@ -1003,6 +1537,21 @@ fn handle_read(
             request.relative_path.as_deref(),
             request.limit_bytes,
         )
+        .map_err(HandlerFailure)?;
+    result(view)
+}
+
+fn handle_read_range(
+    registry: &Arc<Mutex<FileResourceRegistryService>>,
+    input: &JsonObject,
+    context: &app_host_kernel::invocation::InvocationContext,
+) -> Result<CapabilityOutcome, HandlerFailure> {
+    let request = parse_request::<FileResourceRangeRequest>(input)?;
+    ensure_authorized_resource(context, &request.resource_id)?;
+    let view = registry
+        .lock()
+        .map_err(|_| HandlerFailure("file resource registry lock poisoned".into()))?
+        .read_range(&request)
         .map_err(HandlerFailure)?;
     result(view)
 }
@@ -1188,6 +1737,89 @@ fn resolve_parent_within_root(root: &Path, target: &Path) -> Result<PathBuf, Str
     ))
 }
 
+/// Open a file inside the resource and prove that the handle is the regular
+/// file its path names, not a symlink or a file swapped in meanwhile.
+fn open_regular_file(
+    resource: &FileResourceRecord,
+    relative_path: Option<&str>,
+    options: &OpenOptions,
+) -> Result<(File, fs::Metadata, PathBuf), String> {
+    let root = PathBuf::from(&resource.canonical_path);
+    let target = resolve_target(&root, resource.kind, relative_path, false)?;
+    let file = options
+        .open(&target)
+        .map_err(|error| format!("open file '{}' failed: {error}", target.display()))?;
+    let metadata = fs::symlink_metadata(&target)
+        .map_err(|error| format!("inspect file '{}' failed: {error}", target.display()))?;
+    if !metadata.is_file() {
+        return Err(format!(
+            "resource target '{}' is not a regular file",
+            target.display()
+        ));
+    }
+    ensure_same_file(&file, &metadata, &target)?;
+    Ok((file, metadata, target))
+}
+
+/// Identity, size, and change times of an open file. `changed` is the
+/// filesystem's own change time where it has one: unlike `modified`, programs
+/// cannot set it back.
+#[derive(Debug, PartialEq, Eq)]
+struct FileState {
+    identity: (u64, u64),
+    size: u64,
+    modified: Option<SystemTime>,
+    changed: Option<SystemTime>,
+}
+
+impl FileState {
+    /// Opaque to apps; scoped to the resource so that it cannot be used to
+    /// recognize the same file behind another resource.
+    fn version(&self, resource_id: &ResourceId) -> String {
+        format!(
+            "{:x}",
+            Sha256::digest(format!("file-version-1\n{resource_id}\n{self:?}"))
+        )
+    }
+
+    fn changed_within(&self, resolution: Duration, now: SystemTime) -> bool {
+        [self.modified, self.changed]
+            .into_iter()
+            .flatten()
+            .any(|time| match now.duration_since(time) {
+                Ok(age) => age < resolution,
+                Err(ahead) => ahead.duration() < resolution,
+            })
+    }
+}
+
+fn file_state(file: &File, path: &Path) -> Result<FileState, String> {
+    let metadata = file
+        .metadata()
+        .map_err(|error| format!("inspect file '{}' failed: {error}", path.display()))?;
+    #[cfg(unix)]
+    let (identity, changed) = {
+        use std::os::unix::fs::MetadataExt;
+        let changed = u64::try_from(metadata.ctime()).ok().map(|seconds| {
+            SystemTime::UNIX_EPOCH + Duration::new(seconds, metadata.ctime_nsec() as u32)
+        });
+        ((metadata.dev(), metadata.ino()), changed)
+    };
+    #[cfg(windows)]
+    let (identity, changed) = {
+        let (volume, index) = windows_file_identity(file, path)?;
+        ((u64::from(volume), index), windows_change_time(file, path)?)
+    };
+    #[cfg(not(any(unix, windows)))]
+    let (identity, changed) = ((0, 0), None);
+    Ok(FileState {
+        identity,
+        size: metadata.len(),
+        modified: metadata.modified().ok(),
+        changed,
+    })
+}
+
 /// Confirm an opened handle still names the file inspected after it was opened.
 ///
 /// `resolve_target` proves a *path* resolves inside the resource root, but a
@@ -1251,15 +1883,49 @@ fn windows_file_identity(file: &File, path: &Path) -> Result<(u32, u64), String>
     Ok((information.dwVolumeSerialNumber, file_index))
 }
 
+/// `None` on filesystems such as FAT that keep no change time.
+#[cfg(windows)]
+fn windows_change_time(file: &File, path: &Path) -> Result<Option<SystemTime>, String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileBasicInfo, GetFileInformationByHandleEx, FILE_BASIC_INFO,
+    };
+
+    /// 100 ns intervals between 1601-01-01 and the Unix epoch.
+    const UNIX_EPOCH_TICKS: u64 = 116_444_736_000_000_000;
+
+    let mut information = unsafe { std::mem::zeroed::<FILE_BASIC_INFO>() };
+    // SAFETY: the handle is open and the buffer matches the requested class.
+    let succeeded = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle().cast(),
+            FileBasicInfo,
+            (&mut information as *mut FILE_BASIC_INFO).cast(),
+            std::mem::size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    };
+    if succeeded == 0 {
+        return Err(format!(
+            "inspect file change time '{}' failed: {}",
+            path.display(),
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(u64::try_from(information.ChangeTime)
+        .ok()
+        .and_then(|ticks| ticks.checked_sub(UNIX_EPOCH_TICKS))
+        .map(|ticks| {
+            SystemTime::UNIX_EPOCH
+                + Duration::new(ticks / 10_000_000, (ticks % 10_000_000) as u32 * 100)
+        }))
+}
+
 fn ensure_within_root(root: &Path, target: &Path) -> Result<(), String> {
     if target.starts_with(root) {
         Ok(())
     } else {
-        Err(format!(
-            "path '{}' escapes resource root '{}'",
-            target.display(),
-            root.display()
-        ))
+        // The target lies elsewhere on the host, so it is not named.
+        Err("path escapes resource root".into())
     }
 }
 

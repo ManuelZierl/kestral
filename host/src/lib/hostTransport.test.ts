@@ -5,8 +5,12 @@ vi.mock("$lib/remotePasskeys", () => ({
   getPasskey: vi.fn().mockResolvedValue({ id: "authenticated" }),
 }));
 
+import { hasErrorCode } from "$lib/commandError";
 import {
+  armMicrophoneCapture,
   clearRemoteConnection,
+  hostUnreachable,
+  remoteSessionEnded,
   invokeHost,
   invokeHostWithProgress,
   isRemoteConnectionReady,
@@ -14,6 +18,7 @@ import {
   needsRemoteConnection,
   openExternalUrl,
   pairRemoteConnection,
+  reconnectRemoteEvents,
   remoteConnectionAuthenticated,
   remoteUrlDefault,
   resolveHostResourceUrl,
@@ -21,10 +26,12 @@ import {
   signInRemoteConnection,
   signOutRemoteConnection,
 } from "$lib/hostTransport";
+import { HostUnreachableError } from "$lib/commandError";
 import { get } from "svelte/store";
 
 class FakeEventSource {
   static instances: FakeEventSource[] = [];
+  readyState = 1;
   readonly listeners = new Map<string, Array<(event: Event) => void>>();
   closed = false;
 
@@ -63,6 +70,92 @@ describe("remote owner session", () => {
     vi.stubGlobal("EventSource", FakeEventSource);
   });
   afterEach(() => vi.unstubAllGlobals());
+
+  it("repeats a command the busy host refused before running it", async () => {
+    vi.useFakeTimers();
+    try {
+      sessionStorage.setItem("host.remote.url", "https://host.example");
+      const busy = () => Response.json({ error: "too many host commands are already running" }, { status: 429 });
+      const fetch = vi.fn()
+        .mockResolvedValueOnce(busy())
+        .mockResolvedValueOnce(busy())
+        .mockResolvedValueOnce(Response.json(["done"]));
+      vi.stubGlobal("fetch", fetch);
+
+      const result = invokeHost("list_artifacts");
+      await vi.runAllTimersAsync();
+
+      await expect(result).resolves.toEqual(["done"]);
+      expect(fetch).toHaveBeenCalledTimes(3);
+      expect(fetch.mock.calls[2]).toEqual(fetch.mock.calls[0]);
+
+      fetch.mockImplementation(async () => busy());
+      const refused = expect(invokeHost("list_artifacts")).rejects.toThrow("too many host commands");
+      await vi.runAllTimersAsync();
+      await refused;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["command", "pair", "logout", "restore"] as const)(
+    "ignores a delayed %s from a previous connection",
+    async (operation) => {
+      sessionStorage.setItem("host.remote.url", "https://old.example");
+      let finish!: (response: Response) => void;
+      const delayed = new Promise<Response>((resolve) => { finish = resolve; });
+      const fetch = vi.fn()
+        .mockReturnValueOnce(delayed)
+        .mockResolvedValueOnce(Response.json({ ceremony_id: "new", options: {} }))
+        .mockResolvedValueOnce(Response.json({ authenticated: true }));
+      vi.stubGlobal("fetch", fetch);
+      const pending = {
+        command: () => invokeHost("list_apps"),
+        pair: () => pairRemoteConnection("https://old.example", "code"),
+        logout: signOutRemoteConnection,
+        restore: restoreRemoteConnection,
+      }[operation]();
+      await signInRemoteConnection("https://new.example");
+      finish(operation === "command"
+        ? Response.json({ error: "expired" }, { status: 401 })
+        : Response.json({ authenticated: false, ceremony_id: "old", options: {} }));
+      if (operation === "command" || operation === "pair") {
+        await expect(pending).rejects.toThrow("superseded");
+      } else {
+        await pending;
+      }
+      expect(fetch).toHaveBeenCalledTimes(3);
+      expect(isRemoteConnectionReady()).toBe(true);
+      expect(remoteUrlDefault()).toBe("https://new.example");
+    },
+  );
+
+  it.each(["desktop", "remote"] as const)("keeps the host's error code over %s transport", async (transport) => {
+    const failure = { code: "mcp_sandbox_unavailable", message: "No sandbox here", retryable: false };
+    if (transport === "desktop") {
+      vi.stubGlobal("__TAURI_INTERNALS__", { invoke: vi.fn().mockRejectedValue(failure) });
+    } else {
+      sessionStorage.setItem("host.remote.url", "https://kestral.example");
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(
+        Response.json({ ...failure, error: failure.message }, { status: 400 }),
+      ));
+    }
+
+    const error = await invokeHost<void>("connect_mcp_server", { serverId: "x", allowUnsafeStdio: false })
+      .catch((reason: unknown) => reason);
+
+    expect(hasErrorCode(error, "mcp_sandbox_unavailable")).toBe(true);
+    expect(error).toHaveProperty("message", "No sandbox here");
+  });
+
+  it("marks a backend that cannot be reached, whatever the browser calls it", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("A server could not be found")));
+
+    const error = await signInRemoteConnection("https://kestral.example").catch((reason: unknown) => reason);
+
+    expect(hasErrorCode(error, "host_unreachable")).toBe(true);
+    expect(error).toHaveProperty("message", "A server could not be found");
+  });
 
   it("clears the host URL", () => {
     sessionStorage.setItem("host.remote.url", "https://kestral.example");
@@ -233,6 +326,103 @@ describe("remote owner session", () => {
     expect(FakeEventSource.instances[0].closed).toBe(true);
   });
 
+  it("replaces an event stream that gave up or may have died unnoticed", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url.includes("/api/approvals")) return Response.json({ instance_id: "one", requests: [] });
+      if (url.includes("/api/events")) {
+        return Response.json({ instance_id: "one", oldest_sequence: 0, next_sequence: 0, events: [] });
+      }
+      return Response.json({ ceremony_id: "login", options: {}, authenticated: true });
+    }));
+    await signInRemoteConnection("https://kestral.example");
+    const unlisten = await listenHostEvent("trusted-chrome:request", vi.fn());
+    const [first] = FakeEventSource.instances;
+
+    vi.useFakeTimers();
+    try {
+      // CONNECTING: the browser is already retrying by itself.
+      first.readyState = 0;
+      first.emit("error", new Event("error"));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(FakeEventSource.instances).toHaveLength(1);
+
+      first.readyState = 2;
+      first.emit("error", new Event("error"));
+      expect(FakeEventSource.instances).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(FakeEventSource.instances).toHaveLength(2);
+
+      reconnectRemoteEvents();
+      expect(FakeEventSource.instances[1].closed).toBe(true);
+      expect(FakeEventSource.instances).toHaveLength(3);
+
+      FakeEventSource.instances[2].readyState = 2;
+      FakeEventSource.instances[2].emit("error", new Event("error"));
+      unlisten();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(FakeEventSource.instances).toHaveLength(3);
+      reconnectRemoteEvents();
+      expect(FakeEventSource.instances).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("restores a valid session cookie without a stored address", async () => {
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json({ authenticated: true }));
+    vi.stubGlobal("fetch", fetch);
+
+    expect(await restoreRemoteConnection()).toBe(true);
+
+    expect(fetch.mock.calls[0][0]).toBe(`${window.location.origin}/api/auth/status`);
+    expect(isRemoteConnectionReady()).toBe(true);
+  });
+
+  it("tells a missing answer apart from a refusal", async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ ceremony_id: "login", options: {} }))
+      .mockResolvedValueOnce(Response.json({ authenticated: true }))
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockResolvedValueOnce(new Response("<h1>Bad gateway</h1>", { status: 502 }))
+      .mockResolvedValueOnce(Response.json({ error: "refused" }, { status: 400 }));
+    vi.stubGlobal("fetch", fetch);
+    await signInRemoteConnection("https://kestral.example");
+
+    await expect(invokeHost("list_apps")).rejects.toBeInstanceOf(HostUnreachableError);
+    await expect(invokeHost("list_apps")).rejects.toBeInstanceOf(HostUnreachableError);
+    await expect(invokeHost("list_apps")).rejects.not.toBeInstanceOf(HostUnreachableError);
+  });
+
+  it("rejects a malformed batch before delivery and recovers from the original cursor", async () => {
+    const snapshot = { instance_id: "one", oldest_sequence: 0 };
+    const event = { sequence: 0, event: "example", payload: "recovered" };
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ ceremony_id: "login", options: {} }))
+      .mockResolvedValueOnce(Response.json({ authenticated: true }))
+      .mockResolvedValueOnce(Response.json({ instance_id: "one", requests: [] }))
+      .mockResolvedValueOnce(Response.json({ ...snapshot, next_sequence: 0, events: [] }))
+      .mockResolvedValueOnce(Response.json({ instance_id: "one", requests: [] }))
+      .mockResolvedValueOnce(Response.json({ ...snapshot, next_sequence: 1, events: [event] }));
+    vi.stubGlobal("fetch", fetch);
+    await signInRemoteConnection("https://kestral.example");
+    const listener = vi.fn();
+    const unlisten = await listenHostEvent("example", listener);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(4));
+      FakeEventSource.instances[0].emitBatch({
+        ...snapshot, next_sequence: 2,
+        events: [{ ...event, payload: "partial" }, { ...event, sequence: -1 }],
+      });
+      await vi.waitFor(() => expect(listener).toHaveBeenCalledWith("recovered"));
+      expect(listener).toHaveBeenCalledTimes(1);
+      expect(fetch.mock.calls.at(-1)?.[0]).toMatch(/events\?after=0$/);
+    } finally {
+      unlisten();
+      log.mockRestore();
+    }
+  });
+
   it("uses replayed approval events only to refresh the authoritative pending set", async () => {
     let approvalPolls = 0;
     let deliveredWakeUp = false;
@@ -281,6 +471,7 @@ describe("remote owner session", () => {
     const request = {
       kind: "grant-issuance",
       request_id: 77,
+      expires_at: "2030-01-01T00:00:00Z",
       prompt: { app_id: "notes" },
     };
     const fetch = vi.fn(async (input: string | URL | Request) => {
@@ -419,7 +610,7 @@ describe("remote owner session", () => {
     await signInRemoteConnection("https://kestral.example");
     const onProgress = vi.fn();
 
-    await expect(invokeHostWithProgress(
+    await expect(invokeHostWithProgress<unknown, unknown>(
       "submit_action_with_progress",
       { binding: {}, intent: {} },
       onProgress,
@@ -443,6 +634,7 @@ describe("remote owner session", () => {
     const request = () => ({
       kind: "grant-issuance",
       request_id: 0,
+      expires_at: "2030-01-01T00:00:00Z",
       prompt: { app_id: instanceId },
     });
     const fetch = vi.fn(async (input: string | URL | Request) => {
@@ -471,9 +663,9 @@ describe("remote owner session", () => {
     vi.stubGlobal("fetch", fetch);
     await signInRemoteConnection("https://kestral.example");
     const approvals: Array<{ prompt: { app_id: string } }> = [];
-    const unlisten = await listenHostEvent<typeof approvals[number]>(
+    const unlisten = await listenHostEvent<unknown>(
       "trusted-chrome:request",
-      (approval) => approvals.push(approval),
+      (approval) => approvals.push(approval as typeof approvals[number]),
     );
 
     try {
@@ -521,7 +713,7 @@ describe("remote owner session", () => {
       clearRemoteConnection();
       finishApprovals(new Response(JSON.stringify({
         instance_id: "instance-old",
-        requests: [{ kind: "grant-issuance", request_id: 0, prompt: {} }],
+        requests: [{ kind: "grant-issuance", request_id: 0, expires_at: "2030-01-01T00:00:00Z", prompt: {} }],
       }), { status: 200 }));
       await Promise.resolve();
       await Promise.resolve();
@@ -544,7 +736,7 @@ describe("remote owner session", () => {
       if (url.endsWith("/api/approvals")) {
         return new Response(JSON.stringify({
           instance_id: "instance-old",
-          requests: [{ kind: "grant-issuance", request_id: 0, prompt: {} }],
+          requests: [{ kind: "grant-issuance", request_id: 0, expires_at: "2030-01-01T00:00:00Z", prompt: {} }],
         }), { status: 200 });
       }
       if (url.includes("/api/events")) {
@@ -621,5 +813,73 @@ describe("remote owner session", () => {
       headers: { "Content-Type": "application/json" },
     });
     expect(sessionStorage.getItem("host.remote.url")).toBeNull();
+  });
+});
+
+describe("microphone access", () => {
+  it("asks the desktop host only inside the desktop shell", async () => {
+    const invoke = vi.fn().mockResolvedValue(null);
+    await armMicrophoneCapture();
+    expect(invoke).not.toHaveBeenCalled();
+    Object.assign(window, { __TAURI_INTERNALS__: { invoke } });
+    try {
+      await armMicrophoneCapture();
+      expect(invoke.mock.calls.map(([command]) => command)).toEqual(["arm_microphone_capture"]);
+    } finally {
+      Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
+    }
+  });
+});
+
+describe("a host that stops answering", () => {
+  beforeEach(() => {
+    sessionStorage.clear();
+    clearRemoteConnection();
+    vi.stubGlobal("EventSource", FakeEventSource);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  async function signedIn(fetch: ReturnType<typeof vi.fn>) {
+    sessionStorage.setItem("host.remote.url", "https://host.example");
+    fetch.mockResolvedValueOnce(Response.json({ authenticated: true, draft_scope: "s" }));
+    vi.stubGlobal("fetch", fetch);
+    await restoreRemoteConnection();
+  }
+
+  it("is reported with the first failed request and says when the session ended", async () => {
+    vi.useFakeTimers();
+    const fetch = vi.fn();
+    await signedIn(fetch);
+    fetch.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+
+    await expect(invokeHost("list_apps")).rejects.toThrow("Can't reach your Kestral host");
+    expect(get(hostUnreachable)).toBe(true);
+
+    fetch.mockResolvedValueOnce(Response.json({ authenticated: false }));
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(get(hostUnreachable)).toBe(false);
+    expect(get(remoteConnectionAuthenticated)).toBe(false);
+    expect(get(remoteSessionEnded)).toBe(true);
+  });
+
+  it("does not tell a browser that was never signed in that its session ended", async () => {
+    sessionStorage.clear();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json({ authenticated: false })));
+
+    expect(await restoreRemoteConnection()).toBe(false);
+    expect(get(remoteSessionEnded)).toBe(false);
+  });
+
+  it("asks a busy host again without bothering the owner", async () => {
+    const fetch = vi.fn();
+    await signedIn(fetch);
+    fetch
+      .mockResolvedValueOnce(Response.json({ code: "kernel_busy", message: "busy", retryable: true }, { status: 409 }))
+      .mockResolvedValueOnce(Response.json(["app"]));
+
+    await expect(invokeHost("list_apps")).resolves.toEqual(["app"]);
   });
 });

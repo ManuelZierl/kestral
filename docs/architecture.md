@@ -179,14 +179,25 @@ grant-aware capability catalog. The same intersection is passed through the
 `agent.run` contract, so a delegated engine cannot recover tools omitted by the
 profile. No profile can issue or widen a grant.
 
-Chat exposes three conversation-level extension points. `thread-actions` v1
+Chat reserves a thread for the lifetime of a send or deletion. A send cannot
+start between revoking a thread's grants and removing its conversation.
+Cancellation signals the running send; deletion must wait for it to finish.
+Admission takes the operation registry before the conversation store, releasing
+both locks before awaiting work. Provider changes take the kernel, operation
+registry and configuration locks in that order and require no active sends.
+
+Chat exposes four conversation-level extension points. `thread-actions` v1
 carries the current thread ID, exact thread resource ID, and observed revision
 for small inline actions such as exporting the visible conversation. The
 resource ID is bounded context, not authority: capability calls still require
 an exact resource invocation covered by either an exact-resource grant or an
 explicitly approved `all-resources` grant for that capability. Broad grants
 cover current and future resources, but cannot be used as an invocation data
-scope; the Run and ledger keep the exact requested thread ID. `composer-context`
+scope; the Run and ledger keep the exact requested thread ID.
+`thread-principal-actions` v1 carries the same context plus the principal the
+conversation acts as, `chat` or `identity.<uuid>`. It is a separate point so that
+only an app whose reviewed package contributes to it learns which identity a
+conversation belongs to. `composer-context`
 v1 carries the current thread ID, selection, and request ID for compose-time contributions.
 `composer-actions` v1 lets extensions accept, remove, or review a draft
 contribution by thread and draft ID.
@@ -264,6 +275,10 @@ trusted-chrome issuance path.
 
 ## One action path
 
+Bundled app startup is shared by clients of one host. Concurrent callers wait
+for the same result, even if the initiating client disconnects. Success remains
+ready for the host lifetime. After failure the next call starts a new attempt.
+
 ```text
 prepare -> authorize -> execute -> finalize
 ```
@@ -289,14 +304,12 @@ one kernel cannot be consumed by another.
 Grant interaction conditions apply to delegated authority. When a person uses
 a declared action in the provider app's own live surface, that `SurfaceAction`
 remains a schema-validated, grant-checked, attributable Run and `notify` does
-not create a trusted notice. Under a `requires-approval` grant, the click itself
-counts as approval only for `read-only` and `local-write` effects. `unspecified`,
-`external-write`, and `destructive` effects still enter trusted chrome. Calls to
+not create a trusted notice. Every `requires-approval` invocation enters
+trusted chrome, including same-app reads and local writes. Calls to
 another app or LLM provider, agent and automation work, and all other
 programmatic invocations retain their configured grant condition.
 
-This exception is convenience for an honestly declared, user-driven surface;
-it is not an isolation boundary against a malicious app. Effect metadata comes
+The notice exception is not an isolation boundary. Effect metadata comes
 from the provider, and a custom iframe's bridge message proves the live surface
 binding and declared intent but not a physical user gesture. The host frame adds
 a conservative confirmation before forwarding every custom own-provider
@@ -304,10 +317,47 @@ a conservative confirmation before forwarding every custom own-provider
 grants. The app cannot synthesize that host-owned physical interaction. This
 avoids relying on a frontend grant snapshot that may change before preparation.
 The guard is not a single-use attestation consumed by the kernel and does not
-prove an honestly declared effect. Consolidating it into one authoritative
-kernel policy remains an alpha limitation.
+prove an honestly declared effect. It cannot replace kernel-required approval.
+
+Single appends, batches and recovery use the same per-Run transition checks.
+Preparation checks that both the monotonic and wall-clock deadlines are
+representable before recording work. Each invocation
+starts once, after approval if required, and must finish before the Run ends.
+The in-memory index is rebuilt from the existing ledger format on restart.
+
+The registry compiles capability and artifact schemas with each registration.
+Validators are shared across invocations, replaced with their declarations
+and rebuilt on restore. They do not change the durable manifest format.
 
 The ledger records the requested data scope on invocation and approval events.
+
+Named identities are ordinary `identity.<uuid>` principals with independent
+grants. The engine is an execution adapter. A same-principal child inherits
+attribution; a delegated child requires a live approved invocation of its
+target provider, records its caller and parent, and checks the target's grants.
+For local summaries the target invokes the artifact reader, pinned model and
+approval-gated release capability. Intermediate content is not caller output.
+
+The bundled Routines app owns scheduling, fixed inputs, trigger filters,
+admission limits and failure policy. Separate grant-free topic subscribers
+receive bounded event metadata. The host starts the scheduler after app
+bootstrap. The kernel supplies child Run limits and durable parking of prepared
+approval requests; it does not interpret cron expressions or execute workflows.
+
+An approval needed below a routine Run, by an agent tool call or a named
+identity's release step, is parked like the routine's own action instead of
+asking live trusted chrome. The host recognizes these requests by Run lineage,
+not by a label the caller supplies. The thread that needs the answer waits
+without the kernel lock and without a dispatcher worker. A decision is recorded
+durably first and then handed to that thread. Expiry is its own ledger outcome,
+`approval-expired`, and the refused Run ends as `refused`.
+
+After a restart no thread waits. The kernel ends the parent Runs as
+`interrupted` and keeps only the parked child. If the owner approves it, the
+host dispatches that one stored request and does not reconstruct the agent
+loop. The approval is consumed durably before dispatch, so a second crash
+interrupts the step instead of repeating it.
+
 Invocation input and result bodies are not duplicated into audit history; the
 ledger retains their SHA-256 digests while artifacts hold durable content.
 `all-resources` exists only as a standing grant scope. Trusted chrome presents
@@ -349,20 +399,30 @@ interface and separately expose capabilities that Chat or other granted callers
 can use. Extension points add contextual presentation; they do not turn Chat
 into the host's product ontology.
 
-Media capture, transcription, and speech synthesis are external app concerns.
-Kestral does not bundle a Media app, expose Media-specific host commands, or put
-a microphone control in Chat. A future external Media app must own its capture
-and processing flow through explicit app contracts; it cannot inherit device
-authority from Chat or bypass the sandbox and capability boundaries.
+Transcription and speech synthesis are external app concerns. Chat's composer
+offers optional dictation: after an explicit **Dictate**, it records one bounded
+clip and sends it as ordinary capability input to a granted `speech.transcribe`
+provider through the action path, as a Chat-initiated Run. Kestral bundles no
+transcription or Media app, and app surfaces receive no microphone access. A
+future external Media app must own its capture and processing flow through
+explicit app contracts; it cannot inherit device authority from Chat or bypass
+the sandbox and capability boundaries.
 
 ## Package and protocol boundary
 
-External apps own their builds, tests, dependencies, and releases; core CI
-consumes their release evidence rather than their source or package bytes.
-The in-tree Daily Review authoring example under `examples/` and the creator's
-template are core-owned qualification inputs. They exercise public package
-contracts without being bundled, auto-installed, or special-cased by runtime
-app identity. The example's qualification is not an external-app release claim.
+Apps own their builds, tests, dependencies, and versions, wherever their source
+lives. The maintainer's own apps live in `apps/` of the Kestral repository; other
+authors keep theirs in their own repositories. The folder is a place to work, not
+a trust level. The dependency goes one way:
+
+- An app uses only Kestral's public contracts: the package format, the surface
+  bridge, and the worker protocols. It does not import Kestral source or another
+  app. CI copies each app to an empty directory and builds and tests it there.
+- Kestral's product code does not mention any app in `apps/`, neither by folder
+  nor by app ID. CI refuses it. The apps are not bundled and not installed
+  automatically. Kestral's tests may use them to check the public contracts.
+
+The creator's template in `packages/create-kestral-app` follows the same rules.
 
 ```text
 app.json -- host package reader --> generic manifest -- seal --> kernel
@@ -438,6 +498,37 @@ own and revalidate the app lifecycle generation and package digest before
 committing. This keeps unrelated reads available while an app backend starts or
 a person reviews authority.
 
+### Lock order
+
+The host nests blocking locks in this order only. A path may skip a lock, but it
+never waits for one while it holds a later one:
+
+1. A transition guard: managed-app lifecycle, MCP export, or file resources.
+   These are asynchronous, never nest in each other, and are the only host locks
+   held across an approval wait.
+2. The routine store.
+3. The kernel.
+4. Chat's operation registry.
+5. The configuration.
+6. The app manager.
+7. The surface registry.
+
+The remaining stores are taken last, with no further host lock behind them: the
+conversation store, identities, file resources, dictation, MCP connection
+states, managed app data, surface state, remembered permission answers, trusted
+notices, and pending approvals.
+The MCP gateway slot and a profile's credential-refresh lock are taken before
+the configuration and never while another host lock is held.
+
+Three reads combine the kernel with state that comes after it: the app list, a
+managed-app update plan, and a surface's managed-data request. They take the
+kernel last, but only try it, and report a busy host instead of waiting.
+
+`Host` is the composition root. It creates these stores and hands each service
+only the ones it uses: Chat, routines, dictation, identities, and the managed-app
+lifecycle each have their own handle, and the smaller operations take their
+stores as arguments. Only the command adapters and startup see the whole `Host`.
+
 ## Provider and agent runtimes
 
 The bundled provider worker replaces provider-specific HTTP and stream parsing
@@ -478,14 +569,18 @@ a fresh process: a 10-second ready deadline, 120-second idle deadline, 2 MiB
 stdout-line cap, 16 KiB stderr cap, and one-second cancellation grace. The app's
 `max_duration_secs` config is constrained to 60-3600 seconds and defaults to
 600. Synchronous child invocations reset the idle deadline. The adapter excludes
-the engine itself and LLM Provider from model-visible tools, caps tool results
-at 32 KiB as explicitly untrusted data, and writes a kernel-stamped
-`agent-transcript` artifact. Host and worker protocol changes require a
+the engine itself and LLM Provider from model-visible tools, caps
+model-visible tool results at 32 KiB as explicitly untrusted data, and writes a
+kernel-stamped `agent-transcript` artifact. A worker that asks for it also
+receives each tool's declared contract, its structured result, and whether the
+provider was started. Host and worker protocol changes require a
 coordinated release; there is no compatibility fallback.
 
 Agent callbacks enter a bounded host dispatcher: eight workers, a bounded
 queue, and at most four outstanding requests per initiating app. Saturation is
-reported as an overload failure instead of spawning another OS thread. The
+reported as an overload failure instead of spawning another OS thread. A child
+that waits in the routine approval inbox releases its worker and its place in
+the limit; after approval it runs on the agent's own thread. The
 language-neutral protocol is documented for third-party agent packages in
 [Agent workers]({{ internal_link_prefix }}{% link agent-workers.md %}); Kestral Pi is its first external
 implementation, not a privileged runtime class.
@@ -495,7 +590,7 @@ implementation, not a privileged runtime class.
 The host persists one authoritative, versioned, checksummed kernel projection.
 It contains installed manifests and seals, immutable grants and revocations,
 the complete sequenced Run ledger, and artifacts with provenance. Each logical
-mutation builds candidate service views, writes the full projection, and only
+mutation builds candidate service views, commits its changes, and only
 then swaps the in-memory views. Invocation completion commits artifacts and all
 corresponding ledger events together. A definitely failed write leaves both
 memory and the previous file unchanged. If an adapter cannot determine whether
@@ -507,19 +602,30 @@ was consumed also requires restart. The previous durable snapshot remains
 authoritative, but Kestral cannot safely replay the external effect or user
 decision merely to recreate its missing terminal record.
 
+Chat, agent tool calls, surface actions, dictation, and the MCP gateway run
+invocations through one host executor and report recording failures the same
+way. A failure before dispatch is an ordinary error: provider code did not run.
+A failure after dispatch, including a failure to close the Run, says the action
+may have executed and that its effects must be verified before retrying. Kestral
+never retries it automatically. Agent engines receive that message as the tool
+error, and surface actions and dictation return it to their caller. Chat shows a
+failed reply that asks the owner to restart and check **System**; the gateway
+uses error `-32004`.
+
 Recovery validates the entire projection and fails startup rather than silently
 starting empty. Active Runs are durably ended once as `interrupted` before state
 is exposed; any prepared or executing invocation first receives a cancellation
 record. Recovery rejects impossible parent/child attribution, unmatched
 invocation outcomes, invalid grant lifetimes, and artifact provenance that does
 not agree with its Run, capability, and grant. Executable handlers are rebound
-only when recovered manifest bytes and seals match. Pending invocations, leases,
-surfaces, and event inboxes are session state and are not restored, so a crash
-cannot preserve lease authority.
+only when recovered manifest bytes and seals match. Pending invocations other
+than parked approvals, leases, surfaces, and event inboxes are session state and
+are not restored, so a crash cannot preserve lease authority.
 
-This full transactional snapshot is intentionally simpler than independent
-service files or an append-only persistence log, at the cost of rewriting all
-durable state per transition. Other host-owned stores use strict versioned JSON
+The host uses SQLite transactions for kernel state. Ordinary Run transitions
+append sequenced ledger rows and insert newly produced artifacts. Changes
+to grants, installation, retention or parked requests replace the non-ledger
+projection and append any ledger suffix in one transaction. Other host-owned stores use strict versioned JSON
 and atomic write-then-rename. App update transitions use a journal so an
 interrupted update can resume or roll back at startup. Publisher-owned app bytes
 live in host-indexed revision directories. For a declared format edge, the app
@@ -567,10 +673,16 @@ validates their profile-scoped references instead.
 
 Executable handlers are not durable, but bundled declarations can evolve
 without destructive uninstall/reinstall. A declaration-only kernel upgrade
-allows version and top-level presentation changes while requiring every
+allows version and top-level presentation changes and may append new extension
+points and capabilities after the existing ones, while requiring every existing
 capability, schema, effect, surface, grant, connector, config, artifact,
-extension, and subscription contract to remain identical. It preserves grants,
-revocations, Runs, ledger history, and artifacts atomically.
+extension point, contribution, and subscription contract to remain identical. It
+preserves grants, revocations, Runs, ledger history, and artifacts atomically.
+An appended capability starts without a grant: a provider-wide grant is replaced
+by exact grants for the capabilities it covered before. A dormant
+app restored at startup takes the same upgrade while it rebinds, and any of its
+manifest grants that has no active grant behind it is re-requested through
+trusted chrome, exactly as a plain rebind does.
 
 ## Architectural acceptance criteria
 

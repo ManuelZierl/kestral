@@ -1,3 +1,4 @@
+import { CommandError } from "$lib/commandError";
 import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -43,6 +44,9 @@ vi.mock("$lib/api", async (importOriginal) => {
     updateAppConfig: vi.fn(async (_id: string, config: unknown) => config),
     listAppArtifacts: vi.fn(async () => []),
     appSurfaceEvents: vi.fn(async () => []),
+    listGrants: vi.fn(async () => []),
+    eventInboxStatus: vi.fn(async () => ({ queued_events: 1, dropped_events: 3 })),
+    drainEventInbox: vi.fn(async () => []),
   };
 });
 
@@ -153,6 +157,33 @@ afterEach(() => {
 });
 
 describe("AppSurfaceFrame sandboxing", () => {
+  it("wakes a subscribed frame without consuming events and stops on teardown", async () => {
+    const subscriber = app();
+    subscriber.manifest.event_subscriptions = ["run-ended"];
+    const view = render(AppSurfaceFrame, props({ app: subscriber }));
+    const source = (await frame()).contentWindow!;
+    const post = vi.spyOn(source, "postMessage");
+    vi.useFakeTimers();
+    vi.mocked(api.eventInboxStatus).mockRejectedValueOnce(new CommandError("kernel_busy", "kernel busy", true));
+    window.dispatchEvent(readyEventFrom(source));
+    window.dispatchEvent(readyEventFrom(source));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(api.eventInboxStatus).toHaveBeenCalledTimes(2);
+    expect(post).toHaveBeenCalledWith(expect.objectContaining({ type: "inbox-ready" }), "*");
+    expect(api.drainEventInbox).not.toHaveBeenCalled();
+    window.dispatchEvent(requestEventFrom(source, 1, { kind: "drain-inbox", appId: "other" }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.drainEventInbox).not.toHaveBeenCalled();
+    window.dispatchEvent(requestEventFrom(source, 2, { kind: "drain-inbox" }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.drainEventInbox).toHaveBeenCalledWith({
+      app_id: "weather", surface: "panel", instance_id: "i-1",
+    });
+    await view.unmount();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(api.eventInboxStatus).toHaveBeenCalledTimes(2);
+  });
+
   it("renders a script-only sandbox with no same-origin access and no Tauri", async () => {
     render(AppSurfaceFrame, props());
     const iframe = await frame();
@@ -306,8 +337,8 @@ describe("AppSurfaceFrame guards", () => {
   it("retries surface startup automatically when the kernel is briefly busy", async () => {
     vi.useFakeTimers();
     openSurface
-      .mockRejectedValueOnce(new Error("kernel busy: another host operation owns the kernel"))
-      .mockRejectedValueOnce(new Error("kernel busy: another host operation owns the kernel"));
+      .mockRejectedValueOnce(new CommandError("kernel_busy", "kernel busy", true))
+      .mockRejectedValueOnce(new CommandError("kernel_busy", "kernel busy", true));
     render(AppSurfaceFrame, props());
 
     await vi.waitFor(() => expect(openSurface).toHaveBeenCalledOnce());
@@ -325,7 +356,7 @@ describe("AppSurfaceFrame guards", () => {
 
   it("cancels a pending kernel-busy retry when the surface unmounts", async () => {
     vi.useFakeTimers();
-    openSurface.mockRejectedValueOnce(new Error("kernel busy: another host operation owns the kernel"));
+    openSurface.mockRejectedValueOnce(new CommandError("kernel_busy", "kernel busy", true));
     const { unmount } = render(AppSurfaceFrame, props());
 
     await vi.waitFor(() => expect(openSurface).toHaveBeenCalledOnce());
@@ -337,7 +368,7 @@ describe("AppSurfaceFrame guards", () => {
 
   it("retries surface startup when host context is briefly blocked by the kernel", async () => {
     vi.useFakeTimers();
-    loadSurfaceHostContext.mockRejectedValueOnce("kernel busy: another host operation owns the kernel");
+    loadSurfaceHostContext.mockRejectedValueOnce(new CommandError("kernel_busy", "busy", true));
     render(AppSurfaceFrame, props());
 
     await vi.waitFor(() => expect(loadSurfaceHostContext).toHaveBeenCalledOnce());
@@ -349,11 +380,40 @@ describe("AppSurfaceFrame guards", () => {
     expect(await screen.findByTitle("Weather: Weather panel")).toBeTruthy();
   });
 
+  it("does not retry a config write or reply after its binding closes", async () => {
+    vi.useFakeTimers();
+    updateAppConfig.mockRejectedValueOnce(new CommandError("kernel_busy", "kernel busy", true));
+    const { unmount } = render(AppSurfaceFrame, props());
+    const iframe = await frame();
+    const post = vi.spyOn(iframe.contentWindow!, "postMessage");
+    window.dispatchEvent(requestEventFrom(iframe.contentWindow, 7, {
+      kind: "update-config", config: { profiles: [] },
+    }));
+    await vi.waitFor(() => expect(updateAppConfig).toHaveBeenCalledOnce());
+    unmount();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(updateAppConfig).toHaveBeenCalledOnce();
+    expect(post).not.toHaveBeenCalledWith(expect.objectContaining({ requestId: 7 }), "*");
+  });
+
+  it("does not replay a possibly committed write based on error text", async () => {
+    vi.useFakeTimers();
+    updateAppConfig.mockRejectedValueOnce(new Error("kernel busy after commit"));
+    render(AppSurfaceFrame, props());
+    const iframe = await frame();
+    window.dispatchEvent(requestEventFrom(iframe.contentWindow, 8, {
+      kind: "update-config", config: { profiles: [] },
+    }));
+    await vi.waitFor(() => expect(updateAppConfig).toHaveBeenCalledOnce());
+    await vi.advanceTimersByTimeAsync(3500);
+    expect(updateAppConfig).toHaveBeenCalledOnce();
+  });
+
   it("retries a config write when the kernel is briefly busy", async () => {
     vi.useFakeTimers();
     updateAppConfig
-      .mockRejectedValueOnce(new Error("kernel busy: another host operation owns the kernel"))
-      .mockRejectedValueOnce(new Error("kernel busy: another host operation owns the kernel"));
+      .mockRejectedValueOnce(new CommandError("kernel_busy", "kernel busy", true))
+      .mockRejectedValueOnce(new CommandError("kernel_busy", "kernel busy", true));
     render(AppSurfaceFrame, props());
     const iframe = await frame();
 
@@ -399,5 +459,33 @@ describe("AppSurfaceFrame guards", () => {
     expect(alert.textContent).toContain("config store unavailable");
     expect(screen.queryByTitle("Weather: Weather panel")).toBeNull();
     await waitFor(() => expect(closeSurface).toHaveBeenCalled());
+  });
+});
+
+describe("AppSurfaceFrame permission refusals", () => {
+  it("says which permission is missing and clears the notice after a success", async () => {
+    vi.mocked(api.submitAction).mockResolvedValueOnce({ run_id: "run-1", result: { kind: "refused", reason: "no-grant" } });
+    const onRefusal = vi.fn();
+    render(AppSurfaceFrame, { ...props(), onRefusal });
+    const iframe = await frame();
+    window.dispatchEvent(readyEventFrom(iframe.contentWindow));
+    const invoke = (requestId: number) => window.dispatchEvent(requestEventFrom(iframe.contentWindow, requestId, {
+      kind: "invoke",
+      capability: { provider: "weather", capability: "get_forecast" },
+      input: {},
+      data_scope: { kind: "none" },
+      goal: "Forecast",
+    }));
+
+    invoke(1);
+    expect(await screen.findByText("weather/get_forecast")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Review permissions" })).toBeTruthy();
+
+    // The page around the surface is told, so it can drop its vaguer line.
+    expect(onRefusal.mock.calls).toEqual([[true]]);
+
+    invoke(2);
+    await waitFor(() => expect(screen.queryByText("weather/get_forecast")).toBeNull());
+    expect(onRefusal.mock.calls).toEqual([[true], [false]]);
   });
 });

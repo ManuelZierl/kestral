@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
-use app_host_kernel::ids::{AppId, ArtifactTypeName, CapabilityName, SurfaceName};
+use app_host_kernel::ids::{AppId, ArtifactTypeName, CapabilityName, ResourceId, SurfaceName};
 use app_host_kernel::invocation::{CapabilityHandler, CapabilityOutcome, HandlerFailure};
 use app_host_kernel::kernel::Kernel;
 use app_host_kernel::manifest::{seal, AppManifest, ArtifactTypeDeclaration, ConnectorDeclaration};
@@ -32,12 +32,15 @@ use app_host_kernel::primitives::artifact::ArtifactDraft;
 use app_host_kernel::primitives::capability::{
     CapabilityDeclaration, CapabilityEffect, CapabilityRef,
 };
-use app_host_kernel::primitives::grant::GrantOrigin;
+use app_host_kernel::primitives::grant::{DataScope, GrantOrigin};
 use app_host_kernel::primitives::surface::{SurfaceDeclaration, SurfaceKind};
 use app_host_kernel::JsonObject;
 use app_host_kernel::KernelResult;
 
-use crate::config::{active_llm_api_key_secret, HostConfigService, LlmProfileRuntime};
+use crate::config::{
+    active_llm_api_key_secret, HostConfigService, LlmEgressZone, LlmProfileRuntime,
+    LLM_PROFILE_SECRET_PREFIX,
+};
 use crate::llm_client::{
     backend_from_profile_secrets, models_from_profile_secrets, ChatMessage, CompletionRequest,
     LlmBackend, LlmProviderError, NormalizedModel, OAuthCredential, ToolDefinition,
@@ -85,6 +88,117 @@ pub fn llm_provider_app_id() -> AppId {
 
 pub const LLM_RESPONSE_ARTIFACT_TYPE: &str = "llm-response";
 pub const NO_PROVIDER_CONFIGURED_ERROR: &str = "no LLM provider profile is configured";
+pub const LLM_PROFILE_RESOURCE_PREFIX: &str = "llm-profile:";
+pub const LLM_ZONE_LOCAL_RESOURCE_ID: &str = "llm-zone:local";
+pub const LLM_ZONE_CLOUD_RESOURCE_ID: &str = "llm-zone:cloud";
+
+pub fn llm_profile_resource_id(connector_id: &str) -> ResourceId {
+    ResourceId::new(format!("{LLM_PROFILE_RESOURCE_PREFIX}{connector_id}"))
+}
+
+pub fn llm_zone_resource_id(zone: LlmEgressZone) -> ResourceId {
+    match zone {
+        LlmEgressZone::Local => ResourceId::new(LLM_ZONE_LOCAL_RESOURCE_ID),
+        LlmEgressZone::Cloud => ResourceId::new(LLM_ZONE_CLOUD_RESOURCE_ID),
+    }
+}
+
+/// Resolve the target `(connector_id, egress_zone)` for an LLM capability
+/// invocation using `input["profile"]` or the active default profile.
+pub fn resolve_target_profile_and_zone(
+    input: &JsonObject,
+    host_config: &HostConfigService,
+) -> (Option<String>, Option<LlmEgressZone>) {
+    if let Some(requested) = input.get("profile").and_then(Value::as_str) {
+        let zone = host_config
+            .llm_profile(requested)
+            .ok()
+            .map(|profile| profile.egress_zone);
+        return (Some(requested.to_string()), zone);
+    }
+    match host_config.current_llm_profile() {
+        Ok(Some(profile)) => (Some(profile.connector_id), Some(profile.egress_zone)),
+        _ => (None, None),
+    }
+}
+
+/// Select the `DataScope` to request when invoking an `llm-provider`
+/// capability on behalf of `holder`.
+///
+/// Precedence:
+/// 1. Exact profile resource (`llm-profile:<connector_id>`) if covered by an
+///    active grant (including `AllResources`).
+/// 2. Egress zone resource (`llm-zone:local` or `llm-zone:cloud`) if covered
+///    by an active zone-scoped grant.
+/// 3. Otherwise request the exact profile resource so the kernel refuses with
+///    `NoGrant` and records the exact refused profile in the ledger.
+pub fn invocation_data_scope_for_target(
+    kernel: &Kernel,
+    holder: &AppId,
+    capability: &CapabilityRef,
+    connector_id: Option<&str>,
+    egress_zone: Option<LlmEgressZone>,
+) -> DataScope {
+    if capability.provider != llm_provider_app_id() {
+        return DataScope::None;
+    }
+    let Some(connector_id) = connector_id else {
+        return DataScope::None;
+    };
+    let profile_scope = DataScope::Resources {
+        resource_ids: vec![llm_profile_resource_id(connector_id)],
+    };
+    let zone_scope = egress_zone.map(|zone| DataScope::Resources {
+        resource_ids: vec![llm_zone_resource_id(zone)],
+    });
+    let grants: Vec<_> = kernel
+        .grants_for(holder)
+        .into_iter()
+        .filter(|grant| grant.scope.covers(capability))
+        .collect();
+    if grants
+        .iter()
+        .any(|grant| grant.data_scope.covers(&profile_scope))
+    {
+        return profile_scope;
+    }
+    if let Some(zone_scope) = zone_scope {
+        if grants
+            .iter()
+            .any(|grant| grant.data_scope.covers(&zone_scope))
+        {
+            return zone_scope;
+        }
+    }
+    profile_scope
+}
+
+fn enforce_authorized_profile_scope(
+    authorized_scope: &DataScope,
+    profile: &LlmProfileRuntime,
+) -> Result<(), HandlerFailure> {
+    match authorized_scope {
+        DataScope::None | DataScope::AllResources => Err(HandlerFailure(
+            "LLM provider invocations require a profile or egress-zone data scope".into(),
+        )),
+        DataScope::Resources { resource_ids } => {
+            let profile_id = llm_profile_resource_id(&profile.connector_id);
+            let zone_id = llm_zone_resource_id(profile.egress_zone);
+            if resource_ids
+                .iter()
+                .any(|id| id == &profile_id || id == &zone_id)
+            {
+                Ok(())
+            } else {
+                Err(HandlerFailure(format!(
+                    "authorized grant scope does not permit LLM profile '{}' (egress zone: {})",
+                    profile.connector_id,
+                    profile.egress_zone.as_str()
+                )))
+            }
+        }
+    }
+}
 
 fn object(value: Value) -> JsonObject {
     match value {
@@ -327,6 +441,10 @@ fn connector_declaration(
             .then(active_llm_api_key_secret)
             .into_iter()
             .collect(),
+        secret_prefixes: requires_secret
+            .then(|| LLM_PROFILE_SECRET_PREFIX.to_string())
+            .into_iter()
+            .collect(),
         config_schema: Some(object(json!({
             "type": "object",
             "properties": {
@@ -342,12 +460,14 @@ fn connector_declaration(
 pub fn llm_provider_manifest() -> AppManifest {
     AppManifest {
         app_id: llm_provider_app_id(),
-        version: "0.4.0".into(),
+        version: "0.5.0".into(),
         display_name: "LLM Provider".into(),
         description: "Provides generation and model discovery through broker-mediated secrets"
             .into(),
         capabilities: vec![
             CapabilityDeclaration {
+                output_data_class: None,
+                projection: false,
                 name: CapabilityName::new("llm.generate"),
                 description: "Send a chat completion request to an LLM with optional tool calls."
                     .into(),
@@ -356,6 +476,8 @@ pub fn llm_provider_manifest() -> AppManifest {
                 output_schema: Some(llm_response_schema()),
             },
             CapabilityDeclaration {
+                output_data_class: None,
+                projection: false,
                 name: CapabilityName::new("llm.models.list"),
                 description: "List models known to an LLM provider profile.".into(),
                 input_schema: models_input_schema(),
@@ -363,6 +485,8 @@ pub fn llm_provider_manifest() -> AppManifest {
                 output_schema: Some(models_output_schema()),
             },
             CapabilityDeclaration {
+                output_data_class: None,
+                projection: false,
                 name: CapabilityName::new("llm.models.refresh"),
                 description: "Refresh and list models for an LLM provider profile.".into(),
                 input_schema: models_input_schema(),
@@ -424,6 +548,32 @@ pub fn llm_provider_manifest() -> AppManifest {
 pub fn llm_provider_handlers(
     host_config: Arc<Mutex<HostConfigService>>,
 ) -> BTreeMap<CapabilityName, CapabilityHandler> {
+    llm_provider_handlers_with_backend(host_config, |secrets, profile, oauth_credential| {
+        backend_from_profile_secrets(
+            secrets,
+            &profile.connector_id,
+            profile.kind,
+            profile.base_url.clone(),
+            profile.api_key_secret_ref.is_some(),
+            oauth_credential,
+        )
+    })
+}
+
+/// `make_backend` receives the invocation's broker snapshot, the resolved
+/// profile, and the OAuth credential captured under the profile's rotation
+/// lock. Tests substitute it to observe refresh coordination without a worker.
+fn llm_provider_handlers_with_backend(
+    host_config: Arc<Mutex<HostConfigService>>,
+    make_backend: impl Fn(
+            &app_host_kernel::services::broker::SecretResolver,
+            &LlmProfileRuntime,
+            Option<String>,
+        ) -> Result<Box<dyn LlmBackend>, String>
+        + Send
+        + Sync
+        + 'static,
+) -> BTreeMap<CapabilityName, CapabilityHandler> {
     let generate_config = Arc::clone(&host_config);
     let generate_handler: CapabilityHandler = Box::new(move |input, context| {
         if context.cancellation.is_cancelled() {
@@ -432,6 +582,7 @@ pub fn llm_provider_handlers(
         let Some(profile) = resolve_profile(input, &generate_config)? else {
             return Err(HandlerFailure(NO_PROVIDER_CONFIGURED_ERROR.into()));
         };
+        enforce_authorized_profile_scope(&context.authorized_data_scope, &profile)?;
         let model = input
             .get("model")
             .and_then(Value::as_str)
@@ -453,15 +604,18 @@ pub fn llm_provider_handlers(
 
         let max_tokens = input.get("max_output_tokens").and_then(Value::as_u64);
 
-        let oauth_credential = read_profile_oauth_credential(&generate_config, &profile)?;
-        let backend = backend_from_profile_secrets(
-            &context.secrets,
-            profile.kind,
-            profile.base_url.clone(),
-            profile.api_key_secret_ref.is_some(),
-            oauth_credential,
-        )
-        .map_err(|e| HandlerFailure(format!("LLM backend init failed: {e}")))?;
+        let lock = rotation_lock(&generate_config, &profile)?;
+        let _rotation = lock
+            .as_ref()
+            .map(|lock| lock.lock())
+            .transpose()
+            .map_err(|_| HandlerFailure("OAuth coordinator poisoned".into()))?;
+        let oauth_credential = capture_credentials(&generate_config, &profile, &context.secrets)?;
+        if context.cancellation.is_cancelled() {
+            return Err(HandlerFailure("LLM request cancelled".into()));
+        }
+        let backend = make_backend(&context.secrets, &profile, oauth_credential.clone())
+            .map_err(|e| HandlerFailure(format!("LLM backend init failed: {e}")))?;
 
         let request = CompletionRequest {
             model,
@@ -488,6 +642,7 @@ pub fn llm_provider_handlers(
             &|| context.cancellation.is_cancelled(),
             &generate_config,
             &profile,
+            oauth_credential.as_deref(),
         );
         let response = response?;
         if context.cancellation.is_cancelled() {
@@ -556,14 +711,13 @@ fn resolve_profile(
         }
     };
 
-    // The broker exposes only the active profile's synthetic credential.
     if !is_active_default
-        && (profile.api_key_secret_ref.is_some() || profile.oauth_secret_ref.is_some())
+        && !guard
+            .llm_profile_cloud_egress_allowed(&profile.connector_id)
+            .map_err(HandlerFailure)?
     {
         return Err(HandlerFailure(format!(
-            "LLM profile '{}' was pinned for this request but is no longer \
-             the active default, so its credential is unavailable. Retry with \
-             the current default profile.",
+            "cloud LLM profile '{}' requires data-egress acknowledgement in Settings before it can be used",
             profile.connector_id
         )));
     }
@@ -577,28 +731,38 @@ fn models_handler(host_config: Arc<Mutex<HostConfigService>>, refresh: bool) -> 
         }
         let profile = resolve_profile(input, &host_config)?
             .ok_or_else(|| HandlerFailure(NO_PROVIDER_CONFIGURED_ERROR.into()))?;
+        enforce_authorized_profile_scope(&context.authorized_data_scope, &profile)?;
         let needs_api_key = profile.api_key_secret_ref.is_some();
-        let oauth_credential = read_profile_oauth_credential(&host_config, &profile)?;
+        let lock = rotation_lock(&host_config, &profile)?;
+        let _rotation = lock
+            .as_ref()
+            .map(|lock| lock.lock())
+            .transpose()
+            .map_err(|_| HandlerFailure("OAuth coordinator poisoned".into()))?;
+        let oauth_credential = capture_credentials(&host_config, &profile, &context.secrets)?;
+        if context.cancellation.is_cancelled() {
+            return Err(HandlerFailure("LLM models request cancelled".into()));
+        }
         let result = models_from_profile_secrets(
             &context.secrets,
+            &profile.connector_id,
             profile.kind,
             profile.base_url.clone(),
-            profile.default_model.clone(),
             needs_api_key,
-            oauth_credential,
+            oauth_credential.clone(),
             refresh,
         );
         let (models, update) = match result {
             Ok(value) => value,
             Err(error) => return Err(HandlerFailure(format!("LLM models call failed: {error}"))),
         };
-        let models =
-            models.map_err(|error| HandlerFailure(format!("LLM models call failed: {error}")))?;
-        // Persist any OAuth rotation best-effort: a transient host-config lock
-        // must not discard a successful result (the write retries next call).
-        if let Err(error) = persist_oauth_credential(&host_config, &profile, update) {
-            eprintln!("[llm-provider] {}", error.0);
-        }
+        let models = finish_listing(
+            &host_config,
+            &profile,
+            oauth_credential.as_deref(),
+            models,
+            update,
+        )?;
         if context.cancellation.is_cancelled() {
             return Err(HandlerFailure("LLM models request cancelled".into()));
         }
@@ -611,6 +775,17 @@ fn models_handler(host_config: Arc<Mutex<HostConfigService>>, refresh: bool) -> 
 
 // Model variants are host profile metadata. Keep the sealed 0.3 capability
 // contract stable while Settings uses the richer direct discovery view.
+fn finish_listing(
+    config: &Arc<Mutex<HostConfigService>>,
+    profile: &LlmProfileRuntime,
+    previous: Option<&str>,
+    models: Result<Vec<NormalizedModel>, LlmProviderError>,
+    update: Option<OAuthCredential>,
+) -> Result<Vec<NormalizedModel>, HandlerFailure> {
+    persist_oauth_credential(config, profile, previous, update)?;
+    models.map_err(|error| HandlerFailure(format!("LLM models call failed: {error}")))
+}
+
 fn models_capability_result(models: Vec<NormalizedModel>, refreshed: bool) -> Value {
     let models = models
         .into_iter()
@@ -627,43 +802,78 @@ fn models_capability_result(models: Vec<NormalizedModel>, refreshed: bool) -> Va
     json!({"models": models, "refreshed": refreshed})
 }
 
-fn read_profile_oauth_credential(
+fn rotation_lock(
     host_config: &Arc<Mutex<HostConfigService>>,
     profile: &LlmProfileRuntime,
-) -> Result<Option<String>, HandlerFailure> {
+) -> Result<Option<Arc<Mutex<()>>>, HandlerFailure> {
     if profile.oauth_secret_ref.is_none() {
         return Ok(None);
     }
-    host_config
-        .lock()
-        .map_err(|_| HandlerFailure("host config lock poisoned".into()))?
-        .read_llm_profile_oauth_credential(&profile.connector_id)
-        .map_err(HandlerFailure)
+    Ok(Some(
+        host_config
+            .lock()
+            .map_err(|_| HandlerFailure("host config lock poisoned".into()))?
+            .oauth_lock(&profile.connector_id),
+    ))
 }
 
-fn persist_credential_update(
+fn capture_credentials(
     host_config: &Arc<Mutex<HostConfigService>>,
     profile: &LlmProfileRuntime,
-    backend: &dyn LlmBackend,
-) -> Result<(), HandlerFailure> {
-    let update = backend
-        .take_credential_update()
-        .map_err(|error| HandlerFailure(format!("read OAuth rotation failed: {error}")))?;
-    persist_oauth_credential(host_config, profile, update)
+    resolver: &app_host_kernel::services::broker::SecretResolver,
+) -> Result<Option<String>, HandlerFailure> {
+    let config = host_config
+        .lock()
+        .map_err(|_| HandlerFailure("host config lock poisoned".into()))?;
+    if !config
+        .llm_profile_cloud_egress_allowed(&profile.connector_id)
+        .map_err(HandlerFailure)?
+    {
+        return Err(HandlerFailure(
+            "provider egress acknowledgement changed".into(),
+        ));
+    }
+    let oauth = if profile.oauth_secret_ref.is_some() {
+        config
+            .read_llm_profile_oauth_credential(&profile.connector_id)
+            .map_err(HandlerFailure)?
+    } else {
+        None
+    };
+    let expected = if profile.api_key_secret_ref.is_some() {
+        Some(
+            resolver
+                .resolve(&crate::config::llm_profile_api_key_secret(
+                    &profile.connector_id,
+                ))
+                .map_err(|error| HandlerFailure(format!("missing configured API key: {error}")))?,
+        )
+    } else {
+        oauth.as_deref()
+    };
+    config
+        .require_current_credential(profile, expected)
+        .map_err(HandlerFailure)?;
+    Ok(oauth)
 }
 
 fn persist_oauth_credential(
     host_config: &Arc<Mutex<HostConfigService>>,
     profile: &LlmProfileRuntime,
+    expected: Option<&str>,
     update: Option<OAuthCredential>,
 ) -> Result<(), HandlerFailure> {
     let Some(update) = update else {
         return Ok(());
     };
     let serialized = update.serialize().map_err(HandlerFailure)?;
-    host_config
+    let mut config = host_config
         .lock()
-        .map_err(|_| HandlerFailure("host config lock poisoned".into()))?
+        .map_err(|_| HandlerFailure("host config lock poisoned".into()))?;
+    config
+        .require_current_credential(profile, expected)
+        .map_err(HandlerFailure)?;
+    config
         .write_llm_profile_oauth_credential_persisted(&profile.connector_id, serialized)
         .map_err(|error| HandlerFailure(format!("persist OAuth rotation failed: {error}")))
 }
@@ -684,14 +894,14 @@ fn complete_provider_request_and_persist(
     is_cancelled: &dyn Fn() -> bool,
     host_config: &Arc<Mutex<HostConfigService>>,
     profile: &LlmProfileRuntime,
+    expected: Option<&str>,
 ) -> Result<crate::llm_client::LlmResponse, HandlerFailure> {
     let result = complete_provider_request(backend, request, on_delta, is_cancelled)
         .map_err(|error| HandlerFailure(error.to_string()));
-    // Persist any OAuth rotation best-effort: a transient host-config lock must
-    // not discard a successful completion (the write retries next call).
-    if let Err(error) = persist_credential_update(host_config, profile, backend) {
-        eprintln!("[llm-provider] {}", error.0);
-    }
+    let update = backend
+        .take_credential_update()
+        .map_err(|error| HandlerFailure(format!("read OAuth rotation failed: {error}")))?;
+    persist_oauth_credential(host_config, profile, expected, update)?;
     result
 }
 

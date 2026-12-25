@@ -76,6 +76,8 @@ fn managed_proposal_scope_is_exact_under_an_all_resources_grant() {
     let provider = AppId::new("com.example.data");
     let consumer = AppId::new("chat");
     let capability = CapabilityDeclaration {
+        output_data_class: None,
+        projection: false,
         name: proposal.capability.clone(),
         description: proposal.description.clone(),
         input_schema: crate::package::managed_proposal_input_schema(&proposal),
@@ -162,7 +164,7 @@ fn managed_proposal_scope_is_exact_under_an_all_resources_grant() {
         .unwrap()
         .clone();
     assert_eq!(
-        managed_data_invocation_data_scope(&kernel, &capability_ref, &input),
+        declared_invocation_data_scope(&kernel, &capability_ref, &input),
         Some(DataScope::Resources {
             resource_ids: vec![ResourceId::new(
                 "app-data:com.example.data:items:record:11111111-1111-4111-8111-111111111111",

@@ -1,7 +1,8 @@
 <script lang="ts">
   import type { Artifact } from "$lib/api";
+  import { purgePayload } from "$lib/stores/artifacts";
   import ArtifactRenderer from "$lib/stuff/ArtifactRenderer.svelte";
-  import { artifactPreview } from "$lib/stuff/artifactRenderer";
+  import { artifactPreview, artifactTitle } from "$lib/stuff/artifactRenderer";
   import ProvenanceLine from "$lib/stuff/ProvenanceLine.svelte";
 
   interface Props {
@@ -10,6 +11,9 @@
     chatCanAccess: boolean;
     grantingChatAccess: boolean;
     onGrantChat: () => void;
+    memory?: { id: string; name: string; allowed: boolean }[];
+    requestingMemory?: boolean;
+    onAddToMemory?: (providerId: string) => void;
     highlighted?: boolean;
   }
 
@@ -19,10 +23,28 @@
     chatCanAccess,
     grantingChatAccess,
     onGrantChat,
+    memory = [],
+    requestingMemory = false,
+    onAddToMemory,
     highlighted = false,
   }: Props = $props();
 
   let copied = $state(false);
+  let confirming = $state(false);
+  let purging = $state(false);
+  let failure = $state("");
+
+  async function purge() {
+    purging = true;
+    failure = "";
+    try {
+      await purgePayload(artifact.artifact_id);
+    } catch (error) {
+      failure = String(error);
+    } finally {
+      purging = false;
+    }
+  }
   let resetTimer: ReturnType<typeof setTimeout> | undefined;
 
   async function copyId() {
@@ -49,7 +71,7 @@
 >
   <div class="heading">
     <div class="title">
-      <h2>{artifact.title}</h2>
+      <h2>{artifactTitle(artifact)}</h2>
       <span>{artifact.artifact_type}</span>
     </div>
     <div class="heading-actions">
@@ -98,21 +120,52 @@
           </svg>
         {/if}
       </button>
-      {#if chatCanAccess}
+      {#if artifact.purge}
+        <span class="access-status">Purged</span>
+      {:else if chatCanAccess}
         <span class="access-status">Available to Chat</span>
       {:else}
         <button type="button" disabled={!chatAccessReady || grantingChatAccess} onclick={onGrantChat}>
           {!chatAccessReady ? "Checking…" : grantingChatAccess ? "Requesting…" : "Allow Chat"}
         </button>
       {/if}
+      {#if !artifact.purge && chatAccessReady}
+        {#each memory.filter((provider) => !provider.allowed) as provider (provider.id)}
+          <button type="button" disabled={requestingMemory} onclick={() => onAddToMemory?.(provider.id)}>
+            {memory.length > 1 ? `Add to ${provider.name}` : "Add to memory"}
+          </button>
+        {/each}
+      {/if}
     </div>
   </div>
   <p class="preview">{artifactPreview(artifact)}</p>
+  {#if !artifact.purge}
+    {#each memory.filter((provider) => provider.allowed) as provider (provider.id)}
+      <p class="memory-hint">
+        Chat may add this to {provider.name}. To copy it, ask Chat:
+        “Add artifact {artifact.artifact_id} to {provider.name}.”
+      </p>
+    {/each}
+  {/if}
   <ProvenanceLine {artifact} />
-  <details>
-    <summary>View raw data</summary>
-    <ArtifactRenderer {artifact} />
-  </details>
+  {#if artifact.purge}
+    <p class="preview">Content SHA-256: {artifact.purge.content_sha256}</p>
+  {:else}
+    <details>
+      <summary>View raw data</summary>
+      <ArtifactRenderer {artifact} />
+    </details>
+    <div class="purge">
+      {#if confirming}
+        <p>Remove this title and content permanently from the active workspace? Run history and provenance remain. Backups and existing copies are unaffected.</p>
+        <button type="button" class="danger" disabled={purging} onclick={purge}>Purge permanently</button>
+        <button type="button" disabled={purging} onclick={() => { confirming = false; failure = ""; }}>Cancel</button>
+        {#if failure}<p role="alert">{failure}</p>{/if}
+      {:else}
+        <button type="button" class="danger" onclick={() => confirming = true}>Purge content</button>
+      {/if}
+    </div>
+  {/if}
 </article>
 
 <style>
@@ -148,8 +201,9 @@
     gap: 0.75rem;
   }
   .heading-actions {
-    flex-shrink: 0;
+    min-width: 0;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 0.5rem;
   }
@@ -191,6 +245,11 @@
   .copy-id.copied {
     color: var(--color-success-text);
   }
+  .memory-hint {
+    overflow-wrap: anywhere;
+    color: var(--color-text-muted);
+    font-size: 0.9rem;
+  }
   .access-status {
     color: var(--color-success-text);
     font-size: 0.82rem;
@@ -206,6 +265,25 @@
     font: inherit;
     font-size: 0.82rem;
     font-weight: 650;
+  }
+  button.danger {
+    border-color: var(--color-danger-border);
+    background: var(--color-danger-soft);
+    color: var(--color-danger-text);
+  }
+  .purge {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 0.75rem;
+    margin-top: 0.9rem;
+    padding-top: 0.75rem;
+    border-top: 1px solid var(--color-border-subtle);
+  }
+  .purge p {
+    flex-basis: 100%;
+    margin: 0;
+    font-size: 0.85rem;
   }
   button:disabled {
     cursor: wait;

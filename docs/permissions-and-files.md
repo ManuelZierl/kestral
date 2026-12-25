@@ -5,11 +5,165 @@ parent: Using Kestral
 nav_order: 4
 ---
 
+{% assign internal_link_prefix = "" %}{% assign jekyll_major = jekyll.version | split: "." | first %}{% if jekyll_major == "3" %}{% assign internal_link_prefix = site.baseurl %}{% endif %}
+
 # Permissions, artifacts, and file resources
 {: .no_toc }
 
 1. TOC
 {:toc}
+
+## Named identities
+
+An identity is a named assistant with its own model, instructions and
+permissions. It is not a Kestral profile, which separates whole workspaces, or
+a model profile, which only chooses a model for Chat.
+
+In **Settings → Identities**, choose a name, installed agent app, model
+connector, instructions and skills. The form shows whether the selected
+connector is local or cloud. Review the engine and model permissions in
+Trusted Chrome. Names are unique and have at most 40 characters.
+
+### Use an identity in Chat
+
+Choose the identity under **Identity** in an empty Chat thread. The choice
+cannot change after the first message or while a message is running. Start a new
+chat to use another identity. Threads without a named identity run as Chat with
+Chat's own permissions. Dictation always uses Chat's own transcription
+permission.
+
+A thread bound to an identity can use only the tools, files, artifacts and
+model granted to that identity. Permissions of Chat and of other identities do
+not apply, also for work that the agent engine starts. Chat's **Model profile**
+and **Agent engine** choices do not apply either, so Chat hides them there.
+The identity's instructions and skills replace Chat's assistant instructions.
+Without them, the identity uses the instructions from **Settings → Chat**.
+
+### Local-only and Cloud-enabled
+
+Chat's header names who runs the next message and shows one of these labels.
+**Settings → Identities** shows the same label for each identity.
+
+| Label | Meaning |
+|:------|:--------|
+| **Local-only** | Every active model permission is for a model on this device or your local network. |
+| **Cloud-enabled** | At least one active permission allows a cloud model. |
+| **No model access** | No model is available with the current permissions and settings. |
+
+Kestral derives the label from the active permissions, not from the identity's
+name. It changes when you grant or revoke a permission, or when one expires. For
+a thread without a named identity, the label also covers the model that the next
+message would ask to use. Chat can be **Cloud-enabled** with a local model
+selected, because it still holds permission for a cloud model.
+
+The label covers model requests only. Other apps and tool servers that the
+identity may use can still reach the internet, and the label does not isolate a
+native worker's operating-system access. See the
+[trust model]({{ internal_link_prefix }}{% link trust-model.md %}).
+
+If a connector moves between local and cloud after you created the identity,
+Kestral refuses new messages with it. Delete the identity and create a new one.
+
+### Manage an identity
+
+Open **Permissions** on an identity to see everything granted to it, and who may
+ask it. **Manage permissions** opens its section in **Settings → Permissions**,
+where you grant files, artifacts and tools to each identity separately.
+
+**Edit** changes the name, instructions and skills without touching
+permissions. Changing the agent app or model removes every permission of the
+identity after you confirm, then asks for the two it needs to run; grant files
+and tools again. A local identity cannot move to a cloud model, because its
+chats would be sent there.
+
+An identity whose permission or agent app is missing says **Cannot run**.
+Turning an agent app off lists the identities that use it, and turning it on
+again asks for their permissions. **Delete identity** lists its chats, which
+stay readable but cannot send, and its routines, which are paused.
+
+### Ask another identity
+
+For example, give Finance Local access to a statement
+artifact and a local model. Only an identity created with a local model can be
+asked. To ask from another identity, grant the caller
+Finance Local's exact `identity.ask` capability with no resource scope and
+**Requires approval**. Supply `question` and `artifact_id`. The target must
+have its own `artifacts.read` permission for that ID, and its own approved
+`identity.release_summary` permission. Review the proposed summary, recipient
+and source in Trusted Chrome. Deny release if it contains private details.
+Approval shares that text and stores a standard summary artifact. This flow
+does not give the caller a read grant for the source.
+
+## Routines
+
+Open **Routines** and choose **Create routine**. Choose who the routine runs as,
+the app and its action, and fill in the inputs. A file or folder is chosen by
+name. **Edit inputs as JSON** shows the raw input. The holder needs its own
+grant: the form says when it is missing and offers **Grant permission…**, which
+asks you in Trusted Chrome for exactly that action and those resources.
+
+Under **Repeat**, choose an interval, **Every day** at your local time, **New
+files in a folder**, or, for advanced use, a five-field UTC cron schedule (such
+as `0 9 * * 1-5` for weekday mornings) or an event. A daily time is stored in
+UTC, so it moves by one hour when your zone changes to or from summer time.
+
+An event **Topic** is a Run ledger event kind, such as `run-ended`, or
+`app-data-changed`. Run events from the routine's own holder never trigger it.
+Folder events need a watched folder. Each scan reports new files as `created`
+and removed files as `deleted`. Edits, renames and mixed changes in one scan are
+`updated`. With no **Change kinds** selected, every change triggers the routine,
+including a deletion. The event triggers the configured input; it does not read
+or insert file contents. Events are bounded, may coalesce, and are lost on
+restart. Missed schedule ticks are not replayed individually.
+
+A card shows the schedule, the next run, the last result with **View run** and
+links to its artifacts, and the history. History keeps a short excerpt of each
+result, at most 400 characters, in the routines file of your Kestral profile.
+**Edit** keeps the history and the runs already counted. **Delete** cancels an
+open run and removes the routine and its history. **Test now** is a real
+invocation and counts toward the limit. Successful runs raise no notice.
+
+Under **Limits**, set runs per period, runs at the same time, tool and model
+calls per run, and failures in a row. Each limit applies to one routine. Calls
+count every nested and delegated child below one routine Run. Reaching the run,
+call or failure limit pauses the routine and records a trusted notice with the
+reason; the card says when a run slot is free again. Across routines, one holder
+has at most eight active routine Runs. Further starts are skipped, and **Test
+now** is refused. **Pause** cancels active work cooperatively. **Resume** resets
+the failure counter, not the counted runs.
+
+A run that needs approval does not interrupt you. It appears under **Waiting
+for your approval** on the Routines page and in the pending approvals banner,
+and waits until you choose **Review…** and answer, or the wait time passes.
+The host must be running to trigger work. A running backend-only server can
+continue with the desktop closed; quitting the only host stops scheduling.
+
+### Approvals inside a routine
+
+A routine that runs an agent can reach steps with their own **Requires
+approval** permission, such as a tool call. Those steps wait in the same inbox,
+even when no owner is connected. The inbox shows the exact input of each step.
+**Allow once** lets that step run once and the agent continues. **Deny** tells
+the agent that the step was refused; it can finish without it.
+
+- **Approval expiry** is one deadline for the whole routine Run, counted from its
+  start. A step expires up to ten minutes before that, but never earlier than
+  half of the remaining time, so the agent can still finish. An answer never
+  extends a deadline. The default is five minutes. Set a longer time, and a
+  child Run limit above zero, for an agent that works while you are away.
+- Waiting for you does not use up the agent's own time limit. It does occupy
+  the routine's slot, so further triggers are skipped meanwhile.
+- An unanswered request is recorded as **expired** and its action never runs.
+  A Run that ends for this reason does not count toward the failure limit. A
+  request you deny does count.
+- **Pause** withdraws every waiting request of the routine.
+
+If Kestral restarts while a step waits, the request stays in the inbox with the
+same input and deadline, but the agent's work is lost. Kestral marks the
+routine Run as interrupted and pauses the routine. You can still allow the
+waiting step: only that step runs, once, and the agent does not continue. Check
+the routine history before you choose **Resume**. A waiting request for a tool
+server's tool does not survive a restart, because tool servers disconnect.
 
 ## How grants work
 
@@ -108,22 +262,18 @@ and leaves it unchecked by default. Each update is a Run. Chat also revalidates
 the update's original grant before every send, so revocation disables stored
 text and a replacement grant does not revive it.
 
-Grant interaction policies govern delegated access. Clicking an action in the
-provider app's own surface is already your explicit instruction, so Kestral
-does not show a `notify` notice for that same-app action. If the policy requires
-approval, the click itself is enough only for an action declared `read-only` or
-`local-write`. An action declared `unspecified`, `external-write`, or
-`destructive` still opens trusted chrome for confirmation. Every action still
+Kestral skips `notify` notices for same-provider surface actions. If the policy
+requires approval, trusted chrome asks you before each invocation, even for
+reads and local writes. Every action still
 follows the normal validated Run path and is auditable. Calls from another app,
 Chat or an LLM workflow, an agent, automation, or other programmatic code
 continue to use the grant's configured silent, notify, or approval-required
 policy.
 
 {: .warning }
-This shortcut is not proof that a person clicked. Effect labels come from the
-installed provider, and a custom surface can submit its declared intent through
-the bridge without a verifiable browser user gesture. Treat custom apps as code
-you trust; the alpha does not make this exception a malicious-app sandbox.
+For a custom app's own reads and local writes you may see two prompts.
+The first confirms you want to forward the request. The second approves
+the invocation when required by the grant. Effect labels come from the app.
 
 ## Let Chat use artifacts
 
@@ -154,23 +304,66 @@ selected artifacts or explicitly change to **All current and future artifacts**.
 The **Add permission** form requires that broad artifact choice; use the
 Artifacts page for a narrower selection.
 
+## Find and purge artifacts
+
+**Artifacts** lists the newest first, with the time, 20 to a page. Every model
+call leaves a record of its answer; these stay out of the list until you select
+**Show model replies**. **Made by** names the producing app, and **View run**
+opens the run in **System**.
+
+**Purge content** removes one artifact's title and content after a second
+confirmation. Chat cannot read a purged artifact and is told so without asking
+you to approve the attempt.
+
+Under **Retention**, choose a type and the number of days to keep it. The page
+shows how many artifacts will be purged as soon as you apply it. Later ones are
+purged when Kestral starts after they reach that age. A blank number turns
+automatic purge off.
+
 ## Share a file or folder
 
 Do not grant an app an arbitrary path. Instead:
 
 1. Open **Settings → File resources**.
 2. Choose **Add file** or **Add folder** and select the resource in the trusted
-   file picker.
-3. Select an installed app.
-4. Grant only the operation it needs: list, read, create or replace, or delete.
+   file picker. In the browser against a backend-only server, enter the full
+   path on the server under **File or folder path on the Kestral host** and
+   choose **Register host path**; `~` is not expanded.
+3. Under **App access**, choose the app after **Allow**.
+4. Check only what it needs: **List files**, **Read**, **Read in parts**,
+   **Create or replace files**, or **Delete files**. A checked box shows current
+   access; unchecking it revokes that access. The card also lists every app that
+   has access.
 5. Review the resulting entry under **Settings → Permissions**.
 
+A card marked **Missing** points at a file or folder that was moved or deleted.
+Chat is told it is missing, and a call for it is refused before you are asked
+to approve anything.
+
+For a registered folder, **Watch for file changes** is an explicit opt-in.
+Kestral polls opted-in folders in the host background (whether the desktop
+surface is open or not) with a bounded metadata-only scan. Added, changed and
+deleted regular files publish an `app-data-changed` event from File Broker using
+the exact folder resource ID; file names, contents, and paths are not included.
+Watching does not grant an app any additional read or write access, and the
+same switch turns it off.
+
 The File Broker keeps the canonical path in host-owned settings. Apps receive a
-bounded resource view and must call the broker with the resource ID. Different
+bounded resource view and must call the broker with the resource ID. When Chat
+may use a resource, the model receives that ID together with the file or folder
+name, so that it can tell resources apart. File errors name the resource and the
+relative path, never the location on the host. Different
 files and folders can be granted to different apps independently.
 One list call accepts at most 1,024 directory entries. Reads and create-or-replace
 writes accept at most 1 MiB per call; register a narrower folder or split larger
-work instead of sending an unbounded broker request.
+work instead of sending an unbounded broker request. **Read in parts** lets an
+app read a larger file in ranges. The first range returns a file version, and
+Kestral refuses every further range once the file has changed, so an app never
+joins parts of two versions. **Read** does not include it.
+The broker syncs a temporary file in the same directory and renames it over
+the target in one step. A failed rename leaves the original in place. If
+the write succeeds but directory sync fails, check the file before retrying:
+the new contents are visible but may not survive a power loss.
 
 Grant access to **Chat** when you want a conversation to use that file or
 folder. Chat and the optional Agent Engine pass the selected resource ID through
@@ -189,6 +382,8 @@ underlying file or folder.
 File-resource grants constrain calls through the File Broker. They cannot
 constrain an unsandboxed native backend that reads the filesystem directly.
 
-Audio capture is unrelated to the File Broker. Kestral does not bundle Media or
-microphone capture; a future external Media app needs its own explicit device
-and data-access design.
+Audio capture is unrelated to the File Broker. Chat's optional dictation keeps
+its bounded clip in memory and sends it only to a granted `speech.transcribe`
+provider; it creates no file resource. App surfaces have no microphone access,
+and a future external Media app needs its own explicit device and data-access
+design.

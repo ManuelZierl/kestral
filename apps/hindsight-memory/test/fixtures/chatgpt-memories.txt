@@ -1,0 +1,4 @@
+- Prefers metric units
+- Has a dog named Pixel
+
+- Prefers metric units

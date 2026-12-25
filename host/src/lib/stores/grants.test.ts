@@ -1,3 +1,4 @@
+import { CommandError } from "$lib/commandError";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { get } from "svelte/store";
 
@@ -73,12 +74,29 @@ describe("grants store", () => {
 
   it("retries a transient busy read after a successful mutation", async () => {
     vi.mocked(listGrants)
-      .mockRejectedValueOnce(new Error("kernel busy: another host operation owns the kernel"))
+      .mockRejectedValueOnce(new CommandError("kernel_busy", "kernel busy", true))
       .mockResolvedValueOnce([grant]);
 
     await revokeGrantAndRefresh("grant-1");
 
     expect(listGrants).toHaveBeenCalledTimes(2);
     expect(get(grants)).toEqual([grant]);
+  });
+
+  it("reads again when the next permission expires", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(listGrants).mockResolvedValue([
+        { ...grant, expires_at: new Date(Date.now() + 60_000).toISOString() },
+      ]);
+      await refreshGrants();
+      vi.mocked(listGrants).mockResolvedValue([{ ...grant, status: "expired" as never }]);
+
+      await vi.advanceTimersByTimeAsync(61_000);
+
+      expect(get(grants)[0]?.status).toBe("expired");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

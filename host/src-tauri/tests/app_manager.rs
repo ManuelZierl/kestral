@@ -26,7 +26,7 @@ use app_host_kernel::services::chrome::{
     EventSubscriptionPrompt, GrantIssuancePrompt, TrustedChrome,
 };
 
-use host_lib::app_manager::{AppManager, AppStatusView};
+use host_lib::app_manager::{AppManager, AppStatus, AppStatusView};
 use host_lib::config::HostConfigService;
 use host_lib::surface_ui::SurfaceUiRegistry;
 
@@ -193,6 +193,8 @@ fn install_notes_provider(kernel: &mut Kernel) {
         display_name: "Notes".into(),
         description: "Test provider".into(),
         capabilities: vec![CapabilityDeclaration {
+            output_data_class: None,
+            projection: false,
             name: CapabilityName::new("create"),
             description: "Create a note".into(),
             input_schema: json!({"type": "object"}).as_object().unwrap().clone(),
@@ -265,7 +267,7 @@ fn install_activates_and_issues_the_confirmed_grant() {
     assert_eq!(harness.kernel.grants_for(&app_id).len(), 1);
 
     let view = harness.view("com.example.installed").unwrap();
-    assert_eq!(view.status, "active");
+    assert_eq!(view.status, AppStatus::Active);
     assert!(!view.bundled);
     assert!(view.removable);
     assert_eq!(view.signature, "unsigned");
@@ -317,7 +319,8 @@ fn package_capability_is_available_to_chat_under_an_explicit_consumer_grant() {
     let provider = AppId::new(LIFECYCLE_FIXTURE_ID);
     let status = harness.view(provider.as_str()).unwrap();
     assert_eq!(
-        status.status, "active",
+        status.status,
+        AppStatus::Active,
         "detail: {:?}",
         status.status_detail
     );
@@ -435,7 +438,7 @@ fn deny_installs_the_app_but_issues_no_grant() {
     assert!(harness.kernel.installed_app(&app_id).is_ok());
     assert_eq!(harness.kernel.grants_for(&app_id).len(), 0);
     let view = harness.view("com.example.denied").unwrap();
-    assert_eq!(view.status, "needs-permissions");
+    assert_eq!(view.status, AppStatus::Active);
     assert_eq!(view.missing_permissions, 1);
 }
 
@@ -462,7 +465,7 @@ fn disable_removes_all_active_authority_and_enable_restores_it() {
     assert_eq!(harness.kernel.grants_for(&app_id).len(), 0);
     assert_eq!(
         harness.view("com.example.toggle").unwrap().status,
-        "disabled"
+        AppStatus::Disabled
     );
 
     // Enable: back in the kernel with its grant re-issued.
@@ -478,7 +481,10 @@ fn disable_removes_all_active_authority_and_enable_restores_it() {
     assert!(harness.kernel.installed_app(&app_id).is_ok());
     assert_eq!(harness.kernel.grants_for(&app_id).len(), 1);
     assert_eq!(harness.chrome.grant_prompts.load(Ordering::SeqCst), 2);
-    assert_eq!(harness.view("com.example.toggle").unwrap().status, "active");
+    assert_eq!(
+        harness.view("com.example.toggle").unwrap().status,
+        AppStatus::Active
+    );
 }
 
 #[test]
@@ -671,7 +677,7 @@ fn failed_backend_startup_leaves_the_app_installed_but_failed() {
         "must not be active"
     );
     let view = harness.view("com.example.badbackend").unwrap();
-    assert_eq!(view.status, "failed");
+    assert_eq!(view.status, AppStatus::Failed);
     assert!(view.status_detail.is_some());
     assert!(harness.manager.records().count() == 1);
 }
@@ -734,3 +740,28 @@ fn bundled_apps_are_marked_and_not_removable() {
 }
 mod support;
 use support::*;
+
+#[test]
+fn a_restored_app_whose_backend_did_not_start_is_failed_not_active() {
+    let mut harness = Harness::new("dormant", true);
+    let store = Arc::new(app_host_kernel::durable::MemoryKernelStateStore::default());
+    let chrome = harness.chrome.clone();
+    harness.kernel = Kernel::with_state_store(chrome.clone(), store.clone()).unwrap();
+    install_notes_provider(&mut harness.kernel);
+    let dir = harness.scratch_root().join("pkg");
+    write_package(&dir, none_package("com.example.dormant", "1.0.0"));
+    harness.install(&dir).unwrap();
+
+    // A restart restores the registration; handlers return only on activation.
+    harness.kernel = Kernel::with_state_store(chrome, store).unwrap();
+    harness
+        .manager
+        .record_failure("com.example.dormant", "backend would not start".into());
+
+    let view = harness.view("com.example.dormant").unwrap();
+    assert_eq!(view.status, AppStatus::Failed);
+    assert_eq!(
+        view.status_detail.as_deref(),
+        Some("backend would not start")
+    );
+}

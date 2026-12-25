@@ -121,14 +121,14 @@ describe("LlmProviderSettings OAuth", () => {
     render(LlmProviderSettings);
 
     await fireEvent.click(screen.getByRole("button", { name: "Add another provider" }));
-    const profileId = (screen.getByLabelText("Profile id") as HTMLInputElement).value;
+    await fireEvent.input(screen.getByLabelText("Name"), { target: { value: "Home server" } });
     await fireEvent.click(screen.getByRole("checkbox", { name: "Use as Chat default" }));
     await fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() => {
       expect(upsertConnectorConfig).toHaveBeenCalled();
       expect(updateHostConfig).toHaveBeenCalledWith({
-        host: { default_llm_profile: profileId.replace("llm-provider/", "") },
+        host: { default_llm_profile: "Home server" },
       });
     });
   });
@@ -214,6 +214,28 @@ describe("LlmProviderSettings default profile", () => {
     });
   });
 
+  it("lets a saved non-default cloud profile accept egress without becoming the default", async () => {
+    connectorConfigs.set(providers);
+    render(LlmProviderSettings);
+
+    await fireEvent.click(await screen.findByRole("button", { name: "Accept data sharing" }));
+
+    expect(updateHostConfig).toHaveBeenCalledWith({
+      host: { cloud_llm_egress_accepted_profiles: ["llm-provider/work-openai"] },
+    });
+  });
+
+  it("does not offer separate egress acceptance once a cloud profile is acknowledged", () => {
+    const current = config();
+    current.host.cloud_llm_egress_accepted_profiles = ["llm-provider/work-openai"];
+    hostConfig.set(current);
+    connectorConfigs.set(providers);
+
+    render(LlmProviderSettings);
+
+    expect(screen.queryByRole("button", { name: "Accept data sharing" })).toBeNull();
+  });
+
   it("keeps accepted cloud egress visible for the active default", () => {
     const current = config();
     current.host.default_llm_profile = "work-openai";
@@ -223,6 +245,38 @@ describe("LlmProviderSettings default profile", () => {
 
     render(LlmProviderSettings);
 
-    expect(screen.getByText("Cloud profile active")).toBeTruthy();
+    expect(screen.getByText(/Data sharing accepted/)).toBeTruthy();
+    // The default has to move elsewhere before its acceptance can be withdrawn.
+    expect(screen.queryByRole("button", { name: "Withdraw data sharing" })).toBeNull();
+  });
+
+  it("can withdraw an accepted profile that is not the default", async () => {
+    const current = config();
+    current.host.cloud_llm_egress_accepted_profiles = ["llm-provider/work-openai"];
+    hostConfig.set(current);
+    connectorConfigs.set(providers);
+    render(LlmProviderSettings);
+
+    await fireEvent.click(screen.getByRole("button", { name: "Withdraw data sharing" }));
+
+    expect(updateHostConfig).toHaveBeenCalledWith({
+      host: { cloud_llm_egress_accepted_profiles: [] },
+    });
+  });
+
+  it("makes the profile the default when Save & test is used with the box ticked", async () => {
+    connectorConfigs.set([]);
+    render(LlmProviderSettings);
+
+    await fireEvent.click(screen.getByRole("button", { name: "Add another provider" }));
+    await fireEvent.input(screen.getByLabelText("Name"), { target: { value: "Home server" } });
+    await fireEvent.click(screen.getByRole("checkbox", { name: "Use as Chat default" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Save & test" }));
+
+    await waitFor(() => {
+      expect(updateHostConfig).toHaveBeenCalledWith({
+        host: { default_llm_profile: "Home server" },
+      });
+    });
   });
 });

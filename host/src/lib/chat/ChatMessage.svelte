@@ -1,23 +1,44 @@
 <script lang="ts">
   import { onDestroy, tick } from "svelte";
+  import { commentOperation } from "./commentOperation";
   import type { ChatMessageView, JsonObject } from "$lib/api";
   import ArtifactInlineCard from "$lib/chat/ArtifactInlineCard.svelte";
   import PermissionProposalCard from "$lib/chat/PermissionProposalCard.svelte";
   import { renderMarkdown } from "$lib/chat/markdown";
+  import { chatRemedy } from "$lib/chat/chatRemedy";
+  import { openAppPermissions, openAppSettings } from "$lib/stores/navigation";
+  import { documentSources, linkSources, searchSources } from "$lib/chat/searchSources";
   import ChatExtensionSlot from "$lib/chat/ChatExtensionSlot.svelte";
   import {
     MAX_TEXT_COMMENT_CHARACTERS,
     parseTextMarks,
-    rangesContainSelection,
     readingOpportunityEvent,
     renderMarkdownWithMarks,
-    textCommentEvent,
     textSelectionEvent,
-    type MessageTextMarks,
-    type TextMarkComment,
-    type TextMarkRange,
     type TextSelectionRange,
   } from "$lib/chat/messageAnnotations";
+  import {
+    commentDeleteRequest,
+    commentEditorFor,
+    commentSaveRequest,
+    commentTargetsForSegment,
+    commentWriteResult,
+    failComment,
+    markCovering,
+    markedSegment,
+    messagePartOffsets,
+    renderedMarkRanges,
+    selectionCommentTargets,
+    selectionMarkActions,
+    selectionRanges,
+    sortedAnnotators,
+    textOffset,
+    withoutAnnotator,
+    type CommentEditor,
+    type CommentTarget,
+    type CommentWrite,
+    type TextAnnotations,
+  } from "$lib/chat/annotationController";
   import type { ReadingOpportunityReport } from "$lib/chat/chatReadingOpportunity";
   import { splitMessageParts } from "$lib/chat/messageParts";
   import KestralMark from "$lib/shell/KestralMark.svelte";
@@ -28,7 +49,7 @@
     isRunAvailable,
   } from "$lib/provenance/sessionReferences";
   import { artifacts, artifactsLoaded } from "$lib/stores/artifacts";
-  import { openArtifact } from "$lib/stores/navigation";
+  import { openActivity, openArtifact } from "$lib/stores/navigation";
   import { currentTab, records, recordsLoaded } from "$lib/stores/hostState";
 
   interface Props {
@@ -38,6 +59,15 @@
     assistantMessageNumber?: number;
     showMetadata?: boolean;
     showThinking?: boolean;
+    /// Offered only for the latest turn when it was interrupted. Sending it
+    /// again is the owner's explicit choice; nothing is replayed by itself.
+    onSendAgain?: (text: string) => void;
+    /// Offered on the latest reply an agent engine failed to produce.
+    onRetryPlain?: () => void;
+    /// Each offered only where it applies to the latest turn.
+    onRetry?: () => void;
+    onEdit?: () => void;
+    onContinue?: () => void;
     /// Chat's single observation controller. A message registers its rendered
     /// body and forwards the aggregates it receives to the asking extension;
     /// it never observes anything itself.
@@ -50,40 +80,71 @@
       unregister: (messageId: string) => void;
       setRequested: (messageId: string, requested: boolean) => void;
     };
+    /// The agent engine that produced an assistant reply, when one did.
+    authorName?: string | null;
+    /** Why this reply stopped part-way; shown as part of it. */
+    incompleteNote?: string | null;
   }
 
   let {
     message,
+    authorName = null,
     threadId = "",
     threadResourceId = "",
     assistantMessageNumber = 1,
     showMetadata = false,
     showThinking = false,
+    onSendAgain,
+    onRetryPlain,
+    onRetry,
+    onEdit,
+    onContinue,
+    incompleteNote = null,
     readingObservation,
   }: Props = $props();
 
+  const sources = $derived($artifactsLoaded ? searchSources(message, $artifacts) : []);
+  const documents = $derived($artifactsLoaded ? documentSources(message, $artifacts) : []);
   const artifactCards = $derived(
     chatArtifactCards(message, $artifactsLoaded, $artifacts, showMetadata),
   );
   const permissionProposals = $derived(
     chatPermissionProposals(message, $artifactsLoaded, $artifacts),
   );
+  const copyable = $derived(
+    (message.role === "user" || message.role === "assistant")
+      && message.status !== "pending"
+      && message.text.trim() !== "",
+  );
+  let copyState = $state<"idle" | "copied" | "failed">("idle");
+
+  async function copyText(text: string): Promise<boolean> {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function copyMessage() {
+    copyState = (await copyText(message.text)) ? "copied" : "failed";
+    setTimeout(() => (copyState = "idle"), 2000);
+  }
+
+  /** The renderer puts a copy button in every code block. */
+  async function copyCode(event: MouseEvent) {
+    const button = event.target instanceof Element ? event.target.closest<HTMLElement>(".copy-code") : null;
+    const code = button?.nextElementSibling?.textContent;
+    if (!button || code === null || code === undefined) return;
+    button.dataset.state = (await copyText(code)) ? "copied" : "failed";
+    setTimeout(() => delete button.dataset.state, 2000);
+  }
+
   const runAvailable = $derived(isRunAvailable($recordsLoaded, $records, message.run_id));
 
   const parts = $derived(message.role === "assistant" ? splitMessageParts(message.text) : []);
-  const partOffsets = $derived.by(() => {
-    let offset = 0;
-    return parts.map((part) => {
-      const start = offset;
-      offset += part.plainText.length;
-      return start;
-    });
-  });
-
-  interface TextAnnotations extends MessageTextMarks {
-    appId: string;
-    appName: string;
-  }
+  const partOffsets = $derived(messagePartOffsets(parts));
 
   let textMarks = $state<Record<string, TextAnnotations>>({});
   let messageBody = $state<HTMLElement | null>(null);
@@ -93,83 +154,81 @@
   let commentEditor = $state<CommentEditor | null>(null);
   let commentInputElement = $state<HTMLTextAreaElement | null>(null);
   let commentReturnFocus: HTMLElement | null = null;
-  let commentOperationTimer: ReturnType<typeof setTimeout> | null = null;
+  const commentWrite = commentOperation(failPendingComment);
   let selectionStartedHere = false;
   let extensionSlot = $state<
     { sendExtensionEvent: (extensionKey: string, payload: JsonObject) => boolean } | undefined
   >();
 
-  const annotators = $derived(
-    Object.entries(textMarks).sort(([left], [right]) => left.localeCompare(right)),
+  // The host owns the original text. A compatible, explicitly installed
+  // presenter may replace its *visual* rendering only while its frame has
+  // completed the ready handshake and its latest valid state claims the
+  // message. Uninstall, invalid state, a reload, a failed load, and a hung
+  // frame all restore native Markdown.
+  let presentationClaimKey = $state<string | null>(null);
+  let presentationReadyKey = $state<string | null>(null);
+  let originalVisible = $state(false);
+  const presentationActive = $derived(
+    presentationClaimKey !== null && presentationClaimKey === presentationReadyKey,
   );
-  const selectionActions = $derived(
-    selectedRanges.length === 0
-      ? []
-      : annotators.map(([extensionKey, annotation]) => {
-          const targetMarked = !rangesContainSelection(annotation.ranges, selectedRanges);
-          return {
-            extensionKey,
-            appName: annotation.appName,
-            label: targetMarked ? annotation.labels.mark : annotation.labels.unmark,
-            targetMarked,
-            deletesComments: !targetMarked && (annotation.comments ?? []).some((comment) =>
-              comment.ranges.some((commentRange) => selectedRanges.some((range) =>
-                range.part === commentRange.part &&
-                range.start < commentRange.end &&
-                range.end > commentRange.start
-              ))
-            ),
-          };
-        }),
-  );
-  const selectionCommentActions = $derived(
-    selectedRanges.length === 0
-      ? []
-      : annotators.flatMap(([extensionKey, annotation]) => {
-          if (!annotation.comments || !annotation.commentLabels) return [];
-          if (!rangesContainSelection(annotation.ranges, selectedRanges)) return [];
-          const existing = annotation.comments.find((comment) =>
-            sameRanges(comment.ranges, selectedRanges)
-          ) ?? null;
-          return [{
-            extensionKey,
-            appName: annotation.appName,
-            ranges: selectedRanges,
-            comment: existing,
-            label: existing ? annotation.commentLabels.edit : annotation.commentLabels.add,
-          }];
-        }),
-  );
+  let presentationSlot = $state<
+    { sendExtensionEvent: (extensionKey: string, payload: JsonObject) => boolean } | undefined
+  >();
 
-  interface CommentTarget {
-    extensionKey: string;
-    appName: string;
-    ranges: TextSelectionRange[];
-    comment: TextMarkComment | null;
-    label: string;
+  function isPresentationClaim(payload: JsonObject): boolean {
+    return payload.kind === "message-presentation" && payload.contract === 1 && payload.handled === true;
   }
 
-  interface CommentEditor extends CommentTarget {
-    value: string;
-    operationId: string | null;
-    error: string | null;
-    confirmDelete: boolean;
+  function handlePresentationState(
+    key: string,
+    _appId: string,
+    _appName: string,
+    payload: JsonObject,
+  ): void {
+    if (isPresentationClaim(payload)) {
+      // Remembered, but honoured only once this frame is ready.
+      presentationClaimKey = key;
+    } else {
+      // `handled: false` and anything this contract cannot read both withdraw
+      // a previous claim; the frame itself stays live.
+      withdrawPresentationClaim(key);
+    }
   }
 
-  interface CommentActionRange extends TextMarkRange {
-    interactive: true;
-    sourcePart: number;
-    commentId?: string;
-    commentRange: TextMarkRange;
+  function handlePresentationStatus(key: string, status: "loading" | "ready" | "error"): void {
+    if (status === "ready") {
+      presentationReadyKey = key;
+      return;
+    }
+    // A reloading or failed frame is no longer the one that made a claim.
+    handlePresentationRemoved(key);
   }
 
-  function sameRanges(left: TextMarkRange[], right: TextMarkRange[]): boolean {
-    return left.length === right.length && left.every((range, index) =>
-      range.part === right[index].part &&
-      range.start === right[index].start &&
-      range.end === right[index].end
-    );
+  function withdrawPresentationClaim(key: string): void {
+    if (presentationClaimKey !== key) return;
+    presentationClaimKey = null;
+    originalVisible = false;
   }
+
+  function handlePresentationRemoved(key: string): void {
+    if (presentationReadyKey === key) presentationReadyKey = null;
+    withdrawPresentationClaim(key);
+  }
+
+  function toggleOriginal(): void {
+    originalVisible = !originalVisible;
+    if (originalVisible && presentationClaimKey) {
+      // The extension must not continue claiming details were definitely
+      // hidden if the canonical uncollapsed response is revealed.
+      presentationSlot?.sendExtensionEvent(presentationClaimKey, {
+        kind: "message-source-revealed", contract: 1,
+      });
+    }
+  }
+
+  const annotators = $derived(sortedAnnotators(textMarks));
+  const selectionActions = $derived(selectionMarkActions(annotators, selectedRanges));
+  const selectionCommentActions = $derived(selectionCommentTargets(annotators, selectedRanges));
 
   function handleExtensionState(
     extensionKey: string,
@@ -186,30 +245,18 @@
       return;
     }
     textMarks = { ...textMarks, [extensionKey]: { ...marks, appId, appName } };
-    if (
-      commentEditor?.extensionKey === extensionKey &&
-      commentEditor.operationId &&
-      marks.commentOperation?.id === commentEditor.operationId
-    ) {
-      if (marks.commentOperation.status === "completed") {
-        closeCommentEditor();
-      } else if (marks.commentOperation.status === "failed") {
-        clearCommentOperationTimer();
-        commentEditor = {
-          ...commentEditor,
-          operationId: null,
-          error: marks.commentOperation.error ?? "Could not save the comment.",
-        };
-        void tick().then(() => commentInputElement?.focus());
-      }
+    const result = commentWriteResult(commentEditor, extensionKey, marks);
+    if (!result || !commentWrite.matches(extensionKey, marks.commentOperation!.id)) return;
+    if (result.status === "completed") {
+      closeCommentEditor();
+    } else {
+      commentWrite.clear();
+      failPendingComment(result.reason);
     }
   }
 
   function handleInvalidExtensionState(extensionKey: string): void {
-    if (!(extensionKey in textMarks)) return;
-    const next = { ...textMarks };
-    delete next[extensionKey];
-    textMarks = next;
+    textMarks = withoutAnnotator(textMarks, extensionKey);
   }
 
   /// Forward one bounded aggregate to every extension that asked for it. The
@@ -251,29 +298,8 @@
     // The frame that owed us a reply is gone; nothing will resolve a write
     // that was still in flight, so release the editor instead of leaving it
     // pending on an app that no longer exists.
-    if (commentEditor?.extensionKey === extensionKey && commentEditor.operationId) {
-      clearCommentOperationTimer();
-      failPendingComment(
-        `${commentEditor.appName} is no longer available. Your comment was not saved.`,
-      );
-    }
-    if (!(extensionKey in textMarks)) return;
-    const next = { ...textMarks };
-    delete next[extensionKey];
-    textMarks = next;
-  }
-
-  function selectedOffset(
-    element: HTMLElement,
-    container: Node,
-    offset: number,
-    fallback: number,
-  ): number {
-    if (!element.contains(container)) return fallback;
-    const before = document.createRange();
-    before.selectNodeContents(element);
-    before.setEnd(container, offset);
-    return before.toString().length;
+    commentWrite.removed(extensionKey);
+    textMarks = withoutAnnotator(textMarks, extensionKey);
   }
 
   function captureTextSelection(): void {
@@ -282,26 +308,14 @@
     const selected = selection.getRangeAt(0);
     if (!selectionStartedHere && !messageBody.contains(selected.commonAncestorContainer)) return;
 
-    const selectionStart = selectedOffset(
-      messageBody,
-      selected.startContainer,
-      selected.startOffset,
-      0,
-    );
-    const selectionEnd = selectedOffset(
+    const selectionStart = textOffset(messageBody, selected.startContainer, selected.startOffset, 0);
+    const selectionEnd = textOffset(
       messageBody,
       selected.endContainer,
       selected.endOffset,
       parts.reduce((sum, part) => sum + part.plainText.length, 0),
     );
-    const ranges: TextSelectionRange[] = [];
-    for (const part of parts) {
-      const partStart = partOffsets[part.index];
-      const start = Math.max(0, Math.min(part.plainText.length, selectionStart - partStart));
-      const end = Math.max(start, Math.min(part.plainText.length, selectionEnd - partStart));
-      const text = part.plainText.slice(start, end);
-      if (end > start && text.trim() !== "") ranges.push({ part: part.index, start, end, text });
-    }
+    const ranges = selectionRanges(parts, partOffsets, selectionStart, selectionEnd);
     selectedRanges = ranges;
     if (ranges.length > 0) selectedCommentTargets = [];
   }
@@ -355,92 +369,14 @@
     window.getSelection()?.removeAllRanges();
   }
 
-  function selectionRange(range: TextMarkRange): TextSelectionRange {
-    return {
-      ...range,
-      text: parts[range.part]?.plainText.slice(range.start, range.end) ?? "",
-    };
-  }
-
-  function commentActionRanges(annotation: TextAnnotations, part: number): CommentActionRange[] {
-    if (!annotation.comments || !annotation.commentLabels) return [];
-    const comments = annotation.comments.flatMap((comment) =>
-      comment.ranges
-        .filter((range) => range.part === part)
-        .map((range) => ({ comment, range }))
-    );
-    const actions: CommentActionRange[] = comments.map(({ comment, range }) => ({
-      part,
-      start: partOffsets[part] + range.start,
-      end: partOffsets[part] + range.end,
-      interactive: true,
-      sourcePart: part,
-      commentId: comment.id,
-      commentRange: range,
-    }));
-
-    for (const range of annotation.ranges.filter((candidate) => candidate.part === part)) {
-      const boundaries = new Set([range.start, range.end]);
-      for (const { range: commentRange } of comments) {
-        if (commentRange.start < range.end && commentRange.end > range.start) {
-          boundaries.add(Math.max(range.start, commentRange.start));
-          boundaries.add(Math.min(range.end, commentRange.end));
-        }
-      }
-      const ordered = [...boundaries].sort((left, right) => left - right);
-      for (let index = 0; index < ordered.length - 1; index += 1) {
-        const start = ordered[index];
-        const end = ordered[index + 1];
-        if (comments.some(({ range }) => range.start <= start && range.end >= end)) continue;
-        actions.push({
-          part,
-          start: partOffsets[part] + start,
-          end: partOffsets[part] + end,
-          interactive: true,
-          sourcePart: part,
-          commentRange: { part, start, end },
-        });
-      }
-    }
-    return actions;
-  }
-
-  function commentTargetsForSegment(part: number, start: number, end: number): CommentTarget[] {
-    return annotators.flatMap(([extensionKey, annotation]) => {
-      if (!annotation.comments || !annotation.commentLabels) return [];
-      const existing = annotation.comments.find((comment) =>
-        comment.ranges.some((range) =>
-          range.part === part && range.start <= start && range.end >= end
-        )
-      ) ?? null;
-      const marked = annotation.ranges.some((candidate) =>
-        candidate.part === part && candidate.start <= start && candidate.end >= end
-      );
-      if (!marked) return [];
-      return [{
-        extensionKey,
-        appName: annotation.appName,
-        ranges: existing
-          ? existing.ranges.map(selectionRange)
-          : [selectionRange({ part, start, end })],
-        comment: existing,
-        label: existing ? annotation.commentLabels.edit : annotation.commentLabels.add,
-      }];
-    });
-  }
-
   function activateMarkedText(target: EventTarget | null): void {
-    if (!(target instanceof HTMLElement)) return;
-    const mark = target.closest<HTMLElement>("mark[data-chat-text-actions]");
-    const part = Number(mark?.dataset.chatTextPart);
-    const start = Number(mark?.dataset.chatTextLogicalStart ?? mark?.dataset.chatTextStart);
-    const end = Number(mark?.dataset.chatTextLogicalEnd ?? mark?.dataset.chatTextEnd);
-    if (!mark || !Number.isInteger(part) || !Number.isInteger(start) || !Number.isInteger(end)) return;
-    const targets = commentTargetsForSegment(part, start, end);
+    const segment = markedSegment(target);
+    if (!segment) return;
+    const targets = commentTargetsForSegment(annotators, parts, segment.part, segment.start, segment.end);
     if (targets.length === 0) return;
     selectedRanges = [];
     window.getSelection()?.removeAllRanges();
-    commentReturnFocus = mark;
+    commentReturnFocus = segment.mark;
     if (targets.length === 1) {
       openCommentEditor(targets[0]);
     } else {
@@ -460,22 +396,17 @@
   }
 
   function openCommentEditor(target: CommentTarget, returnFocus?: HTMLElement): void {
+    commentWrite.clear();
     if (returnFocus) commentReturnFocus = returnFocus;
     selectedCommentTargets = [];
     selectedRanges = [];
     window.getSelection()?.removeAllRanges();
-    commentEditor = {
-      ...target,
-      value: target.comment?.text ?? "",
-      operationId: null,
-      error: null,
-      confirmDelete: false,
-    };
+    commentEditor = commentEditorFor(target);
     void tick().then(() => commentInputElement?.focus());
   }
 
   function closeCommentEditor(): void {
-    clearCommentOperationTimer();
+    commentWrite.clear();
     const closedRange = commentEditor?.ranges[0];
     commentEditor = null;
     selectedCommentTargets = [];
@@ -487,90 +418,38 @@
         return;
       }
       if (!closedRange || !messageBody) return;
-      const part = messageBody.querySelector<HTMLElement>(`[data-message-part="${closedRange.part}"]`);
-      const replacement = [...(part?.querySelectorAll<HTMLElement>("mark[data-chat-text-actions]") ?? [])]
-        .find((mark) =>
-          Number(mark.dataset.chatTextLogicalStart ?? mark.dataset.chatTextStart) <= closedRange.start &&
-          Number(mark.dataset.chatTextLogicalEnd ?? mark.dataset.chatTextEnd) >= closedRange.start
-        );
-      replacement?.focus();
+      markCovering(messageBody, closedRange)?.focus();
     });
   }
 
-  function randomId(): string {
-    return crypto.randomUUID();
-  }
-
-  /// A comment write is completed by the extension frame, which is userland
-  /// code the host does not control: it can be disabled mid-edit, fail to
-  /// load, or simply never answer. Every wait therefore has to end on its own.
-  const COMMENT_OPERATION_TIMEOUT_MS = 15_000;
-
   function failPendingComment(reason: string): void {
     if (!commentEditor?.operationId) return;
-    commentEditor = { ...commentEditor, operationId: null, error: reason };
+    commentEditor = failComment(commentEditor, reason);
     void tick().then(() => commentInputElement?.focus());
   }
 
   /// Hand one comment write to the extension frame and guarantee the editor
   /// leaves its pending state, whether the frame answers, is already gone, or
   /// stays silent.
-  function beginCommentOperation(operationId: string, payload: JsonObject): void {
-    clearCommentOperationTimer();
-    const delivered = extensionSlot?.sendExtensionEvent(
-      commentEditor!.extensionKey,
-      payload,
-    );
-    if (!delivered) {
-      failPendingComment(
-        `${commentEditor!.appName} isn’t available right now. Your comment was not saved.`,
-      );
-      return;
-    }
-    commentOperationTimer = setTimeout(() => {
-      commentOperationTimer = null;
-      if (commentEditor?.operationId !== operationId) return;
-      failPendingComment(
-        `${commentEditor.appName} did not respond. Your comment was not saved.`,
-      );
-    }, COMMENT_OPERATION_TIMEOUT_MS);
-  }
-
-  function clearCommentOperationTimer(): void {
-    if (commentOperationTimer === null) return;
-    clearTimeout(commentOperationTimer);
-    commentOperationTimer = null;
+  function beginCommentOperation(write: CommentWrite | null): void {
+    if (!commentEditor || !write) return;
+    const { extensionKey, appName } = commentEditor;
+    commentWrite.begin(extensionKey, write.operationId, appName,
+      () => extensionSlot?.sendExtensionEvent(extensionKey, write.event) ?? false);
   }
 
   function saveComment(): void {
-    if (!commentEditor || commentEditor.operationId) return;
-    const text = commentEditor.value.trim();
-    if (text === "") {
-      commentEditor = { ...commentEditor, error: "Enter a comment before saving." };
-      return;
-    }
-    const operationId = randomId();
-    const commentId = commentEditor.comment?.id ?? randomId();
-    commentEditor = { ...commentEditor, value: text, operationId, error: null, confirmDelete: false };
-    beginCommentOperation(
-      operationId,
-      textCommentEvent(operationId, "upsert", commentId, commentEditor.ranges, text),
-    );
+    if (!commentEditor) return;
+    const { editor, write } = commentSaveRequest(commentEditor, () => crypto.randomUUID());
+    commentEditor = editor;
+    beginCommentOperation(write);
   }
 
   function deleteComment(): void {
-    const comment = commentEditor?.comment;
-    if (!commentEditor || !comment || commentEditor.operationId) return;
-    if (!commentEditor.confirmDelete) {
-      commentEditor = { ...commentEditor, confirmDelete: true };
-      return;
-    }
-    const operationId = randomId();
-    commentEditor = { ...commentEditor, operationId, error: null };
-    beginCommentOperation(
-      operationId,
-      textCommentEvent(operationId, "delete", comment.id, commentEditor.ranges),
-    );
+    if (!commentEditor) return;
+    const { editor, write } = commentDeleteRequest(commentEditor, () => crypto.randomUUID());
+    commentEditor = editor;
+    beginCommentOperation(write);
   }
 
   // Escape always closes. Cancelling a pending write only abandons this
@@ -581,15 +460,13 @@
     if (event.key === "Escape") closeCommentEditor();
   }
 
-  onDestroy(() => {
-    clearCommentOperationTimer();
-  });
+  onDestroy(commentWrite.clear);
 
   const roleLabel = $derived(
     message.role === "user"
       ? "You"
       : message.role === "assistant"
-        ? "Assistant"
+        ? (authorName ?? "Assistant")
         : message.role === "tool-status"
           ? "Tool"
           : "System",
@@ -606,6 +483,12 @@
           : message.role === "tool-status"
             ? "Tool used"
             : null,
+  );
+
+  const remedy = $derived(
+    message.role === "assistant" && message.status === "failed" && message.run_id
+      ? chatRemedy($records, message.run_id)
+      : null,
   );
 
   function openRun() {
@@ -629,8 +512,9 @@
       <span class="author">{roleLabel}</span>
     {/if}
 
-    <div class="bubble">
-      {#if message.status === "pending" && message.role !== "user"}
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+    <div class="bubble" onclick={(event) => void copyCode(event)}>
+      {#if message.status === "pending" && message.role !== "user" && !message.text && !message.reasoning}
         <div class="status status-pending" role="status" aria-live="polite">Thinking</div>
       {:else if message.status === "failed" || message.status === "interrupted" || message.status === "cancelled"}
         <div class="status status-{message.status}" role="status" aria-live="polite">
@@ -640,21 +524,92 @@
         <div class="status status-completed" role="status" aria-live="polite">{statusLabel}</div>
       {/if}
       {#if message.role === "assistant"}
+        {#if message.status === "completed" && message.text.trim() !== "" && message.created_at}
+          <ChatExtensionSlot
+            bind:this={presentationSlot}
+            pointName="message-presentation"
+            single
+            context={{
+              thread_id: threadId,
+              resource_id: threadResourceId,
+              message_id: message.id,
+              assistant_message_number: assistantMessageNumber,
+              assistant_response_excerpt: message.text.slice(0, 500),
+              assistant_response_text: message.text,
+              created_at: message.created_at,
+              completed_at: message.completed_at ?? message.created_at,
+              role: "assistant",
+              part_count: parts.length,
+              parts: parts.map((part) => ({
+                index: part.index,
+                excerpt: part.excerpt,
+                plain_text: part.plainText,
+              })),
+            }}
+            onExtensionState={handlePresentationState}
+            onExtensionRemoved={handlePresentationRemoved}
+            onExtensionStatus={handlePresentationStatus}
+          />
+        {/if}
+        {#if !presentationActive || originalVisible}
         <!-- Assistant replies are Markdown; renderMarkdown escapes first, so
              this {@html} only ever contains tags the renderer itself emits. -->
-        {#if annotators.length > 0 && parts.length > 0}
+        {#if message.status !== "pending" && message.text.trim() === ""}
+          <p class="empty-reply" role="status">
+            {#if message.reasoning && !showThinking}
+              No visible reply was produced. Enable “Show provider thinking” in Chat settings to inspect the model’s thinking.
+            {:else if message.reasoning}
+              No visible reply was produced before the model stopped.
+            {:else}
+              No visible reply was produced.
+            {/if}
+          </p>
+        {:else if annotators.length > 0 && parts.length > 0}
           <div class="text markdown" bind:this={messageBody} use:trackTextSelection>
-            {@html renderMarkdownWithMarks(message.text, annotators.flatMap(([, annotation]) => [
-              ...annotation.ranges.map((range) => ({
-                ...range,
-                start: partOffsets[range.part] + range.start,
-                end: partOffsets[range.part] + range.end,
-              })),
-              ...parts.flatMap((part) => commentActionRanges(annotation, part.index)),
-            ]))}
+            {@html linkSources(
+              renderMarkdownWithMarks(message.text, renderedMarkRanges(annotators, parts, partOffsets)),
+              sources,
+            )}
           </div>
         {:else}
-          <div class="text markdown">{@html renderMarkdown(message.text)}</div>
+          <div class="text markdown">{@html linkSources(renderMarkdown(message.text), sources)}</div>
+        {/if}
+        {#if documents.length}
+          <details class="search-sources">
+            <summary>Document excerpts ({documents.length})</summary>
+            {#each documents as source}
+              <p>
+                <strong><bdi>{source.path || source.resource_id}</bdi></strong> · <bdi>{source.location}</bdi>
+                <br /><bdi>{source.excerpt}</bdi>
+                <br /><small>{source.provider} · {source.resource_id} · {source.method} · offset {source.offset}
+                  <br />SHA-256: {source.sha256}</small>
+              </p>
+            {/each}
+          </details>
+        {/if}
+        {#if sources.length}
+          <details class="search-sources">
+            <summary>Retrieved sources ({sources.length})</summary>
+            {#each sources as source (source.id)}
+              <p>
+                <a href={source.url} target="_blank" rel="noreferrer noopener">{source.title}</a>
+                · {new URL(source.url).hostname} · {source.author}
+                <br />{source.excerpt}
+                <br /><small>[src:{source.id}] · {source.provider} · {source.retrieved_at}</small>
+              </p>
+            {/each}
+          </details>
+        {/if}
+        {/if}
+        {#if presentationActive}
+          <button
+            type="button"
+            class="source-toggle"
+            aria-expanded={originalVisible}
+            onclick={toggleOriginal}
+          >
+            {originalVisible ? "Hide original" : "Show original"}
+          </button>
         {/if}
       {:else}
         <p class="text">{message.text}</p>
@@ -740,6 +695,21 @@
         </dialog>
       {/if}
 
+      {#if incompleteNote}
+        <p class="incomplete-note">{incompleteNote}</p>
+      {/if}
+
+      {#if message.role === "user" && message.status === "interrupted"}
+        <p class="interrupted-note">
+          Kestral stopped before a reply was saved. This was not sent again, because it may already
+          have had effects.
+        </p>
+        {#if onSendAgain}
+          <button type="button" class="send-again" onclick={() => onSendAgain(message.text)}>
+            Send again
+          </button>
+        {/if}
+      {/if}
       {#if showThinking && message.role === "assistant" && message.reasoning}
         <details class="reasoning">
           <summary>Thinking</summary>
@@ -788,6 +758,39 @@
         <PermissionProposalCard {proposal} />
       {/each}
 
+      {#if remedy === "providers"}
+        <button type="button" class="artifact-link" onclick={() => openAppSettings("llm-provider", "LLM Provider")}>
+          Open Model providers
+        </button>
+      {:else if remedy === "permissions"}
+        <button type="button" class="artifact-link" onclick={() => openAppPermissions("chat")}>Open Permissions</button>
+      {:else if remedy === "engine" && onRetryPlain}
+        <button type="button" class="artifact-link" onclick={onRetryPlain}>Retry with Plain LLM</button>
+      {/if}
+      {#if !showMetadata && message.status === "failed" && message.run_id && runAvailable}
+        {@const runId = message.run_id}
+        <button type="button" class="artifact-link" onclick={() => openActivity(runId)}>View activity in System</button>
+      {/if}
+
+      {#if copyable || onRetry || onEdit || onContinue}
+        <div class="message-actions">
+          {#if onRetry}
+            <button type="button" title="Sends your message again. Actions the earlier attempt already ran are not undone." onclick={onRetry}>Retry</button>
+          {/if}
+          {#if onEdit}
+            <button type="button" title="Puts your message back in the message box" onclick={onEdit}>Edit</button>
+          {/if}
+          {#if onContinue}
+            <button type="button" onclick={onContinue}>Continue</button>
+          {/if}
+          {#if copyable}
+            <button type="button" aria-label="Copy message" onclick={() => void copyMessage()}>
+              {copyState === "copied" ? "Copied" : copyState === "failed" ? "Copy failed" : "Copy"}
+            </button>
+          {/if}
+        </div>
+      {/if}
+
       {#if showMetadata && message.run_id}
         {#if runAvailable === true}
           <details class="run-details">
@@ -797,8 +800,6 @@
               <button type="button" class="artifact-link" onclick={openRun}>View activity in System</button>
             </div>
           </details>
-        {:else if runAvailable === false}
-          <p class="metadata-unavailable">Activity details are unavailable for this message.</p>
         {/if}
       {/if}
     </div>
@@ -806,6 +807,17 @@
 </article>
 
 <style>
+  .search-sources {
+    overflow-wrap: anywhere;
+    margin-block: 0.75rem;
+  }
+  .search-sources summary {
+    cursor: pointer;
+    min-height: 1.5rem;
+  }
+  .search-sources a {
+    color: var(--color-text);
+  }
   .entry {
     display: flex;
     gap: 0.85rem;
@@ -848,6 +860,8 @@
   }
   .bubble {
     display: grid;
+    /* Not `auto`: code and tables must scroll inside the bubble instead. */
+    grid-template-columns: minmax(0, 1fr);
     gap: 0.7rem;
     word-break: break-word;
   }
@@ -859,13 +873,21 @@
   .entry.assistant .bubble {
     background: transparent;
   }
-  .entry.tool-status .bubble {
+  .entry.tool-status .bubble,
+  .entry.system .bubble {
     background: var(--color-surface-muted);
     border: 1px solid var(--color-border);
     border-radius: 12px;
     padding: 0.7rem 0.9rem;
     font-size: 0.88rem;
     color: var(--color-text-muted);
+  }
+  .empty-reply {
+    margin: 0;
+    color: var(--color-text-muted);
+    font-size: 0.9rem;
+    font-style: italic;
+    line-height: 1.5;
   }
   .entry.failed .bubble,
   .entry.refused .bubble,
@@ -1136,6 +1158,26 @@
     background: var(--color-warning-soft);
     color: var(--color-warning-text);
   }
+  .status-interrupted {
+    background: var(--color-warning-soft);
+    color: var(--color-warning-text);
+  }
+  .incomplete-note,
+  .interrupted-note {
+    margin: 0.35rem 0;
+    font-size: 0.85rem;
+  }
+  .send-again {
+    align-self: flex-start;
+    width: fit-content;
+    border: 1px solid var(--color-border-strong);
+    border-radius: 0.375rem;
+    background: var(--color-surface);
+    color: var(--color-text);
+    padding: 0.3rem 0.7rem;
+    font: inherit;
+    font-size: 0.85rem;
+  }
   .status-cancelled {
     background: var(--color-warning-soft);
     color: var(--color-warning-text);
@@ -1191,11 +1233,6 @@
     font-size: 0.85rem;
     line-height: 1.45;
   }
-  .metadata-unavailable {
-    margin: 0;
-    color: var(--color-text-faint);
-    font-size: 0.8rem;
-  }
   .run-details {
     font-size: 0.82rem;
     color: var(--color-text-faint);
@@ -1239,5 +1276,60 @@
   }
   .entry.user code {
     background: var(--color-surface-hover);
+  }
+  .source-toggle {
+    display: inline-block;
+    margin-top: 0.4rem;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--color-text-muted);
+    font: inherit;
+    font-size: 0.78rem;
+    text-decoration: underline;
+    cursor: pointer;
+  }
+  .source-toggle:focus-visible {
+    outline: 2px solid var(--color-focus-ring);
+    outline-offset: 3px;
+  }
+  .message-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    margin-top: 0.35rem;
+  }
+  .message-actions button {
+    min-height: 1.5rem;
+    border: 1px solid var(--color-border-subtle);
+    border-radius: 6px;
+    padding: 0.15rem 0.55rem;
+    background: transparent;
+    color: var(--color-text-muted);
+    font-size: 0.75rem;
+  }
+  .markdown :global(pre) {
+    position: relative;
+  }
+  .markdown :global(.copy-code) {
+    position: absolute;
+    top: 0.3rem;
+    right: 0.3rem;
+    min-height: 1.5rem;
+    border: 1px solid var(--color-border-strong);
+    border-radius: 6px;
+    padding: 0.1rem 0.5rem;
+    background: var(--color-surface-raised);
+    color: var(--color-text);
+    font-size: 0.75rem;
+  }
+  .markdown :global(.copy-code::after) {
+    content: "Copy";
+  }
+  .markdown :global(.copy-code[data-state="copied"]::after) {
+    content: "Copied";
+  }
+  .markdown :global(.copy-code[data-state="failed"]::after) {
+    content: "Copy failed";
   }
 </style>

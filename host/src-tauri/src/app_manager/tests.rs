@@ -1,4 +1,4 @@
-use super::update_journal::{UpdateJournal, UpdatePhase};
+use super::update_journal::UpdateJournal;
 use super::*;
 use crate::package;
 use app_host_kernel::ids::ExtensionPointName;
@@ -369,7 +369,7 @@ fn open_manager(root: &Path) -> AppManager {
 
 fn kernel_and_invoker() -> (Arc<Mutex<Kernel>>, crate::agent_worker::KernelInvokerClient) {
     let kernel = Arc::new(Mutex::new(Kernel::new(Arc::new(TestChrome))));
-    let invoker = crate::agent_worker::KernelInvokerClient::spawn(kernel.clone());
+    let invoker = crate::agent_worker::KernelInvokerClient::spawn(kernel.clone(), None);
     (kernel, invoker)
 }
 
@@ -1152,108 +1152,6 @@ fn retain_recent_revisions_keeps_active_and_newest_two() {
 }
 
 #[test]
-fn prepared_journal_recovery_completes_a_transition() {
-    let root = workspace("journal-recovery");
-    let current = package_dir(&root).join("current");
-    let target = package_dir(&root).join("target");
-    write_package(
-        &current,
-        "com.example.recover",
-        "1.0.0",
-        "Recover",
-        "current",
-        None,
-        vec![],
-    );
-    write_package(
-        &target,
-        "com.example.recover",
-        "1.1.0",
-        "Recover",
-        "target",
-        None,
-        vec![],
-    );
-
-    let mut manager = open_manager(&root);
-    let _installed = install_revision(&mut manager, &current);
-    let target_inspection = manager.inspect(&target).unwrap();
-    let staged_dir =
-        package::staged_dir(manager.staging_root(), &target_inspection.staged_id).unwrap();
-    let app_root = manager
-        .apps_root
-        .join("com.example.recover")
-        .join("revisions");
-    fs::create_dir_all(&app_root).unwrap();
-    let revision_id = "revision-target".to_string();
-    let payload_dir = app_root.join(&revision_id);
-    package::copy_verified_package(&staged_dir, &payload_dir, &target_inspection.package_digest)
-        .unwrap();
-
-    let mut stored = manager.record("com.example.recover").unwrap().clone();
-    let target_revision = AppRevision {
-        revision_id: revision_id.clone(),
-        version: "1.1.0".into(),
-        display_name: "Recover".into(),
-        description: "target".into(),
-        backend_kind: "none".into(),
-        publisher: None,
-        signature_verdict: target_inspection.signature.label().to_string(),
-        signature_key_id: target_inspection
-            .signature
-            .key_id()
-            .map(|value| value.to_string()),
-        min_host_version: "0.0.1".into(),
-        installed_at: "2026-07-18T00:00:03Z".into(),
-        payload_dir: payload_dir.to_string_lossy().to_string(),
-        package_digest: target_inspection.package_digest.clone(),
-    };
-    stored.revisions.push(target_revision.clone());
-    fs::write(
-        root.join("installed-apps.json"),
-        serde_json::to_vec(&json!({
-            "version": 4,
-            "apps": [stored],
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    let journal = UpdateJournal::new(
-        "transition-recover".into(),
-        "com.example.recover".into(),
-        ManagedAppOperation::Update,
-        Some("revision-current".into()),
-        target_revision,
-        vec![],
-        true,
-    );
-    let journal = UpdateJournal {
-        phase: UpdatePhase::Prepared,
-        ..journal
-    };
-    fs::write(
-        root.join("update-journal.json"),
-        serde_json::to_vec(&journal).unwrap(),
-    )
-    .unwrap();
-
-    let mut reloaded = open_manager(&root);
-    let (kernel, invoker) = kernel_and_invoker();
-    let mut surface_ui = crate::surface_ui::SurfaceUiRegistry::new();
-    {
-        let mut kernel = kernel.lock().unwrap();
-        reloaded
-            .recover_managed_app_transition(&mut kernel, &mut surface_ui, invoker)
-            .unwrap();
-    }
-
-    assert!(!root.join("update-journal.json").exists());
-    let recovered = reloaded.record("com.example.recover").unwrap();
-    assert_eq!(recovered.active_revision_id, "revision-target");
-    assert_eq!(recovered.revisions.len(), 2);
-}
-
-#[test]
 fn loading_an_unsupported_update_journal_version_fails_fast() {
     let root = workspace("unsupported-journal-version");
     let journal = UpdateJournal::new(
@@ -1300,4 +1198,99 @@ fn loading_an_unsupported_update_journal_version_fails_fast() {
         error,
         "unsupported app update journal version 3; expected 2"
     );
+}
+
+#[test]
+fn a_failed_update_is_not_offered_again_and_identical_files_are_recognised() {
+    let root = workspace("failed-update-revisions");
+    let current = package_dir(&root).join("current");
+    let target = package_dir(&root).join("target");
+    for (dir, version) in [(&current, "1.0.0"), (&target, "1.1.0")] {
+        write_package(
+            dir,
+            "com.example.failed-update",
+            version,
+            "Failed update",
+            version,
+            None,
+            vec![],
+        );
+    }
+    let mut manager = open_manager(&root);
+    install_revision(&mut manager, &current);
+    assert!(manager.inspect(&current).unwrap().already_installed);
+    let inspection = manager.inspect(&target).unwrap();
+    assert!(!inspection.already_installed);
+    let plan = manager
+        .plan_managed_app_transition(ManagedAppTransitionRequest {
+            operation: ManagedAppOperation::Update,
+            staged_id: Some(inspection.staged_id),
+            package_digest: Some(inspection.package_digest),
+            app_id: None,
+            revision_id: None,
+            acknowledge_downgrade: false,
+            acknowledge_revert_data_caveat: false,
+        })
+        .unwrap();
+    let mut journal = manager.begin_journaled_transition(plan).unwrap().unwrap();
+    let previous = journal.current_revision_id.clone().unwrap();
+
+    manager
+        .finish_journaled_rollback(&mut journal, &previous)
+        .unwrap();
+
+    let revisions = &manager
+        .record("com.example.failed-update")
+        .unwrap()
+        .revisions;
+    assert_eq!(revisions.len(), 1);
+    assert_eq!(revisions[0].revision_id, previous);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_newer_package_of_a_disabled_app_is_an_update_that_leaves_it_disabled() {
+    let root = workspace("disabled-update");
+    let current = package_dir(&root).join("current");
+    let target = package_dir(&root).join("target");
+    for (dir, version) in [(&current, "1.0.0"), (&target, "1.1.0")] {
+        write_package(
+            dir,
+            "com.example.disabled-update",
+            version,
+            "Disabled update",
+            version,
+            None,
+            vec![],
+        );
+    }
+    let mut manager = open_manager(&root);
+    install_revision(&mut manager, &current);
+    manager
+        .set_enabled_state("com.example.disabled-update", false)
+        .unwrap();
+
+    let inspection = manager.inspect(&target).unwrap();
+    assert_eq!(inspection.installed_version.as_deref(), Some("1.0.0"));
+    let plan = manager
+        .plan_managed_app_transition(ManagedAppTransitionRequest {
+            operation: ManagedAppOperation::Update,
+            staged_id: Some(inspection.staged_id),
+            package_digest: Some(inspection.package_digest.clone()),
+            app_id: None,
+            revision_id: None,
+            acknowledge_downgrade: false,
+            acknowledge_revert_data_caveat: false,
+        })
+        .unwrap();
+    // Nothing is activated, so there is no journaled activation left to run.
+    assert!(manager.begin_journaled_transition(plan).unwrap().is_none());
+
+    let record = manager.record("com.example.disabled-update").unwrap();
+    assert!(!record.enabled);
+    assert!(record.revisions.iter().any(|revision| {
+        revision.revision_id == record.active_revision_id
+            && revision.package_digest == inspection.package_digest
+    }));
+    let _ = fs::remove_dir_all(root);
 }

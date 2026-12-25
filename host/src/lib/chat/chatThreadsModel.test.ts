@@ -1,3 +1,4 @@
+import { CommandError } from "$lib/commandError";
 import { describe, expect, it } from "vitest";
 
 import type { ChatThread } from "$lib/api";
@@ -60,15 +61,22 @@ describe("chatThreadsModel", () => {
     expect(describeChatActionError("rename", new Error("boom"))).toBe(
       "Couldn't rename the chat. Try again.",
     );
-    expect(describeChatActionError("send", new Error("kernel busy"))).toBe(
+    expect(describeChatActionError("send", new CommandError("kernel_busy", "kernel busy", true))).toBe(
       "Couldn't send your message. The host is busy — try again.",
     );
-    expect(describeChatActionError("create", "kernel busy")).toContain("host is busy");
+    expect(describeChatActionError("create", new CommandError("kernel_busy", "kernel busy", true))).toContain("host is busy");
     expect(describeChatActionError("profile", new Error("boom"))).toBe(
       "Couldn't change the assistant profile. Try again.",
     );
     expect(describeChatActionError("engine", new Error("boom"))).toBe(
       "Couldn't change the agent engine. Try again.",
     );
+  });
+
+  it("shows the host's own explanation of a rejected command", () => {
+    expect(describeChatActionError("send", new CommandError("command_failed", "a reply is already running", false)))
+      .toBe("Couldn't send your message. A reply is already running.");
+    expect(describeChatActionError("send", "The identity this chat uses was deleted. Start a new chat."))
+      .toBe("Couldn't send your message. The identity this chat uses was deleted. Start a new chat.");
   });
 });

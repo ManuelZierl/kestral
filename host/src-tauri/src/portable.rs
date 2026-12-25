@@ -21,6 +21,7 @@ use crate::profiles::{
 };
 
 const FORMAT_VERSION: u32 = 1;
+const REQUEST_VERSION: u32 = 2;
 const MANIFEST: &str = "kestral-portable.json";
 const RECOVERY_FILE: &str = "portable-recovery-v1.json";
 const REQUEST_FILE: &str = ".kestral-portable-import.json";
@@ -37,6 +38,8 @@ const ROOT_FILES: &[&str] = &[
     "installed-apps.json",
     "trust-store.json",
     "trusted-notices.json",
+    "routines-v1.json",
+    "identities.json",
     "file-resources-v1.json",
     "mcp-gateway-audit.jsonl",
 ];
@@ -122,6 +125,7 @@ enum ImportPhase {
     Staged,
     BackupRetained,
     CommitStarted,
+    Restoring,
     Committed,
 }
 
@@ -132,6 +136,7 @@ struct ImportRequest {
     transaction_id: String,
     profile_id: String,
     candidate_sha256: String,
+    backup_sha256: Option<String>,
     phase: ImportPhase,
 }
 
@@ -168,7 +173,21 @@ pub(crate) struct PortableImportResult {
 pub(crate) fn export(
     paths: &HostPaths,
     destination: &Path,
+    replace_existing: bool,
 ) -> Result<PortableExportResult, String> {
+    // Everything that can be refused is refused before anything is written.
+    if !destination.is_absolute() {
+        return Err(
+            "enter the full path on the host, such as /home/you/workspace.zip; nothing was written"
+                .into(),
+        );
+    }
+    if !replace_existing && destination.symlink_metadata().is_ok() {
+        return Err(format!(
+            "a file already exists at {}; nothing was written",
+            destination.display()
+        ));
+    }
     if destination.extension().and_then(|value| value.to_str()) != Some("zip") {
         return Err("portable export destination must end in .zip".into());
     }
@@ -217,7 +236,12 @@ pub(crate) fn export(
     }
     fs::rename(&temp, destination)
         .map_err(|error| format!("commit portable archive failed: {error}"))?;
-    sync_parent(destination)?;
+    if destination != paths.root() {
+        sync_parent(destination)?;
+        if let Some(parent) = destination.parent() {
+            sync_parent(parent)?;
+        }
+    }
     let bytes = fs::read(destination)
         .map_err(|error| format!("verify portable archive failed: {error}"))?;
     Ok(PortableExportResult {
@@ -274,6 +298,14 @@ pub(crate) fn import(
             Ok(result_for_profile("fresh-profile", false, &view, manifest))
         }
         PortableImportTarget::OverwriteCurrent { confirmation } => {
+            if paths
+                .root()
+                .join(REQUEST_FILE)
+                .try_exists()
+                .map_err(|e| e.to_string())?
+            {
+                return Err("portable import already pending; restart Kestral first".into());
+            }
             let expected = format!("RESTORE {}", paths.profile_slug());
             if confirmation != expected {
                 return Err(format!(
@@ -287,10 +319,11 @@ pub(crate) fn import(
             persist_request(
                 paths.root(),
                 &ImportRequest {
-                    version: FORMAT_VERSION,
+                    version: REQUEST_VERSION,
                     transaction_id,
                     profile_id: paths.profile_id().to_string(),
                     candidate_sha256,
+                    backup_sha256: None,
                     phase: ImportPhase::Staged,
                 },
             )?;
@@ -308,13 +341,26 @@ pub(crate) fn import(
 }
 
 pub(crate) fn apply_pending(paths: &HostPaths) -> Result<bool, String> {
+    apply_pending_with(paths, replace_contents)
+}
+
+fn apply_pending_with(
+    paths: &HostPaths,
+    mut replace: impl FnMut(&HostPaths, &Path) -> Result<(), String>,
+) -> Result<bool, String> {
     let request_path = paths.root().join(REQUEST_FILE);
     let Some(mut request) =
         load_json_document::<ImportRequest>(&request_path, "portable import request")?
     else {
         return Ok(false);
     };
-    if request.version != FORMAT_VERSION || request.profile_id != paths.profile_id() {
+    if !matches!(request.version, 1 | REQUEST_VERSION)
+        || request.profile_id != paths.profile_id()
+        || Uuid::parse_str(&request.transaction_id)
+            .map(|id| id.to_string())
+            .as_ref()
+            != Ok(&request.transaction_id)
+    {
         return Err("portable import request does not match the active profile".into());
     }
     let work = paths
@@ -323,66 +369,96 @@ pub(crate) fn apply_pending(paths: &HostPaths) -> Result<bool, String> {
         .join(&request.transaction_id);
     let candidate = work.join("candidate");
     let backup = paths.root().join(BACKUP_DIR).join(&request.transaction_id);
-    if tree_digest(&candidate)? != request.candidate_sha256 {
-        return Err(
-            "portable import candidate checksum mismatch; current profile preserved".into(),
-        );
+    if request.phase == ImportPhase::Committed {
+        crate::profile_migration::validate_profile(paths.root(), paths, false)?;
+        clear_request(&request_path)?;
+        let _ = fs::remove_dir_all(&work);
+        return Ok(true);
     }
-    crate::profile_migration::validate_profile_contents(&candidate, paths, false)?;
+    let validate_candidate = || {
+        if tree_digest(&candidate)? != request.candidate_sha256 {
+            return Err("portable import candidate checksum mismatch".to_string());
+        }
+        crate::profile_migration::validate_profile_contents(&candidate, paths, false)
+    };
     if request.phase == ImportPhase::Staged {
+        validate_candidate()?;
+        let original = operational_digest(paths, paths.root())?;
         remove_if_exists(&backup)?;
-        copy_profile_contents(paths.root(), &backup)?;
+        copy_operational_contents(paths, paths.root(), &backup)?;
+        if operational_digest(paths, &backup)? != original {
+            return Err(
+                "portable import backup verification failed; current profile preserved".into(),
+            );
+        }
+        request.version = REQUEST_VERSION;
+        request.backup_sha256 = Some(original);
         request.phase = ImportPhase::BackupRetained;
         persist_request(paths.root(), &request)?;
+    }
+    let digest = operational_digest(paths, &backup)?;
+    if request.phase == ImportPhase::BackupRetained {
+        validate_candidate()?;
+        if operational_digest(paths, paths.root())? != digest {
+            return Err(
+                "portable import backup differs from the original; recovery required".into(),
+            );
+        }
+        if request.version == 1 {
+            request.version = REQUEST_VERSION;
+            request.backup_sha256 = Some(digest.clone());
+        }
+    }
+    if request.backup_sha256.as_ref() != Some(&digest) {
+        return Err("portable import recovery required: retained backup checksum missing or invalid; journal preserved".into());
     }
     if request.phase == ImportPhase::BackupRetained {
         request.phase = ImportPhase::CommitStarted;
         persist_request(paths.root(), &request)?;
     }
-    if request.phase == ImportPhase::CommitStarted {
-        if let Err(error) = commit_overwrite(paths, &candidate, &backup, || Ok(())) {
-            fs::remove_file(&request_path).map_err(|cleanup| {
-                format!(
-                    "{error}; original profile was restored, but clearing the failed import request failed: {cleanup}"
-                )
-            })?;
-            sync_parent(&request_path)?;
-            return Err(error);
+    let error = if request.phase == ImportPhase::CommitStarted {
+        let result = validate_candidate()
+            .and_then(|()| replace(paths, &candidate))
+            .and_then(|()| crate::profile_migration::validate_profile(paths.root(), paths, false));
+        match result {
+            Ok(()) => {
+                request.phase = ImportPhase::Committed;
+                persist_request(paths.root(), &request)?;
+                clear_request(&request_path)?;
+                let _ = fs::remove_dir_all(&work);
+                return Ok(true);
+            }
+            Err(error) => {
+                request.phase = ImportPhase::Restoring;
+                persist_request(paths.root(), &request)?;
+                error
+            }
         }
-        request.phase = ImportPhase::Committed;
-        persist_request(paths.root(), &request)?;
-    }
-    if request.phase == ImportPhase::Committed {
-        fs::remove_file(&request_path)
-            .map_err(|error| format!("complete portable import failed: {error}"))?;
-        let _ = fs::remove_dir_all(&work);
-        sync_parent(&request_path)?;
-    }
-    Ok(true)
+    } else {
+        "interrupted rollback".into()
+    };
+    replace(paths, &backup)
+        .and_then(|()| {
+            if operational_digest(paths, paths.root())? != digest {
+                return Err("restored contents do not match backup".into());
+            }
+            crate::profile_migration::validate_profile(paths.root(), paths, false)
+        })
+        .map_err(|rollback| format!("portable import failed: {error}; recovery required: {rollback}; retained backup and journal preserved"))?;
+    clear_request(&request_path)?;
+    Err(format!(
+        "portable import commit failed; original profile restored: {error}"
+    ))
 }
 
-fn commit_overwrite(
-    paths: &HostPaths,
-    candidate: &Path,
-    backup: &Path,
-    after_remove: impl FnOnce() -> Result<(), String>,
-) -> Result<(), String> {
+fn clear_request(path: &Path) -> Result<(), String> {
+    fs::remove_file(path).map_err(|error| format!("complete portable import failed: {error}"))?;
+    sync_parent(path)
+}
+
+fn replace_contents(paths: &HostPaths, source: &Path) -> Result<(), String> {
     remove_operational_profile_contents(paths)?;
-    let commit = after_remove()
-        .and_then(|()| copy_candidate_contents(candidate, paths.root()))
-        .and_then(|()| crate::profile_migration::validate_profile(paths.root(), paths, false));
-    if let Err(error) = commit {
-        let rollback = remove_operational_profile_contents(paths)
-            .and_then(|()| copy_candidate_contents(backup, paths.root()))
-            .and_then(|()| crate::profile_migration::validate_profile(paths.root(), paths, false));
-        return Err(match rollback {
-            Ok(()) => format!("portable import commit failed; original profile restored: {error}"),
-            Err(rollback) => format!(
-                "portable import commit failed: {error}; restoring the retained original also failed: {rollback}"
-            ),
-        });
-    }
-    Ok(())
+    copy_operational_contents(paths, source, paths.root())
 }
 
 fn collect_export_entries(root: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
@@ -395,7 +471,22 @@ fn collect_export_entries(root: &Path) -> Result<BTreeMap<String, Vec<u8>>, Stri
                 "file-resources-v1.json" => continue,
                 _ => format!("secure/{name}"),
             };
-            entries.insert(archive_name, read_regular_file(&path)?);
+            let bytes = if *name == "kernel-state-v1.json" {
+                if !fs::symlink_metadata(&path)
+                    .map_err(|e| e.to_string())?
+                    .is_file()
+                {
+                    return Err("portable export refuses non-regular kernel state".into());
+                }
+                // A read transaction gives a consistent projection even while
+                // Runs append. Never archive raw SQLite pages or sidecars.
+                let state = crate::kernel_state::FileKernelStateStore::read_persisted(&path)?
+                    .ok_or("kernel state disappeared during export")?;
+                serde_json::to_vec(&kernel_document(&state)?).map_err(|e| e.to_string())?
+            } else {
+                read_regular_file(&path)?
+            };
+            entries.insert(archive_name, bytes);
         }
     }
     let data_root = root.join("apps/.data");
@@ -626,13 +717,19 @@ fn narrow_imported_kernel(root: &Path, apps: &[PortableApp]) -> Result<(), Strin
     write_kernel_state(&path, &state)
 }
 
-fn write_kernel_state(path: &Path, state: &DurableKernelState) -> Result<(), String> {
-    let state_bytes = serde_json::to_vec(state).map_err(|error| error.to_string())?;
-    let document = json!({
+fn kernel_document(state: &DurableKernelState) -> Result<Value, String> {
+    let value = serde_json::to_value(state).map_err(|error| error.to_string())?;
+    // Hash the same map ordering that the archive will serialize.
+    let state_bytes = serde_json::to_vec(&value).map_err(|error| error.to_string())?;
+    Ok(json!({
         "format_version": 1,
         "state_sha256": hex_digest(&state_bytes),
-        "state": state,
-    });
+        "state": value,
+    }))
+}
+
+fn write_kernel_state(path: &Path, state: &DurableKernelState) -> Result<(), String> {
+    let document = kernel_document(state)?;
     persist_json_document(
         path,
         &document,
@@ -822,19 +919,26 @@ fn persist_request(root: &Path, request: &ImportRequest) -> Result<(), String> {
     .map_err(AtomicJsonError::into_message)
 }
 
+fn preserved(paths: &HostPaths, name: &std::ffi::OsStr) -> bool {
+    name == REQUEST_FILE
+        || name == BACKUP_DIR
+        || name == WORK_DIR
+        || crate::profiles::preserve_during_profile_reset(
+            paths.root(),
+            paths.default_root(),
+            &paths.root().join(name),
+        )
+}
+
+fn operational_digest(paths: &HostPaths, root: &Path) -> Result<String, String> {
+    crate::profile_migration::filtered_tree_digest(root, &|name| preserved(paths, name))
+}
+
 fn remove_operational_profile_contents(paths: &HostPaths) -> Result<(), String> {
     for entry in fs::read_dir(paths.root()).map_err(|error| error.to_string())? {
         let entry = entry.map_err(|error| error.to_string())?;
         let path = entry.path();
-        if path == paths.root().join(REQUEST_FILE)
-            || crate::profiles::preserve_during_profile_reset(
-                paths.root(),
-                paths.default_root(),
-                &path,
-            )
-            || entry.file_name() == BACKUP_DIR
-            || entry.file_name() == WORK_DIR
-        {
+        if preserved(paths, &entry.file_name()) {
             continue;
         }
         remove_if_exists(&path)?;
@@ -842,24 +946,21 @@ fn remove_operational_profile_contents(paths: &HostPaths) -> Result<(), String> 
     Ok(())
 }
 
-fn copy_profile_contents(source: &Path, destination: &Path) -> Result<(), String> {
+fn copy_operational_contents(
+    paths: &HostPaths,
+    source: &Path,
+    destination: &Path,
+) -> Result<(), String> {
     fs::create_dir_all(destination).map_err(|error| error.to_string())?;
+    sync_parent(destination)?;
     for entry in fs::read_dir(source).map_err(|error| error.to_string())? {
         let entry = entry.map_err(|error| error.to_string())?;
-        if matches!(
-            entry.file_name().to_str(),
-            Some(
-                REQUEST_FILE
-                    | WORK_DIR
-                    | BACKUP_DIR
-                    | "kernel-state-v1.lock"
-                    | "kestral-profiles.lock"
-            )
-        ) {
+        if preserved(paths, &entry.file_name()) {
             continue;
         }
         copy_entry(&entry.path(), &destination.join(entry.file_name()))?;
     }
+    sync_directory(destination)?;
     Ok(())
 }
 
@@ -886,9 +987,14 @@ fn copy_entry(source: &Path, destination: &Path) -> Result<(), String> {
             let entry = entry.map_err(|error| error.to_string())?;
             copy_entry(&entry.path(), &destination.join(entry.file_name()))?;
         }
+        sync_directory(destination)?;
     } else if metadata.is_file() {
         fs::copy(source, destination)
             .map_err(|error| format!("copy portable file failed: {error}"))?;
+        #[cfg(unix)]
+        File::open(destination)
+            .and_then(|file| file.sync_all())
+            .map_err(|error| format!("sync portable file failed: {error}"))?;
     } else {
         return Err("portable import refuses non-regular file".into());
     }
@@ -952,8 +1058,10 @@ fn remove_file(path: PathBuf) -> Result<(), String> {
 }
 
 fn remove_if_exists(path: &Path) -> Result<(), String> {
-    let Ok(metadata) = fs::symlink_metadata(path) else {
-        return Ok(());
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("inspect '{}' failed: {error}", path.display())),
     };
     if metadata.is_dir() && !metadata.file_type().is_symlink() {
         fs::remove_dir_all(path)
@@ -967,13 +1075,18 @@ fn hex_digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-fn sync_parent(_path: &Path) -> Result<(), String> {
-    #[cfg(unix)]
-    if let Some(parent) = _path.parent() {
-        File::open(parent)
-            .and_then(|file| file.sync_all())
-            .map_err(|error| format!("sync portable directory failed: {error}"))?;
+fn sync_parent(path: &Path) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        sync_directory(parent)?;
     }
+    Ok(())
+}
+
+fn sync_directory(_path: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    File::open(_path)
+        .and_then(|file| file.sync_all())
+        .map_err(|error| format!("sync portable directory failed: {error}"))?;
     Ok(())
 }
 

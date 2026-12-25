@@ -24,7 +24,8 @@ pub use invocation::{ProgressReportStatus, ProgressReporter};
 pub use kernel::{
     ApprovalResult, AuthorizeInvocation, AuthorizedInvocation, CapabilityAuthorizationView,
     CapabilityUseView, ExecutedInvocation, GrantApproval, InstallApproval, Kernel,
-    PrepareInvocation, PreparedGrant, PreparedInstall, PreparedInvocation, SurfaceActionOutcome,
+    PendingApprovalView, PrepareInvocation, PreparedGrant, PreparedInstall, PreparedInvocation,
+    SettledApproval, SurfaceActionOutcome,
 };
 
 /// JSON object as it crosses the kernel boundary (capability inputs and

@@ -15,12 +15,12 @@ use chrono::Duration;
 
 use crate::clock::Clock;
 use crate::errors::{KernelError, KernelResult};
-use crate::ids::{new_grant_id, AppId, GrantId, ResourceId, SecretName, SecretRef};
+use crate::ids::{new_grant_id, AppId, CapabilityName, GrantId, ResourceId, SecretName, SecretRef};
 use crate::manifest::GrantRequest;
 use crate::primitives::capability::CapabilityRef;
 use crate::primitives::grant::{
-    DataScope, DenialReason, Grant, GrantCondition, GrantDuration, GrantOrigin, GrantStatus,
-    GrantStatusView,
+    DataScope, DenialReason, Grant, GrantCondition, GrantDuration, GrantOrigin, GrantScope,
+    GrantStatus, GrantStatusView,
 };
 use crate::services::chrome::{ApprovalDecision, GrantIssuancePrompt, TrustedChrome};
 
@@ -55,12 +55,21 @@ pub enum GrantCheck {
 #[derive(Clone)]
 pub struct SecretResolver {
     declared: BTreeSet<SecretName>,
+    declared_prefixes: Vec<String>,
     secrets: BTreeMap<SecretName, String>,
 }
 
 impl SecretResolver {
+    fn is_declared(&self, name: &SecretName) -> bool {
+        self.declared.contains(name)
+            || self
+                .declared_prefixes
+                .iter()
+                .any(|prefix| name.as_str().starts_with(prefix))
+    }
+
     pub fn resolve(&self, name: &SecretName) -> KernelResult<&str> {
-        if !self.declared.contains(name) {
+        if !self.is_declared(name) {
             return Err(KernelError::UndeclaredSecret(name.clone()));
         }
         self.secrets
@@ -223,6 +232,44 @@ impl PermissionBroker {
         }
     }
 
+    /// Keep provider-wide grants at the capabilities they covered so far.
+    ///
+    /// An in-place upgrade may append capabilities to `provider`. A live
+    /// provider-wide grant was consented to before they existed, so it is
+    /// revoked and reissued as one exact grant per previous capability, with
+    /// the same holder, data scope, condition, origin, issuance, and expiry.
+    pub fn pin_provider_wide_grants(
+        &mut self,
+        provider: &AppId,
+        previous_capabilities: &[CapabilityName],
+    ) {
+        let now = self.clock.now();
+        let wide: Vec<Grant> = self
+            .grants
+            .values()
+            .filter(|grant| {
+                matches!(&grant.scope, GrantScope::AllProviderCapabilities { provider: over } if over == provider)
+                    && !self.revoked.contains(&grant.grant_id)
+                    && !grant.is_expired(now)
+            })
+            .cloned()
+            .collect();
+        for grant in wide {
+            self.revoked.insert(grant.grant_id.clone());
+            for capability in previous_capabilities {
+                let exact = Grant {
+                    grant_id: new_grant_id(),
+                    scope: GrantScope::ExactCapability {
+                        provider: provider.clone(),
+                        capability: capability.clone(),
+                    },
+                    ..grant.clone()
+                };
+                self.grants.insert(exact.grant_id.clone(), exact);
+            }
+        }
+    }
+
     pub fn grant_ids_over_resource(&self, resource_id: &ResourceId) -> Vec<GrantId> {
         self.grants
             .values()
@@ -326,13 +373,35 @@ impl PermissionBroker {
     /// are included, providing per-app namespacing without a global
     /// namespace.
     pub fn secret_resolver_for(&self, owner: &AppId, declared: Vec<SecretName>) -> SecretResolver {
+        self.secret_resolver_for_with_prefixes(owner, declared, Vec::new())
+    }
+
+    /// Secret access for `owner`, scoped to its exact declared secret names
+    /// and declared secret-name prefixes (e.g. for dynamic per-profile
+    /// connector credentials).
+    pub fn secret_resolver_for_with_prefixes(
+        &self,
+        owner: &AppId,
+        declared: Vec<SecretName>,
+        declared_prefixes: Vec<String>,
+    ) -> SecretResolver {
         let declared: BTreeSet<SecretName> = declared.into_iter().collect();
         let secrets = self
             .secrets
             .iter()
-            .filter(|(ref_, _)| &ref_.owner == owner && declared.contains(&ref_.name))
+            .filter(|(ref_, _)| {
+                &ref_.owner == owner
+                    && (declared.contains(&ref_.name)
+                        || declared_prefixes
+                            .iter()
+                            .any(|prefix| ref_.name.as_str().starts_with(prefix)))
+            })
             .map(|(ref_, value)| (ref_.name.clone(), value.clone()))
             .collect();
-        SecretResolver { declared, secrets }
+        SecretResolver {
+            declared,
+            declared_prefixes,
+            secrets,
+        }
     }
 }

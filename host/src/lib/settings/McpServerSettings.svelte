@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import {
+    cancelMcpConnect,
     connectMcpServer,
     clearMcpHttpAuthSecret,
     deleteMcpServer,
@@ -11,14 +12,18 @@
     upsertMcpServer,
     type McpServerStatusView,
   } from "$lib/api";
+  import { hasErrorCode } from "$lib/commandError";
   import {
     draftFromServer,
     draftToServer,
     emptyMcpServerDraft,
+    headerValuePrefix,
     transportSummary,
     type McpServerDraft,
   } from "$lib/settings/mcpServerSettingsModel";
   import { refreshHost } from "$lib/stores/hostState";
+  import { openAppPermissions } from "$lib/stores/navigation";
+  import { setSidebarDestinationHidden } from "$lib/stores/sidebarLayout";
   import LoadingIndicator from "$lib/shell/LoadingIndicator.svelte";
   import SecretInput from "$lib/settings/SecretInput.svelte";
 
@@ -32,6 +37,10 @@
   let busyServerId = $state<string | null>(null);
   let error = $state<string | null>(null);
   let connectionErrors = $state<Record<string, string>>({});
+  // Servers whose isolated launch failed in a way that running without
+  // isolation could get past. It is only ever offered, never tried.
+  let unisolatedOffers = $state<Record<string, true>>({});
+  let cancellingId = $state<string | null>(null);
   let deleteConfirmId = $state<string | null>(null);
 
   onMount(() => void refreshServers());
@@ -93,6 +102,8 @@
     error = null;
     try {
       await upsertMcpServer(result.server);
+      // The offer and the error belonged to the settings just replaced.
+      clearFailure(result.server.id);
       draft = null;
       editingServerId = null;
       await refreshServers();
@@ -101,20 +112,53 @@
     }
   }
 
-  async function connect(server: McpServerStatusView) {
+  function clearFailure(serverId: string) {
+    const nextErrors = { ...connectionErrors };
+    delete nextErrors[serverId];
+    connectionErrors = nextErrors;
+    const nextOffers = { ...unisolatedOffers };
+    delete nextOffers[serverId];
+    unisolatedOffers = nextOffers;
+  }
+
+  async function connect(server: McpServerStatusView, withoutIsolation = false) {
     busyServerId = server.id;
     error = null;
+    clearFailure(server.id);
     try {
-      await connectMcpServer(server.id);
-      const nextErrors = { ...connectionErrors };
-      delete nextErrors[server.id];
-      connectionErrors = nextErrors;
+      await connectMcpServer(server.id, withoutIsolation);
+      // The suggested server starts out hidden from the sidebar.
+      if (server.id === "kestral-docs") setSidebarDestinationHidden("app:mcp-kestral-docs", false);
       await refreshHost();
     } catch (failure) {
-      connectionErrors = { ...connectionErrors, [server.id]: connectionErrorMessage(failure) };
+      if (cancellingId !== server.id) recordFailure(server, failure);
     } finally {
       busyServerId = null;
+      cancellingId = null;
       await refreshServers();
+    }
+  }
+
+  async function cancelConnect(serverId: string) {
+    cancellingId = serverId;
+    try {
+      await cancelMcpConnect(serverId);
+    } catch (failure) {
+      error = String(failure);
+    }
+  }
+
+  function recordFailure(server: McpServerStatusView, failure: unknown) {
+    let shown = failure instanceof Error ? failure.message : String(failure);
+    if (hasErrorCode(failure, "mcp_sandbox_unavailable")) {
+      shown =
+        "OS isolation is unavailable on this platform or host. Connecting without filesystem and network isolation requires an explicit owner confirmation.";
+    } else if (hasErrorCode(failure, "mcp_authentication_failed")) {
+      shown = "Authentication failed (401 Unauthorized). Update the stored credential, then retry.";
+    }
+    connectionErrors = { ...connectionErrors, [server.id]: shown };
+    if (hasErrorCode(failure, "mcp_sandbox_unavailable") || hasErrorCode(failure, "mcp_isolated_start_failed")) {
+      unisolatedOffers = { ...unisolatedOffers, [server.id]: true };
     }
   }
 
@@ -136,28 +180,19 @@
     error = null;
     try {
       await deleteMcpServer(serverId);
-      const nextErrors = { ...connectionErrors };
-      delete nextErrors[serverId];
-      connectionErrors = nextErrors;
+      clearFailure(serverId);
       deleteConfirmId = null;
       await refreshServers();
     } catch (failure) {
       error = String(failure);
     }
   }
-
-  function connectionErrorMessage(failure: unknown): string {
-    const detail = String(failure);
-    return detail.includes("401")
-      ? `Authentication failed. Update the stored HTTP credential, then retry. ${detail}`
-      : detail;
-  }
 </script>
 
 <div class="mcp">
   <p class="hint">
-    Tool servers you add appear as apps after you connect them. Their tools always ask for
-    your approval before running.
+    Tool servers you add appear as apps after you connect them. Their tools ask for your
+    approval before running unless you change that under Permissions.
   </p>
 
   {#if !loaded}
@@ -173,12 +208,23 @@
           {/if}
         </span>
         <span class="server-transport">{transportSummary(server)}</span>
+        {#if server.connected && server.access}
+          <span class="server-transport">
+            {server.access.allowed} of {server.access.tools}
+            {server.access.tools === 1 ? "tool" : "tools"} allowed
+          </span>
+        {/if}
         {#if connectionErrors[server.id]}
           <span class="server-error" role="alert">{connectionErrors[server.id]}</span>
         {/if}
       </div>
       <div class="server-actions">
         {#if server.connected}
+          {#if server.access && server.access.allowed < server.access.tools}
+            <button type="button" onclick={() => openAppPermissions(`mcp-${server.id}`)}>
+              Review permissions
+            </button>
+          {/if}
           <button
             type="button"
             disabled={busyServerId !== null}
@@ -192,8 +238,15 @@
             disabled={busyServerId !== null}
             onclick={() => void connect(server)}
           >
-            {busyServerId === server.id ? "Connecting…" : connectionErrors[server.id] ? "Retry connection" : "Connect"}
+            {busyServerId === server.id
+              ? "Connecting…"
+              : connectionErrors[server.id]
+                ? "Retry connection"
+                : "Connect"}
           </button>
+          {#if busyServerId === server.id}
+            <button type="button" onclick={() => void cancelConnect(server.id)}>Cancel</button>
+          {/if}
           <button type="button" disabled={busyServerId !== null} onclick={() => startEdit(server)}>
             Edit
           </button>
@@ -217,6 +270,21 @@
           {/if}
         {/if}
       </div>
+      {#if !server.connected && unisolatedOffers[server.id]}
+        <div class="unsafe-offer">
+          <p class="unsafe-warning">
+            Without isolation this process can read your files and use the network as your OS
+            account. Continue only if you trust this command.
+          </p>
+          <button
+            type="button"
+            disabled={busyServerId !== null}
+            onclick={() => void connect(server, true)}
+          >
+            Connect without isolation
+          </button>
+        </div>
+      {/if}
       {#if !server.connected && server.transport.kind === "streamable-http" && server.transport.authentication.kind === "static-header"}
         <div class="server-auth">
           <SecretInput
@@ -296,8 +364,13 @@
             </label>
             <label>
               Value prefix
-              <input bind:value={draft.httpValuePrefix} placeholder="Optional, e.g. Token " />
+              <input bind:value={draft.httpValuePrefix} placeholder="Optional, e.g. Token" />
             </label>
+            {#if draft.httpHeaderName.trim()}
+              <p class="hint">
+                Sent as <code>{draft.httpHeaderName.trim()}: {headerValuePrefix(draft.httpValuePrefix)}&lt;credential&gt;</code>
+              </p>
+            {/if}
           {/if}
         {/if}
       </div>
@@ -367,6 +440,18 @@
     color: var(--color-danger-text);
     font-size: 0.82rem;
     overflow-wrap: anywhere;
+    white-space: pre-wrap;
+  }
+  .unsafe-offer {
+    flex-basis: 100%;
+    display: grid;
+    justify-items: start;
+    gap: 0.4rem;
+  }
+  .unsafe-warning {
+    margin: 0;
+    color: var(--color-warning-text);
+    font-size: 0.88rem;
   }
   .chip {
     border-radius: 999px;

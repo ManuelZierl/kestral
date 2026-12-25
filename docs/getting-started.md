@@ -37,11 +37,31 @@ transfer. See [Profiles and data]({{ internal_link_prefix }}{% link profiles.md 
 
 ## Choice 1: Native desktop
 
-When the release is published, use the native package on a Windows or Linux
+Use the native package on a Windows or Linux
 device where local application policy permits it. Download only from the
 official GitHub release and compare the artifact with `SHA256SUMS.txt`. Confirm
 that `BUILD-PROVENANCE.txt` points to the expected repository commit and
 successful GitHub Actions release run.
+
+### Verify the release signature
+
+The original `v0.1.0-alpha.1` downloads are unsigned. For releases made with
+the signing workflow, download `RELEASE.sigstore.json` beside your chosen file.
+If the bundle is missing or verification fails, stop before installing. Use a
+current GitHub CLI (`gh`) and replace `VERSION` with the expected version
+without the `v`, and `FILE` with the downloaded filename. This single command
+works in PowerShell and Bash:
+
+```sh
+gh attestation verify "FILE" --bundle RELEASE.sigstore.json --repo ManuelZierl/kestral --cert-identity "https://github.com/ManuelZierl/kestral/.github/workflows/release.yml@refs/tags/vVERSION" --source-ref "refs/tags/vVERSION" --deny-self-hosted-runners
+```
+
+Require exit status zero. To pin an independently known release commit, add
+`--source-digest` followed by its full Git SHA. Repeat for `SHA256SUMS.txt`
+and `BUILD-PROVENANCE.txt` before relying on them. You can also verify
+`kestral.exe` and `host-server.exe` after extracting the Windows portable ZIP.
+The [release signing policy]({{ internal_link_prefix }}{% link contributing.md %}#release-signing)
+explains who controls the signing identity.
 
 ### Windows
 
@@ -57,12 +77,22 @@ SemVer prerelease identifier such as `alpha.1`. In general, an MSI or
 machine-wide installer may require administrator rights depending on its
 configuration; that is separate from whether its files are signed.
 
-Windows SmartScreen may report **Unknown publisher** because these alpha
-artifacts are unsigned. Managed company devices may block them completely even
+Windows SmartScreen may report **Unknown publisher** because detached signatures
+do not provide Authenticode. Managed company devices may block Kestral even
 when the user can install software without elevation. A portable build or
 current-user installer does not bypass corporate application control. Signing
 and administrator privileges are separate concerns: unsigned software does not
 inherently require administrator rights.
+
+Uninstall from **Settings → Apps → Installed apps**, or delete the extracted
+portable directory. The profile stays in `%APPDATA%\com.ma-zierl.host` and
+`%LOCALAPPDATA%\com.ma-zierl.host` unless you select **Delete the application
+data** in the uninstaller. The installer and portable builds share that profile.
+To delete it yourself, close Kestral and remove both directories; no
+administrator rights are needed. Credentials stay in
+Windows Credential Manager: choose **Clear key** in **Settings → Model
+providers** before you uninstall, or delete the generic credentials whose names
+end in `.ai-app-host`.
 
 Verify a download in PowerShell:
 
@@ -78,14 +108,31 @@ Verify a download in PowerShell:
 - `kestral-0.1.0-alpha.1-linux-x86_64.deb` installs system-wide and normally
   requires `sudo apt install ./kestral-0.1.0-alpha.1-linux-x86_64.deb`.
 
-Linux does not have one universal Authenticode or SmartScreen system, but these
-are still unsigned prerelease packages. Desktop environments and package tools
+Linux downloads use direct file verification. There is no signed APT repository
+or embedded package signature. Desktop environments and package tools
 may warn about artifacts outside trusted repositories, and managed Linux
 devices may enforce additional policy. Verify checksums and the public CI run.
 
 ```sh
-sha256sum -c SHA256SUMS.txt
+sha256sum --check --ignore-missing SHA256SUMS.txt
 ```
+
+Removing the `.deb` is separate from deleting your data:
+
+- `sudo apt remove kestral` deletes the application files. The package has no
+  system configuration, services or maintainer scripts, so
+  `sudo apt purge kestral` removes the same files. Dependencies stay until you
+  run `sudo apt autoremove`.
+- Neither command touches a profile. Installing Kestral again opens the
+  retained one. To delete it, close Kestral and remove
+  `~/.config/com.ma-zierl.host` and `~/.local/share/com.ma-zierl.host` as your
+  own user.
+- Credentials stay in the Secret Service. Choose **Clear key** in **Settings →
+  Model providers** before you uninstall, or delete the entries whose service is
+  `ai-app-host` in your keyring application.
+
+The AppImage installs nothing: delete the file to remove it. It uses the same
+profile directories and credential entries as the `.deb`.
 
 Linux credentials require an available, unlocked Secret Service. Headless
 Linux fails closed rather than storing provider secrets in plaintext.
@@ -157,7 +204,8 @@ approving.
    **Add another provider** for API-key and local providers.
 3. Enter the endpoint, model, and required credential; use **Discover models**
    and **Test** where available.
-4. Save the profile, then select it under **Default for Chat** on the same page.
+4. Name the profile and save it, then select it under **Default for Chat** on
+   the same page.
 
 Cloud profiles require explicit data-egress acknowledgement. Credential values
 stay in the backend operating system's credential store; the frontend retains
@@ -174,8 +222,9 @@ account. It does not use an OpenAI API key or OpenAI API billing.
    can list the worker's bundled Codex catalog before sign-in.
 3. Choose **Connect ChatGPT account**.
 4. In the verified host dialog, choose **Browser login** for a desktop host. In
-   split mode, choose **Device code login** because the provider worker and its
-   callback listener run on the Ubuntu backend.
+   browser access and split mode, **Device code login** is preselected because
+   the provider worker and its callback listener run on the host. **Cancel**
+   closes the dialog.
 5. Complete the OpenAI sign-in page. Return to Kestral and confirm that the
    account status says **Connected**.
 6. Select the profile under **Default for Chat** on the same page and accept the
@@ -215,9 +264,9 @@ to use its capabilities.
 ## Chat and optional Kestral Pi
 
 Chat works without Kestral Pi through its built-in grant-aware model/tool path.
-An independently distributed compatible Kestral Pi package adds multi-turn
-agent behavior and holds zero grants itself. Obtain it from that app's publisher;
-the Kestral core release does not build or bundle external app artifacts.
+The optional Kestral Pi app adds multi-turn agent behavior and holds zero grants
+itself. Install it from the
+[curated apps]({{ internal_link_prefix }}{% link curated-apps.md %}); Kestral's installers do not contain it.
 
 ### Agent Engine opt-in
 

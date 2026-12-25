@@ -9,6 +9,25 @@ import {
   isRemoteTransport,
   resolveHostResourceUrl,
 } from "$lib/hostTransport";
+import type { GrantEditorRequest, ManagedAppTransitionRequest, ManagedDataCommand, ManagedDataV2Request } from "./hostContract";
+
+// Bundled app adapters may use the same typed host transport without
+// duplicating the invoke boundary.
+export { invoke };
+
+// The compiler compares the types below with `hostContract.ts`, which is
+// generated from Rust. New types need no copy here; re-export them like these.
+export type {
+  GrantEditorRequest,
+  ManagedAppTransitionRequest,
+  ManagedDataCommand,
+  ManagedDataMutation,
+  ManagedDataQuery,
+  ManagedDataRequest,
+  ManagedDataV2DocumentOperation as ManagedDocumentOperation,
+  ManagedDataV2Read,
+  ManagedDataV2Request,
+} from "./hostContract";
 
 export type JsonValue =
   | null
@@ -48,7 +67,11 @@ export interface CapabilityDeclaration {
   input_schema: JsonObject;
   output_schema?: JsonObject;
   effect: CapabilityEffect;
+  output_data_class?: ArtifactDataClass;
+  projection?: boolean;
 }
+
+export type ArtifactDataClass = "local-only" | "standard";
 
 export interface SurfaceDeclaration {
   name: string;
@@ -68,7 +91,7 @@ export type GrantDuration =
   | { kind: "non-expiring" }
   | { kind: "expires-after"; seconds: number };
 
-export type DenialReason = "no-grant" | "expired" | "revoked";
+export type DenialReason = "no-grant" | "expired" | "revoked" | "data-egress-blocked";
 
 export interface Grant {
   grant_id: string;
@@ -111,17 +134,6 @@ export interface GrantRequest {
   duration: GrantDuration;
 }
 
-export interface GrantEditorRequest {
-  holder: string;
-  scope: GrantScope;
-  data_scope: DataScope;
-  condition: GrantCondition;
-  duration: GrantDuration;
-  reason: string;
-  allow_all_provider_scope: boolean;
-  acknowledge_less_interactive_mcp: boolean;
-}
-
 export type PermissionProposalSubmission =
   | { status: "issued"; grant_id: string; effective_condition: GrantCondition }
   | { status: "already-active"; grant_id: string; effective_condition: GrantCondition }
@@ -160,6 +172,7 @@ export interface ConnectorDeclaration {
   name: string;
   description: string;
   secret_names: string[];
+  secret_prefixes?: string[];
   config_schema: JsonObject | null;
 }
 
@@ -322,12 +335,15 @@ export interface McpExportActivity {
   event: string;
   profile?: string;
   tool?: string;
-  outcome?: string;
+  outcome?: string | null;
+  reason?: string | null;
   remote?: string;
 }
 
 export interface McpServerStatusView extends McpServerConfigView {
   connected: boolean;
+  /** For a connected server: how many of its tools its app may still use. */
+  access?: { tools: number; allowed: number } | null;
 }
 
 export type ConnectorKind =
@@ -458,9 +474,9 @@ export interface PortableRecoveryStatus {
 }
 
 export type FileResourceKind = "file" | "directory";
-export type FileResourceStatus = "active" | "removing";
+export type FileResourceStatus = "active" | "removing" | "missing";
 export type FileEntryKind = "file" | "directory" | "symlink" | "other";
-export type FileResourceGrantOperation = "list" | "read" | "create-or-replace" | "delete";
+export type FileResourceGrantOperation = "list" | "read" | "read-range" | "create-or-replace" | "delete";
 
 export interface FileResourceView {
   resource_id: string;
@@ -468,6 +484,7 @@ export interface FileResourceView {
   kind: FileResourceKind;
   created_at: string;
   status: FileResourceStatus;
+  watch_enabled: boolean;
 }
 
 export interface TrustedFileResourceView extends FileResourceView {
@@ -542,6 +559,9 @@ export type AppIcon =
   | { kind: "asset"; media_type: string; data_base64: string }
   | { kind: "kestral"; name: KestralIconName };
 
+/** What the shell can draw. Packages cannot request the clock; it marks Routines. */
+export type ShellIcon = AppIcon | { kind: "kestral"; name: "clock" };
+
 export interface ManagedAppRevisionView {
   revision_id: string;
   version: string;
@@ -566,6 +586,9 @@ export interface Provenance {
 }
 
 export interface Artifact {
+  purge?: { version: "1"; at: string; content_sha256: string };
+  data_class?: ArtifactDataClass;
+  derived_from?: string[];
   artifact_id: string;
   artifact_type: string;
   title: string;
@@ -580,9 +603,10 @@ export type ArtifactAccessTarget =
 export type Initiator =
   | { kind: "surface-action"; app_id: string; surface: string }
   | { kind: "app"; app_id: string; reason: string }
-  | { kind: "run"; app_id: string; parent_run_id: string };
+  | { kind: "run"; app_id: string; parent_run_id: string }
+  | { kind: "delegated-run"; app_id: string; parent_run_id: string; delegated_by: string };
 
-export type RunTerminalState = "completed" | "failed" | "cancelled" | "interrupted";
+export type RunTerminalState = "completed" | "failed" | "cancelled" | "refused" | "interrupted";
 
 // Mirrors the kernel's closed LedgerEvent enum, variant for variant.
 export type LedgerEvent =
@@ -646,6 +670,13 @@ export type LedgerEvent =
       data_scope: DataScope;
     }
   | {
+      kind: "approval-expired";
+      run_id: string;
+      capability: CapabilityRef;
+      grant_id: string;
+      data_scope: DataScope;
+    }
+  | {
       kind: "artifact-produced";
       run_id: string;
       artifact_id: string;
@@ -677,88 +708,6 @@ export interface ManagedDataRecord {
   updated_at: string;
   value: JsonObject;
 }
-
-export interface ManagedDataQuery {
-  index?: string;
-  equals?: JsonValue;
-  after?: string;
-  limit?: number;
-}
-
-export type ManagedDataMutation =
-  | { kind: "create"; collection: string; value: JsonObject }
-  | {
-      kind: "replace";
-      collection: string;
-      id: string;
-      expectedRevision: number;
-      value: JsonObject;
-    }
-  | {
-      kind: "delete";
-      collection: string;
-      id: string;
-      expectedRevision: number;
-    };
-
-export type ManagedDataRequest =
-  | { kind: "get"; collection: string; id: string }
-  | { kind: "list"; collection: string; query?: ManagedDataQuery }
-  | { kind: "create"; collection: string; value: JsonObject }
-  | {
-      kind: "replace";
-      collection: string;
-      id: string;
-      expectedRevision: number;
-      value: JsonObject;
-    }
-  | {
-      kind: "delete";
-      collection: string;
-      id: string;
-      expectedRevision: number;
-    }
-  | { kind: "transaction"; operations: ManagedDataMutation[] };
-
-export type ManagedDocumentOperation =
-  | {
-      kind: "create";
-      stageId: string;
-      collection: string;
-      metadata: JsonObject;
-      contentLength: number;
-      contentSha256: string;
-    }
-  | {
-      kind: "replace";
-      stageId: string;
-      collection: string;
-      id: string;
-      expectedRevision: number;
-      metadata: JsonObject;
-      contentLength: number;
-      contentSha256: string;
-    }
-  | {
-      kind: "update-metadata";
-      collection: string;
-      id: string;
-      expectedRevision: number;
-      metadata: JsonObject;
-    }
-  | {
-      kind: "delete";
-      collection: string;
-      id: string;
-      expectedRevision: number;
-    };
-
-export type ManagedDataV2Read =
-  | { kind: "record-get"; collection: string; id: string }
-  | { kind: "record-list"; collection: string; query?: ManagedDataQuery }
-  | { kind: "document-get"; collection: string; id: string }
-  | { kind: "document-list"; collection: string; after?: string; limit?: number }
-  | { kind: "document-content"; collection: string; id: string; offset: number; length: number };
 
 export type ManagedDataV2ReadResult =
   | { kind: "record-get"; record: ManagedDataV2Record | null }
@@ -796,94 +745,18 @@ export interface ManagedDataV2ReadSnapshotResult {
   results: ManagedDataV2ReadResult[];
 }
 
-export type ManagedDataV2Request =
-  | {
-      kind: "read-snapshot";
-      expectedGeneration?: number;
-      reads: ManagedDataV2Read[];
-    }
-  | { kind: "get"; collection: string; id: string; expectedGeneration?: number }
-  | {
-      kind: "list";
-      collection: string;
-      query?: ManagedDataQuery;
-      expectedGeneration?: number;
-    }
-  | {
-      kind: "get-document";
-      collection: string;
-      id: string;
-      offset: number;
-      length: number;
-      expectedGeneration?: number;
-    }
-  | {
-      kind: "list-documents";
-      collection: string;
-      after?: string;
-      limit?: number;
-      expectedGeneration?: number;
-    }
-  | {
-      kind: "create";
-      mutationId: string;
-      expectedGeneration: number;
-      collection: string;
-      value: JsonObject;
-    }
-  | {
-      kind: "replace";
-      mutationId: string;
-      expectedGeneration: number;
-      collection: string;
-      id: string;
-      expectedRevision: number;
-      value: JsonObject;
-    }
-  | {
-      kind: "delete";
-      mutationId: string;
-      expectedGeneration: number;
-      collection: string;
-      id: string;
-      expectedRevision: number;
-    }
-  | {
-      kind: "begin-batch";
-      mutationId: string;
-      expectedGeneration: number;
-      operations: ManagedDataMutation[];
-      documents: ManagedDocumentOperation[];
-    }
-  | {
-      kind: "append-batch-operations";
-      mutationId: string;
-      batchId: string;
-      operations: ManagedDataMutation[];
-    }
-  | {
-      kind: "append-document-chunk";
-      mutationId: string;
-      batchId: string;
-      documentId: string;
-      chunkIndex: number;
-      contentBase64: string;
-    }
-  | { kind: "commit-batch"; mutationId: string; batchId: string }
-  | { kind: "abort-batch"; mutationId: string; batchId: string };
-
 export interface ManagedDataV2BatchBeginResult {
   batchId: string;
   generation: number;
   documents: Array<{ stageId: string; documentId: string }>;
 }
 
-export type ManagedDataCommand =
-  | ManagedDataRequest
-  | { contractVersion: 2; request: ManagedDataV2Request };
+export interface EventInboxStatus {
+  queued_events: number;
+  dropped_events: number;
+}
 
-// Minimized event view for an app's own runs: topic, attribution,
-// and stable ids only — never raw ledger records.
+// Minimized metadata for subscribed events and the app's own run history.
 export type AppDataChangeKind = "created" | "updated" | "deleted" | "completed" | "availability-changed";
 
 export type AppEventView =
@@ -922,7 +795,9 @@ export type RefusalReason =
   | "grant-expired"
   | "grant-revoked"
   | "approval-denied"
-  | "cancelled";
+  | "approval-expired"
+  | "cancelled"
+  | "data-egress-blocked";
 
 export type InvocationResult =
   | { kind: "completed"; result: JsonValue; artifacts: Artifact[] }
@@ -974,21 +849,44 @@ export interface InstallApprovalPrompt {
   grants: GrantIssuancePrompt[];
 }
 
+export interface ApprovalFacts {
+  file_write?: {
+    resource_name: string;
+    relative_path: string;
+    replaces_existing: boolean | null;
+    bytes: number;
+    text: string | null;
+    text_truncated: boolean;
+  };
+  binary?: Array<{ field: string; media_type: string | null; bytes: number }>;
+  model_request?: {
+    message: string | null;
+    message_truncated: boolean;
+    earlier_messages: number;
+    instruction_chars: number;
+  };
+}
+
 export type ChromeRequest =
-  | { kind: "grant-issuance"; request_id: number; prompt: GrantIssuancePrompt }
+  | { kind: "grant-issuance"; request_id: number; expires_at: string; prompt: GrantIssuancePrompt }
   | {
       kind: "capability-approval";
       request_id: number;
+      expires_at: string;
       prompt: CapabilityApprovalPrompt;
+      /** What the host itself knows about the input. */
+      facts?: ApprovalFacts;
     }
   | {
       kind: "event-subscription";
       request_id: number;
+      expires_at: string;
       prompt: EventSubscriptionPrompt;
     }
   | {
       kind: "install-approval";
       request_id: number;
+      expires_at: string;
       prompt: InstallApprovalPrompt;
     };
 
@@ -1020,7 +918,8 @@ export type LlmOAuthEvent =
       prompt: LlmOAuthPrompt;
     }
   | { kind: "completed"; session_id: string }
-  | { kind: "failed"; session_id: string; message: string };
+  | { kind: "failed"; session_id: string; message: string }
+  | { kind: "cancelled"; session_id: string };
 
 export type ChromeNotice =
   | {
@@ -1035,6 +934,12 @@ export type ChromeNotice =
       resource: string;
       holding_run: string;
       requesting_run: string;
+    }
+  | {
+      kind: "routine-status";
+      routine_name: string;
+      message: string;
+      run_id: string | null;
     };
 
 export interface TrustedNoticeRecord {
@@ -1062,16 +967,19 @@ export interface AppStatusView {
   description: string;
   bundled: boolean;
   enabled: boolean;
-  status: "active" | "disabled" | "failed" | "needs-permissions";
+  status: "active" | "disabled" | "failed";
+  /** The app's native code runs with the full access of the user account. */
+  unsandboxed: boolean;
   status_detail: string | null;
   backend_kind: string;
-  signature: "bundled" | "unsigned" | "valid-unknown-key" | "trusted" | "invalid" | "revoked";
+  signature: string;
   publisher: string | null;
   missing_permissions: number;
   surfaces: AppSurfaceInfo[];
   min_host_version: string | null;
   installed_at: string | null;
   revisions: ManagedAppRevisionView[];
+  active_revision_id?: string | null;
   extension_contributions: AppExtensionContributionView[];
   removable: boolean;
 }
@@ -1137,16 +1045,6 @@ export interface ManagedAppExtensionWarning {
   target_contract_version: number | null;
 }
 
-export interface ManagedAppTransitionRequest {
-  operation: ManagedAppOperation;
-  staged_id: string | null;
-  package_digest: string | null;
-  app_id: string | null;
-  revision_id: string | null;
-  acknowledge_downgrade: boolean;
-  acknowledge_revert_data_caveat: boolean;
-}
-
 export interface ManagedAppTransitionPlan {
   transition_id: string;
   app_id: string;
@@ -1184,6 +1082,8 @@ export interface CapabilitySummary {
   effect: string;
 }
 export interface GrantRequestSummary {
+  /** The other app that would be allowed to use this one. */
+  holder?: string;
   scope_label: string;
   data_scope_label: string;
   condition: string;
@@ -1267,6 +1167,12 @@ export interface PackageInspection {
   warnings: string[];
   installable: boolean;
   blocking_error: string | null;
+  /** Exactly these files are the installed version. */
+  already_installed?: boolean;
+  /** The version the app manager holds, also while the app is disabled. */
+  installed_version?: string;
+  /** Data of an earlier install is still here. */
+  retained_data?: boolean;
 }
 
 export interface AppDataTransitionSummary {
@@ -1290,7 +1196,7 @@ export interface AppDataSummary {
 
 export interface ManagedDataCollectionSummary {
   name: string;
-  schema: Record<string, unknown>;
+  schema: JsonObject;
   operations: ("get" | "list" | "create" | "replace" | "delete" | "transaction")[];
   records: number;
   record_bytes: number;
@@ -1301,7 +1207,7 @@ export interface ManagedDataCollectionSummary {
 
 export interface ManagedDocumentCollectionSummary {
   name: string;
-  metadata_schema: Record<string, unknown>;
+  metadata_schema: JsonObject;
   operations: ("get" | "list" | "create" | "replace" | "update-metadata" | "delete")[];
   documents: number;
   metadata_bytes: number;
@@ -1316,7 +1222,7 @@ export interface ManagedDataProposalSummary {
   target_kind: "collection" | "record" | "document";
   collection: string;
   max_payload_bytes: number;
-  payload_schema: Record<string, unknown>;
+  payload_schema: JsonObject;
 }
 
 export interface ExtensionContributionSummary {
@@ -1339,7 +1245,7 @@ export interface ChatMessageView {
   artifact_ids: string[];
   status: ChatMessageStatus | null;
   /** Client idempotency key; present on user messages sent by this UI. */
-  client_request_id?: string;
+  client_request_id?: string | null;
   /** Host-stamped RFC 3339 creation time. */
   created_at: string;
   /**
@@ -1360,6 +1266,7 @@ export interface ChatThread {
   prompt_receipts?: Record<string, ChatCompositionReceipt>;
   contributions?: ChatContribution[];
   injected_contexts: ChatInjectedContext[];
+  injected_context_tombstones?: { source_app_id: string; item_id: string; revision: number }[];
   assistant_profile_ref?: string | null;
   assistant_profile_receipt?: ChatProfileReceipt | null;
   model_profile_ref?: string | null;
@@ -1367,6 +1274,34 @@ export interface ChatThread {
   chat_agent_engine_ref?: string | null;
   chat_agent_engine_receipt?: ChatAgentEngineReceipt | null;
   chat_agent_engine_state?: { status: string; fallback_reason?: string | null } | null;
+  identity_id?: string | null;
+}
+
+export interface IdentitySpec {
+  display_name: string;
+  agent_app_id: string;
+  profile_id: string;
+  instructions: string;
+  skills: string[];
+}
+
+/** Where a principal's model requests can go, derived by the host from live grants. */
+export type ModelAccess = "local-only" | "cloud-enabled" | "none";
+
+export interface Identity extends IdentitySpec {
+  id: string;
+  /** Zone of the pinned model when the owner approved the identity. */
+  zone: string;
+  model_access: ModelAccess;
+}
+
+/** The principal that the next message in a thread runs as. */
+export interface ThreadIdentity {
+  /** Null while the thread runs as Chat. */
+  identity_id: string | null;
+  /** Null when the bound identity was deleted. */
+  display_name: string | null;
+  model_access: ModelAccess;
 }
 
 export interface ChatThreadRef {
@@ -1420,7 +1355,7 @@ export interface ChatCompositionReceipt {
   assistant_capability_refs: string[];
   created_at: string;
   system_prompt: string;
-  layers: { id: string; kind: ChatPromptLayerView["kind"]; title: string; source: string | null; content: string }[];
+  layers: { id: string; kind: string; title: string; source: string | null; content: string }[];
   injected_context: ChatInjectedContextReceipt | null;
 }
 
@@ -1506,7 +1441,7 @@ export interface ChatModelProfileReceipt {
   title: string;
   connector_id: string;
   model: string;
-  reasoning: "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | null;
+  reasoning: string | null;
   temperature: number | null;
   max_output_tokens: number | null;
   tool_refs: string[];
@@ -1549,6 +1484,7 @@ export interface ChatThreadSummary {
   created_at: string;
   updated_at: string;
   message_count: number;
+  identity_id?: string | null;
 }
 
 // What the chat app answers for one message (chat_app.rs::ChatReply).
@@ -1569,13 +1505,23 @@ export const createKestralProfile = (request: CreateKestralProfileRequest) =>
   invoke<KestralProfileView>("create_kestral_profile", { request });
 export const deleteKestralProfile = (profileId: string) =>
   invoke<void>("delete_kestral_profile", { profileId });
-export const exportPortableProfile = (destination: string) =>
-  invoke<PortableExportResult>("export_portable_profile", { destination });
+export const exportPortableProfile = (destination: string, replaceExisting = false) =>
+  invoke<PortableExportResult>("export_portable_profile", { destination, replaceExisting });
 export const importPortableProfile = (archivePath: string, target: PortableImportTarget) =>
   invoke<PortableImportResult>("import_portable_profile", { archivePath, target });
 export const getPortableRecoveryStatus = () =>
   invoke<PortableRecoveryStatus | null>("get_portable_recovery_status");
 export const listChatThreads = () => invoke<ChatThreadSummary[]>("list_chat_threads");
+export const listIdentities = () => invoke<Identity[]>("list_identities");
+export const getThreadIdentity = (threadId: string) =>
+  invoke<ThreadIdentity>("get_thread_identity", { threadId });
+export const createIdentity = (request: IdentitySpec) =>
+  invoke<void>("create_identity", { request });
+export const updateIdentity = (id: string, request: IdentitySpec) =>
+  invoke<void>("update_identity", { id, request });
+export const deleteIdentity = (id: string) => invoke<void>("delete_identity", { id });
+export const bindThreadIdentity = (threadId: string, identityId: string) =>
+  invoke<void>("bind_thread_identity", { threadId, identityId });
 export const getChatThread = (threadId: string) => invoke<ChatThread>("get_chat_thread", { threadId });
 export const getChatPromptPreview = (candidateConfig?: JsonObject, threadId?: string) =>
   (candidateConfig
@@ -1599,7 +1545,8 @@ export const removeChatContribution = (
 ) => invoke<ChatThread>("remove_chat_contribution", { threadId, sourceAppId, kind, itemId });
 export const attachChatArtifact = (threadId: string, artifactId: string, title: string) =>
   invoke<AttachChatArtifactResult>("attach_chat_artifact", { threadId, artifactId, title });
-export const createChatThread = () => invoke<ChatThread>("create_chat_thread");
+export const createChatThread = (agentEngine: string | null = null) =>
+  invoke<ChatThread>("create_chat_thread", { agentEngine });
 export const renameChatThread = (threadId: string, title: string) =>
   invoke<ChatThread>("rename_chat_thread", { threadId, title });
 export const deleteChatThread = (threadId: string) =>
@@ -1614,6 +1561,18 @@ export const sendChatMessage = (
   { threadId, message },
   onStream,
 );
+export type ChatRequestStatus =
+  | { state: "running"; text: string; reasoning: string }
+  | { state: "completed" }
+  | { state: "interrupted" }
+  | { state: "unknown" };
+/// Reads what the host knows about a send. Never starts or repeats one.
+export const getChatRequestStatus = (threadId: string, requestId: string) =>
+  invoke<ChatRequestStatus>("get_chat_request_status", { threadId, requestId });
+export const transcribeChatAudio = (provider: string, requestId: string, recording: {
+  audio_base64: string; mime_type: string; language: string;
+}) => invoke<string>("transcribe_chat_audio", { provider, requestId, recording });
+export const cancelChatAudio = (requestId: string) => invoke<void>("cancel_chat_audio", { requestId });
 export const cancelChatMessage = (threadId: string) =>
   invoke<void>("cancel_chat_message", { threadId });
 export const listApps = () => invoke<InstalledApp[]>("list_apps");
@@ -1641,6 +1600,17 @@ export const revokePublisherKey = (request: RevokeKeyRequest) =>
   invoke<TrustRecord[]>("revoke_publisher_key", { request });
 export const getHostConfig = () => invoke<HostConfig>("get_host_config");
 export const getConfigStorageInfo = () => invoke<ConfigStorageInfo>("get_config_storage_info");
+export interface SystemResetStatus {
+  pending_since: string | null;
+  completed_at: string | null;
+}
+
+export const getSystemResetStatus = () => invoke<SystemResetStatus>("get_system_reset_status");
+
+export const cancelSystemReset = () => invoke<void>("cancel_system_reset");
+
+export const dismissSystemResetNotice = () => invoke<void>("dismiss_system_reset_notice");
+
 export const requestSystemReset = (confirmation: string) =>
   invoke<SystemResetRequestResult>("request_system_reset", { confirmation });
 export const updateHostConfig = (patch: JsonObject) =>
@@ -1666,6 +1636,9 @@ export const putSecret = (owner: string, secretName: string, value: string) =>
   invoke<void>("put_secret", { owner, secretName, value });
 export const clearSecret = (owner: string, secretName: string) =>
   invoke<void>("clear_secret", { owner, secretName });
+/** A reason when keys cannot be stored on the host, otherwise null. */
+export const checkCredentialStore = () => invoke<string | null>("check_credential_store");
+
 export const hasSecret = (owner: string, secretName: string) =>
   invoke<boolean>("has_secret", { owner, secretName });
 export const listFileResources = () => invoke<FileResourceView[]>("list_file_resources");
@@ -1680,6 +1653,8 @@ export const grantFileResourceAccess = (
   resourceId: string,
   operations: FileResourceGrantOperation[],
 ) => invoke<void>("grant_file_resource_access", { holder, resourceId, operations });
+export const setFileResourceWatch = (resourceId: string, enabled: boolean) =>
+  invoke<TrustedFileResourceView>("set_file_resource_watch", { resourceId, enabled });
 export const testConnectorConfig = (connectorId: string) =>
   invoke<ConnectionTestResult>("test_connector_config", { connectorId });
 export const startLlmOAuth = (connectorId: string) =>
@@ -1703,13 +1678,17 @@ export const clearMcpHttpAuthSecret = (serverId: string) =>
   invoke<void>("clear_mcp_http_auth_secret", { serverId });
 export const hasMcpHttpAuthSecret = (serverId: string) =>
   invoke<boolean>("has_mcp_http_auth_secret", { serverId });
-export const connectMcpServer = (serverId: string) =>
-  invoke<void>("connect_mcp_server", { serverId });
+export const connectMcpServer = (serverId: string, allowUnsafeStdio = false) =>
+  invoke<void>("connect_mcp_server", { serverId, allowUnsafeStdio });
+export const cancelMcpConnect = (serverId: string) =>
+  invoke<void>("cancel_mcp_connect", { serverId });
 export const disconnectMcpServer = (serverId: string) =>
   invoke<void>("disconnect_mcp_server", { serverId });
 export const listMcpExportProfiles = () => invoke<McpExportProfileView[]>("list_mcp_export_profiles");
 export const upsertMcpExportProfile = (profile: McpExportProfileView) =>
   invoke<McpExportProfileView>("upsert_mcp_export_profile", { profile });
+export const listMcpShareableCapabilities = () =>
+  invoke<McpExportedCapability[]>("list_mcp_shareable_capabilities");
 export const setMcpExportEnabled = (profileId: string, enabled: boolean) =>
   invoke<void>("set_mcp_export_enabled", { profileId, enabled });
 export const deleteMcpExportProfile = (profileId: string) =>
@@ -1723,8 +1702,9 @@ export const hasMcpExportToken = (profileId: string) =>
 export const startMcpGateway = () => invoke<McpGatewayStatus>("start_mcp_gateway");
 export const stopMcpGateway = () => invoke<void>("stop_mcp_gateway");
 export const mcpGatewayStatus = () => invoke<McpGatewayStatus>("mcp_gateway_status");
+// Rust declares these audit lines as open JSON, so the contract cannot check them.
 export const mcpExportRecentActivity = () =>
-  invoke<McpExportActivity[]>("mcp_export_recent_activity");
+  invoke<JsonValue[]>("mcp_export_recent_activity") as Promise<unknown> as Promise<McpExportActivity[]>;
 export const discoverConnectorModelsDraft = (
   kind: ConnectorConfigView["kind"],
   baseUrl: string,
@@ -1747,6 +1727,10 @@ export const validateExtensionContext = (
 export const listGrants = () => invoke<GrantView[]>("list_grants");
 export const ledgerRecords = () => invoke<LedgerRecord[]>("ledger_records");
 export const listArtifacts = () => invoke<Artifact[]>("list_artifacts");
+export const purgeArtifact = (artifactId: string) => invoke<Artifact>("purge_artifact", { artifactId });
+export const artifactRetention = () => invoke<Record<string, number>>("artifact_retention");
+export const setArtifactRetention = (kind: string, days: number | null) =>
+  invoke<void>("set_artifact_retention", { kind, days });
 export const grantArtifactAccess = (holder: string, target: ArtifactAccessTarget) =>
   invoke<void>("grant_artifact_access", { holder, target });
 // Sandboxed-surface data reads: scoped host-side to the app's own artifacts
@@ -1755,6 +1739,10 @@ export const listAppArtifacts = (appId: string) =>
   invoke<Artifact[]>("list_app_artifacts", { appId });
 export const appSurfaceEvents = (appId: string) =>
   invoke<AppEventView[]>("app_surface_events", { appId });
+export const eventInboxStatus = (binding: SurfaceBinding) =>
+  invoke<EventInboxStatus>("event_inbox_status", { binding });
+export const drainEventInbox = (binding: SurfaceBinding) =>
+  invoke<AppEventView[]>("drain_event_inbox", { binding });
 export const getSurfaceUi = async (appId: string, surface: string) => {
   const bundle = await invoke<SurfaceUiBundle | null>("get_surface_ui", {
     appId,
@@ -1805,6 +1793,20 @@ export const requestAppGrants = (appId: string) =>
   invoke<void>("request_app_grants", { appId });
 export const requestManifestGrant = (appId: string, request: GrantRequest) =>
   invoke<void>("request_manifest_grant", { appId, request });
+export interface PackagePermissionRequest {
+  /** The app whose package declares the request. */
+  app_id: string;
+  holder: string;
+  request: GrantRequest;
+}
+export const listPackagePermissionRequests = () =>
+  invoke<PackagePermissionRequest[]>("list_package_permission_requests");
+export const requestPackagePermission = (entry: PackagePermissionRequest) =>
+  invoke<void>("request_package_permission", {
+    appId: entry.app_id,
+    holder: entry.holder,
+    request: entry.request,
+  });
 export const submitPermissionProposal = (artifactId: string) =>
   invoke<PermissionProposalSubmission>("submit_permission_proposal", { artifactId });
 export const issueEditorGrant = (request: GrantEditorRequest) =>
@@ -1812,14 +1814,21 @@ export const issueEditorGrant = (request: GrantEditorRequest) =>
 export const replaceGrant = (grantId: string, request: GrantEditorRequest) =>
   invoke<void>("replace_grant", { grantId, request });
 export const listTrustedNotices = () => invoke<TrustedNoticeRecord[]>("list_trusted_notices");
+/** Only "recorded" decided anything; the rest were settled before the answer arrived. */
+export type ApprovalResolution = "recorded" | "already-allowed" | "already-refused" | "expired";
 export const resolveApproval = (requestId: number, approved: boolean) =>
-  invoke<void>("resolve_approval", { requestId, approved });
+  invoke<ApprovalResolution>("resolve_approval", { requestId, approved });
+/** Permission requests denied because nobody answered in time. */
+export const listTimedOutRequests = () => invoke<ChromeRequest[]>("list_timed_out_requests");
+export const dismissTimedOutRequest = (requestId: number) =>
+  invoke<void>("dismiss_timed_out_request", { requestId });
+
 export const resolveInstallApproval = (
   requestId: number,
   eventApproved: boolean | null,
   grantApprovals: boolean[],
 ) =>
-  invoke<void>("resolve_install_approval", {
+  invoke<ApprovalResolution>("resolve_install_approval", {
     requestId,
     eventApproved,
     grantApprovals,

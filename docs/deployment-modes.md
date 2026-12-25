@@ -5,6 +5,8 @@ parent: Operations
 nav_order: 1
 ---
 
+{% assign internal_link_prefix = "" %}{% assign jekyll_major = jekyll.version | split: "." | first %}{% if jekyll_major == "3" %}{% assign internal_link_prefix = site.baseurl %}{% endif %}
+
 # Deployment modes
 {: .no_toc }
 
@@ -50,7 +52,7 @@ owner/root login, not app or integration authority. Expose selected capabilities
 through an MCP export profile instead.
 
 For a LAN browser that connects **without an SSH tunnel**, start with the
-[secure LAN access guide](https://manuelzierl.github.io/kestral/lan-access.html).
+[secure LAN access guide]({{ internal_link_prefix }}{% link lan-access.md %}).
 It compares certificate and private-network options and includes the firewall,
 origin, pairing, and second-device verification steps. Do not expose the owner
 console directly or use a non-loopback HTTP bind.
@@ -77,6 +79,11 @@ export HOST_RESOURCE_DIR="$PWD"
 export KESTRAL_DATA_DIR="$HOME/.local/share/kestral-alpha"
 ./host-server
 ```
+
+This foreground process ends with your SSH session. For a backend that keeps
+running, use the systemd unit in the
+[secure LAN access guide]({{ internal_link_prefix }}{% link lan-access.md %}#3-run-the-backend-on-loopback)
+with your own origin.
 
 `HOST_RESOURCE_DIR` lets the backend locate the packaged Node runtime and
 provider worker. When `KESTRAL_WORKER_RESOURCE_DIR` is unset, the backend uses
@@ -134,7 +141,7 @@ kestral.example {
     Strict-Transport-Security "max-age=31536000"
     X-Content-Type-Options "nosniff"
     Referrer-Policy "no-referrer"
-    Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()"
+    Permissions-Policy "camera=(), microphone=(self), geolocation=(), payment=()"
   }
   handle /api/* {
     reverse_proxy 127.0.0.1:4310
@@ -157,6 +164,18 @@ not on `/api/*`. Custom app documents are returned under
 must be frameable by that same trusted origin. A proxy that appends the shell
 CSP or `X-Frame-Options: DENY` to those responses will stop every custom app
 surface from starting.
+
+The published `v0.1.0-alpha.1` client starts from an inline script, so this
+policy leaves its page blank. For that release only, use the
+[documented exceptions]({{ internal_link_prefix }}{% link lan-access.md %}#exceptions-for-the-published-v010-alpha1).
+Later clients contain no inline script.
+
+`microphone=(self)` lets the optional Chat dictation request the microphone on
+the Kestral origin only; the browser still asks before any capture. Custom app
+frames have an opaque sandboxed origin and an empty `allow` attribute, so they
+receive no microphone access. If you do not use dictation, `microphone=()`
+blocks capture for the whole origin, and **Dictate** reports that microphone
+permission was denied.
 
 The generic released browser-client ZIP has no hard-coded backend address.
 On first connection, **Host URL** defaults to the browser page origin. This
@@ -272,7 +291,8 @@ the browser, custom-surface progress is bridged by request ID, package paths and
 File Broker paths refer to the Ubuntu host, and browser-local file dialogs are
 intentionally not treated as host filesystem access.
 
-For ChatGPT Codex sign-in in split mode, choose **Device code login**. Browser
+For ChatGPT Codex sign-in from a browser client, **Device code login** is
+preselected. Browser
 login starts a loopback callback listener beside the provider worker on the
 Ubuntu backend, so a callback to the client device's `localhost` cannot reach
 it. Device-code login avoids that callback topology.
@@ -329,6 +349,24 @@ The minimum acceptance result is:
 1. The connection screen completes passkey pairing and the Kestral shell loads.
 2. Apps, Settings, Artifacts, and System views load without remote transport errors.
 3. **Sign out** revokes the server session and returns to the connection screen.
+
+The connection screen leads with **Sign in with passkey**, or with pairing when
+no passkey is registered yet. **Cancel** closes a waiting passkey prompt. A
+pairing code is used up as soon as pairing starts, so a cancelled pairing needs
+a new code. **Check connection** also names the address the backend accepts; to
+make that possible `/api/auth/status` reports `HOST_REMOTE_ORIGIN` without
+sign-in. **Sign out** asks first.
+
+Starting another connection closes the previous event stream. A late response
+from an earlier pairing, sign-in or sign-out attempt cannot change the active
+connection in the client.
+Signing out stops workspace polling and clears in-memory workspace data,
+including unsent drafts. Signing back in loads the active profile again.
+When a session ends on its own, for example because the backend restarted, the
+sign-in page says so and unsent text stays in the tab until you sign in again.
+While the backend does not answer, Kestral shows **Can't reach your Kestral
+host** and keeps trying; a busy backend is retried silently.
+Chat selection and pending retry IDs are scoped to that host and profile.
 4. Reconnecting and restarting `host-server` preserves the test profile.
 5. Install a compatible test app package from its own checkout or release,
    approve its grants, and invoke one action from its custom surface. The final
@@ -384,9 +422,85 @@ approvals and missed events are recovered when SSE connects or reconnects.
 Approval events retain only a wake-up ID in that replay feed; the browser fetches
 full prompts from the authoritative current-pending endpoint, so resolved input
 previews cannot be replayed as stale dialogs.
-State-changing commands emit scoped refresh notifications; a visible browser
+State-changing commands emit scoped refresh notifications even on failure,
+because an operation can commit before its status refresh fails. A refresh
+does not imply success. Clients retry kernel contention only for a structured
+`kernel_busy` error with `retryable: true` returned before work begins. Plain
+text from older hosts does not trigger a retry. Reading the identity list
+does not trigger a workspace refresh. The browser rejects malformed event
+and approval envelopes before delivery and retries snapshot recovery. This
+requires no data migration.
+A visible browser
 also performs an infrequent authoritative reconciliation as a safety net. The
 Ubuntu backend remains the durable authority even when the browser disconnects.
+
+### Using a phone or tablet
+
+Open the same trusted HTTPS address used for pairing. Where available, choose
+**Add to Home Screen** or **Install app** in the browser menu. If the installed
+window has its own cookie storage, sign in with your passkey again. While the
+session is valid, a new tab or a relaunched app at the same address opens
+without another sign-in.
+
+Kestral needs a network connection. It installs no service worker and marks
+API responses `no-store`, so the browser keeps no copy of conversations,
+credentials or the session for offline use.
+
+#### When the phone locks or changes networks
+
+The host finishes a message that it has accepted, even if the page is
+suspended, closed or offline. Use **Cancel** to stop it; closing the page does
+not. When the page returns, it asks the host about that message and shows one
+of these outcomes:
+
+- The reply is still being written. The page shows the text so far, adds to it
+  about once a second, and **Cancel** works.
+- The reply is finished and appears in the thread.
+- The host never received the message. Its text returns to the composer with a
+  notice. If the page itself was discarded, the text returns only when
+  **Keep unsent text in this tab across reloads** was on.
+- The host stopped before the reply finished. The message is marked as
+  interrupted and is not repeated, because actions may already have happened.
+  Check them, then choose **Send again** if you want a new reply.
+
+Checking never sends a message again. Sending the same text yourself after a
+failure reuses its request identity, so the host can recognize a message that
+it already has.
+
+By default, unsent text stays in memory. In browser Chat, **Keep unsent text
+in this tab across reloads** saves current and future unsent text in the
+tab's `sessionStorage` as plaintext. Only enable it on a trusted device.
+Recovery requires the same host, profile and thread, after the same login or
+after a session that ended without **Sign out**. It never sends recovered text
+automatically. A submitted message is kept until its outcome is known, then
+cleared; disabling the option or signing out clears this tab's saved drafts.
+Browser tab duplication and session restoration can copy or retain storage.
+Closing a tab or storage eviction can lose drafts.
+
+#### What has been checked
+
+Automated tests run the client in desktop Chromium with phone viewports from
+320 to 412 CSS pixels wide, touch input, both color schemes, a reduced height
+for the on-screen keyboard and cut connections. Safari's engine is not tested,
+and iOS keyboard behavior is only simulated. **No physical iPhone or Android
+phone has been qualified yet.** To check one, use iOS Safari and Android
+Chrome over your HTTPS address:
+
+1. Pair or sign in with the phone's passkey.
+2. Add Kestral to the home screen, open it from there and sign in if asked.
+   Close it, open it again and confirm that you are still signed in.
+3. Tap the message field. The field and the send button must stay above the
+   keyboard, also with several lines of text and in landscape.
+4. Send a message that takes a while, lock the phone for a minute and unlock
+   it. The reply must continue or be complete, and the message must not be
+   repeated.
+5. Repeat step 4 while switching from Wi-Fi to mobile data, if the address is
+   reachable from both.
+6. Send a message in airplane mode, then reconnect. The text must return to the
+   composer.
+7. Open a permission request. Its heading, **Don't allow** and
+   **Grant permission** must all be reachable.
+8. Sign out and confirm that going back shows no conversation.
 
 The SSE stream uses the same HttpOnly owner-session cookie as command requests.
 The backend revalidates that session every 15 seconds and closes the stream when

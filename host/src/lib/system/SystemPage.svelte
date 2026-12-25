@@ -1,19 +1,27 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import {
+    cancelSystemReset,
     getActiveKestralProfile,
     getConfigStorageInfo,
     requestSystemReset,
     type ConfigStorageInfo,
     type KestralProfileView,
   } from "$lib/api";
+  import { activityTarget } from "$lib/stores/navigation";
   import { isRemoteTransport } from "$lib/hostTransport";
   import RunLedgerTable from "$lib/system/RunLedgerTable.svelte";
   import TrustedNoticeTable from "$lib/system/TrustedNoticeTable.svelte";
   import { refreshRecords, shellError } from "$lib/stores/hostState";
-  import { resetThemeState } from "$lib/stores/theme";
-  import { resetSidebarLayout } from "$lib/stores/sidebarLayout";
+  import { refreshSystemReset, systemReset } from "$lib/stores/systemReset";
   import { refreshTrustedNotices } from "$lib/stores/trustedNotices";
+
+  const TABS = [
+    { id: "activity", label: "Activity" },
+    { id: "storage", label: "Storage and reset" },
+    { id: "about", label: "About" },
+  ] as const;
+  let tab = $state<(typeof TABS)[number]["id"]>("activity");
 
   let storageInfo = $state<ConfigStorageInfo | null>(null);
   let storageError = $state<string | null>(null);
@@ -51,18 +59,17 @@
     resetStatus = null;
   }
 
-  function cancelSystemReset() {
-    resetReviewOpen = false;
-    resetConfirmation = "";
+  async function keepData() {
     resetError = null;
-  }
-
-  function clearResetUiState() {
-    if (typeof localStorage === "undefined") return;
-    resetThemeState();
-    resetSidebarLayout();
-    localStorage.removeItem("kernel.active-chat-thread");
-    localStorage.removeItem("kernel.pending-chat-sends");
+    try {
+      await cancelSystemReset();
+      resetReviewOpen = false;
+      resetConfirmation = "";
+      resetStatus = null;
+      await refreshSystemReset();
+    } catch (error) {
+      resetError = String(error);
+    }
   }
 
   async function resetSystem() {
@@ -71,15 +78,22 @@
     resetError = null;
     try {
       const result = await requestSystemReset(resetConfirmation);
-      clearResetUiState();
+      resetReviewOpen = false;
+      resetConfirmation = "";
       resetStatus = result.restart_required
         ? "Reset scheduled. Stop and restart the Kestral backend to finish it. This console will need to pair again."
         : "Reset scheduled. Kestral is restarting to finish it.";
+      await refreshSystemReset();
     } catch (error) {
       resetError = String(error);
+    } finally {
       resetBusy = false;
     }
   }
+
+  $effect(() => {
+    if ($activityTarget) tab = "activity";
+  });
 
   onMount(() => {
     void refreshTrustedNotices().catch((error) => shellError.set(String(error)));
@@ -90,10 +104,16 @@
 </script>
 
 <section class="stack">
+  <nav class="tabs" aria-label="System sections">
+    {#each TABS as item (item.id)}
+      <button type="button" aria-pressed={tab === item.id} onclick={() => (tab = item.id)}>{item.label}</button>
+    {/each}
+  </nav>
+  {#if tab === "activity"}
   <article class="card">
     <h2>Activity</h2>
     <p class="muted">
-      Capability work routed through Kestral this session, one entry per Run. Unsandboxed native
+      Capability work routed through Kestral, one entry per Run, newest first. Unsandboxed native
       backends can also act outside this history.
     </p>
     <RunLedgerTable />
@@ -102,6 +122,7 @@
     <h2>Recent trusted notices</h2>
     <TrustedNoticeTable />
   </article>
+  {:else if tab === "storage"}
   <article class="card">
     <h2>Local storage</h2>
     {#if storageInfo}
@@ -112,14 +133,16 @@
         </div>
         <div>
           <dt>Secrets store</dt>
-          <dd><code>{storageInfo.secrets_path}</code></dd>
+          <dd>
+            <code>{storageInfo.secrets_path}</code>
+            <p class="note">Contains credential references and status only; values stay in the OS vault.</p>
+          </dd>
         </div>
         <div>
           <dt>Chat store</dt>
           <dd><code>{storageInfo.chat_store_path}</code></dd>
         </div>
       </dl>
-      <p class="note">This file contains credential references and status only; values stay in the OS vault.</p>
     {:else if storageError}
       <p class="error">{storageError}</p>
     {:else}
@@ -144,7 +167,10 @@
         Current profile: <strong>{activeProfile.display_name}</strong>
         <code>{activeProfile.root}</code>
       </p>
-      {#if resetReviewOpen}
+      {#if $systemReset.pending_since}
+        <p>A reset is scheduled. Your data is still there until the next start.</p>
+        <button type="button" class="secondary" onclick={() => void keepData()}>Keep my data</button>
+      {:else if resetReviewOpen}
         <section class="reset-review" aria-labelledby="reset-review-title">
           <h3 id="reset-review-title">Review permanent deletion</h3>
           <p>
@@ -169,9 +195,9 @@
               onclick={() => void resetSystem()}
               disabled={resetBusy || resetConfirmation !== confirmationPhrase}
             >
-              {resetBusy ? "Reset scheduled" : isRemoteTransport() ? "Schedule reset" : "Reset and restart Kestral"}
+              {isRemoteTransport() ? "Schedule reset" : "Reset and restart Kestral"}
             </button>
-            <button type="button" class="secondary" onclick={cancelSystemReset} disabled={resetBusy}>
+            <button type="button" class="secondary" onclick={() => void keepData()} disabled={resetBusy}>
               Keep my data
             </button>
           </div>
@@ -185,6 +211,7 @@
     {#if resetStatus}<p class="success" role="status">{resetStatus}</p>{/if}
     {#if resetError}<p class="error" role="alert">{resetError}</p>{/if}
   </article>
+  {:else}
   <article class="card">
     <h2>About this host</h2>
     <p class="muted">
@@ -201,9 +228,27 @@
       Settings&nbsp;→&nbsp;Permissions.
     </p>
   </article>
+  {/if}
 </section>
 
 <style>
+  .tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+  }
+  .tabs button {
+    border: 1px solid var(--color-border-strong);
+    border-radius: 999px;
+    padding: 0.4rem 0.85rem;
+    background: var(--color-surface);
+    color: var(--color-text);
+    cursor: pointer;
+  }
+  .tabs button[aria-pressed="true"] {
+    border-color: var(--color-accent-border);
+    background: var(--color-accent-soft);
+  }
   .stack {
     margin-top: 1rem;
     display: grid;
@@ -238,6 +283,9 @@
   .muted,
   .error {
     margin-bottom: 0;
+  }
+  h2 + .muted {
+    margin-bottom: 0.75rem;
   }
   .danger-zone {
     border-color: var(--color-danger-border);

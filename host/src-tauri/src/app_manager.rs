@@ -16,37 +16,37 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 
 use chrono::Utc;
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use app_host_kernel::ids::{AppId, ArtifactTypeName, CapabilityName, SurfaceName};
-use app_host_kernel::invocation::{CapabilityHandler, CapabilityOutcome, HandlerFailure};
+use app_host_kernel::ids::{AppId, CapabilityName, SurfaceName};
+use app_host_kernel::invocation::CapabilityHandler;
 use app_host_kernel::kernel::{GrantApproval, Kernel, PreparedGrant, PreparedInstall};
-use app_host_kernel::manifest::{AppManifest, ExtensionContribution};
-use app_host_kernel::primitives::artifact::ArtifactDraft;
-use app_host_kernel::primitives::grant::{DataScope, GrantScope};
-use mcp_adapter::stdio::{
-    app_container_moniker, delete_app_container_profile, native_backend_sandbox_support,
-};
-use mcp_adapter::{McpClient, McpToolCall, McpTransport, StdioTransport, StreamableHttpTransport};
+use app_host_kernel::manifest::{AppManifest, ExtensionContribution, GrantRequest};
+use app_host_kernel::primitives::grant::GrantScope;
+use mcp_adapter::McpClient;
 
-use crate::agent_worker::{self, KernelInvokerClient, PackageWorkerAgentEngine};
+use crate::agent_worker::KernelInvokerClient;
 use crate::atomic_json::{
     load_json_document, persist_json_document, standard_writer, AtomicJsonError,
 };
 use crate::config::HostConfigService;
-use crate::package::{self, Backend};
+use crate::package::{self, Backend, BackendAuthorityMode};
 use crate::publisher_trust::{
     PackageSignatureDocument, PublisherTrustStore, SignatureState, TrustRecord, TrustScope,
 };
 use crate::surface_ui::SurfaceUiBundle;
 use crate::surface_ui::SurfaceUiRegistry;
 
+mod activation;
+mod backend_policy;
+mod migration;
 mod update_journal;
+use backend_policy::backend_policy_error;
 
 pub(crate) use update_journal::{AppDataTransitionJournal, UpdateJournal, UpdatePhase};
 
@@ -206,6 +206,22 @@ struct StoreDocument {
     apps: Vec<InstallRecord>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PackagePermissionRequest {
+    /// The app whose package declares the request.
+    pub app_id: AppId,
+    pub holder: AppId,
+    pub request: GrantRequest,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum AppStatus {
+    Active,
+    Disabled,
+    Failed,
+}
+
 /// One row of the manager list, combining bundled + third-party apps.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -216,8 +232,11 @@ pub struct AppStatusView {
     pub description: String,
     pub bundled: bool,
     pub enabled: bool,
-    /// active | disabled | failed | needs-permissions
-    pub status: String,
+    /// An active app may still have `missing_permissions`; that does not stop
+    /// it from running.
+    pub status: AppStatus,
+    /// The app's native code runs with the full access of the user account.
+    pub unsandboxed: bool,
     pub status_detail: Option<String>,
     pub backend_kind: String,
     /// bundled | unsigned | valid-unknown-key | trusted | invalid | revoked
@@ -228,6 +247,8 @@ pub struct AppStatusView {
     pub min_host_version: Option<String>,
     pub installed_at: Option<String>,
     pub revisions: Vec<AppRevision>,
+    /// Which of `revisions` is installed.
+    pub active_revision_id: Option<String>,
     pub extension_contributions: Vec<AppExtensionContributionView>,
     /// False for bundled apps — they are not removable through the manager.
     pub removable: bool,
@@ -282,6 +303,9 @@ pub struct AppManager {
     failures: BTreeMap<String, String>,
     /// Live sessions for MCP-backed apps, keyed by app id.
     clients: BTreeMap<String, Arc<McpClient>>,
+    /// Host-stored app config delivered to packaged MCP backends with each
+    /// tool call. Unset in hosts that never deliver config.
+    app_config: Option<Weak<Mutex<HostConfigService>>>,
 }
 
 /// Everything that can be prepared without touching kernel state. In
@@ -308,6 +332,7 @@ pub(crate) struct ActivationPreparation {
     lifecycle_generation: u64,
     kernel_invoker: Option<KernelInvokerClient>,
     data_dir_override: Option<PathBuf>,
+    app_config: Option<Weak<Mutex<HostConfigService>>>,
 }
 
 pub(crate) struct DataMigrationPreparation {
@@ -331,197 +356,6 @@ struct StagedInspection {
 impl PreparedActivation {
     pub fn client(&self) -> Option<Arc<McpClient>> {
         self.client.clone()
-    }
-}
-
-impl ActivationPreparation {
-    pub(crate) fn prepare(self) -> Result<PreparedActivation, String> {
-        let payload_dir = PathBuf::from(&self.revision.payload_dir);
-        let actual_digest = package::package_digest(&payload_dir)?;
-        if actual_digest != self.revision.package_digest {
-            return Err(format!(
-                "installed package digest mismatch: expected {}, got {actual_digest}",
-                self.revision.package_digest
-            ));
-        }
-        let document = package::read_document(&payload_dir)?;
-        let translated = package::translate(&payload_dir, &document)?;
-        if let Some(error) =
-            backend_policy_error(self.allow_unsafe_native_backends, &translated.backend)
-        {
-            return Err(error);
-        }
-        let (handlers, client) = match &translated.backend {
-            Backend::None => {
-                let mut handlers = crate::managed_data::handlers_for_exports(
-                    &self.apps_root,
-                    &translated.app_id,
-                    &translated.data,
-                )?;
-                handlers.extend(crate::managed_data::handlers_for_proposals(
-                    &self.apps_root,
-                    &payload_dir,
-                    &translated.app_id,
-                    &translated.data,
-                    &self.revision.package_digest,
-                )?);
-                (handlers, None)
-            }
-            Backend::AgentWorker { entry, .. } => {
-                let kernel_invoker = self.kernel_invoker.ok_or_else(|| {
-                    "agent-worker activation requires the host invocation dispatcher".to_string()
-                })?;
-                let engine = Arc::new(PackageWorkerAgentEngine::new(payload_dir.join(entry))?);
-                (
-                    agent_worker::agent_worker_handlers(
-                        translated.app_id.clone(),
-                        kernel_invoker,
-                        engine,
-                    ),
-                    None,
-                )
-            }
-            backend => {
-                let data_dir = match self.data_dir_override {
-                    Some(path) => path,
-                    None => crate::app_data::active_dir(
-                        &self.apps_root,
-                        &self.id,
-                        &self.revision.revision_id,
-                        &document.data,
-                        &self.revision.installed_at,
-                    )?,
-                };
-                let client = dial_backend(
-                    &payload_dir,
-                    &data_dir,
-                    &translated.app_id,
-                    &document.display_name,
-                    backend,
-                )?;
-                let names = package::capability_names(&document);
-                let artifact_type = document
-                    .manifest
-                    .artifact_types
-                    .first()
-                    .map(|declaration| declaration.name.clone());
-                let handlers =
-                    handlers_for_capabilities(&names, artifact_type, client.as_tool_call());
-                (handlers, Some(client))
-            }
-        };
-        Ok(PreparedActivation {
-            revision_id: self.revision.revision_id,
-            translated,
-            consumer_grant_requests: document.consumer_grant_requests,
-            handlers,
-            client,
-            lifecycle_generation: self.lifecycle_generation,
-            package_digest: self.revision.package_digest,
-        })
-    }
-}
-
-impl DataMigrationPreparation {
-    pub(crate) fn execute(self) -> Result<(Option<String>, String), String> {
-        let (candidate_dir, source_digest) = crate::app_data::stage_candidate(
-            &self.apps_root,
-            &self.app_id,
-            &self.candidate,
-            self.source_revision_id.as_deref(),
-        )?;
-        if let Some(migration_revision) = self.migration_revision {
-            let payload_dir = PathBuf::from(&migration_revision.payload_dir);
-            let document = package::read_document(&payload_dir)?;
-            let migration = match &document.data {
-                package::AppData::Versioned { migration, .. } => migration,
-                package::AppData::None => {
-                    return Err("selected migration revision declares no app-owned data".into())
-                }
-                package::AppData::HostManaged { .. } => {
-                    return Err(
-                        "host-managed data does not use publisher migration commands".into(),
-                    )
-                }
-            };
-            let from = self
-                .source_format_version
-                .ok_or_else(|| "app-data migration source format is missing".to_string())?;
-            if !migration.transitions.iter().any(|transition| {
-                transition.from == from && transition.to == self.candidate.format_version
-            }) {
-                return Err(format!(
-                    "migration revision no longer declares app-data transition {from} -> {}",
-                    self.candidate.format_version
-                ));
-            }
-            crate::app_data::run_migration_command(
-                &payload_dir,
-                &candidate_dir,
-                &self.app_id,
-                &document.backend,
-                migration,
-                from,
-                self.candidate.format_version,
-            )?;
-        }
-
-        let digest_apps_root = self.apps_root.clone();
-        let digest_app_id = self.app_id.clone();
-        let digest_candidate_id = self.candidate.revision_id.clone();
-        let prepared = ActivationPreparation {
-            id: self.app_id,
-            revision: self.target_revision,
-            apps_root: self.apps_root,
-            allow_unsafe_native_backends: self.allow_unsafe_native_backends,
-            lifecycle_generation: self.lifecycle_generation,
-            kernel_invoker: None,
-            data_dir_override: Some(candidate_dir),
-        }
-        .prepare()?;
-        if let Some(client) = prepared.client() {
-            client.shutdown();
-        }
-        let candidate_digest = crate::app_data::revision_digest(
-            &digest_apps_root,
-            &digest_app_id,
-            &digest_candidate_id,
-        )?;
-        Ok((source_digest, candidate_digest))
-    }
-}
-
-fn backend_policy_error(
-    allow_unsafe_native_backends: bool,
-    backend: &package::Backend,
-) -> Option<String> {
-    use package::{Backend, BackendAuthorityMode};
-
-    let native = match backend {
-        Backend::McpStdio { authority_mode, .. }
-        | Backend::Executable { authority_mode, .. }
-        | Backend::AgentWorker { authority_mode, .. } => authority_mode,
-        Backend::None | Backend::McpStreamableHttp { .. } => return None,
-    };
-
-    match native {
-        BackendAuthorityMode::Sandboxed => {
-            let support = native_backend_sandbox_support();
-            if support.supports_sandboxed_execution() {
-                None
-            } else {
-                Some(format!(
-                    "sandboxed native backend launch is unsupported on this platform: filesystem={}, network={}",
-                    support.filesystem.reason().unwrap_or("unsupported"),
-                    support.network.reason().unwrap_or("unsupported"),
-                ))
-            }
-        }
-        BackendAuthorityMode::Unsandboxed if allow_unsafe_native_backends => None,
-        BackendAuthorityMode::Unsandboxed => Some(
-            "unsandboxed native backends require --allow-unsafe-native-backends, the user-level KESTRAL_ALLOW_UNSAFE_NATIVE_BACKENDS=true environment variable, or a debug build"
-                .into(),
-        ),
     }
 }
 
@@ -673,7 +507,14 @@ impl AppManager {
             update_journal: journal,
             failures: BTreeMap::new(),
             clients: BTreeMap::new(),
+            app_config: None,
         })
+    }
+
+    /// Deliver each app's host-stored config to its packaged MCP backend.
+    /// Activations prepared afterwards read the current value on every call.
+    pub fn set_app_config_source(&mut self, config: &Arc<Mutex<HostConfigService>>) {
+        self.app_config = Some(Arc::downgrade(config));
     }
 
     /// In-memory manager for tests (no persistence).
@@ -692,6 +533,7 @@ impl AppManager {
             update_journal: None,
             failures: BTreeMap::new(),
             clients: BTreeMap::new(),
+            app_config: None,
         }
     }
 
@@ -867,6 +709,22 @@ impl AppManager {
         )?;
         let document = package::read_document(&package_dir)?;
         let mut inspection = inspection;
+        let installed = self
+            .records
+            .get(&inspection.id)
+            .filter(|record| !record.uninstalling);
+        inspection.already_installed = installed.is_some_and(|record| {
+            record.revisions.iter().any(|revision| {
+                revision.revision_id == record.active_revision_id
+                    && revision.package_digest == inspection.package_digest
+            })
+        });
+        inspection.installed_version = installed
+            .and_then(|record| self.active_revision_document(record).ok())
+            .map(|current| current.version);
+        inspection.retained_data = installed.is_none()
+            && package::id_is_valid(&inspection.id)
+            && self.apps_root.join(".data").join(&inspection.id).is_dir();
         if let Some(error) = self.backend_policy_error(&document.backend) {
             inspection.installable = false;
             if inspection.blocking_error.is_none() {
@@ -1115,15 +973,6 @@ impl AppManager {
                 config.clear_secret_persisted(&owner, name)?;
             }
         }
-        let payload_dir = PathBuf::from(&self.active_revision(&record)?.payload_dir);
-        if let Ok(document) = package::read_document(&payload_dir) {
-            if matches!(
-                document.backend,
-                Backend::McpStdio { .. } | Backend::Executable { .. } | Backend::AgentWorker { .. }
-            ) {
-                let _ = delete_app_container_profile(&app_container_moniker(id));
-            }
-        }
         if record.purge_data {
             config.remove_app_config(id)?;
             let data_dir = self.apps_root.join(".data").join(id);
@@ -1202,6 +1051,30 @@ impl AppManager {
 
     // -- status --------------------------------------------------------------
 
+    /// Permissions an enabled package asks for on behalf of another app (Chat
+    /// using its actions, for example), which that app's manifest does not list.
+    pub fn package_permission_requests(&self) -> Vec<PackagePermissionRequest> {
+        self.records
+            .values()
+            .filter(|record| record.enabled)
+            .filter_map(|record| {
+                let revision = self.active_revision(record).ok()?;
+                let document = package::read_document(Path::new(&revision.payload_dir)).ok()?;
+                Some((record.id.clone(), document))
+            })
+            .flat_map(|(app_id, document)| {
+                document
+                    .consumer_grant_requests
+                    .into_iter()
+                    .map(move |consumer| PackagePermissionRequest {
+                        app_id: AppId::new(&app_id),
+                        holder: consumer.holder,
+                        request: consumer.request,
+                    })
+            })
+            .collect()
+    }
+
     /// The full manager list: bundled apps (read-only) plus every managed app,
     /// active or not.
     pub fn status_views(
@@ -1227,7 +1100,8 @@ impl AppManager {
                     description: app.manifest.description.clone(),
                     bundled: true,
                     enabled: true,
-                    status: "active".into(),
+                    status: AppStatus::Active,
+                    unsandboxed: false,
                     status_detail: Some("Bundled app".into()),
                     backend_kind: "bundled".into(),
                     signature: "bundled".into(),
@@ -1237,6 +1111,7 @@ impl AppManager {
                     min_host_version: None,
                     installed_at: None,
                     revisions: Vec::new(),
+                    active_revision_id: None,
                     extension_contributions: extension_contribution_views(
                         &app.manifest.extension_contributions,
                         &target_contracts,
@@ -1262,28 +1137,25 @@ impl AppManager {
                 })
                 .map(|contributions| extension_contribution_views(contributions, &target_contracts))
                 .unwrap_or_default();
+            // An app restored from durable state whose backend did not start is
+            // still registered, but has no handlers: it is not running.
+            let running = active.filter(|_| kernel.is_app_live(&app_id));
             let (status, detail, missing, surfaces) = if !record.enabled {
                 (
-                    "disabled".to_string(),
+                    AppStatus::Disabled,
                     None,
                     0,
                     self.record_surfaces(record, surface_ui),
                 )
-            } else if let Some(app) = active {
+            } else if let Some(app) = running {
                 let incoming_missing = active_revision
                     .and(retained_document.as_ref())
                     .map(|document| missing_consumer_permissions(kernel, document))
                     .unwrap_or(0);
-                let missing = missing_permissions(kernel, &app_id, app) + incoming_missing;
-                let status = if missing > 0 {
-                    "needs-permissions"
-                } else {
-                    "active"
-                };
                 (
-                    status.to_string(),
+                    AppStatus::Active,
                     None,
-                    missing,
+                    missing_permissions(kernel, &app_id, app) + incoming_missing,
                     surface_infos(surface_ui, &app.manifest),
                 )
             } else {
@@ -1293,12 +1165,15 @@ impl AppManager {
                     .cloned()
                     .unwrap_or_else(|| "not running".into());
                 (
-                    "failed".to_string(),
+                    AppStatus::Failed,
                     Some(reason),
                     0,
                     self.record_surfaces(record, surface_ui),
                 )
             };
+            let unsandboxed = retained_document.as_ref().is_some_and(|document| {
+                document.backend.authority_mode() == Some(BackendAuthorityMode::Unsandboxed)
+            });
 
             views.insert(
                 record.id.clone(),
@@ -1316,6 +1191,7 @@ impl AppManager {
                     bundled: false,
                     enabled: record.enabled,
                     status,
+                    unsandboxed,
                     status_detail: detail,
                     backend_kind: active_revision
                         .map(|revision| revision.backend_kind.clone())
@@ -1330,6 +1206,7 @@ impl AppManager {
                         .map(|revision| revision.min_host_version.clone()),
                     installed_at: active_revision.map(|revision| revision.installed_at.clone()),
                     revisions: record.revisions.clone(),
+                    active_revision_id: Some(record.active_revision_id.clone()),
                     extension_contributions,
                     removable: true,
                 },
@@ -1436,6 +1313,7 @@ impl AppManager {
             lifecycle_generation: record.lifecycle_generation,
             kernel_invoker,
             data_dir_override: None,
+            app_config: self.app_config.clone(),
         })
     }
 
@@ -1686,13 +1564,7 @@ impl AppManager {
     fn summarize_grant_request(
         request: &app_host_kernel::manifest::GrantRequest,
     ) -> package::GrantRequestSummary {
-        package::GrantRequestSummary {
-            scope_label: grant_scope_label(&request.scope),
-            data_scope_label: data_scope_label(&request.data_scope),
-            condition: format!("{:?}", request.condition).to_lowercase(),
-            reason: request.reason.clone(),
-            duration_label: grant_duration_label(&request.duration),
-        }
+        package::grant_summary(request)
     }
 
     fn summarize_permissions(
@@ -1712,7 +1584,7 @@ impl AppManager {
             .iter()
             .map(|consumer| {
                 let mut summary = Self::summarize_grant_request(&consumer.request);
-                summary.scope_label = format!("{} -> {}", consumer.holder, summary.scope_label);
+                summary.holder = Some(consumer.holder.to_string());
                 summary
             })
             .collect();
@@ -2710,6 +2582,14 @@ impl AppManager {
         let previous = self.record(&journal.app_id)?.clone();
         let record = self.record_mut(&journal.app_id)?;
         record.active_revision_id = previous_revision_id.to_string();
+        // A version that was copied in for this change and failed is not
+        // offered again. A revert targets a version that had worked before.
+        if journal.operation != ManagedAppOperation::Revert {
+            record.revisions.retain(|revision| {
+                revision.revision_id != journal.target_revision.revision_id
+                    || revision.revision_id == previous_revision_id
+            });
+        }
         Self::retain_recent_revisions(&mut record.revisions, &record.active_revision_id);
         if let Err(error) = self.persist() {
             if !error.is_indeterminate() {
@@ -2720,156 +2600,6 @@ impl AppManager {
         journal.phase = UpdatePhase::RolledBack;
         self.write_update_journal(Some(journal.clone()))
             .map_err(AtomicJsonError::into_message)?;
-        self.write_update_journal(None)
-            .map_err(AtomicJsonError::into_message)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn recover_managed_app_transition(
-        &mut self,
-        kernel: &mut Kernel,
-        surface_ui: &mut SurfaceUiRegistry,
-        kernel_invoker: KernelInvokerClient,
-    ) -> Result<(), String> {
-        let Some(journal) = self.update_journal.clone() else {
-            return Ok(());
-        };
-        match journal.phase {
-            UpdatePhase::Prepared | UpdatePhase::Deactivated => {
-                self.apply_update_journal(kernel, surface_ui, kernel_invoker, journal)
-            }
-            UpdatePhase::Activated | UpdatePhase::RollingBack => {
-                self.complete_update_journal(kernel, surface_ui, kernel_invoker, journal)
-            }
-            UpdatePhase::DataCandidateValidated | UpdatePhase::DataCommitted => Err(
-                "test-only recovery helper cannot drive an app-data transition; use phased recovery"
-                    .into(),
-            ),
-            UpdatePhase::DataRollbackCommitted => {
-                self.complete_update_journal(kernel, surface_ui, kernel_invoker, journal)
-            }
-            UpdatePhase::RolledBack | UpdatePhase::Committed => self
-                .write_update_journal(None)
-                .map_err(AtomicJsonError::into_message),
-        }
-    }
-
-    #[cfg(test)]
-    fn apply_update_journal(
-        &mut self,
-        kernel: &mut Kernel,
-        surface_ui: &mut SurfaceUiRegistry,
-        kernel_invoker: KernelInvokerClient,
-        mut journal: UpdateJournal,
-    ) -> Result<(), String> {
-        if !journal.enabled {
-            self.commit_revision_transition(&journal)?;
-            return self
-                .write_update_journal(None)
-                .map_err(AtomicJsonError::into_message);
-        }
-        if journal.phase == UpdatePhase::Prepared {
-            let _ = self.deactivate(kernel, surface_ui, &journal.app_id);
-            journal.phase = UpdatePhase::Deactivated;
-            self.write_update_journal(Some(journal.clone()))
-                .map_err(AtomicJsonError::into_message)?;
-        }
-        // Activate the target revision. If it fails after the old revision was
-        // already torn down, roll back to the previous revision instead of
-        // leaving the app permanently deactivated with the journal wedged at
-        // `Deactivated` (which `recover_managed_app_transition` would only ever
-        // retry against the same broken target).
-        match self.activate_journal_target(kernel, surface_ui, kernel_invoker.clone(), &journal) {
-            Ok(()) => {
-                journal.phase = UpdatePhase::Activated;
-                self.write_update_journal(Some(journal.clone()))
-                    .map_err(AtomicJsonError::into_message)?;
-                self.commit_revision_transition(&journal)?;
-                self.write_update_journal(None)
-                    .map_err(AtomicJsonError::into_message)
-            }
-            Err(activation_error) => {
-                // No recorded previous revision to restore (e.g. a first
-                // install): surface the failure as-is.
-                if journal.current_revision_id.is_none() {
-                    return Err(activation_error);
-                }
-                journal.phase = UpdatePhase::RollingBack;
-                self.write_update_journal(Some(journal.clone()))
-                    .map_err(AtomicJsonError::into_message)?;
-                match self.restore_previous_revision(kernel, surface_ui, kernel_invoker, &journal) {
-                    Ok(()) => {
-                        self.write_update_journal(None)
-                            .map_err(AtomicJsonError::into_message)?;
-                        Err(format!(
-                            "update activation failed and was rolled back to the previous revision: {activation_error}"
-                        ))
-                    }
-                    Err(rollback_error) => Err(format!(
-                        "update activation failed ({activation_error}); rollback also failed ({rollback_error})"
-                    )),
-                }
-            }
-        }
-    }
-
-    /// Activate the journal's target revision through the phased action path.
-    /// Extracted so `apply_update_journal` can attempt a rollback if any step
-    /// fails after the previous revision has already been deactivated.
-    #[cfg(test)]
-    fn activate_journal_target(
-        &mut self,
-        kernel: &mut Kernel,
-        surface_ui: &mut SurfaceUiRegistry,
-        kernel_invoker: KernelInvokerClient,
-        journal: &UpdateJournal,
-    ) -> Result<(), String> {
-        let target_revision_id = journal.target_revision.revision_id.clone();
-        let prepared = self.prepare_activation_for_revision(
-            &journal.app_id,
-            &target_revision_id,
-            Some(kernel_invoker),
-        )?;
-        let prepared_kernel = self
-            .prepare_kernel_activation(kernel, &journal.app_id, prepared)
-            .map_err(|failure| failure.reason)?;
-        let approval = prepared_kernel.install.await_approval();
-        let continuation = self
-            .commit_kernel_activation(
-                kernel,
-                &journal.app_id,
-                approval,
-                prepared_kernel.continuation,
-            )
-            .map_err(|failure| failure.reason)?;
-        let consumer_approvals =
-            self.prepare_consumer_grants(kernel, continuation.consumer_grant_requests.clone())?;
-        self.finish_kernel_activation(
-            kernel,
-            surface_ui,
-            &journal.app_id,
-            continuation,
-            PreparedGrant::await_grouped_approvals(consumer_approvals)
-                .map_err(|error| error.to_string())?,
-        )
-        .map_err(|failure| failure.reason)
-    }
-
-    #[cfg(test)]
-    fn complete_update_journal(
-        &mut self,
-        kernel: &mut Kernel,
-        surface_ui: &mut SurfaceUiRegistry,
-        kernel_invoker: KernelInvokerClient,
-        journal: UpdateJournal,
-    ) -> Result<(), String> {
-        match journal.phase {
-            UpdatePhase::Activated => self.commit_revision_transition(&journal),
-            UpdatePhase::RollingBack => {
-                self.restore_previous_revision(kernel, surface_ui, kernel_invoker, &journal)
-            }
-            _ => Ok(()),
-        }?;
         self.write_update_journal(None)
             .map_err(AtomicJsonError::into_message)
     }
@@ -2896,60 +2626,6 @@ impl AppManager {
             new_revision
         };
         let _ = new_revision;
-        match self.persist() {
-            Ok(()) => Ok(()),
-            Err(error) if error.is_indeterminate() => Err(error.into_message()),
-            Err(error) => {
-                self.records.insert(journal.app_id.clone(), previous);
-                Err(error.into_message())
-            }
-        }
-    }
-
-    #[cfg(test)]
-    fn restore_previous_revision(
-        &mut self,
-        kernel: &mut Kernel,
-        surface_ui: &mut SurfaceUiRegistry,
-        kernel_invoker: KernelInvokerClient,
-        journal: &UpdateJournal,
-    ) -> Result<(), String> {
-        let previous_revision_id = journal
-            .current_revision_id
-            .as_deref()
-            .ok_or_else(|| "rollback journal is missing the previous revision".to_string())?;
-        let prepared = self.prepare_activation_for_revision(
-            &journal.app_id,
-            previous_revision_id,
-            Some(kernel_invoker),
-        )?;
-        let prepared_kernel = self
-            .prepare_kernel_activation(kernel, &journal.app_id, prepared)
-            .map_err(|failure| failure.reason)?;
-        let approval = prepared_kernel.install.await_approval();
-        let continuation = self
-            .commit_kernel_activation(
-                kernel,
-                &journal.app_id,
-                approval,
-                prepared_kernel.continuation,
-            )
-            .map_err(|failure| failure.reason)?;
-        let consumer_approvals =
-            self.prepare_consumer_grants(kernel, continuation.consumer_grant_requests.clone())?;
-        self.finish_kernel_activation(
-            kernel,
-            surface_ui,
-            &journal.app_id,
-            continuation,
-            PreparedGrant::await_grouped_approvals(consumer_approvals)
-                .map_err(|error| error.to_string())?,
-        )
-        .map_err(|failure| failure.reason)?;
-        let previous = self.record(&journal.app_id)?.clone();
-        let record = self.record_mut(&journal.app_id)?;
-        record.active_revision_id = previous_revision_id.to_string();
-        Self::retain_recent_revisions(&mut record.revisions, &record.active_revision_id);
         match self.persist() {
             Ok(()) => Ok(()),
             Err(error) if error.is_indeterminate() => Err(error.into_message()),
@@ -3180,43 +2856,10 @@ fn classify_transition(
     }
 }
 
-fn grant_scope_label(scope: &GrantScope) -> String {
-    match scope {
-        GrantScope::ExactCapability {
-            provider,
-            capability,
-        } => format!("{provider}/{capability}"),
-        GrantScope::AllProviderCapabilities { provider } => format!("{provider}/*"),
-    }
-}
-
-fn grant_duration_label(duration: &app_host_kernel::primitives::grant::GrantDuration) -> String {
-    match duration {
-        app_host_kernel::primitives::grant::GrantDuration::NonExpiring => "non-expiring".into(),
-        app_host_kernel::primitives::grant::GrantDuration::ExpiresAfter { seconds } => {
-            format!("expires-after:{seconds}s")
-        }
-    }
-}
-
-fn data_scope_label(data_scope: &DataScope) -> String {
-    match data_scope {
-        DataScope::None => "all data".into(),
-        DataScope::AllResources => "all current and future resources".into(),
-        DataScope::Resources { resource_ids } => format!(
-            "resources: {}",
-            resource_ids
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-    }
-}
-
 fn permission_key(summary: &package::GrantRequestSummary) -> String {
     format!(
-        "{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}",
+        summary.holder.as_deref().unwrap_or_default(),
         summary.scope_label,
         summary.data_scope_label,
         summary.condition,
@@ -3304,201 +2947,6 @@ fn surface_infos(
             kind: format!("{:?}", surface.kind).to_lowercase(),
             title: surface.title.clone(),
             has_custom_ui: surface_ui.get(&manifest.app_id, &surface.name).is_some(),
-        })
-        .collect()
-}
-
-/// Dial an MCP backend and complete the readiness handshake (`tools/list`).
-/// This is the only place the manager runs package code, and only after the
-/// user has confirmed the install.
-fn dial_backend(
-    payload_dir: &Path,
-    data_dir: &Path,
-    app_id: &AppId,
-    display_name: &str,
-    backend: &Backend,
-) -> Result<Arc<McpClient>, String> {
-    std::fs::create_dir_all(data_dir)
-        .map_err(|error| format!("create app data directory failed: {error}"))?;
-    let payload = payload_dir
-        .to_str()
-        .ok_or_else(|| "package payload path is not UTF-8".to_string())?;
-    let data = data_dir
-        .to_str()
-        .ok_or_else(|| "app data path is not UTF-8".to_string())?;
-    let environment = [
-        ("APP_HOST_PAYLOAD_DIR", payload),
-        ("APP_HOST_DATA_DIR", data),
-    ];
-    let app_container_name = app_container_moniker(app_id.as_str());
-    let transport: Box<dyn McpTransport> = match backend {
-        Backend::None => return Err("no backend to dial".into()),
-        Backend::McpStdio {
-            authority_mode,
-            command,
-            args,
-        } => {
-            let resolved = resolve_payload_args(payload_dir, args);
-            let args: Vec<&str> = resolved.iter().map(String::as_str).collect();
-            match authority_mode {
-                package::BackendAuthorityMode::Sandboxed => {
-                    let resolved_command = resolve_sandboxed_command(command, payload_dir)?;
-                    Box::new(
-                        StdioTransport::spawn_sandboxed(
-                            &app_container_name,
-                            &resolved_command,
-                            &args,
-                            payload_dir,
-                            data_dir,
-                            &environment,
-                        )
-                        .map_err(|error| error.to_string())?,
-                    )
-                }
-                package::BackendAuthorityMode::Unsandboxed => Box::new(
-                    StdioTransport::spawn_in_isolated(command, &args, data_dir, &environment)
-                        .map_err(|error| error.to_string())?,
-                ),
-            }
-        }
-        Backend::McpStreamableHttp { url } => {
-            Box::new(StreamableHttpTransport::new(url).map_err(|error| error.to_string())?)
-        }
-        Backend::Executable {
-            authority_mode,
-            args,
-            platforms,
-            ..
-        } => {
-            let triple = current_platform_triple();
-            let binary = platforms.get(triple).ok_or_else(|| {
-                format!("package ships no executable for this platform ({triple})")
-            })?;
-            let binary_path = payload_dir.join(binary);
-            let path = binary_path.to_string_lossy().to_string();
-            let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            match authority_mode {
-                package::BackendAuthorityMode::Sandboxed => Box::new(
-                    StdioTransport::spawn_sandboxed(
-                        &app_container_name,
-                        &path,
-                        &args,
-                        payload_dir,
-                        data_dir,
-                        &environment,
-                    )
-                    .map_err(|error| error.to_string())?,
-                ),
-                package::BackendAuthorityMode::Unsandboxed => Box::new(
-                    StdioTransport::spawn_in_isolated(&path, &args, data_dir, &environment)
-                        .map_err(|error| error.to_string())?,
-                ),
-            }
-        }
-        Backend::AgentWorker { authority_mode, .. } => {
-            let _ = display_name;
-            if matches!(authority_mode, package::BackendAuthorityMode::Unsandboxed)
-                && !cfg!(debug_assertions)
-            {
-                return Err("unsandboxed agent-worker backends require --allow-unsafe-native-backends, the user-level KESTRAL_ALLOW_UNSAFE_NATIVE_BACKENDS=true environment variable, or a debug build".into());
-            }
-            return Err("agent-worker backends use the agent adapter".into());
-        }
-    };
-    let client = Arc::new(McpClient::connect(transport).map_err(|error| error.to_string())?);
-    // Readiness probe. Failure here is a failed startup, not a crash.
-    client.list_tools().map_err(|error| error.to_string())?;
-    Ok(client)
-}
-
-fn resolve_payload_args(payload_dir: &Path, args: &[String]) -> Vec<String> {
-    args.iter()
-        .map(|argument| {
-            let candidate = payload_dir.join(argument);
-            if !argument.contains("..") && !Path::new(argument).is_absolute() && candidate.is_file()
-            {
-                candidate.to_string_lossy().to_string()
-            } else {
-                argument.clone()
-            }
-        })
-        .collect()
-}
-
-fn resolve_sandboxed_command(command: &str, payload_dir: &Path) -> Result<String, String> {
-    let candidate = Path::new(command);
-    if candidate.is_absolute() {
-        if candidate.is_file() {
-            return Ok(candidate.to_string_lossy().to_string());
-        }
-        return Err(format!("sandboxed command not found: {command}"));
-    }
-
-    let probe_names = vec![command.to_string()];
-    #[cfg(windows)]
-    let probe_names = {
-        let mut probe_names = probe_names;
-        if Path::new(command).extension().is_none() {
-            probe_names.extend(
-                [".exe", ".cmd", ".bat", ".com"]
-                    .into_iter()
-                    .map(|ext| format!("{command}{ext}")),
-            );
-        }
-        probe_names
-    };
-
-    for name in &probe_names {
-        let payload_candidate = payload_dir.join(name);
-        if payload_candidate.is_file() {
-            return Ok(payload_candidate.to_string_lossy().to_string());
-        }
-    }
-
-    for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
-        for name in &probe_names {
-            let resolved = dir.join(name);
-            if resolved.is_file() {
-                return Ok(resolved.to_string_lossy().to_string());
-            }
-        }
-    }
-
-    Err(format!(
-        "sandboxed command not found on PATH or under payload: {command}"
-    ))
-}
-
-/// Bind each declared capability to a handler that forwards to the backend by
-/// capability name. Authored packages declare their capabilities statically,
-/// so this needs no live discovery.
-fn handlers_for_capabilities(
-    names: &[CapabilityName],
-    artifact_type: Option<ArtifactTypeName>,
-    call: McpToolCall,
-) -> BTreeMap<CapabilityName, CapabilityHandler> {
-    names
-        .iter()
-        .map(|name| {
-            let tool = name.to_string();
-            let call = call.clone();
-            let artifact_type = artifact_type.clone();
-            let handler: CapabilityHandler = Box::new(move |input, context| {
-                if context.cancellation.is_cancelled() {
-                    return Err(HandlerFailure("backend call cancelled".into()));
-                }
-                let result = call(&tool, input, context).map_err(HandlerFailure)?;
-                let artifacts = match &artifact_type {
-                    Some(kind) => vec![ArtifactDraft {
-                        artifact_type: kind.clone(),
-                        title: format!("{tool} result"),
-                        content: result.clone(),
-                    }],
-                    None => Vec::new(),
-                };
-                Ok(CapabilityOutcome { result, artifacts })
-            });
-            (name.clone(), handler)
         })
         .collect()
 }

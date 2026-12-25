@@ -46,6 +46,24 @@ describe("connectorProfiles", () => {
     ).toBe("cloud-openai-compatible");
   });
 
+  it("does not mistake hostnames with private IP prefixes for local addresses", () => {
+    const connector = {
+      id: "llm-provider/generic",
+      kind: "open-ai-compatible" as const,
+      base_url: "",
+      default_model: "model",
+      default_variant: null,
+      default_text_verbosity: null,
+      secret_refs: {},
+    };
+    for (const base_url of ["http://10.1.2.3/v1", "http://172.16.0.1/v1", "http://192.168.1.2/v1", "http://[::1]/v1"]) {
+      expect(connectorIsCloud({ ...connector, base_url }), base_url).toBe(false);
+    }
+    for (const base_url of ["https://10.attacker.example/v1", "https://172.16.attacker.example/v1", "https://192.168.attacker.example/v1"]) {
+      expect(connectorIsCloud({ ...connector, base_url }), base_url).toBe(true);
+    }
+  });
+
   it("derives a stable default secret ref name", () => {
     expect(defaultApiKeySecretName("llm-provider/work-openai")).toBe(
       "llm-provider/work-openai/api_key",
@@ -107,5 +125,37 @@ describe("connectorProfiles", () => {
   it("labels the Bedrock credential as a bearer token without implying ambient AWS auth", () => {
     expect(connectorCredentialLabel("amazon-bedrock")).toBe("Bearer token");
     expect(connectorCredentialLabel("anthropic")).toBe("API key");
+  });
+
+  it("classifies deceptive private-IP hostnames and remote Ollama endpoints as cloud", () => {
+    for (const baseUrl of [
+      "https://10.evil.com/v1",
+      "https://192.168.evil.com/v1",
+      "https://172.16.evil.com/v1",
+    ]) {
+      expect(
+        connectorIsCloud({
+          id: "llm-provider/deceptive",
+          kind: "open-ai-compatible",
+          base_url: baseUrl,
+          default_model: "model",
+          default_variant: null,
+          default_text_verbosity: null,
+          secret_refs: {},
+        }),
+      ).toBe(true);
+    }
+
+    expect(
+      connectorIsCloud({
+        id: "llm-provider/remote-ollama",
+        kind: "ollama",
+        base_url: "https://ollama.example.com",
+        default_model: "llama3.2",
+        default_variant: null,
+        default_text_verbosity: null,
+        secret_refs: {},
+      }),
+    ).toBe(true);
   });
 });

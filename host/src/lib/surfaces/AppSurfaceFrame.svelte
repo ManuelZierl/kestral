@@ -1,10 +1,18 @@
 <script lang="ts">
-  import { onDestroy, onMount } from "svelte";
+  import { isKernelBusy } from "$lib/commandError";
+  import { onDestroy, onMount, untrack } from "svelte";
+  import { get } from "svelte/store";
+  import { scopeCovers } from "$lib/apps/appMetadata";
+  import { grants, requestManifestGrantAndRefresh } from "$lib/stores/grants";
+  import { openAppPermissions } from "$lib/stores/navigation";
+  import { surfaceLifecycle } from "./surfaceLifecycle";
 
   import {
     appSurfaceEvents,
     compareAndUpdateAppConfig,
     closeSurface,
+    drainEventInbox,
+    eventInboxStatus,
     getAppConfig,
     getSurfaceState,
     listAppArtifacts,
@@ -24,13 +32,10 @@
     type SurfaceDeclaration,
     type SurfaceUiBundle,
   } from "$lib/api";
-  import {
-    createSurfaceBridge,
-    trustedSourceGuard,
-    type SurfaceBridge,
-  } from "$lib/surfaces/hostSurfaceBridge";
+  import { createSurfaceBridge, trustedSourceGuard } from "$lib/surfaces/hostSurfaceBridge";
   import {
     SURFACE_BRIDGE_VERSION,
+    eventMessage,
     extensionEventMessage,
     initMessage,
     themeMessage,
@@ -58,22 +63,33 @@
     /// The frame published slot-specific state for its extension point owner.
     /// Untrusted: validate against the extension point's contract before use.
     onExtensionState?: (payload: JsonObject) => void;
+    /// Host-observed lifecycle of the frame: `ready` only after the frame's
+    /// `ready` handshake, `error` after a failed load or a hang. Extension
+    /// owners use this to honour slot state only from a frame that is live.
+    onStatus?: (status: "loading" | "ready" | "error") => void;
+    /** The host's own notice about a missing permission appeared or went away. */
+    onRefusal?: (shown: boolean) => void;
     /// How long to wait for the frame's `ready` before declaring it hung. A
     /// frame that never responds is isolated as an error — it never blocks or
     /// crashes the host.
     handshakeTimeoutMs?: number;
   }
 
-  let { app, surface, bundle, extensionContext = {}, fill = false, onOutcome, onExtensionState, handshakeTimeoutMs = 10000 }: Props = $props();
+  let { app, surface, bundle, extensionContext = {}, fill = false, onOutcome, onExtensionState, onStatus, onRefusal, handshakeTimeoutMs = 10000 }: Props = $props();
 
   let status = $state<"loading" | "ready" | "error">("loading");
+  $effect(() => {
+    onStatus?.(status);
+  });
   let errorMessage = $state<string | null>(null);
   let appNotice = $state<string | null>(null);
+  // Set when the host refused this surface's action for lack of a permission.
+  let refused = $state<CapabilityRef | null>(null);
+  let granting = $state(false);
   let documentUrl = $state<string>("");
   let iframeEl = $state<HTMLIFrameElement | null>(null);
   let pendingAttestation = $state<ActionIntent | null>(null);
   let attestationCancelButton = $state<HTMLButtonElement | null>(null);
-  let pendingAttestationResolve: ((approved: boolean) => void) | null = null;
   // Content height the frame reports over the bridge, so the iframe fits its
   // content instead of stranding a small control in a large fixed box. Clamped
   // against an untrusted frame reporting an absurd value.
@@ -81,6 +97,53 @@
   const MAX_SURFACE_HEIGHT = 20000;
 
   const appId = $derived(app.manifest.app_id);
+  const PERMISSION_REFUSALS = ["no-grant", "grant-expired", "grant-revoked"];
+  // The permission the app itself asks for that would cover the refused action.
+  const refusedRequest = $derived(
+    refused
+      ? app.manifest.grant_requests.find((request) =>
+          scopeCovers({ kind: "exact-capability", ...refused! }, request.scope)) ?? null
+      : null,
+  );
+  // Lets the surrounding page drop its own, vaguer permission line.
+  $effect(() => {
+    if (!refused) return;
+    untrack(() => onRefusal?.(true));
+    return () => untrack(() => onRefusal?.(false));
+  });
+  // Refusal codes the app repeats are not words; the notice above explains them.
+  const visibleNotice = $derived(
+    appNotice?.replace(/\b(no-grant|grant-expired|grant-revoked)\b/g, "permission missing") ?? null,
+  );
+
+  function noteOutcome(capability: CapabilityRef, outcome: SurfaceActionOutcome): void {
+    if (outcome.result.kind === "completed") {
+      appNotice = null;
+      if (refused?.provider === capability.provider && refused.capability === capability.capability) {
+        refused = null;
+      }
+    } else if (outcome.result.kind === "refused" && PERMISSION_REFUSALS.includes(outcome.result.reason)) {
+      refused = capability;
+    }
+  }
+
+  async function grantRefused(): Promise<void> {
+    if (!refusedRequest) return;
+    granting = true;
+    try {
+      // Trusted chrome asks the person; this only requests the declared grant.
+      await requestManifestGrantAndRefresh(appId, refusedRequest);
+      if (get(grants).some((grant) => grant.holder === appId && grant.status === "active"
+        && scopeCovers({ kind: "exact-capability", ...refused! }, grant.scope))) {
+        refused = null;
+        appNotice = null;
+      }
+    } catch (failure) {
+      appNotice = `Could not ask for the permission: ${String(failure)}`;
+    } finally {
+      granting = false;
+    }
+  }
   const appThemeColors = $derived(app.theme_colors ?? []);
   const declaredIntents = $derived<CapabilityRef[]>(surface.intents);
   const pendingDeclaration = $derived(
@@ -94,41 +157,34 @@
     app.manifest.config_declarations[0]?.json_schema ?? null,
   );
 
-  let binding: SurfaceBinding | null = null;
-  let bridge: SurfaceBridge | null = null;
-  let listener: ((event: MessageEvent) => void) | null = null;
-  let handshakeTimer: ReturnType<typeof setTimeout> | null = null;
-  let startRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  // Owns the binding, bridge listener, timers and pending confirmation; its
+  // `teardown` releases all of them. Trust decisions stay in this component.
+  const lifecycle = surfaceLifecycle({
+    close: closeSurface,
+    onConfirmation: (intent) => {
+      pendingAttestation = intent;
+    },
+  });
   let initPayload: SurfaceInitMessage | null = null;
   let destroyed = false;
   // A protocol-version mismatch cannot heal by retrying; every other failure
   // (kernel busy, slow frame boot, transient open failure) may.
   let permanentError = $state(false);
-  // Invalidates an older in-flight start() when retry() begins a new attempt,
-  // so a stale continuation can never claim the component after teardown.
-  let attempt = 0;
   const KERNEL_BUSY_RETRY_MS = 1000;
   const KERNEL_BUSY_WRITE_ATTEMPTS = 3;
 
-  async function retryKernelBusy<T>(operation: () => Promise<T>): Promise<T> {
+  async function retryKernelBusy<T>(opened: SurfaceBinding, operation: () => Promise<T>): Promise<T> {
     for (let attempt = 1; ; attempt += 1) {
+      if (!lifecycle.current(opened)) throw new Error("Surface binding closed");
       try {
         return await operation();
       } catch (failure) {
-        if (attempt >= KERNEL_BUSY_WRITE_ATTEMPTS || !String(failure).includes("kernel busy")) {
+        if (attempt >= KERNEL_BUSY_WRITE_ATTEMPTS || !isKernelBusy(failure)) {
           throw failure;
         }
         await new Promise((resolve) => setTimeout(resolve, KERNEL_BUSY_RETRY_MS));
       }
     }
-  }
-
-  function scheduleStartRetry(myAttempt: number): void {
-    if (destroyed || myAttempt !== attempt || startRetryTimer !== null) return;
-    startRetryTimer = setTimeout(() => {
-      startRetryTimer = null;
-      if (!destroyed && myAttempt === attempt) void start();
-    }, KERNEL_BUSY_RETRY_MS);
   }
 
   function postToFrame(message: HostToAppMessage): void {
@@ -140,24 +196,9 @@
     iframeEl?.contentWindow?.postMessage(wireMessage, "*");
   }
 
-  function releaseBinding(): void {
-    if (!binding) return;
-    const currentBinding = binding;
-    binding = null;
-    // Teardown cannot repair a failed surface start, but it must release the
-    // kernel binding without producing an unhandled rejection.
-    void closeSurface(currentBinding).catch(() => {});
-  }
-
-  function finishAttestation(approved: boolean): void {
-    const resolve = pendingAttestationResolve;
-    pendingAttestationResolve = null;
-    pendingAttestation = null;
-    resolve?.(approved);
-  }
-
-  async function attestOwnApprovalAction(intent: ActionIntent): Promise<boolean> {
-    const grants = await retryKernelBusy(() => listGrants());
+  async function attestOwnApprovalAction(opened: SurfaceBinding, intent: ActionIntent): Promise<boolean> {
+    const grants = await retryKernelBusy(opened, () => listGrants());
+    if (!lifecycle.current(opened)) return false;
     if (!needsHostGestureAttestation(
       appId,
       app.manifest.capabilities,
@@ -167,19 +208,13 @@
     )) {
       return true;
     }
-    if (pendingAttestation !== null || pendingAttestationResolve !== null) {
-      throw new Error("Another app action is already waiting for host confirmation.");
-    }
-    return await new Promise<boolean>((resolve) => {
-      pendingAttestationResolve = resolve;
-      pendingAttestation = intent;
-    });
+    return await lifecycle.confirm(intent);
   }
 
   function handleAttestationKeydown(event: KeyboardEvent): void {
     if (event.key === "Escape") {
       event.preventDefault();
-      finishAttestation(false);
+      lifecycle.answer(false);
     }
   }
 
@@ -193,9 +228,25 @@
     void start();
   });
 
+  // Level-triggered wake-up: never drain on behalf of a frame. A lost
+  // notification or a busy kernel gets another chance on the next tick.
+  async function watchInbox(opened: SurfaceBinding): Promise<void> {
+    try {
+      const { queued_events } = await eventInboxStatus(opened);
+      if (lifecycle.current(opened) && queued_events > 0) postToFrame(eventMessage("inbox-ready"));
+    } catch (failure) {
+      if (lifecycle.current(opened) && !isKernelBusy(failure)) {
+        appNotice = `Event inbox unavailable: ${String(failure)}`;
+      }
+    }
+    if (lifecycle.current(opened)) {
+      lifecycle.scheduleInbox(1000, () => void watchInbox(opened));
+    }
+  }
+
   async function start(): Promise<void> {
-    const myAttempt = ++attempt;
-    const stale = () => destroyed || myAttempt !== attempt;
+    if (destroyed) return;
+    const { stale, retry: retryStart } = lifecycle.begin();
     // Refuse a bundle written for a bridge version this host doesn't speak.
     if (bundle.protocol_version !== SURFACE_BRIDGE_VERSION) {
       permanentError = true;
@@ -205,7 +256,7 @@
     }
 
     // This attempt's binding stays in a local until the attempt commits: when
-    // a stale continuation resumes, the shared `binding` may already belong to
+    // a stale continuation resumes, the live binding may already belong to
     // a newer attempt and must not be released from here.
     let openedBinding: SurfaceBinding;
     try {
@@ -214,8 +265,8 @@
       if (stale()) return;
       // Synchronous kernel commands deliberately fail fast instead of waiting.
       // Contention is transient, so keep loading and retry without user action.
-      if (String(failure).includes("kernel busy")) {
-        scheduleStartRetry(myAttempt);
+      if (isKernelBusy(failure)) {
+        retryStart(KERNEL_BUSY_RETRY_MS, start);
         return;
       }
       // App uninstalled / surface gone: fail visibly, no crash.
@@ -224,10 +275,10 @@
       return;
     }
     if (stale()) {
-      void closeSurface(openedBinding).catch(() => {});
+      lifecycle.discard(openedBinding);
       return;
     }
-    binding = openedBinding;
+    lifecycle.adopt(openedBinding);
 
     let config: JsonObject;
     let hostContext: JsonObject;
@@ -238,13 +289,12 @@
       ]);
     } catch (failure) {
       if (stale()) {
-        void closeSurface(openedBinding).catch(() => {});
-        if (binding === openedBinding) binding = null;
+        lifecycle.discard(openedBinding);
         return;
       }
-      releaseBinding();
-      if (String(failure).includes("kernel busy")) {
-        scheduleStartRetry(myAttempt);
+      lifecycle.release();
+      if (isKernelBusy(failure)) {
+        retryStart(KERNEL_BUSY_RETRY_MS, start);
         return;
       }
       status = "error";
@@ -252,14 +302,13 @@
       return;
     }
     if (stale()) {
-      void closeSurface(openedBinding).catch(() => {});
-      if (binding === openedBinding) binding = null;
+      lifecycle.discard(openedBinding);
       return;
     }
 
     const appearance = $resolvedAppearance;
     initPayload = initMessage({
-      instanceId: binding.instance_id,
+      instanceId: openedBinding.instance_id,
       appId,
       surface: surface.name,
       capabilities: declaredIntents,
@@ -271,8 +320,8 @@
       hostContext,
     });
 
-    bridge = createSurfaceBridge({
-      binding,
+    const bridge = createSurfaceBridge({
+      binding: openedBinding,
       declaredIntents,
       actions: {
         invoke: async (intent, onProgress) => {
@@ -281,11 +330,14 @@
           // cannot prove that a human actually clicked, so host chrome obtains
           // that physical gesture before forwarding exactly those actions.
           // The kernel still re-checks the grant and remains the authority.
-          if (!(await attestOwnApprovalAction(intent))) {
+          if (!(await attestOwnApprovalAction(openedBinding, intent)) || !lifecycle.current(openedBinding)) {
             throw new Error("Action cancelled before execution.");
           }
-          const outcome = await submitAction(binding!, intent, onProgress);
-          onOutcome?.(outcome);
+          const outcome = await submitAction(openedBinding, intent, onProgress);
+          if (lifecycle.current(openedBinding)) {
+            noteOutcome(intent.capability, outcome);
+            onOutcome?.(outcome);
+          }
           // The frame receives this action's result as the invoke return value
           // and updates from it directly. Do NOT echo an `event` back here: a
           // frame that refreshes on `onEvent` (e.g. the Tasks surface) would
@@ -295,25 +347,30 @@
           // frame's own action.
           return outcome;
         },
-        cancelRun: (runId) => cancelSurfaceAction(binding!, runId),
-        getConfig: () => getAppConfig(appId),
-        updateConfig: (next) => retryKernelBusy(() => updateAppConfig(appId, next)),
+        cancelRun: (runId) => cancelSurfaceAction(openedBinding, runId),
+        getConfig: () => getAppConfig(openedBinding.app_id),
+        updateConfig: (next) => retryKernelBusy(openedBinding, () => updateAppConfig(openedBinding.app_id, next)),
         compareUpdateConfig: (expected, next) =>
-          retryKernelBusy(() => compareAndUpdateAppConfig(appId, expected, next)),
-        getState: (key) => getSurfaceState(binding!, key),
+          retryKernelBusy(openedBinding, () => compareAndUpdateAppConfig(openedBinding.app_id, expected, next)),
+        getState: (key) => getSurfaceState(openedBinding, key),
         putState: (key, expectedRevision, value) =>
-          putSurfaceState(binding!, key, expectedRevision, value),
-        managedData: (request) => retryKernelBusy(() => requestManagedData(binding!, request)),
-        listArtifacts: () => listAppArtifacts(appId),
-        listEvents: () => appSurfaceEvents(appId),
+          putSurfaceState(openedBinding, key, expectedRevision, value),
+        managedData: (request) => retryKernelBusy(openedBinding, () => requestManagedData(openedBinding, request)),
+        listArtifacts: () => listAppArtifacts(openedBinding.app_id),
+        listEvents: () => appSurfaceEvents(openedBinding.app_id),
+        inboxStatus: () => retryKernelBusy(openedBinding, () => eventInboxStatus(openedBinding)),
+        drainInbox: () => retryKernelBusy(openedBinding, () => drainEventInbox(openedBinding)),
       },
       post: postToFrame,
       // Origin + source gate: only messages from THIS frame's window with an
       // opaque (sandbox) origin are trusted.
       isTrustedSource: trustedSourceGuard(() => iframeEl?.contentWindow ?? null),
       onReady: () => {
+        if (status !== "ready" && app.manifest.event_subscriptions.length > 0) {
+          void watchInbox(openedBinding);
+        }
         status = "ready";
-        clearHandshakeTimer();
+        lifecycle.clearHandshake();
       },
       onAppError: (message) => {
         appNotice = message;
@@ -326,32 +383,32 @@
       },
     });
 
-    listener = (event: MessageEvent) => bridge?.handleMessage(event);
-    window.addEventListener("message", listener);
+    lifecycle.connect(bridge);
 
     // Render the frame (its `load` posts init) and start the hang guard.
     documentUrl = bundle.document_url;
-    handshakeTimer = setTimeout(() => {
+    lifecycle.armHandshake(handshakeTimeoutMs, () => {
       if (status === "loading") {
         status = "error";
         errorMessage = "This app surface didn't respond and was stopped.";
         // A hung frame stays mounted showing the error, so release its
         // resources now rather than stranding the kernel binding and message
         // listener until the whole component unmounts.
-        teardown();
+        lifecycle.teardown();
       }
-    }, handshakeTimeoutMs);
+    });
   }
 
   // Recovery path for transient failures: release whatever the failed attempt
   // left behind, reset to a clean loading state, and open the surface again.
   function retry(): void {
     if (destroyed || permanentError) return;
-    teardown();
+    lifecycle.teardown();
     initPayload = null;
     documentUrl = "";
     contentHeight = null;
     appNotice = null;
+    refused = null;
     errorMessage = null;
     status = "loading";
     void start();
@@ -384,36 +441,9 @@
     }
   });
 
-  function clearHandshakeTimer(): void {
-    if (handshakeTimer !== null) {
-      clearTimeout(handshakeTimer);
-      handshakeTimer = null;
-    }
-  }
-
-  function clearStartRetryTimer(): void {
-    if (startRetryTimer !== null) {
-      clearTimeout(startRetryTimer);
-      startRetryTimer = null;
-    }
-  }
-
-  // Idempotent: safe to run from both the hang guard and unmount.
-  function teardown(): void {
-    if (listener) {
-      window.removeEventListener("message", listener);
-      listener = null;
-    }
-    finishAttestation(false);
-    clearHandshakeTimer();
-    clearStartRetryTimer();
-    bridge = null;
-    releaseBinding();
-  }
-
   onDestroy(() => {
     destroyed = true;
-    teardown();
+    lifecycle.teardown();
   });
 </script>
 
@@ -449,9 +479,9 @@
           type="button"
           class="attestation-deny"
           bind:this={attestationCancelButton}
-          onclick={() => finishAttestation(false)}
+          onclick={() => lifecycle.answer(false)}
         >Cancel</button>
-        <button type="button" class="attestation-approve" onclick={() => finishAttestation(true)}>
+        <button type="button" class="attestation-approve" onclick={() => lifecycle.answer(true)}>
           Continue
         </button>
       </div>
@@ -482,8 +512,18 @@
         {#if status !== "ready"}<span class="loading">· loading…</span>{/if}
       </div>
     {/if}
-    {#if appNotice}
-      <p class="app-notice" role="status">{appNotice}</p>
+    {#if refused}
+      <div class="app-notice" role="status">
+        <span>{app.manifest.display_name} is not allowed to use <code>{refused.provider}/{refused.capability}</code>.</span>
+        {#if refusedRequest}
+          <button type="button" onclick={() => void grantRefused()} disabled={granting}>Grant permission…</button>
+        {:else}
+          <button type="button" onclick={() => openAppPermissions(appId)}>Review permissions</button>
+        {/if}
+      </div>
+    {/if}
+    {#if visibleNotice}
+      <p class="app-notice" role="status">{visibleNotice}</p>
     {/if}
     {#if status === "loading"}
       <LoadingIndicator
@@ -657,6 +697,21 @@
   }
   .dot.ready {
     background: var(--color-success-text);
+  }
+  div.app-notice {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    overflow-wrap: anywhere;
+  }
+  div.app-notice button {
+    border: 1px solid var(--color-border-strong);
+    border-radius: 8px;
+    background: var(--color-surface);
+    color: var(--color-text);
+    padding: 0.3rem 0.7rem;
+    cursor: pointer;
   }
   .app-notice {
     margin: 0;

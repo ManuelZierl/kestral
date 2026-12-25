@@ -31,6 +31,9 @@ import * as api from "$lib/api";
 // through the slot's props instead of mounting sandboxed iframes.
 const slotMock = vi.hoisted(() => ({
   props: null as Record<string, any> | null,
+  // Props per extension point, so tests can drive the presentation slot and
+  // the annotation slot independently when both are mounted.
+  byPoint: {} as Record<string, Record<string, any>>,
   // Returns whether a live frame received the event, matching the real slot.
   // `true` is the default so tests exercise the delivered path unless they
   // explicitly simulate a missing/removed extension frame.
@@ -40,6 +43,7 @@ const slotMock = vi.hoisted(() => ({
 vi.mock("./ChatExtensionSlot.svelte", () => ({
   default: (_anchor: unknown, props: Record<string, any>) => {
     slotMock.props = props;
+    slotMock.byPoint[props.pointName] = props;
     return { sendExtensionEvent: slotMock.sendExtensionEvent };
   },
 }));
@@ -109,6 +113,7 @@ beforeEach(() => {
   artifactTarget.set(null);
   currentTab.set("chat");
   slotMock.props = null;
+  slotMock.byPoint = {};
   slotMock.sendExtensionEvent.mockClear();
 });
 
@@ -169,6 +174,76 @@ describe("ChatMessage", () => {
     });
     expect(screen.getByText("Tool used")).toBeTruthy();
     expect(screen.getByText("Tool")).toBeTruthy();
+  });
+
+  it("links retrieved IDs only, leaving fabricated, unrelated and code citations inert", () => {
+    const source = artifact("evidence");
+    source.artifact_type = "web-sources";
+    source.provenance.produced_by = "research";
+    source.provenance.capability = { provider: "research", capability: "web.search" };
+    const item = {
+      id: "0123456789abcdef", title: "Test", author: "Writer", url: "https://example.org/page",
+      excerpt: "<img src=x onerror=alert()>", retrieved_at: "2026-07-01T10:00:00Z",
+    };
+    source.content = { sources: [item, { ...item, id: "123456789abcdef0", url: "javascript:alert(1)" }] };
+    artifacts.set([source, { ...source, artifact_id: "other", content: { sources: [{ ...item, id: "aaaaaaaaaaaaaaaa" }] } }]);
+    artifactsLoaded.set(true);
+    const { container } = render(ChatMessage, { message: message({
+      artifact_ids: ["evidence"],
+      text: "[src:0123456789abcdef] [src:aaaaaaaaaaaaaaaa] [src:123456789abcdef0] `[src:0123456789abcdef]`",
+    }) });
+    expect(container.querySelectorAll(".markdown a")).toHaveLength(1);
+    expect(container.querySelector(".markdown a")?.getAttribute("href")).toBe(item.url);
+    expect(container.querySelector(".search-sources img")).toBeNull();
+    expect(screen.getByText("Retrieved sources (1)")).toBeTruthy();
+  });
+
+  it("links pages read from search results but not other provider capabilities", () => {
+    const item = {
+      id: "0123456789abcdef", title: "Page", author: "docs.example", url: "https://docs.example/guide",
+      excerpt: "Page text", text: "Page text in full", retrieved_at: "2026-07-01T10:00:00Z",
+    };
+    const page = artifact("page");
+    page.artifact_type = "web-sources";
+    page.provenance.produced_by = "research";
+    page.provenance.capability = { provider: "research", capability: "web.fetch" };
+    page.content = { backend: "page", sources: [item] };
+    const other = { ...page, artifact_id: "other",
+      provenance: { ...page.provenance, capability: { provider: "research", capability: "web.crawl" } },
+      content: { backend: "page", sources: [{ ...item, id: "aaaaaaaaaaaaaaaa" }] } };
+    artifacts.set([page, other]);
+    artifactsLoaded.set(true);
+    const { container } = render(ChatMessage, { message: message({
+      artifact_ids: ["page", "other"], text: "[src:0123456789abcdef] [src:aaaaaaaaaaaaaaaa]",
+    }) });
+    expect(container.querySelectorAll(".markdown a")).toHaveLength(1);
+    expect(container.querySelector(".markdown a")?.getAttribute("href")).toBe(item.url);
+    expect(screen.getByText("Retrieved sources (1)")).toBeTruthy();
+  });
+
+  it("shows only attached document query evidence as inert text", () => {
+    const source = artifact("evidence");
+    source.artifact_type = "document-evidence";
+    source.provenance.produced_by = "library";
+    source.provenance.capability = { provider: "library", capability: "memory.query" };
+    const row = {
+      resource_id: "folder", path: "budget.xlsx", location: "Sales · row 3", method: "table",
+      offset: 0, sha256: "a".repeat(64), excerpt: "<img src=x> 2=987",
+    };
+    source.content = { sources: [row, { ...row, sha256: "invalid" }] };
+    const preview = artifact("preview");
+    preview.artifact_type = source.artifact_type;
+    preview.content = source.content;
+    preview.provenance.capability = { provider: preview.provenance.produced_by, capability: "preview" };
+    artifacts.set([source, preview, { ...source, artifact_id: "unrelated" }]);
+    artifactsLoaded.set(true);
+    const { container } = render(ChatMessage, { message: message({ artifact_ids: ["evidence", "preview"] }) });
+    expect(screen.getByText("Document excerpts (1)")).toBeTruthy();
+    const details = container.querySelector(".search-sources")!;
+    expect(details.textContent).toContain(row.location);
+    expect(details.textContent).toContain(row.excerpt);
+    expect(details.textContent).toContain(row.sha256);
+    expect(details.querySelector("img, a")).toBeNull();
   });
 
   it("renders inline artifact cards for artifacts that still exist", () => {
@@ -242,7 +317,7 @@ describe("ChatMessage", () => {
     artifactsLoaded.set(true);
     render(ChatMessage, { message: message({ artifact_ids: ["proposal-1"] }) });
 
-    expect(screen.getByText("By default, Kestral will ask before every use of this capability.")).toBeTruthy();
+    expect(screen.getByText("By default: Ask me every time.")).toBeTruthy();
     await fireEvent.click(screen.getByRole("button", { name: "Review and grant" }));
 
     expect(api.submitPermissionProposal).toHaveBeenCalledWith("proposal-1");
@@ -391,7 +466,7 @@ describe("ChatMessage", () => {
     expect(screen.getByText("run-42")).toBeTruthy();
   });
 
-  it("explains unavailable runs instead of rendering a dead inspect action", () => {
+  it("renders no dead inspect action for a run that is no longer recorded", () => {
     records.set([]);
     recordsLoaded.set(true);
     render(ChatMessage, {
@@ -399,8 +474,21 @@ describe("ChatMessage", () => {
       showMetadata: true,
     });
 
-    expect(screen.getByText("Activity details are unavailable for this message.")).toBeTruthy();
+    expect(screen.queryByText(/Activity details/)).toBeNull();
     expect(screen.queryByText("Details")).toBeNull();
+  });
+
+  it("copies a message and a code block", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const { container } = render(ChatMessage, {
+      message: message({ text: "Run:\n```\nnpm test\n```" }),
+    });
+
+    await fireEvent.click(screen.getByRole("button", { name: "Copy message" }));
+    await fireEvent.click(container.querySelector(".copy-code")!);
+
+    expect(writeText.mock.calls).toEqual([["Run:\n```\nnpm test\n```"], ["npm test"]]);
   });
 
   it("hides reasoning and run metadata by default", () => {
@@ -425,6 +513,52 @@ describe("ChatMessage", () => {
 
     expect(screen.getByText("Internal reasoning")).toBeTruthy();
     expect(screen.queryByText("Details")).toBeNull();
+  });
+
+  it("explains persisted empty assistant replies when thinking is hidden", () => {
+    render(ChatMessage, {
+      message: message({ text: "", reasoning: "Cut off mid-thought" }),
+      showThinking: false,
+    });
+
+    expect(screen.getByText(/No visible reply was produced.*Show provider thinking/)).toBeTruthy();
+    expect(screen.queryByText("Cut off mid-thought")).toBeNull();
+  });
+
+  it("explains persisted empty assistant replies when thinking is shown or absent", () => {
+    const first = render(ChatMessage, {
+      message: message({ text: "", reasoning: "Cut off mid-thought" }),
+      showThinking: true,
+    });
+    expect(screen.getByText("No visible reply was produced before the model stopped.")).toBeTruthy();
+    expect(screen.getByText("Cut off mid-thought")).toBeTruthy();
+    first.unmount();
+
+    render(ChatMessage, {
+      message: message({ text: "", reasoning: null }),
+    });
+    expect(screen.getByText("No visible reply was produced.")).toBeTruthy();
+  });
+
+  it("does not show the empty-reply notice while an assistant reply is pending", () => {
+    render(ChatMessage, {
+      message: message({ text: "", status: "pending" }),
+    });
+
+    expect(screen.getByText("Thinking")).toBeTruthy();
+    expect(screen.queryByText(/No visible reply was produced/)).toBeNull();
+  });
+
+  it("renders system truncation notices cleanly", () => {
+    render(ChatMessage, {
+      message: message({
+        role: "system",
+        text: "This reply was cut off because the model reached its context or output length limit.",
+      }),
+    });
+
+    expect(screen.getByText("System")).toBeTruthy();
+    expect(screen.getByText(/cut off because the model reached its context or output length limit/)).toBeTruthy();
   });
 });
 
@@ -955,5 +1089,129 @@ describe("ChatMessage text marks", () => {
     await tick();
 
     expect(container.querySelector("mark[data-chat-text-mark]")).toBeNull();
+  });
+});
+
+describe("ChatMessage presentation", () => {
+  const KEY = "org.example.presenter/presenter";
+  const ANSWER = "The canonical answer.";
+  const handled = { kind: "message-presentation", contract: 1, handled: true };
+
+  function presentation(): Record<string, any> {
+    const props = slotMock.byPoint["message-presentation"];
+    expect(props).toBeTruthy();
+    return props;
+  }
+
+  function renderCompleted() {
+    return render(ChatMessage, { message: message({ text: ANSWER, status: "completed" }) });
+  }
+
+  async function publish(payload: Record<string, unknown>) {
+    presentation().onExtensionState(KEY, "org.example.presenter", "Presenter", payload);
+    await tick();
+  }
+
+  async function status(next: "loading" | "ready" | "error") {
+    presentation().onExtensionStatus(KEY, next);
+    await tick();
+  }
+
+  function nativeVisible(): boolean {
+    return screen.queryByText(ANSWER) !== null;
+  }
+
+  it("mounts a single presenter slot only for a completed response", () => {
+    renderCompleted();
+    expect(presentation().single).toBe(true);
+    expect(presentation().context.assistant_response_text).toBe(ANSWER);
+  });
+
+  it("keeps native Markdown while a frame that claimed the message is not ready", async () => {
+    renderCompleted();
+    await status("loading");
+    await publish(handled);
+    expect(nativeVisible()).toBe(true);
+    expect(screen.queryByRole("button", { name: "Show original" })).toBeNull();
+  });
+
+  it("hands the visual representation to a ready frame that claims the message", async () => {
+    renderCompleted();
+    await publish(handled);
+    await status("ready");
+    expect(nativeVisible()).toBe(false);
+    expect(screen.getByRole("button", { name: "Show original" })).toBeTruthy();
+  });
+
+  it("ignores invalid presentation state", async () => {
+    renderCompleted();
+    await status("ready");
+    for (const payload of [
+      { kind: "message-presentation", contract: 2, handled: true },
+      { kind: "message-presentation", contract: 1, handled: "yes" },
+      { kind: "other", contract: 1, handled: true },
+    ]) {
+      await publish(payload);
+      expect(nativeVisible()).toBe(true);
+    }
+  });
+
+  it("restores native Markdown when the claim is withdrawn or becomes invalid", async () => {
+    renderCompleted();
+    await status("ready");
+    await publish(handled);
+    expect(nativeVisible()).toBe(false);
+    await publish({ kind: "message-presentation", contract: 1, handled: false });
+    expect(nativeVisible()).toBe(true);
+    await publish(handled);
+    expect(nativeVisible()).toBe(false);
+    await publish({ kind: "message-presentation", contract: 7 });
+    expect(nativeVisible()).toBe(true);
+  });
+
+  it("restores native Markdown when the frame fails or hangs after claiming", async () => {
+    renderCompleted();
+    await status("ready");
+    await publish(handled);
+    expect(nativeVisible()).toBe(false);
+    await status("error");
+    expect(nativeVisible()).toBe(true);
+    expect(screen.queryByRole("button", { name: "Show original" })).toBeNull();
+    // A retried frame must claim the message again; the old claim is gone.
+    await status("ready");
+    expect(nativeVisible()).toBe(true);
+  });
+
+  it("restores native Markdown when the presenter is removed", async () => {
+    renderCompleted();
+    await status("ready");
+    await publish(handled);
+    presentation().onExtensionRemoved(KEY);
+    await tick();
+    expect(nativeVisible()).toBe(true);
+    expect(screen.queryByRole("button", { name: /original/ })).toBeNull();
+  });
+
+  it("shows the original on request and notifies the presenter", async () => {
+    renderCompleted();
+    await status("ready");
+    await publish(handled);
+
+    const toggle = screen.getByRole("button", { name: "Show original" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    await fireEvent.click(toggle);
+
+    expect(nativeVisible()).toBe(true);
+    const hide = screen.getByRole("button", { name: "Hide original" });
+    expect(hide.getAttribute("aria-expanded")).toBe("true");
+    expect(slotMock.sendExtensionEvent).toHaveBeenCalledWith(KEY, {
+      kind: "message-source-revealed",
+      contract: 1,
+    });
+
+    slotMock.sendExtensionEvent.mockClear();
+    await fireEvent.click(hide);
+    expect(nativeVisible()).toBe(false);
+    expect(slotMock.sendExtensionEvent).not.toHaveBeenCalled();
   });
 });

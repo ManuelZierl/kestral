@@ -299,7 +299,7 @@ impl AppData {
     pub fn summary(&self) -> AppDataSummary {
         match self {
             Self::None => AppDataSummary {
-                kind: "none".into(),
+                kind: AppDataKind::None,
                 format_version: None,
                 migration_protocol_version: None,
                 transitions: Vec::new(),
@@ -314,7 +314,7 @@ impl AppData {
                 format_version,
                 migration,
             } => AppDataSummary {
-                kind: "versioned".into(),
+                kind: AppDataKind::Versioned,
                 format_version: Some(*format_version),
                 migration_protocol_version: Some(migration.protocol_version),
                 transitions: migration.transitions.clone(),
@@ -333,7 +333,7 @@ impl AppData {
                 proposals,
                 ..
             } => AppDataSummary {
-                kind: "host-managed".into(),
+                kind: AppDataKind::HostManaged,
                 format_version: None,
                 migration_protocol_version: None,
                 transitions: Vec::new(),
@@ -521,12 +521,20 @@ pub enum ManagedDataProposalTarget {
     Document { document_collection: String },
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum ManagedDataProposalTargetKind {
+    Collection,
+    Record,
+    Document,
+}
+
 impl ManagedDataProposalTarget {
-    pub fn kind(&self) -> &'static str {
+    pub fn kind(&self) -> ManagedDataProposalTargetKind {
         match self {
-            Self::Collection { .. } => "collection",
-            Self::Record { .. } => "record",
-            Self::Document { .. } => "document",
+            Self::Collection { .. } => ManagedDataProposalTargetKind::Collection,
+            Self::Record { .. } => ManagedDataProposalTargetKind::Record,
+            Self::Document { .. } => ManagedDataProposalTargetKind::Document,
         }
     }
 
@@ -559,7 +567,7 @@ pub struct ManagedDataProposalSummary {
     pub artifact_type: String,
     pub title: String,
     pub description: String,
-    pub target_kind: String,
+    pub target_kind: ManagedDataProposalTargetKind,
     pub collection: String,
     pub max_payload_bytes: u32,
     pub payload_schema: app_host_kernel::JsonObject,
@@ -572,7 +580,7 @@ impl From<&ManagedDataProposal> for ManagedDataProposalSummary {
             artifact_type: proposal.artifact_type.to_string(),
             title: proposal.title.clone(),
             description: proposal.description.clone(),
-            target_kind: proposal.target.kind().into(),
+            target_kind: proposal.target.kind(),
             collection: proposal.target.collection().into(),
             max_payload_bytes: proposal.max_payload_bytes,
             payload_schema: proposal.payload_schema.clone(),
@@ -707,12 +715,29 @@ pub struct PackageInspection {
     /// id rules, integrity, and signature trust all pass).
     pub installable: bool,
     pub blocking_error: Option<String>,
+    /// Exactly these files are the installed version of this app.
+    #[serde(default)]
+    pub already_installed: bool,
+    /// The version of this app the manager holds, also while it is disabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_version: Option<String>,
+    /// The app is not installed, but data of an earlier install is still here.
+    #[serde(default)]
+    pub retained_data: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum AppDataKind {
+    None,
+    Versioned,
+    HostManaged,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct AppDataSummary {
-    pub kind: String,
+    pub kind: AppDataKind,
     pub format_version: Option<u32>,
     pub migration_protocol_version: Option<u32>,
     pub transitions: Vec<AppDataTransition>,
@@ -768,6 +793,10 @@ pub struct CapabilitySummary {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct GrantRequestSummary {
+    /// The other app that would be allowed to use this one. `None` means the
+    /// permission is for the package itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder: Option<String>,
     pub scope_label: String,
     pub data_scope_label: String,
     pub condition: String,
@@ -911,6 +940,14 @@ fn read_bounded_utf8(path: &Path, label: &str, max_bytes: usize) -> Result<Strin
 /// Validate the format-independent structural rules a package must satisfy
 /// before it can be installed. Returns a blocking error string if any fail.
 pub(crate) fn structural_error(document: &PackageDocument) -> Option<String> {
+    if document
+        .manifest
+        .capabilities
+        .iter()
+        .any(|c| c.projection || c.output_data_class.is_some())
+    {
+        return Some("artifact release policy is reserved for host-reviewed providers".into());
+    }
     if document.format_version != SUPPORTED_FORMAT_VERSION {
         return Some(format!(
             "unsupported package format version {} (this host supports {SUPPORTED_FORMAT_VERSION})",
@@ -1770,7 +1807,12 @@ const RESERVED_HOST_APP_IDS: [&str; 5] = [
 /// Reverse-DNS id that cannot impersonate a bundled app or a bridged MCP
 /// server (`mcp-*`). Mirrors the app.json JSON Schema.
 pub fn id_is_valid(id: &str) -> bool {
-    if id.starts_with("mcp-") || !id.contains('.') || RESERVED_HOST_APP_IDS.contains(&id) {
+    if id.starts_with("mcp-")
+        || id.starts_with("identity.")
+        || id.starts_with("routines.feed.")
+        || !id.contains('.')
+        || RESERVED_HOST_APP_IDS.contains(&id)
+    {
         return false;
     }
     id.chars()
@@ -1917,6 +1959,9 @@ fn inspect_document(
     let installable = blocking_error.is_none() && integrity_ok && compatible;
 
     Ok(PackageInspection {
+        already_installed: false,
+        installed_version: None,
+        retained_data: false,
         staged_id,
         package_digest,
         id: document.id.clone(),
@@ -1955,7 +2000,7 @@ fn inspect_document(
             .map(grant_summary)
             .chain(document.consumer_grant_requests.iter().map(|consumer| {
                 let mut summary = grant_summary(&consumer.request);
-                summary.scope_label = format!("{} -> {}", consumer.holder, summary.scope_label);
+                summary.holder = Some(consumer.holder.to_string());
                 summary
             }))
             .collect(),
@@ -2457,7 +2502,7 @@ fn surface_kind_label(kind: &SurfaceKind) -> &'static str {
     }
 }
 
-fn grant_summary(request: &GrantRequest) -> GrantRequestSummary {
+pub(crate) fn grant_summary(request: &GrantRequest) -> GrantRequestSummary {
     let scope_label = match &request.scope {
         GrantScope::ExactCapability {
             provider,
@@ -2466,7 +2511,7 @@ fn grant_summary(request: &GrantRequest) -> GrantRequestSummary {
         GrantScope::AllProviderCapabilities { provider } => format!("{provider}/* (all actions)"),
     };
     let data_scope_label = match &request.data_scope {
-        DataScope::None => "all data".to_string(),
+        DataScope::None => "No specific files or items".to_string(),
         DataScope::AllResources => "all current and future resources".to_string(),
         DataScope::Resources { resource_ids } => format!(
             "resources: {}",
@@ -2478,15 +2523,16 @@ fn grant_summary(request: &GrantRequest) -> GrantRequestSummary {
         ),
     };
     let condition = match request.condition {
-        GrantCondition::Silent => "silent",
-        GrantCondition::Notify => "notify",
-        GrantCondition::RequiresApproval => "requires approval",
+        GrantCondition::Silent => "Don’t ask",
+        GrantCondition::Notify => "Tell me",
+        GrantCondition::RequiresApproval => "Ask me every time",
     };
     let duration_label = match request.duration {
         GrantDuration::NonExpiring => "does not expire".to_string(),
         GrantDuration::ExpiresAfter { seconds } => format!("expires after {seconds}s"),
     };
     GrantRequestSummary {
+        holder: None,
         scope_label,
         data_scope_label,
         condition: condition.to_string(),

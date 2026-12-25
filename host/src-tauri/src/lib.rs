@@ -18,18 +18,33 @@ compile_error!("the dev-mcp feature must not be enabled in production builds");
 mod agent_worker;
 mod agent_worker_protocol;
 mod app_data;
+mod app_lifecycle;
 pub mod app_manager;
+mod approval_facts;
+mod approval_inbox;
 mod artifacts_app;
 mod atomic_json;
 pub mod chat_app;
 pub mod chat_model_profiles;
+mod chat_operations;
 mod chat_runtime;
 pub mod chat_store;
+mod chat_threads;
 mod chrome;
+mod command_error;
+use command_error::CommandError;
 pub mod config;
+mod dictation;
+mod downloads;
+mod egress;
 mod file_resources;
 mod git_source;
+mod grants;
 pub(crate) mod host_paths;
+pub mod identities;
+pub mod identity;
+mod invocation_executor;
+mod kernel_access;
 mod kernel_state;
 mod llm_client;
 pub mod llm_provider;
@@ -37,16 +52,24 @@ mod managed_data;
 pub mod mcp;
 pub mod mcp_export;
 pub mod mcp_gateway;
+mod memory_contract;
+mod microphone;
 mod node_worker;
+mod startup;
+use startup::Startup;
 mod permissions_app;
 mod portable;
 mod profile_migration;
 // Generic capability-provider fixture for in-crate and integration tests.
 pub mod package;
 pub(crate) mod profiles;
+mod provider_settings;
 pub mod publisher_trust;
 pub mod remote_api;
 mod remote_auth;
+mod routines;
+mod startup_grants;
+mod surface_actions;
 mod surface_state;
 pub mod surface_ui;
 mod system_reset;
@@ -54,62 +77,51 @@ mod system_reset;
 pub mod test_app;
 mod tool_mapping;
 
-use std::collections::{BTreeMap, VecDeque};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use chat_store::{ChatStore, ChatThread, ChatThreadSummary};
+use chat_threads::AttachChatArtifactResult;
 use config::{
     CompareAppConfigResult, ConnectionTestResult, ConnectorConfigView, ConnectorProbe, HostConfig,
     HostConfigService, McpExportProfileView, McpServerConfigView, ModelListResult,
 };
 use file_resources::{
-    file_broker_handlers, file_broker_manifest, file_resource_grant_request,
-    file_resource_registry_path, FileResourceGrantOperation, FileResourceRegistryService,
-    FileResourceView, TrustedFileResourceView,
+    file_resource_grant_request, file_resource_registry_path, FileResourceGrantOperation,
+    FileResourceRegistryService, FileResourceView, FileResourceWatcher, TrustedFileResourceView,
 };
 use mcp::{McpConnections, McpServerStatusView};
 use mcp_gateway::{AuditLog, BearerProfileAuth, GatewayContext, RunningGateway};
 use serde::Serialize;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use tauri::ipc::{Channel, CommandArg, CommandItem, InvokeError};
-use tauri::webview::DownloadEvent;
 use tauri::Runtime;
 use tauri::{Emitter, Manager, State};
 
 use app_host_kernel::ids::{
-    AppId, ArtifactId, ExtensionPointName, GrantId, ResourceId, RunId, SecretName, SecretRef,
-    SurfaceName,
+    AppId, ArtifactId, ExtensionPointName, GrantId, ResourceId, RunId, SurfaceName,
 };
-use app_host_kernel::invocation::CapabilityHandler;
-use app_host_kernel::kernel::{
-    CapabilityUseView, Kernel, PrepareInvocation, PreparedGrant, PreparedInstall,
-    SurfaceActionOutcome,
-};
+use app_host_kernel::kernel::{CapabilityUseView, Kernel, SurfaceActionOutcome};
 use app_host_kernel::manifest::GrantRequest;
 use app_host_kernel::primitives::artifact::Artifact;
-use app_host_kernel::primitives::grant::{
-    DataScope, Grant, GrantCondition, GrantDuration, GrantOrigin, GrantScope, GrantStatus,
-    GrantStatusView,
-};
+use app_host_kernel::primitives::grant::{Grant, GrantStatus, GrantStatusView};
 use app_host_kernel::primitives::surface::ActionIntent;
 use app_host_kernel::schema::{validate_against_schema, SchemaViolation};
-use app_host_kernel::services::broker::{GrantCheck, IssueResult};
 use app_host_kernel::services::ledger::{LedgerEvent, LedgerRecord};
 use app_host_kernel::services::registry::InstalledApp;
-use app_host_kernel::services::router::{AppDataChangeKind, AppEventEnvelope};
+use app_host_kernel::services::router::{AppEventEnvelope, EventInboxStatus};
 use app_host_kernel::services::surfaces::SurfaceBinding;
 use app_host_kernel::JsonObject;
 
+use grants::{GrantEditorRequest, PermissionProposalSubmission};
 use host_paths::HostPaths;
+use kernel_access::{with_kernel_blocking, with_kernel_now};
 use profiles::{ProfileIdentity, ProfileRecord, ProfileRegistryService, ProfileView};
 use surface_ui::{SurfaceUiRegistry, SurfaceUiView};
 
 use app_manager::{
-    AppManager, AppStatusView, ManagedAppOperation, ManagedAppTransitionPlan,
-    ManagedAppTransitionRequest, UpdateJournal, UpdatePhase,
+    AppManager, AppStatusView, ManagedAppTransitionPlan, ManagedAppTransitionRequest,
 };
 use package::PackageInspection;
 use publisher_trust::{RevokeKeyRequest, TrustKeyRequest, TrustRecord};
@@ -125,24 +137,34 @@ struct InstalledAppView {
 
 use chat_app::ChatPromptPreview;
 use chrome::{
-    OAuthPublicEvent, PendingApprovals, PendingOAuthSessions, ShellChrome, TrustedNoticeRecord,
-    TrustedNoticeStore, CHROME_OAUTH_EVENT,
+    PendingApprovals, PendingOAuthSessions, ShellChrome, TrustedNoticeRecord, TrustedNoticeStore,
+    CHROME_OAUTH_EVENT,
 };
 
+/// Composition root: it owns the shared state and wires the services together.
+/// Locks nest in one order, documented under "Lock order" in
+/// `docs/architecture.md`; in particular, never wait for the kernel while
+/// holding any lock that comes after it.
 pub(crate) struct Host {
-    // Lock ordering matters: the llm-provider handler may acquire the config
-    // lock while the kernel lock is already held, so command paths must never
-    // block on the kernel while holding the config lock.
+    /// Narrow handles over the shared state below: an operation receives one of
+    /// these, or the exact stores it needs. Only the command adapters in this file
+    /// and startup see the whole Host.
+    chat: Arc<chat_runtime::ChatHost>,
+    routines: Arc<routines::RoutineHost>,
+    dictation: Arc<dictation::DictationHost>,
+    pub(crate) identities: Arc<identities::IdentityHost>,
+    lifecycle: Arc<app_lifecycle::LifecycleHost>,
     kernel: Arc<Mutex<Kernel>>,
-    kernel_invoker: agent_worker::KernelInvokerClient,
     config: Arc<Mutex<HostConfigService>>,
     chat_store: Arc<Mutex<ChatStore>>,
-    active_chat_sends: Arc<Mutex<std::collections::HashMap<String, ActiveChatSend>>>,
+    chat_operations: Arc<chat_operations::ChatOperations>,
+    microphone: Arc<microphone::MicrophoneGate>,
     pending: Arc<PendingApprovals>,
     oauth: Arc<PendingOAuthSessions>,
     notices: Arc<Mutex<TrustedNoticeStore>>,
     profiles: Arc<Mutex<ProfileRegistryService>>,
-    startup_apps_installed: Mutex<bool>,
+    startup: Startup,
+    permission_memory: Arc<startup_grants::PermissionMemory>,
     mcp_export_transition: tauri::async_runtime::Mutex<()>,
     mcp_connections: Arc<McpConnections>,
     mcp_gateway: Mutex<Option<RunningGateway>>,
@@ -151,6 +173,7 @@ pub(crate) struct Host {
     /// gateway stop/start and can be read by the Settings UI.
     mcp_audit: Arc<AuditLog>,
     file_resources: Arc<Mutex<FileResourceRegistryService>>,
+    file_resource_watcher: Mutex<Option<FileResourceWatcher>>,
     file_resource_transition: tauri::async_runtime::Mutex<()>,
     /// Static custom app-surface UI bundles, served to sandboxed frames. Not
     /// kernel state — pure host presentation over the grant-checked action
@@ -166,28 +189,9 @@ pub(crate) struct Host {
     /// Third-party app lifecycle (install/enable/disable/uninstall). Bundled
     /// apps are not managed here.
     app_manager: Arc<Mutex<AppManager>>,
-    managed_app_transition: tauri::async_runtime::Mutex<()>,
+    managed_app_transition: Arc<tokio::sync::Mutex<()>>,
+    completed_reset: system_reset::CompletedReset,
     paths: HostPaths,
-}
-
-struct ActiveChatSend {
-    cancelled: Arc<AtomicBool>,
-    run_ids: Vec<RunId>,
-    request_id: String,
-    message: String,
-}
-
-struct ActiveChatSendGuard {
-    sends: Arc<Mutex<std::collections::HashMap<String, ActiveChatSend>>>,
-    thread_id: String,
-}
-
-impl Drop for ActiveChatSendGuard {
-    fn drop(&mut self) {
-        if let Ok(mut sends) = self.sends.lock() {
-            sends.remove(&self.thread_id);
-        }
-    }
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -219,17 +223,17 @@ struct SendChatMessageResult {
     thread: ChatThread,
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
-#[serde(deny_unknown_fields)]
-struct AttachChatArtifactResult {
-    thread: ChatThread,
-    contribution: crate::chat_store::ChatContribution,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum ChatStreamEventKind {
+    LlmStreamStart,
+    LlmStreamDelta,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ChatStreamEvent {
-    kind: String,
+    kind: ChatStreamEventKind,
     content: String,
     reasoning: String,
 }
@@ -241,65 +245,6 @@ struct GrantView {
     grant: Grant,
     holder_display_name: String,
     status: GrantStatus,
-    origin: GrantOrigin,
-}
-
-#[derive(Debug, Clone, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct GrantEditorRequest {
-    holder: AppId,
-    scope: GrantScope,
-    data_scope: DataScope,
-    condition: GrantCondition,
-    duration: GrantDuration,
-    reason: String,
-    allow_all_provider_scope: bool,
-    #[serde(default)]
-    acknowledge_less_interactive_mcp: bool,
-}
-
-impl GrantEditorRequest {
-    fn grant_request(&self) -> Result<GrantRequest, String> {
-        if matches!(&self.scope, GrantScope::AllProviderCapabilities { .. })
-            && !self.allow_all_provider_scope
-        {
-            return Err("all-provider scope requires the advanced-scope acknowledgement".into());
-        }
-        if self.scope.provider().as_str().starts_with("mcp-")
-            && self.condition != GrantCondition::RequiresApproval
-            && !self.acknowledge_less_interactive_mcp
-        {
-            return Err(
-                "notify or silent MCP access requires acknowledging that future tool calls may proceed without approval"
-                    .into(),
-            );
-        }
-        Ok(GrantRequest {
-            scope: self.scope.clone(),
-            data_scope: self.data_scope.clone(),
-            condition: self.condition,
-            duration: self.duration,
-            reason: if self.reason.trim().is_empty() {
-                "Added from the permissions page".into()
-            } else {
-                self.reason.trim().to_string()
-            },
-        })
-    }
-}
-
-#[derive(Debug, Serialize)]
-#[serde(tag = "status", rename_all = "kebab-case", deny_unknown_fields)]
-enum PermissionProposalSubmission {
-    Issued {
-        grant_id: GrantId,
-        effective_condition: GrantCondition,
-    },
-    AlreadyActive {
-        grant_id: GrantId,
-        effective_condition: GrantCondition,
-    },
-    Refused,
 }
 
 enum HostState<'a> {
@@ -334,746 +279,78 @@ impl<'a, 'de: 'a, R: Runtime> CommandArg<'de, R> for HostState<'a> {
     }
 }
 
-/// Wall-clock timestamp for install records. The kernel's own clock is
-/// internal; host-side records use system time.
-fn now_rfc3339() -> String {
-    chrono::Utc::now().to_rfc3339()
-}
-
-/// Kernel access for synchronous commands, which Tauri dispatches on the
-/// webview's main thread. Must never wait: the kernel mutex is held for the
-/// whole duration of a trusted-chrome prompt, and `resolve_approval` — the
-/// only way the user's answer reaches the kernel — runs on this same thread.
-/// A waiting lock here freezes the window and deadlocks the approval until
-/// its timeout. Failing fast lets the frontend simply poll again.
-fn with_kernel_now<T>(
-    host: &Arc<Host>,
-    operation: impl FnOnce(&mut Kernel) -> Result<T, String>,
-) -> Result<T, String> {
-    // This must stay a non-blocking acquire: some handler paths run under the
-    // kernel lock and may reach back into host config, so waiting here while a
-    // config lock is held would turn lock inversion into a deadlock.
-    let mut kernel = match host.kernel.try_lock() {
-        Ok(kernel) => kernel,
-        Err(std::sync::TryLockError::WouldBlock) => {
-            return Err("kernel busy: another host operation owns the kernel".into());
-        }
-        Err(std::sync::TryLockError::Poisoned(_)) => {
-            return Err("kernel lock poisoned".into());
-        }
-    };
-    operation(&mut kernel)
-}
-
-/// Kernel access for short state transitions. Operations that wait for trusted
-/// chrome must use the prepare/approve/commit APIs and call this helper only
-/// before and after the wait.
-async fn with_kernel_blocking<T: Send + 'static>(
-    host: Arc<Host>,
-    operation: impl FnOnce(&mut Kernel) -> Result<T, String> + Send + 'static,
-) -> Result<T, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut kernel = host.kernel.lock().map_err(|_| "kernel lock poisoned")?;
-        operation(&mut kernel)
-    })
-    .await
-    .map_err(|error| format!("kernel task failed: {error}"))?
-}
-
-async fn install_kernel_app_phased(
-    host: Arc<Host>,
-    manifest: app_host_kernel::manifest::SealedManifest,
-    handlers: std::collections::BTreeMap<app_host_kernel::ids::CapabilityName, CapabilityHandler>,
-    origin: GrantOrigin,
-) -> Result<(), String> {
-    let prepared = with_kernel_blocking(host.clone(), move |kernel| {
-        let expected_manifest = manifest.clone();
-        if let Ok(installed) = kernel.installed_app(&expected_manifest.manifest.app_id) {
-            if installed.manifest != expected_manifest.manifest
-                || installed.content_hash != expected_manifest.content_hash
-            {
-                kernel
-                    .upgrade_app(expected_manifest, handlers)
-                    .map_err(|error| error.to_string())?;
-                return Ok(None);
-            }
-        }
-        match kernel.prepare_install_with_grant_origin(manifest, handlers, origin) {
-            Ok(prepared) => Ok(Some(prepared)),
-            Err(app_host_kernel::KernelError::AppAlreadyInstalled(app_id)) => {
-                let installed = kernel
-                    .installed_app(&app_id)
-                    .map_err(|error| error.to_string())?;
-                if installed.manifest == expected_manifest.manifest
-                    && installed.content_hash == expected_manifest.content_hash
-                {
-                    Ok(None)
-                } else {
-                    Err(format!(
-                        "app '{app_id}' is already installed with different content"
-                    ))
-                }
-            }
-            Err(error) => Err(error.to_string()),
-        }
-    })
-    .await?;
-    let Some(prepared): Option<PreparedInstall> = prepared else {
-        return Ok(());
-    };
-    let approval = tauri::async_runtime::spawn_blocking(move || prepared.await_approval())
-        .await
-        .map_err(|error| format!("install approval task failed: {error}"))?;
-    with_kernel_blocking(host, move |kernel| {
-        kernel
-            .commit_install(approval)
-            .map(|_| ())
-            .map_err(|error| error.to_string())
-    })
-    .await
-}
-
-async fn install_bundled_apps_phased(
-    host: Arc<Host>,
-    config: Arc<Mutex<HostConfigService>>,
-    file_resources: Arc<Mutex<FileResourceRegistryService>>,
-) -> Result<(), String> {
-    let llm_manifest = app_host_kernel::manifest::seal(llm_provider::llm_provider_manifest());
-    install_kernel_app_phased(
-        host.clone(),
-        llm_manifest,
-        llm_provider::llm_provider_handlers(config),
-        GrantOrigin::SystemBundled,
-    )
-    .await?;
-
-    let artifacts_manifest = app_host_kernel::manifest::seal(artifacts_app::artifacts_manifest());
-    install_kernel_app_phased(
-        host.clone(),
-        artifacts_manifest,
-        artifacts_app::artifacts_handlers(),
-        GrantOrigin::SystemBundled,
-    )
-    .await?;
-
-    let file_broker = file_broker_manifest();
-    let file_broker_sealed = app_host_kernel::manifest::seal(file_broker);
-
-    let permissions_manifest =
-        app_host_kernel::manifest::seal(permissions_app::permissions_manifest());
-    install_kernel_app_phased(
-        host.clone(),
-        permissions_manifest,
-        permissions_app::permissions_handlers(),
-        GrantOrigin::SystemBundled,
-    )
-    .await?;
-
-    install_kernel_app_phased(
-        host.clone(),
-        file_broker_sealed,
-        file_broker_handlers(file_resources.clone()),
-        GrantOrigin::SystemBundled,
-    )
-    .await?;
-
-    let chat_manifest = with_kernel_blocking(host.clone(), |kernel| {
-        Ok(chat_app::chat_manifest_for_kernel(kernel))
-    })
-    .await?;
-    let chat_handlers = chat_app::chat_handlers(host.chat_store.clone());
-    install_kernel_app_phased(
-        host,
-        chat_manifest,
-        chat_handlers,
-        GrantOrigin::SystemBundled,
-    )
-    .await
-}
-
-async fn activate_managed_app(
-    host: Arc<Host>,
-    app_id: String,
-    prepared: app_manager::PreparedActivation,
-) -> Result<(), String> {
-    let result = activate_managed_app_checked(host.clone(), app_id.clone(), prepared).await;
-    if let Err(reason) = result {
-        host.app_manager
-            .lock()
-            .map_err(|_| "app manager lock poisoned".to_string())?
-            .record_failure(&app_id, reason);
-    }
-    Ok(())
-}
-
-async fn activate_managed_app_checked(
-    host: Arc<Host>,
-    app_id: String,
-    prepared: app_manager::PreparedActivation,
-) -> Result<(), String> {
-    let prepared_client = prepared.client();
-    let manager = host.app_manager.clone();
-    let prepare_app_id = app_id.clone();
-    let activation = with_kernel_blocking(host.clone(), move |kernel| {
-        let manager = manager
-            .lock()
-            .map_err(|_| "app manager lock poisoned".to_string())?;
-        manager
-            .prepare_kernel_activation(kernel, &prepare_app_id, prepared)
-            .map_err(|error| error.reason)
-    })
-    .await;
-    let activation = match activation {
-        Ok(activation) => activation,
-        Err(error) => {
-            if let Some(client) = prepared_client {
-                client.shutdown();
-            }
-            return Err(error);
-        }
-    };
-
-    let approval =
-        tauri::async_runtime::spawn_blocking(move || activation.install.await_approval())
-            .await
-            .map_err(|error| format!("app approval task failed: {error}"))?;
-    let continuation = {
-        let manager = host.app_manager.clone();
-        let activation = activation.continuation;
-        let app_id = app_id.clone();
-        with_kernel_blocking(host.clone(), move |kernel| {
-            let mut manager = manager
-                .lock()
-                .map_err(|_| "app manager lock poisoned".to_string())?;
-            manager
-                .commit_kernel_activation(kernel, &app_id, approval, activation)
-                .map_err(|error| error.reason)
-        })
-        .await
-    };
-    let continuation = match continuation {
-        Ok(continuation) => continuation,
-        Err(error) => {
-            if let Some(client) = prepared_client.clone() {
-                client.shutdown();
-            }
-            return Err(error);
-        }
-    };
-
-    let activation_client = continuation.client.clone();
-    let prepared_grants = {
-        let manager = host.app_manager.clone();
-        let requests = continuation.consumer_grant_requests.clone();
-        with_kernel_blocking(host.clone(), move |kernel| {
-            manager
-                .lock()
-                .map_err(|_| "app manager lock poisoned".to_string())?
-                .prepare_consumer_grants(kernel, requests)
-        })
-        .await
-    };
-    let grant_plans = match prepared_grants {
-        Ok(grant_plans) => grant_plans,
-        Err(error) => {
-            let rollback = with_kernel_blocking(host.clone(), {
-                let app_id = continuation.app_id.clone();
-                move |kernel| {
-                    if kernel.installed_app(&app_id).is_ok() {
-                        kernel
-                            .uninstall(&app_id)
-                            .map_err(|value| value.to_string())?;
-                    }
-                    Ok(())
-                }
-            })
-            .await;
-            if let Some(client) = activation_client {
-                client.shutdown();
-            }
-            let reason = match rollback {
-                Ok(()) => error,
-                Err(rollback) => format!("{error}; activation rollback failed: {rollback}"),
-            };
-            return Err(reason);
-        }
-    };
-    let grant_approvals = tauri::async_runtime::spawn_blocking(move || {
-        grant_plans
-            .into_iter()
-            .map(|grant| grant.await_approval())
-            .collect::<Vec<_>>()
-    })
-    .await
-    .map_err(|error| format!("consumer grant approval task failed: {error}"))?;
-
-    let surface_ui = host.surface_ui.clone();
-    let manager = host.app_manager.clone();
-    let finish_app_id = app_id.clone();
-    let result = with_kernel_blocking(host.clone(), move |kernel| {
-        let mut manager = manager
-            .lock()
-            .map_err(|_| "app manager lock poisoned".to_string())?;
-        let mut surface_ui = surface_ui
-            .lock()
-            .map_err(|_| "surface UI registry lock poisoned".to_string())?;
-        manager
-            .finish_kernel_activation(
-                kernel,
-                &mut surface_ui,
-                &finish_app_id,
-                continuation,
-                grant_approvals,
-            )
-            .map_err(|error| error.reason)
-    })
-    .await;
-    if let Err(error) = result {
-        if let Some(client) = activation_client {
-            client.shutdown();
-        }
-        return Err(error);
-    }
-    Ok(())
-}
-
-async fn prepare_journaled_activation(
-    host: &Arc<Host>,
-    journal: &UpdateJournal,
-    revision_id: &str,
-) -> Result<app_manager::PreparedActivation, String> {
-    let preparation = host
-        .app_manager
-        .lock()
-        .map_err(|_| "app manager lock poisoned".to_string())?
-        .transition_activation_preparation(journal, revision_id, host.kernel_invoker.clone())?;
-    tauri::async_runtime::spawn_blocking(move || preparation.prepare())
-        .await
-        .map_err(|error| format!("app activation preparation failed: {error}"))?
-}
-
-async fn rollback_journaled_transition(
-    host: &Arc<Host>,
-    journal: &mut UpdateJournal,
-    activation_error: String,
-) -> Result<(), String> {
-    let previous_revision_id = if journal.phase == UpdatePhase::DataRollbackCommitted {
-        journal
-            .current_revision_id
-            .clone()
-            .ok_or_else(|| "rollback journal is missing the previous revision".to_string())?
-    } else {
-        host.app_manager
-            .lock()
-            .map_err(|_| "app manager lock poisoned".to_string())?
-            .begin_journaled_rollback(journal)?
-    };
-    if !journal.enabled {
-        host.app_manager
-            .lock()
-            .map_err(|_| "app manager lock poisoned".to_string())?
-            .finish_journaled_rollback(journal, &previous_revision_id)?;
-        return Err(format!(
-            "update preparation failed and was rolled back to the previous revision: {activation_error}"
-        ));
-    }
-    let rollback_result =
-        match prepare_journaled_activation(host, journal, &previous_revision_id).await {
-            Ok(prepared) => {
-                activate_managed_app_checked(host.clone(), journal.app_id.clone(), prepared).await
-            }
-            Err(error) => Err(error),
-        };
-    match rollback_result {
-        Ok(()) => {
-            host.app_manager
-                .lock()
-                .map_err(|_| "app manager lock poisoned".to_string())?
-                .finish_journaled_rollback(journal, &previous_revision_id)?;
-            Err(format!(
-                "update activation failed and was rolled back to the previous revision: {activation_error}"
-            ))
-        }
-        Err(rollback_error) => Err(format!(
-            "update activation failed ({activation_error}); rollback also failed ({rollback_error})"
-        )),
-    }
-}
-
-async fn continue_journaled_transition(
-    host: &Arc<Host>,
-    mut journal: UpdateJournal,
-    deactivate: bool,
-) -> Result<(), String> {
-    if deactivate && journal.phase == UpdatePhase::Prepared {
-        let manager = host.app_manager.clone();
-        let surface_ui = host.surface_ui.clone();
-        let (client, next_journal) = with_kernel_blocking(host.clone(), move |kernel| {
-            let mut manager = manager
-                .lock()
-                .map_err(|_| "app manager lock poisoned".to_string())?;
-            let mut surface_ui = surface_ui
-                .lock()
-                .map_err(|_| "surface UI registry lock poisoned".to_string())?;
-            let client =
-                manager.deactivate_journaled_transition(kernel, &mut surface_ui, &mut journal)?;
-            Ok((client, journal))
-        })
-        .await?;
-        journal = next_journal;
-        if let Some(client) = client {
-            client.shutdown();
-        }
-    }
-
-    if journal.phase == UpdatePhase::Deactivated && journal.data_transition.is_some() {
-        let preparation = host
-            .app_manager
-            .lock()
-            .map_err(|_| "app manager lock poisoned".to_string())?
-            .data_migration_preparation(&journal)?
-            .ok_or_else(|| "app-data migration preparation is missing".to_string())?;
-        let migration = tauri::async_runtime::spawn_blocking(move || preparation.execute())
-            .await
-            .map_err(|error| format!("app-data migration task failed: {error}"))?;
-        let (source_digest, candidate_digest) = match migration {
-            Ok(digests) => digests,
-            Err(error) => return rollback_journaled_transition(host, &mut journal, error).await,
-        };
-        host.app_manager
-            .lock()
-            .map_err(|_| "app manager lock poisoned".to_string())?
-            .mark_data_candidate_validated(&mut journal, source_digest, candidate_digest)?;
-    }
-    if journal.phase == UpdatePhase::DataCandidateValidated {
-        host.app_manager
-            .lock()
-            .map_err(|_| "app manager lock poisoned".to_string())?
-            .commit_data_candidate(&mut journal)?;
-    }
-
-    let backup_retention = host
-        .config
-        .lock()
-        .map_err(|_| "config lock poisoned".to_string())?
-        .get_host_config()
-        .host
-        .app_data_backup_retention;
-    if !journal.enabled {
-        return host
-            .app_manager
-            .lock()
-            .map_err(|_| "app manager lock poisoned".to_string())?
-            .commit_journaled_transition(&mut journal, backup_retention);
-    }
-
-    let target_revision_id = journal.target_revision.revision_id.clone();
-    let target_result =
-        match prepare_journaled_activation(host, &journal, &target_revision_id).await {
-            Ok(prepared) => {
-                activate_managed_app_checked(host.clone(), journal.app_id.clone(), prepared).await
-            }
-            Err(error) => Err(error),
-        };
-    match target_result {
-        Ok(()) => host
-            .app_manager
-            .lock()
-            .map_err(|_| "app manager lock poisoned".to_string())?
-            .commit_journaled_transition(&mut journal, backup_retention),
-        Err(error) => rollback_journaled_transition(host, &mut journal, error).await,
-    }
-}
-
-async fn recover_managed_app_transition_phased(host: &Arc<Host>) -> Result<(), String> {
-    let Some(mut journal) = host
-        .app_manager
-        .lock()
-        .map_err(|_| "app manager lock poisoned".to_string())?
-        .pending_update_journal()
-    else {
-        return Ok(());
-    };
-    match journal.phase {
-        UpdatePhase::Prepared => continue_journaled_transition(host, journal, true).await,
-        UpdatePhase::Deactivated => continue_journaled_transition(host, journal, false).await,
-        UpdatePhase::DataCandidateValidated | UpdatePhase::DataCommitted => {
-            continue_journaled_transition(host, journal, false).await
-        }
-        UpdatePhase::Activated => {
-            let backup_retention = host
-                .config
-                .lock()
-                .map_err(|_| "config lock poisoned".to_string())?
-                .get_host_config()
-                .host
-                .app_data_backup_retention;
-            host.app_manager
-                .lock()
-                .map_err(|_| "app manager lock poisoned".to_string())?
-                .commit_journaled_transition(&mut journal, backup_retention)
-        }
-        UpdatePhase::RollingBack | UpdatePhase::DataRollbackCommitted => {
-            rollback_journaled_transition(
-                host,
-                &mut journal,
-                "interrupted target activation".into(),
-            )
-            .await
-        }
-        UpdatePhase::RolledBack | UpdatePhase::Committed => host
-            .app_manager
-            .lock()
-            .map_err(|_| "app manager lock poisoned".to_string())?
-            .clear_completed_journal(&journal),
-    }
-}
-
-async fn issue_grant_phased(
-    host: Arc<Host>,
-    holder: AppId,
-    request: GrantRequest,
-) -> Result<(), String> {
-    issue_grant_phased_result(host, holder, request)
-        .await
-        .map(|_| ())
-}
-
-async fn issue_grant_phased_result(
-    host: Arc<Host>,
-    holder: AppId,
-    request: GrantRequest,
-) -> Result<IssueResult, String> {
-    let prepared = with_kernel_blocking(host.clone(), move |kernel| {
-        kernel
-            .prepare_grant(&holder, request)
-            .map_err(|error| error.to_string())
-    })
-    .await?;
-    let approval = tauri::async_runtime::spawn_blocking(move || prepared.await_approval())
-        .await
-        .map_err(|error| format!("grant approval task failed: {error}"))?;
-    with_kernel_blocking(host, move |kernel| {
-        kernel
-            .commit_grant(approval)
-            .map_err(|error| error.to_string())
-    })
-    .await
-}
-
-struct StartupClaim<'a> {
-    installed: &'a Mutex<bool>,
-    completed: bool,
-}
-
-impl<'a> StartupClaim<'a> {
-    fn acquire(installed: &'a Mutex<bool>) -> Result<Option<Self>, String> {
-        let mut claimed = installed
-            .lock()
-            .map_err(|_| "bootstrap lock poisoned".to_string())?;
-        if *claimed {
-            return Ok(None);
-        }
-        *claimed = true;
-        Ok(Some(Self {
-            installed,
-            completed: false,
-        }))
-    }
-
-    fn complete(&mut self) {
-        self.completed = true;
-    }
-}
-
-impl Drop for StartupClaim<'_> {
-    fn drop(&mut self) {
-        if !self.completed {
-            if let Ok(mut installed) = self.installed.lock() {
-                *installed = false;
-            }
-        }
-    }
-}
-
 /// Install the bundled startup apps. Called by the frontend once its trusted
 /// chrome listeners are ready, because installation asks the user to confirm
 /// each requested grant.
 #[tauri::command]
 async fn bootstrap_startup_apps(host: HostState<'_>) -> Result<(), String> {
-    // Claim before installing so a concurrent call cannot double-install. The
-    // guard releases every failure path, including early `?` returns.
-    let Some(mut startup_claim) = StartupClaim::acquire(&host.startup_apps_installed)? else {
-        return Ok(());
-    };
-    let _transition_guard = host.managed_app_transition.lock().await;
-    if let Err(error) = recover_managed_app_transition_phased(host.inner()).await {
-        return Err(format!("managed app transition recovery failed: {error}"));
-    }
-    let config_state = host.config.clone();
-    let manager_state = host.app_manager.clone();
-    let surface_ui_state = host.surface_ui.clone();
-    let activation_preparations = manager_state
-        .lock()
-        .map_err(|_| "app manager lock poisoned".to_string())?
-        .enabled_activation_preparations_with_invoker(&host.kernel_invoker);
-    let prepared_activations = match tauri::async_runtime::spawn_blocking(move || {
-        activation_preparations
-            .into_iter()
-            .map(|(id, preparation)| (id, preparation.and_then(|value| value.prepare())))
-            .collect::<Vec<_>>()
-    })
-    .await
-    {
-        Ok(activations) => activations,
-        Err(error) => {
-            return Err(format!("managed app preparation failed: {error}"));
-        }
-    };
-    let install_result = install_bundled_apps_phased(
-        host.inner().clone(),
-        config_state.clone(),
-        host.inner().file_resources.clone(),
-    )
-    .await;
-    let host_state = host.inner().clone();
-    let bootstrap_host = host_state.clone();
-    let result = async move {
-        // Hydrate secrets first, then surface any bundled-install error.
-        with_kernel_blocking(bootstrap_host.clone(), {
-            let config_state = config_state.clone();
-            move |kernel| {
-                config_state
-                    .lock()
-                    .map_err(|_| "config lock poisoned".to_string())?
-                    .bootstrap_secrets(kernel)
-            }
-        })
-        .await?;
-        install_result?;
+    let owner = host.inner().clone();
+    let attempt = host
+        .startup
+        .join(async move { startup::initialize(owner).await })?;
+    Startup::result(attempt).await
+}
 
-        let (export_profiles, export_transitions) = {
-            let config = config_state
-                .lock()
-                .map_err(|_| "config lock poisoned".to_string())?;
-            let host_config = config.get_host_config();
-            (host_config.mcp_exports, host_config.mcp_export_transitions)
-        };
-        let pending_export_profiles = export_profiles.clone();
-        let pending_export_transitions = export_transitions.clone();
-        let pending_exports = with_kernel_blocking(bootstrap_host.clone(), move |kernel| {
-            for profile_id in mcp_export::stale_principal_ids(
-                kernel,
-                &pending_export_profiles,
-                &pending_export_transitions,
-            ) {
-                mcp_export::uninstall_principal(kernel, &profile_id)?;
-            }
-            Ok::<_, String>(mcp_export::pending_principal_installs(
-                kernel,
-                &pending_export_profiles,
-                &pending_export_transitions,
-            ))
-        })
-        .await?;
-        for (profile_id, profile) in pending_exports {
-            let (manifest, handlers) = mcp_export::principal_install_parts(&profile_id, &profile);
-            install_kernel_app_phased(
-                bootstrap_host.clone(),
-                manifest,
-                handlers,
-                GrantOrigin::McpExport,
-            )
-            .await?;
-        }
-        let completed_transitions: Vec<String> = export_transitions.keys().cloned().collect();
-        if !completed_transitions.is_empty() {
-            let mut config = config_state
-                .lock()
-                .map_err(|_| "config lock poisoned".to_string())?;
-            for profile_id in completed_transitions {
-                config.complete_mcp_export_transition(&profile_id)?;
-            }
-        }
+#[tauri::command]
+async fn list_routines(host: HostState<'_>) -> Result<Vec<routines::Routine>, String> {
+    let host = host.routines.clone();
+    routines::blocking(move || routines::list(&host)).await
+}
 
-        let cleanup_clients = {
-            let manager = manager_state.clone();
-            let surface_ui = surface_ui_state.clone();
-            with_kernel_blocking(bootstrap_host.clone(), move |kernel| {
-                let mut manager = manager
-                    .lock()
-                    .map_err(|_| "app manager lock poisoned".to_string())?;
-                let mut surface_ui = surface_ui
-                    .lock()
-                    .map_err(|_| "surface UI registry lock poisoned".to_string())?;
-                manager.reconcile_disabled(kernel, &mut surface_ui)
-            })
-            .await?
-        };
-        for client in cleanup_clients {
-            client.shutdown();
-        }
-        let pending_uninstalls = manager_state
-            .lock()
-            .map_err(|_| "app manager lock poisoned".to_string())?
-            .pending_uninstall_ids();
-        for id in pending_uninstalls {
-            let secret_names = manager_state
-                .lock()
-                .map_err(|_| "app manager lock poisoned".to_string())?
-                .pending_uninstall_secret_names(&id);
-            if !secret_names.is_empty() {
-                let owner = AppId::new(&id);
-                with_kernel_blocking(bootstrap_host.clone(), move |kernel| {
-                    for name in secret_names {
-                        kernel.clear_secret(&SecretRef {
-                            owner: owner.clone(),
-                            name: SecretName::new(name),
-                        });
-                    }
-                    Ok(())
-                })
-                .await?;
-            }
-            let mut config = config_state
-                .lock()
-                .map_err(|_| "config lock poisoned".to_string())?;
-            manager_state
-                .lock()
-                .map_err(|_| "app manager lock poisoned".to_string())?
-                .finish_uninstall(&mut config, &id)?;
-        }
-        for (id, prepared) in prepared_activations {
-            match prepared {
-                Ok(prepared) => {
-                    activate_managed_app(bootstrap_host.clone(), id.clone(), prepared).await?;
-                }
-                Err(reason) => {
-                    manager_state
-                        .lock()
-                        .map_err(|_| "app manager lock poisoned".to_string())?
-                        .record_failure(&id, reason);
-                }
-            }
-        }
-        Ok::<(), String>(())
-    }
-    .await;
-    if result.is_ok()
-        && host_state
-            .config
-            .lock()
-            .map(|config| config.mcp_gateway_settings().enabled)
-            .unwrap_or(false)
-    {
-        if let Err(error) = start_gateway_for_host(&host_state) {
-            eprintln!("MCP gateway failed to start at bootstrap: {error}");
-        }
-    }
-    if result.is_ok() {
-        startup_claim.complete();
-    }
-    result.map(|_| ())
+#[tauri::command]
+async fn create_routine(host: HostState<'_>, request: routines::RoutineSpec) -> Result<(), String> {
+    routines::create(host.routines.clone(), request).await
+}
+
+#[tauri::command]
+async fn update_routine(
+    host: HostState<'_>,
+    id: String,
+    request: routines::RoutineSpec,
+) -> Result<(), String> {
+    routines::update(host.routines.clone(), id, request).await
+}
+
+#[tauri::command]
+async fn delete_routine(host: HostState<'_>, id: String) -> Result<(), String> {
+    let host = host.routines.clone();
+    routines::blocking(move || routines::delete(&host, &id)).await
+}
+
+#[tauri::command]
+async fn preview_routine(
+    host: HostState<'_>,
+    request: routines::RoutineSpec,
+) -> Result<routines::Preview, String> {
+    routines::preview(host.routines.clone(), request).await
+}
+
+#[tauri::command]
+async fn set_routine_paused(host: HostState<'_>, id: String, paused: bool) -> Result<(), String> {
+    let host = host.routines.clone();
+    routines::blocking(move || routines::pause(&host, &id, paused)).await
+}
+
+#[tauri::command]
+async fn test_routine(host: HostState<'_>, id: String) -> Result<(), String> {
+    let host = host.routines.clone();
+    routines::blocking(move || routines::test(&host, &id)).await
+}
+
+#[tauri::command]
+async fn list_routine_approvals(host: HostState<'_>) -> Result<Vec<routines::Pending>, String> {
+    let host = host.routines.clone();
+    routines::blocking(move || routines::approvals(&host)).await
+}
+
+#[tauri::command]
+async fn resolve_routine_approval(
+    host: HostState<'_>,
+    run_id: RunId,
+    approved: bool,
+) -> Result<(), String> {
+    let host = host.routines.clone();
+    routines::blocking(move || routines::resolve(&host, run_id, approved)).await
 }
 
 #[tauri::command]
@@ -1083,60 +360,7 @@ async fn attach_chat_artifact(
     artifact_id: app_host_kernel::ids::ArtifactId,
     title: String,
 ) -> Result<AttachChatArtifactResult, String> {
-    let (artifact, source_app) = with_kernel_blocking(host.inner().clone(), move |kernel| {
-        let artifact = kernel
-            .artifacts()
-            .find(|artifact| artifact.artifact_id == artifact_id)
-            .cloned()
-            .ok_or_else(|| format!("unknown artifact: {artifact_id}"))?;
-        let source_app = kernel
-            .installed_app(&artifact.provenance.produced_by)
-            .map(|app| (app.manifest.version.clone(), app.content_hash.clone()))
-            .map_err(|error| error.to_string())?;
-        Ok((artifact, source_app))
-    })
-    .await?;
-    let content_digest = format!(
-        "{:x}",
-        Sha256::digest(
-            serde_json::to_vec(&artifact.content)
-                .map_err(|error| error.to_string())?
-                .as_slice()
-        )
-    );
-    let contribution = crate::chat_store::ChatContribution {
-        source_app_id: artifact.provenance.produced_by.to_string(),
-        source_app_version: source_app.0,
-        source_contract: 1,
-        item_id: artifact.artifact_id.to_string(),
-        revision: 1,
-        digest: content_digest,
-        completeness: crate::chat_store::ChatContributionCompleteness::Complete,
-        lifecycle: crate::chat_store::ChatContributionLifecycle::Accepted,
-        kind: crate::chat_store::ChatContributionKind::ArtifactRef,
-        title,
-        body: serde_json::json!({"artifact_id": artifact.artifact_id, "provenance": artifact.provenance, "source_app_digest": source_app.1}),
-        created_at: chrono::Utc::now().to_rfc3339(),
-        updated_at: chrono::Utc::now().to_rfc3339(),
-    };
-    let thread = {
-        let mut store = host
-            .chat_store
-            .lock()
-            .map_err(|_| "chat store lock poisoned".to_string())?;
-        store.upsert_contribution(&thread_id, contribution.clone())?
-    };
-    publish_chat_thread_change(
-        host.inner(),
-        thread.resource_id.clone(),
-        thread.revision,
-        AppDataChangeKind::Updated,
-    )
-    .await;
-    Ok(AttachChatArtifactResult {
-        thread,
-        contribution,
-    })
+    chat_threads::attach_artifact(&host.chat, thread_id, artifact_id, title).await
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -1198,24 +422,23 @@ async fn upsert_mcp_export_profile(
     host: HostState<'_>,
     profile: McpExportProfileView,
 ) -> Result<McpExportProfileView, String> {
-    // Serialize against enable/disable/delete. Those hold this guard across a
-    // trusted-chrome approval — up to five minutes — while acting on a profile
-    // snapshot taken before the wait. An edit slipping in during that window
-    // let the pending install commit the stale snapshot, leaving the installed
-    // principal's grants permanently disagreeing with the saved profile.
-    let _transition_guard = host.mcp_export_transition.lock().await;
-    let profile_id = profile.id.clone();
-    let installed = with_kernel_blocking(host.inner().clone(), move |kernel| {
-        Ok(mcp_export::is_principal_installed(kernel, &profile_id))
+    mcp_export::lifecycle::upsert_profile(
+        &host.kernel,
+        &host.config,
+        &host.mcp_export_transition,
+        profile,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn list_mcp_shareable_capabilities(
+    host: HostState<'_>,
+) -> Result<Vec<config::McpExportedCapability>, String> {
+    with_kernel_blocking(host.kernel.clone(), |kernel| {
+        Ok(mcp_export::shareable_capabilities(kernel))
     })
-    .await?;
-    if installed {
-        return Err("disable an MCP export profile before editing it".into());
-    }
-    host.config
-        .lock()
-        .map_err(|_| "config lock poisoned".to_string())?
-        .upsert_mcp_export_profile(profile)
+    .await
 }
 
 #[tauri::command]
@@ -1224,75 +447,26 @@ async fn set_mcp_export_enabled(
     profile_id: String,
     enabled: bool,
 ) -> Result<(), String> {
-    let _transition_guard = host.mcp_export_transition.lock().await;
-    let profile = host
-        .config
-        .lock()
-        .map_err(|_| "config lock poisoned".to_string())?
-        .mcp_export_profile(&profile_id)
-        .ok_or_else(|| format!("unknown MCP export profile: {profile_id}"))?;
-    host.config
-        .lock()
-        .map_err(|_| "config lock poisoned".to_string())?
-        .begin_mcp_export_transition(&profile_id, enabled)?;
-
-    let transition_result = if enabled {
-        let installed_profile_id = profile_id.clone();
-        let already_installed = with_kernel_blocking(host.inner().clone(), move |kernel| {
-            Ok(mcp_export::is_principal_installed(
-                kernel,
-                &installed_profile_id,
-            ))
-        })
-        .await?;
-        if already_installed {
-            Ok(())
-        } else {
-            let (manifest, handlers) = mcp_export::principal_install_parts(&profile_id, &profile);
-            install_kernel_app_phased(
-                host.inner().clone(),
-                manifest,
-                handlers,
-                GrantOrigin::McpExport,
-            )
-            .await
-        }
-    } else {
-        let uninstall_id = profile_id.clone();
-        with_kernel_blocking(host.inner().clone(), move |kernel| {
-            if mcp_export::is_principal_installed(kernel, &uninstall_id) {
-                mcp_export::uninstall_principal(kernel, &uninstall_id)?;
-            }
-            Ok(())
-        })
-        .await
-    };
-    transition_result?;
-    host.config
-        .lock()
-        .map_err(|_| "config lock poisoned".to_string())?
-        .complete_mcp_export_transition(&profile_id)
+    mcp_export::lifecycle::set_enabled(
+        &host.kernel,
+        &host.config,
+        &host.mcp_export_transition,
+        host.permission_memory.clone(),
+        profile_id,
+        enabled,
+    )
+    .await
 }
 
 #[tauri::command]
 async fn delete_mcp_export_profile(host: HostState<'_>, profile_id: String) -> Result<(), String> {
-    let _transition_guard = host.mcp_export_transition.lock().await;
-    host.config
-        .lock()
-        .map_err(|_| "config lock poisoned".to_string())?
-        .begin_mcp_export_transition(&profile_id, false)?;
-    let uninstall_id = profile_id.clone();
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
-        if mcp_export::is_principal_installed(kernel, &uninstall_id) {
-            mcp_export::uninstall_principal(kernel, &uninstall_id)?;
-        }
-        Ok(())
-    })
-    .await?;
-    host.config
-        .lock()
-        .map_err(|_| "config lock poisoned".to_string())?
-        .delete_mcp_export_profile(&profile_id)
+    mcp_export::lifecycle::delete_profile(
+        &host.kernel,
+        &host.config,
+        &host.mcp_export_transition,
+        profile_id,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1400,14 +574,33 @@ fn request_system_reset<R: Runtime>(
 }
 
 #[tauri::command]
+fn get_system_reset_status(host: HostState<'_>) -> Result<system_reset::SystemResetStatus, String> {
+    system_reset::status(&host.paths, &host.completed_reset)
+}
+
+#[tauri::command]
+fn cancel_system_reset(host: HostState<'_>) -> Result<(), String> {
+    system_reset::cancel(&host.paths)
+}
+
+#[tauri::command]
+fn dismiss_system_reset_notice(host: HostState<'_>) {
+    host.completed_reset.dismiss();
+}
+
+#[tauri::command]
 async fn export_portable_profile(
     host: HostState<'_>,
     destination: String,
+    replace_existing: Option<bool>,
 ) -> Result<portable::PortableExportResult, String> {
     let paths = host.paths.clone();
-    tauri::async_runtime::spawn_blocking(move || portable::export(&paths, Path::new(&destination)))
-        .await
-        .map_err(|error| format!("portable export task failed: {error}"))?
+    let replace = replace_existing.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        portable::export(&paths, Path::new(&destination), replace)
+    })
+    .await
+    .map_err(|error| format!("portable export task failed: {error}"))?
 }
 
 #[tauri::command]
@@ -1508,26 +701,7 @@ async fn update_host_config(
     host: HostState<'_>,
     patch: app_host_kernel::JsonObject,
 ) -> Result<HostConfig, String> {
-    let has_active_sends = !host
-        .active_chat_sends
-        .lock()
-        .map_err(|_| "chat execution lock poisoned".to_string())?
-        .is_empty();
-    if has_active_sends {
-        return Err(
-            "cancel or finish running Chat messages before changing provider settings".into(),
-        );
-    }
-    let config = host.config.clone();
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
-        let mut config = config
-            .lock()
-            .map_err(|_| "config lock poisoned".to_string())?;
-        let updated = config.update_host_config(patch)?;
-        config.refresh_active_llm_secret(kernel);
-        Ok(updated)
-    })
-    .await
+    provider_settings::update_host_config(&host.chat, patch).await
 }
 
 #[tauri::command]
@@ -1549,7 +723,7 @@ async fn update_app_config(
 ) -> Result<app_host_kernel::JsonObject, String> {
     let _transition_guard = host.managed_app_transition.lock().await;
     let app_id_for_lookup = app_id.clone();
-    let manifest = with_kernel_blocking(host.inner().clone(), move |kernel| {
+    let manifest = with_kernel_blocking(host.kernel.clone(), move |kernel| {
         kernel
             .installed_apps()
             .find(|app| app.manifest.app_id == app_id_for_lookup)
@@ -1572,7 +746,7 @@ async fn compare_and_update_app_config(
 ) -> Result<CompareAppConfigResult, String> {
     let _transition_guard = host.managed_app_transition.lock().await;
     let app_id_for_lookup = app_id.clone();
-    let manifest = with_kernel_blocking(host.inner().clone(), move |kernel| {
+    let manifest = with_kernel_blocking(host.kernel.clone(), move |kernel| {
         kernel
             .installed_apps()
             .find(|app| app.manifest.app_id == app_id_for_lookup)
@@ -1586,158 +760,20 @@ async fn compare_and_update_app_config(
         .compare_and_update_app_config(app_id.as_str(), &manifest, expected_config, config)
 }
 
-async fn require_secret_owner(host: &Arc<Host>, owner: &AppId) -> Result<(), String> {
-    let owner_for_kernel = owner.clone();
-    let installed = with_kernel_blocking(host.clone(), move |kernel| {
-        Ok(kernel.installed_app(&owner_for_kernel).is_ok())
-    })
-    .await?;
-    if installed {
-        return Ok(());
-    }
-    let managed = host
-        .app_manager
-        .lock()
-        .map_err(|_| "app manager lock poisoned".to_string())?
-        .records()
-        .any(|record| record.id == owner.as_str() && !record.uninstalling);
-    if managed {
-        Ok(())
-    } else {
-        Err(format!("unknown app: {owner}"))
-    }
-}
-
 #[tauri::command]
 async fn get_chat_prompt_preview(
     host: HostState<'_>,
     candidate_config: Option<app_host_kernel::JsonObject>,
     thread_id: Option<String>,
 ) -> Result<ChatPromptPreview, String> {
-    let model_profile_receipt = thread_id
-        .as_deref()
-        .map(|thread_id| {
-            host.chat_store
-                .lock()
-                .map_err(|_| "chat store lock poisoned".to_string())?
-                .get_thread(thread_id)
-                .map(|thread| thread.model_profile_receipt)
-        })
-        .transpose()?
-        .flatten();
-    let source_app_version = if let Some(receipt) = &model_profile_receipt {
-        let source_app_id = receipt.source_app_id.clone();
-        with_kernel_blocking(host.inner().clone(), move |kernel| {
-            Ok(
-                crate::chat_model_profiles::model_profile_source(kernel, &source_app_id)
-                    .ok()
-                    .map(|app| app.manifest.version.clone()),
-            )
-        })
-        .await?
-    } else {
-        None
-    };
-    let (llm_profile, model_id, selected_prompt) = {
-        let config = host
-            .config
-            .lock()
-            .map_err(|_| "config lock poisoned".to_string())?;
-        let selected = match (&model_profile_receipt, source_app_version.as_deref()) {
-            (Some(receipt), Some(version))
-                if crate::chat_model_profiles::profile_is_current(
-                    &config.get_app_config(&receipt.source_app_id),
-                    &receipt.source_app_id,
-                    version,
-                    receipt,
-                )? =>
-            {
-                config
-                    .selectable_chat_llm_profile(&receipt.connector_id)
-                    .ok()
-                    .map(|profile| (Some(profile), receipt.model.clone(), receipt.prompt.clone()))
-            }
-            _ => None,
-        };
-        if let Some(selected) = selected {
-            selected
-        } else {
-            let profile = config.current_llm_profile()?;
-            let model = profile
-                .as_ref()
-                .map(|profile| profile.default_model.clone())
-                .unwrap_or_default();
-            (profile, model, None)
-        }
-    };
-    let config = if let Some(candidate_config) = candidate_config {
-        let manifest = with_kernel_blocking(host.inner().clone(), |kernel| {
-            kernel
-                .installed_app(&chat_app::chat_app_id())
-                .map(|installed| installed.manifest.clone())
-                .map_err(|error| error.to_string())
-        })
-        .await?;
-        let parsed = serde_json::from_value::<serde_json::Value>(serde_json::Value::Object(
-            candidate_config,
-        ))
-        .map_err(|error| format!("invalid candidate chat config: {error}"))?;
-        let object = parsed
-            .as_object()
-            .cloned()
-            .ok_or_else(|| "candidate config must be object".to_string())?;
-        let validated = host
-            .config
-            .lock()
-            .map_err(|_| "config lock poisoned".to_string())?
-            .validate_candidate_app_config("chat", &manifest, object)?;
-        validated
-    } else {
-        host.config
-            .lock()
-            .map_err(|_| "config lock poisoned".to_string())?
-            .get_app_config("chat")
-    };
-    let runtime = chat_app::ChatPromptRuntimeInput {
-        host_version: crate::package::HOST_VERSION.into(),
-        mode: String::new(),
-        model_id,
-        connector_kind: llm_profile
-            .as_ref()
-            .map(|profile| profile.kind.as_str().to_string())
-            .unwrap_or_default(),
-        connector_id: llm_profile
-            .as_ref()
-            .map(|profile| profile.connector_id.clone())
-            .unwrap_or_default(),
-        profile_id: llm_profile
-            .as_ref()
-            .map(|profile| {
-                profile
-                    .connector_id
-                    .split_once('/')
-                    .map(|(_, profile)| profile)
-                    .unwrap_or(&profile.connector_id)
-                    .to_string()
-            })
-            .unwrap_or_default(),
-    };
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
-        chat_app::current_prompt_preview_with_model_profile(
-            kernel,
-            &config,
-            &runtime,
-            selected_prompt.as_ref(),
-        )
-    })
-    .await
+    chat_threads::prompt_preview(&host.chat, candidate_config, thread_id).await
 }
 
 #[tauri::command]
 async fn list_chat_profiles(
     host: HostState<'_>,
 ) -> Result<Vec<crate::chat_store::ChatProfileView>, String> {
-    with_kernel_blocking(host.inner().clone(), |kernel| {
+    with_kernel_blocking(host.kernel.clone(), |kernel| {
         Ok(chat_app::list_available_profiles(kernel))
     })
     .await
@@ -1747,98 +783,14 @@ async fn list_chat_profiles(
 async fn list_chat_model_profiles(
     host: HostState<'_>,
 ) -> Result<Vec<crate::chat_model_profiles::ChatModelProfileView>, String> {
-    let (sources, granted_tools) = with_kernel_blocking(host.inner().clone(), |kernel| {
-        let sources = crate::chat_model_profiles::model_profile_sources(kernel)
-            .into_iter()
-            .map(|app| crate::chat_model_profiles::ModelProfileSource {
-                app_id: app.manifest.app_id.to_string(),
-                display_name: app.manifest.display_name.clone(),
-                version: app.manifest.version.clone(),
-            })
-            .collect::<Vec<_>>();
-        let granted_tools = kernel
-            .available_capabilities_for(&chat_app::chat_app_id())
-            .map_err(|error| error.to_string())?
-            .into_iter()
-            .filter(|view| {
-                view.capability.as_str() != "llm.generate"
-                    && view.capability.as_str() != chat_app::CHAT_AGENT_ENGINE_CONTRACT
-            })
-            .map(|view| format!("{}/{}", view.provider_app_id, view.capability))
-            .collect::<std::collections::BTreeSet<_>>();
-        Ok((sources, granted_tools))
-    })
-    .await?;
-    if sources.is_empty() {
-        return Ok(Vec::new());
-    }
-    let (source_configs, configured_connectors, selectable_connectors, current_chat_config) = {
-        let config = host
-            .config
-            .lock()
-            .map_err(|_| "config lock poisoned".to_string())?;
-        let source_configs = sources
-            .iter()
-            .map(|source| (source.app_id.clone(), config.get_app_config(&source.app_id)))
-            .collect::<std::collections::BTreeMap<_, _>>();
-        let configured_connectors = config
-            .get_host_config()
-            .connectors
-            .into_keys()
-            .collect::<std::collections::BTreeSet<_>>();
-        let selectable_connectors = configured_connectors
-            .iter()
-            .filter(|connector_id| config.selectable_chat_llm_profile(connector_id).is_ok())
-            .cloned()
-            .collect::<std::collections::BTreeSet<_>>();
-        (
-            source_configs,
-            configured_connectors,
-            selectable_connectors,
-            config.get_app_config("chat"),
-        )
-    };
-    let runtime = chat_app::ChatPromptRuntimeInput {
-        host_version: crate::package::HOST_VERSION.into(),
-        mode: String::new(),
-        model_id: String::new(),
-        connector_kind: String::new(),
-        connector_id: String::new(),
-        profile_id: String::new(),
-    };
-    let current_prompt_layers = with_kernel_blocking(host.inner().clone(), move |kernel| {
-        chat_app::current_prompt_preview(kernel, &current_chat_config, &runtime).map(|preview| {
-            preview
-                .layers
-                .into_iter()
-                .filter(|layer| layer.included)
-                .map(|layer| layer.id)
-                .collect::<std::collections::BTreeSet<_>>()
-        })
-    })
-    .await?;
-    let mut views = Vec::new();
-    for source in sources {
-        let source_config = source_configs
-            .get(&source.app_id)
-            .expect("source config was collected for every model profile app");
-        views.extend(crate::chat_model_profiles::profile_views(
-            source_config,
-            &source,
-            &granted_tools,
-            &configured_connectors,
-            &selectable_connectors,
-            &current_prompt_layers,
-        )?);
-    }
-    Ok(views)
+    chat_threads::list_model_profiles(&host.chat).await
 }
 
 #[tauri::command]
 async fn list_chat_agent_engines(
     host: HostState<'_>,
 ) -> Result<Vec<crate::chat_store::ChatAgentEngineView>, String> {
-    with_kernel_blocking(host.inner().clone(), |kernel| {
+    with_kernel_blocking(host.kernel.clone(), |kernel| {
         chat_app::list_chat_agent_engines(kernel)
     })
     .await
@@ -1850,37 +802,7 @@ async fn set_chat_agent_engine(
     thread_id: String,
     app_id: Option<String>,
 ) -> Result<crate::chat_store::ChatThread, String> {
-    let receipt = if let Some(app_id) = app_id.as_deref() {
-        let selected_app_id = app_id.to_string();
-        Some(
-            with_kernel_blocking(host.inner().clone(), move |kernel| {
-                chat_app::resolve_chat_agent_engine_selection(kernel, &selected_app_id)
-            })
-            .await?,
-        )
-    } else {
-        None
-    };
-    let updated = {
-        let mut store = host
-            .chat_store
-            .lock()
-            .map_err(|_| "chat store lock poisoned".to_string())?;
-        if let Some(app_id) = app_id {
-            store.set_chat_agent_engine(&thread_id, Some(app_id), receipt, None)?
-        } else {
-            store.set_chat_agent_engine(&thread_id, None, None, None)?
-        }
-    };
-    let resource_id = updated.resource_id.clone();
-    publish_chat_thread_change(
-        host.inner(),
-        resource_id,
-        updated.revision,
-        AppDataChangeKind::Updated,
-    )
-    .await;
-    Ok(updated)
+    chat_threads::set_agent_engine(&host.chat, thread_id, app_id).await
 }
 
 #[tauri::command]
@@ -1889,70 +811,7 @@ async fn set_chat_model_profile(
     thread_id: String,
     profile_ref: Option<String>,
 ) -> Result<crate::chat_store::ChatThread, String> {
-    let receipt = if let Some(profile_ref) = profile_ref.as_deref() {
-        let (source_app_id, profile_id) = profile_ref
-            .split_once('/')
-            .ok_or_else(|| format!("invalid model profile reference: {profile_ref}"))?;
-        let source_app_id_for_lookup = source_app_id.to_string();
-        let source_app_version = with_kernel_blocking(host.inner().clone(), move |kernel| {
-            crate::chat_model_profiles::model_profile_source(kernel, &source_app_id_for_lookup)
-                .map(|app| app.manifest.version.clone())
-        })
-        .await?;
-        let config = host
-            .config
-            .lock()
-            .map_err(|_| "config lock poisoned".to_string())?;
-        let app_config = config.get_app_config(source_app_id);
-        let receipt = crate::chat_model_profiles::resolve_profile(
-            &app_config,
-            profile_id,
-            source_app_id,
-            &source_app_version,
-        )?;
-        config.selectable_chat_llm_profile(&receipt.connector_id)?;
-        Some(receipt)
-    } else {
-        None
-    };
-    let thread = {
-        let mut store = host
-            .chat_store
-            .lock()
-            .map_err(|_| "chat store lock poisoned".to_string())?;
-        store.set_model_profile(&thread_id, profile_ref, receipt)?
-    };
-    let resource_id = thread.resource_id.clone();
-    publish_chat_thread_change(
-        host.inner(),
-        resource_id,
-        thread.revision,
-        AppDataChangeKind::Updated,
-    )
-    .await;
-    Ok(thread)
-}
-
-pub(crate) async fn publish_chat_thread_change(
-    host: &Arc<Host>,
-    resource_id: String,
-    revision: u64,
-    change_kind: AppDataChangeKind,
-) {
-    let result = with_kernel_blocking(host.clone(), move |kernel| {
-        kernel
-            .publish_app_data_change(
-                &chat_app::chat_app_id(),
-                &resource_id,
-                revision,
-                change_kind,
-            )
-            .map_err(|error| error.to_string())
-    })
-    .await;
-    if let Err(error) = result {
-        eprintln!("failed to publish chat data change: {error}");
-    }
+    chat_threads::set_model_profile(&host.chat, thread_id, profile_ref).await
 }
 
 #[tauri::command]
@@ -1962,65 +821,7 @@ async fn set_chat_thread_profile(
     app_id: String,
     profile_name: String,
 ) -> Result<crate::chat_store::ChatThread, String> {
-    let receipt_app_id = app_id.clone();
-    let receipt_profile_name = profile_name.clone();
-    let receipt = with_kernel_blocking(host.inner().clone(), move |kernel| {
-        let (app, profile) =
-            chat_app::resolve_live_profile(kernel, &receipt_app_id, &receipt_profile_name)?;
-        let reviewed_skill_digests = profile
-            .instruction_skill_refs
-            .iter()
-            .map(|skill| {
-                let instructions = app
-                    .manifest
-                    .skills
-                    .iter()
-                    .find(|decl| decl.name == *skill)
-                    .ok_or_else(|| {
-                        format!("unknown assistant profile skill: {receipt_app_id}/{skill}")
-                    })?
-                    .instructions
-                    .clone();
-                Ok(chat_app::hash_skill(&instructions))
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        let digest = chat_app::profile_digest_for(&app.manifest, profile, &reviewed_skill_digests)?;
-        Ok(crate::chat_store::ChatProfileReceipt {
-            app_id: receipt_app_id.clone(),
-            profile_name: profile.profile_name.clone(),
-            version: app.manifest.version.clone(),
-            digest,
-            reviewed_skill_digests,
-            capability_refs: profile
-                .suggested_capability_refs
-                .iter()
-                .map(|capability| format!("{}/{}", capability.provider, capability.capability))
-                .collect(),
-            engine_contract: profile.suggested_agent_engine_contract.clone(),
-            status: "available".into(),
-        })
-    })
-    .await?;
-    let thread = {
-        let mut store = host
-            .chat_store
-            .lock()
-            .map_err(|_| "chat store lock poisoned".to_string())?;
-        store.set_assistant_profile(
-            &thread_id,
-            Some(format!("{app_id}/{profile_name}")),
-            Some(receipt),
-        )?
-    };
-    let resource_id = thread.resource_id.clone();
-    publish_chat_thread_change(
-        host.inner(),
-        resource_id,
-        thread.revision,
-        AppDataChangeKind::Updated,
-    )
-    .await;
-    Ok(thread)
+    chat_threads::set_assistant_profile(&host.chat, thread_id, app_id, profile_name).await
 }
 
 #[tauri::command]
@@ -2031,28 +832,7 @@ async fn remove_chat_contribution(
     kind: crate::chat_store::ChatContributionKind,
     item_id: String,
 ) -> Result<crate::chat_store::ChatThread, String> {
-    let thread = {
-        let mut store = host
-            .chat_store
-            .lock()
-            .map_err(|_| "chat store lock poisoned".to_string())?;
-        store.remove_contribution(
-            &thread_id,
-            &crate::chat_store::ContributionIdentity {
-                source_app_id,
-                kind,
-                item_id,
-            },
-        )?
-    };
-    publish_chat_thread_change(
-        host.inner(),
-        thread.resource_id.clone(),
-        thread.revision,
-        AppDataChangeKind::Updated,
-    )
-    .await;
-    Ok(thread)
+    chat_threads::remove_contribution(&host.chat, thread_id, source_app_id, kind, item_id).await
 }
 
 #[tauri::command]
@@ -2069,47 +849,12 @@ async fn upsert_connector_config(
     connector: ConnectorConfigView,
     acknowledge_data_egress: bool,
 ) -> Result<ConnectorConfigView, String> {
-    let has_active_sends = !host
-        .active_chat_sends
-        .lock()
-        .map_err(|_| "chat execution lock poisoned".to_string())?
-        .is_empty();
-    if has_active_sends {
-        return Err(
-            "cancel or finish running Chat messages before changing provider settings".into(),
-        );
-    }
-    let config = host.config.clone();
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
-        let mut config = config
-            .lock()
-            .map_err(|_| "config lock poisoned".to_string())?;
-        let connector = if acknowledge_data_egress {
-            config.upsert_connector_config_with_egress_acknowledgement(connector)?
-        } else {
-            config.upsert_connector_config(connector)?
-        };
-        config.refresh_active_llm_secret(kernel);
-        Ok(connector)
-    })
-    .await
+    provider_settings::upsert_connector(&host.chat, connector, acknowledge_data_egress).await
 }
 
 #[tauri::command]
-fn delete_connector_config(host: HostState<'_>, connector_id: String) -> Result<(), String> {
-    let active_sends = host
-        .active_chat_sends
-        .lock()
-        .map_err(|_| "chat execution lock poisoned".to_string())?;
-    if !active_sends.is_empty() {
-        return Err(
-            "cancel or finish running Chat messages before changing provider settings".into(),
-        );
-    }
-    host.config
-        .lock()
-        .map_err(|_| "config lock poisoned".to_string())?
-        .delete_connector_config(&connector_id)
+async fn delete_connector_config(host: HostState<'_>, connector_id: String) -> Result<(), String> {
+    provider_settings::delete_connector(&host.chat, connector_id).await
 }
 
 #[tauri::command]
@@ -2120,26 +865,36 @@ async fn put_secret(
     value: String,
 ) -> Result<(), String> {
     let _transition_guard = host.managed_app_transition.lock().await;
-    require_secret_owner(host.inner(), &owner).await?;
-    let provider_send_active = owner == AppId::new("llm-provider")
-        && !host
-            .active_chat_sends
-            .lock()
-            .map_err(|_| "chat execution lock poisoned".to_string())?
-            .is_empty();
-    if provider_send_active {
-        return Err(
-            "cancel or finish running Chat messages before changing provider credentials".into(),
-        );
-    }
+    app_lifecycle::require_secret_owner(&host.lifecycle, &owner).await?;
     let config = host.config.clone();
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
-        config
-            .lock()
-            .map_err(|_| "config lock poisoned".to_string())?
-            .put_secret(kernel, &owner, &secret_name, value)
-    })
+    provider_settings::with_provider_change(
+        host.chat.clone(),
+        owner == AppId::new("llm-provider"),
+        move |kernel| {
+            config
+                .lock()
+                .map_err(|_| "config lock poisoned".to_string())?
+                .put_secret(kernel, &owner, &secret_name, value)
+        },
+    )
     .await
+}
+
+/// A plain explanation when keys cannot be stored here, so it can be shown
+/// before anyone types one. The platform error goes to the log only.
+#[tauri::command]
+fn check_credential_store(host: HostState<'_>) -> Result<Option<String>, String> {
+    let config = host
+        .config
+        .lock()
+        .map_err(|_| "config lock poisoned".to_string())?;
+    Ok(config.probe_secret_storage().err().map(|error| {
+        eprintln!("credential store unavailable: {error}");
+        "This computer has no usable credential store, so Kestral cannot keep a key. On Linux, \
+         install and unlock a Secret Service provider such as GNOME Keyring or KWallet, then \
+         restart Kestral."
+            .to_string()
+    }))
 }
 
 #[tauri::command]
@@ -2186,6 +941,19 @@ async fn register_file_resource(
 }
 
 #[tauri::command]
+async fn set_file_resource_watch(
+    host: HostState<'_>,
+    resource_id: ResourceId,
+    enabled: bool,
+) -> Result<TrustedFileResourceView, String> {
+    let _transition_guard = host.file_resource_transition.lock().await;
+    host.file_resources
+        .lock()
+        .map_err(|_| "file resource registry lock poisoned".to_string())?
+        .set_watch_enabled(&resource_id, enabled)
+}
+
+#[tauri::command]
 async fn remove_file_resource(host: HostState<'_>, resource_id: ResourceId) -> Result<(), String> {
     let _transition_guard = host.file_resource_transition.lock().await;
     host.file_resources
@@ -2193,7 +961,7 @@ async fn remove_file_resource(host: HostState<'_>, resource_id: ResourceId) -> R
         .map_err(|_| "file resource registry lock poisoned".to_string())?
         .begin_removal(&resource_id)?;
     let resource_id_for_kernel = resource_id.clone();
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
+    with_kernel_blocking(host.kernel.clone(), move |kernel| {
         kernel
             .revoke_grants_for_resource(&resource_id_for_kernel)
             .map_err(|error| error.to_string())
@@ -2224,8 +992,9 @@ async fn grant_file_resource_access(
         registry.active_resource(&resource_id)?;
     }
     for operation in operations {
-        issue_grant_phased(
-            host.inner().clone(),
+        grants::issue_grant_phased(
+            &host.kernel,
+            &host.identities.store,
             holder.clone(),
             file_resource_grant_request(holder.clone(), resource_id.clone(), operation),
         )
@@ -2240,60 +1009,7 @@ async fn grant_artifact_access(
     holder: AppId,
     target: artifacts_app::ArtifactAccessTarget,
 ) -> Result<(), String> {
-    let target_for_prepare = target.clone();
-    let holder_for_prepare = holder.clone();
-    let prepared = with_kernel_blocking(host.inner().clone(), move |kernel| {
-        artifacts_app::validate_access_target(kernel, &target_for_prepare)?;
-        artifacts_app::artifact_access_grant_requests(&holder_for_prepare, &target_for_prepare)
-            .into_iter()
-            .filter(|request| {
-                let GrantScope::ExactCapability {
-                    provider,
-                    capability,
-                } = &request.scope
-                else {
-                    return true;
-                };
-                let capability = app_host_kernel::primitives::capability::CapabilityRef {
-                    provider: provider.clone(),
-                    capability: capability.clone(),
-                };
-                !kernel
-                    .grants_for(&holder_for_prepare)
-                    .into_iter()
-                    .any(|grant| {
-                        grant.scope.covers(&capability)
-                            && grant.data_scope.covers(&request.data_scope)
-                    })
-            })
-            .map(|request| {
-                kernel
-                    .prepare_grant(&holder_for_prepare, request)
-                    .map_err(|error| error.to_string())
-            })
-            .collect::<Result<Vec<_>, _>>()
-    })
-    .await?;
-    if prepared.is_empty() {
-        return Ok(());
-    }
-    let approvals = tauri::async_runtime::spawn_blocking(move || {
-        PreparedGrant::await_grouped_approvals(prepared).map_err(|error| error.to_string())
-    })
-    .await
-    .map_err(|error| format!("grant approval task failed: {error}"))??;
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
-        // Approval may outlive the selected resource. Recheck before any grant
-        // commits so a future artifact-removal path cannot leave stale access.
-        artifacts_app::validate_access_target(kernel, &target)?;
-        for approval in approvals {
-            kernel
-                .commit_grant(approval)
-                .map_err(|error| error.to_string())?;
-        }
-        Ok(())
-    })
-    .await
+    grants::grant_artifact_access(&host.kernel, holder, target).await
 }
 
 #[tauri::command]
@@ -2303,25 +1019,18 @@ async fn clear_secret(
     secret_name: String,
 ) -> Result<(), String> {
     let _transition_guard = host.managed_app_transition.lock().await;
-    require_secret_owner(host.inner(), &owner).await?;
-    let provider_send_active = owner == AppId::new("llm-provider")
-        && !host
-            .active_chat_sends
-            .lock()
-            .map_err(|_| "chat execution lock poisoned".to_string())?
-            .is_empty();
-    if provider_send_active {
-        return Err(
-            "cancel or finish running Chat messages before changing provider credentials".into(),
-        );
-    }
+    app_lifecycle::require_secret_owner(&host.lifecycle, &owner).await?;
     let config = host.config.clone();
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
-        config
-            .lock()
-            .map_err(|_| "config lock poisoned".to_string())?
-            .clear_secret(kernel, &owner, &secret_name)
-    })
+    provider_settings::with_provider_change(
+        host.chat.clone(),
+        owner == AppId::new("llm-provider"),
+        move |kernel| {
+            config
+                .lock()
+                .map_err(|_| "config lock poisoned".to_string())?
+                .clear_secret(kernel, &owner, &secret_name)
+        },
+    )
     .await
 }
 
@@ -2397,13 +1106,13 @@ async fn discover_connector_models_draft(
 }
 
 #[tauri::command]
-fn list_apps(host: HostState<'_>) -> Result<Vec<InstalledAppView>, String> {
+fn list_apps(host: HostState<'_>) -> Result<Vec<InstalledAppView>, CommandError> {
     let presentations = host
         .app_manager
         .lock()
         .map_err(|_| "app manager lock poisoned".to_string())?
         .app_presentation_views()?;
-    with_kernel_now(host.inner(), |kernel| {
+    with_kernel_now(&host.kernel, |kernel| {
         Ok(kernel
             .installed_apps()
             .cloned()
@@ -2429,7 +1138,7 @@ async fn available_capabilities_for(
     host: HostState<'_>,
     app_id: AppId,
 ) -> Result<Vec<CapabilityUseView>, String> {
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
+    with_kernel_blocking(host.kernel.clone(), move |kernel| {
         let mut available = kernel
             .available_capabilities_for(&app_id)
             .map_err(|error| error.to_string())?;
@@ -2455,7 +1164,7 @@ async fn validate_extension_context(
     // the caller fails closed with no retry — so the slot would silently never
     // appear. Wait for the lock (this is a cheap read) so a transient run does
     // not permanently hide the surface, matching `get_surface_ui`'s intent.
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
+    with_kernel_blocking(host.kernel.clone(), move |kernel| {
         let app = kernel
             .installed_app(&target_app)
             .map_err(|error| error.to_string())?;
@@ -2479,8 +1188,8 @@ async fn validate_extension_context(
 }
 
 #[tauri::command]
-fn list_grants(host: HostState<'_>) -> Result<Vec<GrantView>, String> {
-    with_kernel_now(host.inner(), |kernel| {
+fn list_grants(host: HostState<'_>) -> Result<Vec<GrantView>, CommandError> {
+    with_kernel_now(&host.kernel, |kernel| {
         let apps: Vec<InstalledApp> = kernel.installed_apps().cloned().collect();
         let holders: Vec<AppId> = apps.iter().map(|app| app.manifest.app_id.clone()).collect();
         let display_names = apps
@@ -2495,17 +1204,13 @@ fn list_grants(host: HostState<'_>) -> Result<Vec<GrantView>, String> {
         let mut grants = holders
             .iter()
             .flat_map(|holder| kernel.grant_statuses_for(holder))
-            .map(|GrantStatusView { grant, status }| {
-                let origin = grant.origin;
-                GrantView {
-                    holder_display_name: display_names
-                        .get(&grant.holder)
-                        .cloned()
-                        .unwrap_or_else(|| grant.holder.as_str().to_string()),
-                    grant,
-                    status,
-                    origin,
-                }
+            .map(|GrantStatusView { grant, status }| GrantView {
+                holder_display_name: display_names
+                    .get(&grant.holder)
+                    .cloned()
+                    .unwrap_or_else(|| grant.holder.as_str().to_string()),
+                grant,
+                status,
             })
             .collect::<Vec<_>>();
         grants.sort_by(|left, right| {
@@ -2520,13 +1225,45 @@ fn list_grants(host: HostState<'_>) -> Result<Vec<GrantView>, String> {
 }
 
 #[tauri::command]
-fn ledger_records(host: HostState<'_>) -> Result<Vec<LedgerRecord>, String> {
-    with_kernel_now(host.inner(), |kernel| Ok(kernel.records().to_vec()))
+fn ledger_records(host: HostState<'_>) -> Result<Vec<LedgerRecord>, CommandError> {
+    with_kernel_now(&host.kernel, |kernel| Ok(kernel.records().to_vec()))
 }
 
 #[tauri::command]
-fn list_artifacts(host: HostState<'_>) -> Result<Vec<Artifact>, String> {
-    with_kernel_now(host.inner(), |kernel| {
+async fn artifact_retention(host: HostState<'_>) -> Result<BTreeMap<String, u32>, String> {
+    with_kernel_blocking(host.kernel.clone(), |kernel| {
+        Ok(kernel.artifact_retention_days().clone())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn set_artifact_retention(
+    host: HostState<'_>,
+    kind: String,
+    days: Option<u32>,
+) -> Result<(), String> {
+    with_kernel_blocking(host.kernel.clone(), move |kernel| {
+        kernel
+            .apply_artifact_retention(Some((kind, days)))
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn purge_artifact(host: HostState<'_>, artifact_id: ArtifactId) -> Result<Artifact, String> {
+    with_kernel_blocking(host.kernel.clone(), move |kernel| {
+        kernel
+            .purge_artifact(&artifact_id)
+            .map_err(|error| error.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+fn list_artifacts(host: HostState<'_>) -> Result<Vec<Artifact>, CommandError> {
+    with_kernel_now(&host.kernel, |kernel| {
         Ok(kernel.artifacts().cloned().collect())
     })
 }
@@ -2535,8 +1272,8 @@ fn list_artifacts(host: HostState<'_>) -> Result<Vec<Artifact>, String> {
 /// kernel-written provenance (`produced_by`), which apps cannot forge — the
 /// bridge never hands a surface another app's artifacts.
 #[tauri::command]
-fn list_app_artifacts(host: HostState<'_>, app_id: AppId) -> Result<Vec<Artifact>, String> {
-    with_kernel_now(host.inner(), |kernel| {
+fn list_app_artifacts(host: HostState<'_>, app_id: AppId) -> Result<Vec<Artifact>, CommandError> {
+    with_kernel_now(&host.kernel, |kernel| {
         Ok(kernel
             .artifacts()
             .filter(|artifact| artifact.provenance.produced_by == app_id)
@@ -2545,13 +1282,57 @@ fn list_app_artifacts(host: HostState<'_>, app_id: AppId) -> Result<Vec<Artifact
     })
 }
 
+// Validate the live instance and access its queue under the same lock.
+// A stale frame must not consume a later installation's inbox.
+fn require_subscriber(kernel: &Kernel, binding: &SurfaceBinding) -> Result<(), String> {
+    kernel
+        .require_open_surface(binding)
+        .map_err(|error| error.to_string())?;
+    let app = kernel
+        .installed_app(&binding.app_id)
+        .map_err(|error| error.to_string())?;
+    if app.manifest.event_subscriptions.is_empty() {
+        return Err("this app has no event subscriptions".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn event_inbox_status(
+    host: HostState<'_>,
+    binding: SurfaceBinding,
+) -> Result<EventInboxStatus, CommandError> {
+    with_kernel_now(&host.kernel, |kernel| {
+        require_subscriber(kernel, &binding)?;
+        kernel
+            .inbox_status(&binding.app_id)
+            .map_err(|error| error.to_string())
+    })
+}
+
+#[tauri::command]
+fn drain_event_inbox(
+    host: HostState<'_>,
+    binding: SurfaceBinding,
+) -> Result<Vec<AppEventEnvelope>, CommandError> {
+    with_kernel_now(&host.kernel, |kernel| {
+        require_subscriber(kernel, &binding)?;
+        kernel
+            .drain_inbox(&binding.app_id)
+            .map_err(|error| error.to_string())
+    })
+}
+
 /// Minimized event views for an app's own runs: topic,
 /// attribution, and stable ids only — never raw ledger records. Computed
 /// read-only from the ledger and scoped to runs the app initiated, so a
 /// sandboxed surface observes only its own work.
 #[tauri::command]
-fn app_surface_events(host: HostState<'_>, app_id: AppId) -> Result<Vec<AppEventEnvelope>, String> {
-    with_kernel_now(host.inner(), |kernel| {
+fn app_surface_events(
+    host: HostState<'_>,
+    app_id: AppId,
+) -> Result<Vec<AppEventEnvelope>, CommandError> {
+    with_kernel_now(&host.kernel, |kernel| {
         // Map each run to its initiating app from the RunStarted event, then
         // emit minimized views for events belonging to this app's runs.
         let mut own_runs = std::collections::BTreeSet::new();
@@ -2609,22 +1390,11 @@ fn get_surface_ui(
     Ok(Some(surface_ui::surface_ui_view(route, document_url)))
 }
 
+/// Ask once, in one checklist, for the permissions an app's manifest requests
+/// and no active grant covers yet.
 #[tauri::command]
 async fn request_app_grants(host: HostState<'_>, app_id: AppId) -> Result<(), String> {
-    let lookup_app_id = app_id.clone();
-    let requests = with_kernel_blocking(host.inner().clone(), move |kernel| {
-        let manifest = kernel
-            .installed_app(&lookup_app_id)
-            .map_err(|error| error.to_string())?
-            .manifest
-            .clone();
-        Ok(manifest.grant_requests)
-    })
-    .await?;
-    for request in requests {
-        issue_grant_phased(host.inner().clone(), app_id.clone(), request).await?;
-    }
-    Ok(())
+    grants::request_app_grants(&host.kernel, &host.identities.store, app_id).await
 }
 
 #[tauri::command]
@@ -2633,20 +1403,39 @@ async fn request_manifest_grant(
     app_id: AppId,
     request: GrantRequest,
 ) -> Result<(), String> {
-    let lookup_app_id = app_id.clone();
-    let expected_request = request.clone();
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
-        let manifest = &kernel
-            .installed_app(&lookup_app_id)
-            .map_err(|error| error.to_string())?
-            .manifest;
-        if !manifest.grant_requests.contains(&expected_request) {
-            return Err("permission is not declared by this app's manifest".into());
-        }
-        Ok(())
-    })
-    .await?;
-    issue_grant_phased(host.inner().clone(), app_id, request).await
+    grants::request_manifest_grant(&host.kernel, &host.identities.store, app_id, request).await
+}
+
+#[tauri::command]
+fn list_package_permission_requests(
+    host: HostState<'_>,
+) -> Result<Vec<app_manager::PackagePermissionRequest>, CommandError> {
+    Ok(host
+        .app_manager
+        .lock()
+        .map_err(|_| "app manager lock poisoned".to_string())?
+        .package_permission_requests())
+}
+
+#[tauri::command]
+async fn request_package_permission(
+    host: HostState<'_>,
+    app_id: AppId,
+    holder: AppId,
+    request: GrantRequest,
+) -> Result<(), String> {
+    // Only what an installed package itself declares can be asked for here.
+    let declared = host
+        .app_manager
+        .lock()
+        .map_err(|_| "app manager lock poisoned".to_string())?
+        .package_permission_requests()
+        .into_iter()
+        .any(|entry| entry.app_id == app_id && entry.holder == holder && entry.request == request);
+    if !declared {
+        return Err("permission is not declared by this app's package".into());
+    }
+    grants::issue_grant_phased(&host.kernel, &host.identities.store, holder, request).await
 }
 
 #[tauri::command]
@@ -2654,34 +1443,13 @@ async fn issue_editor_grant(
     host: HostState<'_>,
     request: GrantEditorRequest,
 ) -> Result<(), String> {
-    host.file_resources
-        .lock()
-        .map_err(|_| "file resource registry lock poisoned".to_string())?
-        .validate_grant_data_scope(&request.scope, &request.data_scope)?;
-    let grant_request = request.grant_request()?;
-    let duplicate_request = grant_request.clone();
-    let holder = request.holder.clone();
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
-        artifacts_app::validate_grant_data_scope(
-            kernel,
-            &duplicate_request.scope,
-            &duplicate_request.data_scope,
-        )?;
-        let duplicate = duplicate_request.duration == GrantDuration::NonExpiring
-            && kernel.grant_statuses_for(&holder).into_iter().any(|view| {
-                view.status == GrantStatus::Active
-                    && view.grant.scope == duplicate_request.scope
-                    && view.grant.data_scope == duplicate_request.data_scope
-                    && view.grant.condition == duplicate_request.condition
-                    && view.grant.expires_at.is_none()
-            });
-        if duplicate {
-            return Err("an equivalent active permission already exists".into());
-        }
-        Ok(())
-    })
-    .await?;
-    issue_grant_phased(host.inner().clone(), request.holder, grant_request).await
+    grants::issue_editor_grant(
+        &host.kernel,
+        &host.identities.store,
+        &host.file_resources,
+        request,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -2690,34 +1458,15 @@ async fn replace_grant(
     grant_id: GrantId,
     request: GrantEditorRequest,
 ) -> Result<(), String> {
-    host.file_resources
-        .lock()
-        .map_err(|_| "file resource registry lock poisoned".to_string())?
-        .validate_grant_data_scope(&request.scope, &request.data_scope)?;
-    let grant_request = request.grant_request()?;
-    let validated_request = grant_request.clone();
-    let holder = request.holder.clone();
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
-        artifacts_app::validate_grant_data_scope(
-            kernel,
-            &validated_request.scope,
-            &validated_request.data_scope,
-        )?;
-        let exists = kernel
-            .grant_statuses_for(&holder)
-            .into_iter()
-            .any(|view| view.grant.grant_id == grant_id);
-        if !exists {
-            return Err("grant does not belong to the selected holder".into());
-        }
-        // Keep both immutable facts: a denied replacement leaves the revocation visible.
-        kernel
-            .revoke_grant(&grant_id)
-            .map_err(|error| error.to_string())?;
-        Ok(())
-    })
-    .await?;
-    issue_grant_phased(host.inner().clone(), request.holder, grant_request).await
+    grants::replace_grant(
+        &host.kernel,
+        &host.identities.store,
+        &host.file_resources,
+        host.permission_memory.clone(),
+        grant_id,
+        request,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -2725,88 +1474,7 @@ async fn submit_permission_proposal(
     host: HostState<'_>,
     artifact_id: ArtifactId,
 ) -> Result<PermissionProposalSubmission, String> {
-    let proposal = with_kernel_blocking(host.inner().clone(), move |kernel| {
-        let artifact = kernel
-            .artifact(&artifact_id)
-            .map_err(|error| error.to_string())?;
-        let proposal = permissions_app::proposal_from_artifact(artifact)?;
-        let run = kernel
-            .run_view(&artifact.provenance.run_id)
-            .map_err(|error| error.to_string())?;
-        if run.initiating_app() != &proposal.holder {
-            return Err("permission proposal holder does not match its initiating app".into());
-        }
-        kernel
-            .installed_app(&proposal.holder)
-            .map_err(|error| error.to_string())?;
-        let GrantScope::ExactCapability {
-            provider,
-            capability,
-        } = &proposal.scope
-        else {
-            return Err("permission proposal must name one exact capability".into());
-        };
-        kernel
-            .capability_declaration(&app_host_kernel::primitives::capability::CapabilityRef {
-                provider: provider.clone(),
-                capability: capability.clone(),
-            })
-            .map_err(|error| error.to_string())?;
-        Ok(proposal)
-    })
-    .await?;
-    let capability = match &proposal.scope {
-        GrantScope::ExactCapability {
-            provider,
-            capability,
-        } => app_host_kernel::primitives::capability::CapabilityRef {
-            provider: provider.clone(),
-            capability: capability.clone(),
-        },
-        GrantScope::AllProviderCapabilities { .. } => {
-            return Err("permission proposal must name one exact capability".into())
-        }
-    };
-    let holder = proposal.holder.clone();
-    let existing = with_kernel_blocking(host.inner().clone(), {
-        let holder = holder.clone();
-        let capability = capability.clone();
-        move |kernel| Ok(kernel.check_grant(&holder, &capability))
-    })
-    .await?;
-    if let GrantCheck::Allowed(grant) | GrantCheck::ApprovalRequired(grant) = existing {
-        return Ok(PermissionProposalSubmission::AlreadyActive {
-            grant_id: grant.grant_id,
-            effective_condition: grant.condition,
-        });
-    }
-
-    match issue_grant_phased_result(
-        host.inner().clone(),
-        holder.clone(),
-        proposal.grant_request(),
-    )
-    .await?
-    {
-        IssueResult::Refused => Ok(PermissionProposalSubmission::Refused),
-        IssueResult::Issued(grant) => {
-            let effective_condition = with_kernel_blocking(host.inner().clone(), move |kernel| {
-                match kernel.check_grant(&holder, &capability) {
-                    GrantCheck::Allowed(effective) | GrantCheck::ApprovalRequired(effective) => {
-                        Ok(effective.condition)
-                    }
-                    GrantCheck::Denied(reason) => Err(format!(
-                        "new permission is not effective after issuance: {reason:?}"
-                    )),
-                }
-            })
-            .await?;
-            Ok(PermissionProposalSubmission::Issued {
-                grant_id: grant.grant_id,
-                effective_condition,
-            })
-        }
-    }
+    grants::submit_permission_proposal(&host.kernel, &host.identities.store, artifact_id).await
 }
 
 // -- MCP servers ---------------------------------------------------------------
@@ -2829,6 +1497,11 @@ fn list_mcp_servers(host: HostState<'_>) -> Result<Vec<McpServerStatusView>, Str
         .map(|server| {
             Ok(McpServerStatusView {
                 connected: host.mcp_connections.is_active(&server.id)?,
+                access: host
+                    .kernel
+                    .try_lock()
+                    .ok()
+                    .and_then(|kernel| mcp::tool_access(&kernel, &server.id)),
                 id: server.id,
                 display_name: server.display_name,
                 transport: server.transport,
@@ -2842,29 +1515,29 @@ fn upsert_mcp_server(
     host: HostState<'_>,
     server: McpServerConfigView,
 ) -> Result<McpServerConfigView, String> {
-    if host.mcp_connections.is_active(&server.id)? {
-        return Err(format!(
-            "MCP server '{}' is connected; disconnect it before editing",
-            server.id
-        ));
-    }
-    host.config
+    let _reservation = host.mcp_connections.reserve(&server.id)?;
+    let mut config = host
+        .config
         .lock()
-        .map_err(|_| "config lock poisoned".to_string())?
-        .upsert_mcp_server(server)
+        .map_err(|_| "config lock poisoned".to_string())?;
+    let previous = config.mcp_server(&server.id);
+    let saved = config.upsert_mcp_server(server)?;
+    // A different command or address is a different server: whatever another
+    // app could do with the old one is not offered for it.
+    if previous.is_some_and(|previous| previous.transport != saved.transport) {
+        mcp::remembered_access::forget(host.paths.root(), &saved.id)?;
+    }
+    Ok(saved)
 }
 
 #[tauri::command]
 fn delete_mcp_server(host: HostState<'_>, server_id: String) -> Result<(), String> {
-    if host.mcp_connections.is_active(&server_id)? {
-        return Err(format!(
-            "MCP server '{server_id}' is connected; disconnect it before deleting"
-        ));
-    }
+    let _reservation = host.mcp_connections.reserve(&server_id)?;
     host.config
         .lock()
         .map_err(|_| "config lock poisoned".to_string())?
-        .delete_mcp_server(&server_id)
+        .delete_mcp_server(&server_id)?;
+    mcp::remembered_access::forget(host.paths.root(), &server_id)
 }
 
 #[tauri::command]
@@ -2873,11 +1546,7 @@ fn put_mcp_http_auth_secret(
     server_id: String,
     value: String,
 ) -> Result<(), String> {
-    if host.mcp_connections.is_active(&server_id)? {
-        return Err(format!(
-            "MCP server '{server_id}' is active; disconnect it before changing authentication"
-        ));
-    }
+    let _reservation = host.mcp_connections.reserve(&server_id)?;
     host.config
         .lock()
         .map_err(|_| "config lock poisoned".to_string())?
@@ -2886,11 +1555,7 @@ fn put_mcp_http_auth_secret(
 
 #[tauri::command]
 fn clear_mcp_http_auth_secret(host: HostState<'_>, server_id: String) -> Result<(), String> {
-    if host.mcp_connections.is_active(&server_id)? {
-        return Err(format!(
-            "MCP server '{server_id}' is active; disconnect it before changing authentication"
-        ));
-    }
+    let _reservation = host.mcp_connections.reserve(&server_id)?;
     host.config
         .lock()
         .map_err(|_| "config lock poisoned".to_string())?
@@ -2906,114 +1571,37 @@ fn has_mcp_http_auth_secret(host: HostState<'_>, server_id: String) -> Result<bo
 }
 
 #[tauri::command]
-async fn connect_mcp_server(host: HostState<'_>, server_id: String) -> Result<(), String> {
-    connect_mcp_server_for_host(host.inner().clone(), server_id).await
+async fn connect_mcp_server(
+    host: HostState<'_>,
+    server_id: String,
+    allow_unsafe_stdio: bool,
+) -> Result<(), CommandError> {
+    mcp::lifecycle::connect(
+        host.kernel.clone(),
+        host.config.clone(),
+        host.mcp_connections.clone(),
+        host.paths.root().to_path_buf(),
+        server_id,
+        allow_unsafe_stdio,
+    )
+    .await
 }
 
-async fn connect_mcp_server_for_host(host: Arc<Host>, server_id: String) -> Result<(), String> {
-    let connections = host.mcp_connections.clone();
-    connections.begin(&server_id)?;
-    let config_snapshot = {
-        let config = host
-            .config
-            .lock()
-            .map_err(|_| "config lock poisoned".to_string())?;
-        match config.mcp_server(&server_id) {
-            Some(server) => config
-                .mcp_http_auth_header(&server_id)
-                .map(|header| (server, header)),
-            None => Err(format!("unknown MCP server: {server_id}")),
-        }
-    };
-    let (server_config, http_auth_header) = match config_snapshot {
-        Ok(snapshot) => snapshot,
-        Err(error) => {
-            connections.abort(&server_id).map_err(|state_error| {
-                format!("{error}; connect rollback failed: {state_error}")
-            })?;
-            return Err(error);
-        }
-    };
-
-    // Dial + handshake + tool discovery with no host lock held.
-    let dialed = {
-        let server_config = server_config.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            mcp::dial_server(&server_config, http_auth_header)
-        })
-        .await
-        .map_err(|error| format!("MCP dial task failed: {error}"))
-    };
-    let (client, tools) = match dialed {
-        Ok(Ok(dialed)) => dialed,
-        Ok(Err(error)) | Err(error) => {
-            connections.abort(&server_id).map_err(|state_error| {
-                format!("{error}; connect rollback failed: {state_error}")
-            })?;
-            if error.contains("HTTP 401") {
-                return Err(format!(
-                    "MCP HTTP authentication failed (401 Unauthorized). Add or update this server's authentication credential, then retry. Technical detail: {error}"
-                ));
-            }
-            return Err(error);
-        }
-    };
-
-    // Prepare, prompt, and commit in separate phases so the kernel mutex is
-    // not held while trusted chrome waits for the user.
-    let (manifest, handlers) =
-        mcp::dialed_server_install_parts(&server_id, &server_config, &client, &tools);
-    let install = install_kernel_app_phased(
-        host.clone(),
-        manifest,
-        handlers,
-        GrantOrigin::ManifestRequested,
-    )
-    .await;
-    match install {
-        Ok(()) => {
-            connections.complete(&server_id, client)?;
-            Ok(())
-        }
-        Err(error) => {
-            client.shutdown();
-            connections.abort(&server_id).map_err(|state_error| {
-                format!("{error}; connect rollback failed: {state_error}")
-            })?;
-            Err(error)
-        }
-    }
+#[tauri::command]
+fn cancel_mcp_connect(host: HostState<'_>, server_id: String) -> Result<(), String> {
+    host.mcp_connections.cancel_connect(&server_id)
 }
 
 #[tauri::command]
 async fn disconnect_mcp_server(host: HostState<'_>, server_id: String) -> Result<(), String> {
-    let connections = host.mcp_connections.clone();
-    let surface_ui = host.surface_ui.clone();
-    let removed_app = mcp::app_id_for_server(&server_id);
-    let transition = mcp::begin_server_disconnect(&connections, &server_id)?;
-    let uninstall_id = server_id.clone();
-    let result = with_kernel_blocking(host.inner().clone(), move |kernel| {
-        mcp::uninstall_server(kernel, &uninstall_id)
-    })
-    .await;
-    // Uninstalling an app drops any custom surface UI it registered, so a
-    // removed app leaves no bundle behind for a later app to inherit.
-    if let Err(error) = result {
-        connections
-            .rollback_disconnect(&transition)
-            .map_err(|state_error| format!("{error}; disconnect rollback failed: {state_error}"))?;
-        return Err(error);
-    }
-
-    let client = connections.complete_disconnect(&transition)?;
-    client.shutdown();
-    {
-        let mut registry = surface_ui
-            .lock()
-            .map_err(|_| "surface UI registry lock poisoned".to_string())?;
-        registry.remove_app(&removed_app);
-    }
-    Ok(())
+    mcp::lifecycle::disconnect(
+        host.kernel.clone(),
+        host.mcp_connections.clone(),
+        host.surface_ui.clone(),
+        host.paths.root().to_path_buf(),
+        server_id,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -3022,7 +1610,7 @@ async fn open_surface(
     app_id: AppId,
     surface: SurfaceName,
 ) -> Result<SurfaceBinding, String> {
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
+    with_kernel_blocking(host.kernel.clone(), move |kernel| {
         kernel
             .open_surface(&app_id, &surface)
             .map_err(|error| error.to_string())
@@ -3034,7 +1622,7 @@ async fn open_surface(
 /// already-closed or unknown binding is a no-op, so teardown never fails.
 #[tauri::command]
 async fn close_surface(host: HostState<'_>, binding: SurfaceBinding) -> Result<(), String> {
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
+    with_kernel_blocking(host.kernel.clone(), move |kernel| {
         kernel.close_surface(&binding);
         Ok(())
     })
@@ -3043,24 +1631,10 @@ async fn close_surface(host: HostState<'_>, binding: SurfaceBinding) -> Result<(
 
 // -- App manager (install / inspect / lifecycle) ------------------------------
 
-fn app_status_views_now(host: &Arc<Host>) -> Result<Vec<AppStatusView>, String> {
-    // Read presentation state first, then try the kernel. The reverse order can
-    // hold the entire kernel unavailable while backend startup owns the manager.
-    let manager = host
-        .app_manager
-        .lock()
-        .map_err(|_| "app manager lock poisoned".to_string())?;
-    let surface_ui = host
-        .surface_ui
-        .lock()
-        .map_err(|_| "surface UI registry lock poisoned".to_string())?;
-    with_kernel_now(host, |kernel| Ok(manager.status_views(kernel, &surface_ui)))
-}
-
 /// The full manager list: bundled apps (read-only) plus every managed app.
 #[tauri::command]
-fn list_installed_apps(host: HostState<'_>) -> Result<Vec<AppStatusView>, String> {
-    app_status_views_now(host.inner())
+fn list_installed_apps(host: HostState<'_>) -> Result<Vec<AppStatusView>, CommandError> {
+    app_lifecycle::status_views_now(&host.lifecycle)
 }
 
 /// Inspect a package directory before install. Runs no package code.
@@ -3105,43 +1679,7 @@ async fn install_app(
     staged_id: String,
     package_digest: String,
 ) -> Result<Vec<AppStatusView>, String> {
-    let _transition_guard = host.managed_app_transition.lock().await;
-    let manager = host.app_manager.clone();
-    let installed_at = now_rfc3339();
-    let record = tauri::async_runtime::spawn_blocking({
-        let manager = manager.clone();
-        move || {
-            let mut manager = manager
-                .lock()
-                .map_err(|_| "app manager lock poisoned".to_string())?;
-            manager.install_record(&staged_id, &package_digest, &installed_at)
-        }
-    })
-    .await
-    .map_err(|error| format!("app install task failed: {error}"))??;
-
-    let preparation = manager
-        .lock()
-        .map_err(|_| "app manager lock poisoned".to_string())?
-        .activation_preparation_with_invoker(&record.id, host.kernel_invoker.clone())?;
-    let prepared = tauri::async_runtime::spawn_blocking(move || preparation.prepare())
-        .await
-        .map_err(|error| format!("app activation preparation failed: {error}"))?;
-
-    let prepared = match prepared {
-        Ok(prepared) => prepared,
-        Err(reason) => {
-            manager
-                .lock()
-                .map_err(|_| "app manager lock poisoned".to_string())?
-                .record_failure(&record.id, reason);
-            return app_status_views_now(host.inner());
-        }
-    };
-
-    let record_id = record.id.clone();
-    activate_managed_app(host.inner().clone(), record_id, prepared).await?;
-    app_status_views_now(host.inner())
+    app_lifecycle::install_app(&host.lifecycle, staged_id, package_digest).await
 }
 
 /// Enable or disable a managed app. Enabling may prompt for grants.
@@ -3151,64 +1689,7 @@ async fn set_app_enabled(
     app_id: String,
     enabled: bool,
 ) -> Result<Vec<AppStatusView>, String> {
-    let _transition_guard = host.managed_app_transition.lock().await;
-    let manager = host.app_manager.clone();
-    let surface_ui = host.surface_ui.clone();
-    if enabled {
-        manager
-            .lock()
-            .map_err(|_| "app manager lock poisoned".to_string())?
-            .set_enabled_state(&app_id, true)?;
-        let installed_app_id = AppId::new(&app_id);
-        if with_kernel_blocking(host.inner().clone(), move |kernel| {
-            Ok(kernel.installed_app(&installed_app_id).is_ok())
-        })
-        .await?
-        {
-            return app_status_views_now(host.inner());
-        }
-        let preparation = manager
-            .lock()
-            .map_err(|_| "app manager lock poisoned".to_string())?
-            .activation_preparation_with_invoker(&app_id, host.kernel_invoker.clone())?;
-        let prepared = tauri::async_runtime::spawn_blocking(move || preparation.prepare())
-            .await
-            .map_err(|error| format!("app activation preparation failed: {error}"))?;
-        match prepared {
-            Err(reason) => {
-                manager
-                    .lock()
-                    .map_err(|_| "app manager lock poisoned".to_string())?
-                    .record_failure(&app_id, reason);
-            }
-            Ok(prepared) => {
-                activate_managed_app(host.inner().clone(), app_id.clone(), prepared).await?;
-            }
-        }
-    } else {
-        let removal_manager = manager.clone();
-        let removal_surface_ui = surface_ui.clone();
-        let removal_app_id = app_id.clone();
-        let client = with_kernel_blocking(host.inner().clone(), move |kernel| {
-            let mut manager = removal_manager
-                .lock()
-                .map_err(|_| "app manager lock poisoned".to_string())?;
-            let mut surface_ui = removal_surface_ui
-                .lock()
-                .map_err(|_| "surface UI registry lock poisoned".to_string())?;
-            manager.remove_runtime(kernel, &mut surface_ui, &removal_app_id)
-        })
-        .await?;
-        if let Some(client) = client {
-            client.shutdown();
-        }
-        manager
-            .lock()
-            .map_err(|_| "app manager lock poisoned".to_string())?
-            .set_enabled_state(&app_id, false)?;
-    }
-
-    app_status_views_now(host.inner())
+    app_lifecycle::set_app_enabled(&host.lifecycle, app_id, enabled).await
 }
 
 /// Uninstall a managed app, purging secrets / app data per the user's choice.
@@ -3219,56 +1700,15 @@ async fn uninstall_app(
     purge_secrets: bool,
     purge_data: bool,
 ) -> Result<Vec<AppStatusView>, String> {
-    let _transition_guard = host.managed_app_transition.lock().await;
-    let manager = host.app_manager.clone();
-    let surface_ui = host.surface_ui.clone();
-    let config = host.config.clone();
-    manager
-        .lock()
-        .map_err(|_| "app manager lock poisoned".to_string())?
-        .begin_uninstall(&app_id, purge_secrets, purge_data)?;
-    let runtime_app_id = app_id.clone();
-    let runtime_manager = manager.clone();
-    let runtime_surface_ui = surface_ui.clone();
-    let client = with_kernel_blocking(host.inner().clone(), move |kernel| {
-        let mut manager = runtime_manager
-            .lock()
-            .map_err(|_| "app manager lock poisoned".to_string())?;
-        let mut surface_ui = runtime_surface_ui
-            .lock()
-            .map_err(|_| "surface UI registry lock poisoned".to_string())?;
-        manager.remove_runtime(kernel, &mut surface_ui, &runtime_app_id)
-    })
-    .await?;
-    if let Some(client) = client {
-        client.shutdown();
-    }
-    let mut config = config
-        .lock()
-        .map_err(|_| "config lock poisoned".to_string())?;
-    manager
-        .lock()
-        .map_err(|_| "app manager lock poisoned".to_string())?
-        .finish_uninstall(&mut config, &app_id)?;
-    app_status_views_now(host.inner())
+    app_lifecycle::uninstall_app(&host.lifecycle, app_id, purge_secrets, purge_data).await
 }
 
 #[tauri::command]
 fn plan_managed_app_transition(
     host: HostState<'_>,
     request: ManagedAppTransitionRequest,
-) -> Result<ManagedAppTransitionPlan, String> {
-    let mut manager = host
-        .app_manager
-        .lock()
-        .map_err(|_| "app manager lock poisoned".to_string())?;
-    with_kernel_now(host.inner(), |kernel| {
-        let manifests = kernel
-            .installed_apps()
-            .map(|app| app.manifest.clone())
-            .collect::<Vec<_>>();
-        manager.plan_managed_app_transition_with_manifests(request, &manifests)
-    })
+) -> Result<ManagedAppTransitionPlan, CommandError> {
+    app_lifecycle::plan_transition(&host.lifecycle, request)
 }
 
 #[tauri::command]
@@ -3276,33 +1716,7 @@ async fn apply_managed_app_transition(
     host: HostState<'_>,
     transition_id: String,
 ) -> Result<Vec<AppStatusView>, String> {
-    let plan = {
-        let _transition_guard = host.managed_app_transition.lock().await;
-        host.app_manager
-            .lock()
-            .map_err(|_| "app manager lock poisoned".to_string())?
-            .take_managed_app_transition_plan(&transition_id)?
-    };
-    if matches!(plan.operation, ManagedAppOperation::Install) {
-        let staged_id = plan
-            .staged_id
-            .ok_or_else(|| "install plan is missing staged_id".to_string())?;
-        let package_digest = plan
-            .package_digest
-            .ok_or_else(|| "install plan is missing package_digest".to_string())?;
-        return install_app(host, staged_id, package_digest).await;
-    }
-    let _transition_guard = host.managed_app_transition.lock().await;
-    let journal = host
-        .app_manager
-        .lock()
-        .map_err(|_| "app manager lock poisoned".to_string())?
-        .begin_journaled_transition(plan)?;
-    let Some(journal) = journal else {
-        return app_status_views_now(host.inner());
-    };
-    continue_journaled_transition(host.inner(), journal, true).await?;
-    app_status_views_now(host.inner())
+    app_lifecycle::apply_transition(&host.lifecycle, transition_id).await
 }
 
 /// One chat message → one run through the public action path. May block on
@@ -3318,45 +1732,77 @@ fn list_chat_threads(host: HostState<'_>) -> Result<Vec<ChatThreadSummary>, Stri
 
 #[tauri::command]
 fn get_chat_thread(host: HostState<'_>, thread_id: String) -> Result<ChatThread, String> {
-    host.chat_store
-        .lock()
-        .map_err(|_| "chat store lock poisoned".to_string())?
-        .get_thread(&thread_id)
+    host.chat_operations
+        .read_thread(&host.chat_store, &thread_id)
 }
 
 #[tauri::command]
-async fn create_chat_thread(host: HostState<'_>) -> Result<ChatThread, String> {
-    let selected_engine = with_kernel_blocking(host.inner().clone(), |kernel| {
-        let engines = chat_app::list_chat_agent_engines(kernel)?;
-        if engines.len() == 1 && engines[0].available {
-            let engine_ref = engines[0].app_id.clone();
-            let receipt = chat_app::resolve_chat_agent_engine_selection(kernel, &engine_ref)?;
-            Ok(Some((engine_ref, receipt)))
-        } else {
-            Ok(None)
-        }
-    })
-    .await?;
-    let thread = {
-        let mut store = host
-            .chat_store
-            .lock()
-            .map_err(|_| "chat store lock poisoned".to_string())?;
-        match selected_engine {
-            Some((engine_ref, receipt)) => {
-                store.create_thread_with_agent_engine(Some(engine_ref), Some(receipt))?
-            }
-            None => store.create_thread()?,
-        }
+async fn create_chat_thread(
+    host: HostState<'_>,
+    agent_engine: Option<String>,
+) -> Result<ChatThread, String> {
+    chat_threads::create_thread(&host.chat, agent_engine).await
+}
+
+#[tauri::command]
+async fn list_identities(host: HostState<'_>) -> Result<Vec<identities::IdentityView>, String> {
+    identities::list_views(&host.identities).await
+}
+
+#[tauri::command]
+async fn get_thread_identity(
+    host: HostState<'_>,
+    thread_id: String,
+) -> Result<identities::ThreadIdentityView, String> {
+    identities::thread_view(&host.chat, &thread_id).await
+}
+
+#[tauri::command]
+async fn create_identity(
+    host: HostState<'_>,
+    request: identities::IdentitySpec,
+) -> Result<(), String> {
+    identities::create(host.identities.clone(), request)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+async fn update_identity(
+    host: HostState<'_>,
+    id: String,
+    request: identities::IdentitySpec,
+) -> Result<(), String> {
+    identities::update(host.identities.clone(), id, request)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+async fn delete_identity(host: HostState<'_>, id: String) -> Result<(), String> {
+    identities::delete(host.identities.clone(), host.routines.clone(), id).await
+}
+
+#[tauri::command]
+fn bind_thread_identity(
+    host: HostState<'_>,
+    thread_id: String,
+    identity_id: String,
+) -> Result<(), String> {
+    let identity = if identity_id.is_empty() {
+        None
+    } else {
+        Some(identities::get(&host.identities.store, &identity_id)?.id)
     };
-    publish_chat_thread_change(
-        host.inner(),
-        thread.resource_id.clone(),
-        thread.revision,
-        AppDataChangeKind::Created,
-    )
-    .await;
-    Ok(thread)
+    // A running send already chose its principal, but may still wait for an
+    // approval with no message stored.
+    host.chat_operations.without_send(&thread_id, || {
+        host.chat_store
+            .lock()
+            .map_err(|_| "chat store lock poisoned".to_string())?
+            .bind_identity(&thread_id, identity)
+            .map(|_| ())
+    })
 }
 
 #[tauri::command]
@@ -3373,66 +1819,62 @@ fn rename_chat_thread(
 
 #[tauri::command]
 async fn delete_chat_thread(host: HostState<'_>, thread_id: String) -> Result<(), String> {
-    if host
-        .active_chat_sends
-        .lock()
-        .map_err(|_| "chat execution lock poisoned".to_string())?
-        .contains_key(&thread_id)
-    {
-        return Err("cancel the running message before deleting this chat".into());
-    }
-    let (resource_id, revision) = {
-        let store = host
-            .chat_store
-            .lock()
-            .map_err(|_| "chat store lock poisoned".to_string())?;
-        let thread = store.get_thread(&thread_id)?;
-        (thread.resource_id, thread.revision)
-    };
-    let resource_id_for_kernel = resource_id.clone();
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
-        kernel
-            .revoke_grants_for_resource(&ResourceId::new(resource_id_for_kernel.clone()))
-            .map_err(|error| error.to_string())
+    chat_threads::delete_thread(&host.chat, thread_id).await
+}
+
+/// Called by the desktop shell when the owner presses Dictate, right before it
+/// opens the microphone. Browser clients ask their own browser instead.
+#[tauri::command]
+fn arm_microphone_capture(host: HostState<'_>) {
+    host.microphone.arm(std::time::Instant::now());
+}
+
+#[tauri::command]
+async fn transcribe_chat_audio(
+    host: HostState<'_>,
+    provider: AppId,
+    request_id: String,
+    recording: dictation::Recording,
+) -> Result<String, String> {
+    let host = host.dictation.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        dictation::transcribe(host, provider, request_id, recording)
     })
-    .await?;
-    {
-        let mut store = host
-            .chat_store
-            .lock()
-            .map_err(|_| "chat store lock poisoned".to_string())?;
-        store.delete_thread(&thread_id)?;
-    }
-    publish_chat_thread_change(
-        host.inner(),
-        resource_id,
-        revision,
-        AppDataChangeKind::Deleted,
-    )
-    .await;
-    Ok(())
+    .await
+    .map_err(|error| format!("Transcription task failed: {error}"))?
+}
+
+#[tauri::command]
+async fn cancel_chat_audio(host: HostState<'_>, request_id: String) -> Result<(), String> {
+    let owner = host.dictation.clone();
+    with_kernel_blocking(host.kernel.clone(), move |kernel| {
+        dictation::cancel(&owner, kernel, &request_id)
+    })
+    .await
 }
 
 #[tauri::command]
 async fn cancel_chat_message(host: HostState<'_>, thread_id: String) -> Result<(), String> {
-    let run_ids = {
-        let mut sends = host
-            .active_chat_sends
-            .lock()
-            .map_err(|_| "chat execution lock poisoned".to_string())?;
-        let send = sends
-            .get_mut(&thread_id)
-            .ok_or_else(|| "no message is running for this chat".to_string())?;
-        send.cancelled.store(true, Ordering::Release);
-        send.run_ids.clone()
-    };
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
+    let run_ids = host.chat_operations.cancel(&thread_id)?;
+    with_kernel_blocking(host.kernel.clone(), move |kernel| {
         for run_id in run_ids {
             kernel.cancel_pending_invocations_for_run(&run_id);
         }
         Ok(())
     })
     .await
+}
+
+/// Lets a client that lost the response to a send follow it by request id.
+/// Read-only: it never starts or repeats a send.
+#[tauri::command]
+fn get_chat_request_status(
+    host: HostState<'_>,
+    thread_id: String,
+    request_id: String,
+) -> Result<chat_operations::ChatRequestStatus, String> {
+    host.chat_operations
+        .request_status(&host.chat_store, &thread_id, &request_id)
 }
 
 #[tauri::command]
@@ -3457,7 +1899,7 @@ async fn send_chat_message_with_progress(
     on_event: Arc<dyn Fn(ChatStreamEvent) + Send + Sync>,
 ) -> Result<SendChatMessageResult, String> {
     chat_runtime::send_chat_message_with_progress(
-        host.inner().clone(),
+        host.chat.clone(),
         thread_id,
         message,
         request_id,
@@ -3466,142 +1908,20 @@ async fn send_chat_message_with_progress(
     .await
 }
 
-/// Map a finished invocation to the terminal state its Run should end in.
-/// Shared by the "prepared" and "refused" branches of `submit_action` so the
-/// two paths can never diverge on how a result closes its Run.
-fn terminal_state_for(
-    result: &app_host_kernel::invocation::InvocationResult,
-) -> app_host_kernel::primitives::run::RunTerminalState {
-    use app_host_kernel::invocation::InvocationResult;
-    use app_host_kernel::primitives::run::RunTerminalState;
-    match result {
-        InvocationResult::Completed { .. } => RunTerminalState::Completed,
-        InvocationResult::Failed { .. } => RunTerminalState::Failed,
-        InvocationResult::Refused { .. } => RunTerminalState::Cancelled,
-    }
-}
-
-async fn fail_started_run(host: Arc<Host>, run_id: RunId, error: String) -> String {
-    match with_kernel_blocking(host, move |kernel| {
-        kernel
-            .end_run(
-                &run_id,
-                app_host_kernel::primitives::run::RunTerminalState::Failed,
-            )
-            .map_err(|value| value.to_string())
-    })
-    .await
-    {
-        Ok(()) => error,
-        Err(end_error) => format!("{error}; failed to close run: {end_error}"),
-    }
-}
-
 async fn submit_action_inner(
-    host_state: Arc<Host>,
+    host: Arc<Host>,
     binding: SurfaceBinding,
     intent: ActionIntent,
     progress: app_host_kernel::ProgressReporter,
 ) -> Result<SurfaceActionOutcome, String> {
-    let (run_id, prepared) = with_kernel_blocking(host_state.clone(), move |kernel| {
-        kernel
-            .prepare_surface_action(&binding, intent)
-            .map_err(|error| error.to_string())
-    })
-    .await?;
-    progress.report(serde_json::json!({
-        "kind": "invocation-start",
-        "run_id": run_id.to_string(),
-    }));
-    let was_refused = matches!(&prepared, PrepareInvocation::Refused(_));
-    let result = match prepared {
-        PrepareInvocation::Refused(result) => result,
-        PrepareInvocation::Prepared(prepared) => {
-            let approval =
-                match tauri::async_runtime::spawn_blocking(move || prepared.await_approval()).await
-                {
-                    Ok(approval) => approval,
-                    Err(error) => {
-                        return Err(fail_started_run(
-                            host_state.clone(),
-                            run_id.clone(),
-                            format!("approval task failed: {error}"),
-                        )
-                        .await);
-                    }
-                };
-            let authorized = match with_kernel_blocking(host_state.clone(), move |kernel| {
-                kernel
-                    .authorize_invocation(approval)
-                    .map_err(|error| error.to_string())
-            })
-            .await
-            {
-                Ok(authorized) => authorized,
-                Err(error) => {
-                    return Err(fail_started_run(host_state.clone(), run_id.clone(), error).await);
-                }
-            };
-            let ending_run_id = run_id.clone();
-            let result = match authorized {
-                app_host_kernel::AuthorizeInvocation::Refused(result) => result,
-                app_host_kernel::AuthorizeInvocation::Authorized(authorized) => {
-                    let executed = match tauri::async_runtime::spawn_blocking(move || {
-                        authorized.execute_with_progress(progress)
-                    })
-                    .await
-                    {
-                        Ok(executed) => executed,
-                        Err(error) => {
-                            return Err(fail_started_run(
-                                host_state.clone(),
-                                run_id.clone(),
-                                format!("invocation task failed: {error}"),
-                            )
-                            .await);
-                        }
-                    };
-                    match with_kernel_blocking(host_state.clone(), move |kernel| {
-                        kernel
-                            .finalize_invocation(executed)
-                            .map_err(|error| error.to_string())
-                    })
-                    .await
-                    {
-                        Ok(result) => result,
-                        Err(error) => {
-                            return Err(fail_started_run(
-                                host_state.clone(),
-                                run_id.clone(),
-                                error,
-                            )
-                            .await);
-                        }
-                    }
-                }
-            };
-            let terminal_state = terminal_state_for(&result);
-            with_kernel_blocking(host_state.clone(), move |kernel| {
-                kernel
-                    .end_run(&ending_run_id, terminal_state)
-                    .map_err(|error| error.to_string())?;
-                Ok(())
-            })
-            .await?;
-            result
-        }
-    };
-    if was_refused {
-        let terminal_state = terminal_state_for(&result);
-        let ending_run_id = run_id.clone();
-        with_kernel_blocking(host_state.clone(), move |kernel| {
-            kernel
-                .end_run(&ending_run_id, terminal_state)
-                .map_err(|error| error.to_string())
-        })
-        .await?;
-    }
-    Ok(SurfaceActionOutcome { run_id, result })
+    surface_actions::submit(
+        host.kernel.clone(),
+        host.config.clone(),
+        binding,
+        intent,
+        progress,
+    )
+    .await
 }
 
 /// The surface -> kernel action path (spec section 3.4). May block on an
@@ -3645,7 +1965,7 @@ async fn cancel_surface_action(
     binding: SurfaceBinding,
     run_id: RunId,
 ) -> Result<(), String> {
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
+    with_kernel_blocking(host.kernel.clone(), move |kernel| {
         let run = kernel
             .run_view(&run_id)
             .map_err(|error| error.to_string())?;
@@ -3669,7 +1989,7 @@ async fn get_surface_state(
     key: String,
 ) -> Result<surface_state::SurfaceStateEntry, String> {
     let binding_for_validation = binding.clone();
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
+    with_kernel_blocking(host.kernel.clone(), move |kernel| {
         kernel
             .require_open_surface(&binding_for_validation)
             .map_err(|error| error.to_string())
@@ -3690,7 +2010,7 @@ async fn put_surface_state(
     value: Option<JsonObject>,
 ) -> Result<surface_state::SurfaceStateEntry, String> {
     let binding_for_validation = binding.clone();
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
+    with_kernel_blocking(host.kernel.clone(), move |kernel| {
         kernel
             .require_open_surface(&binding_for_validation)
             .map_err(|error| error.to_string())
@@ -3713,7 +2033,7 @@ async fn managed_data_request(
     host: HostState<'_>,
     binding: SurfaceBinding,
     request: managed_data::ManagedDataCommand,
-) -> Result<Value, String> {
+) -> Result<Value, CommandError> {
     let host = host.inner().clone();
     tokio::task::spawn_blocking(move || {
         // Keep the active package generation and live binding stable while
@@ -3726,14 +2046,11 @@ async fn managed_data_request(
         let contract = data
             .host_managed()
             .ok_or_else(|| "app does not declare host-managed data".to_string())?;
-        let kernel = host
-            .kernel
-            .try_lock()
-            .map_err(|_| "kernel busy".to_string())?;
+        let kernel = host.kernel.try_lock().map_err(CommandError::lock)?;
         kernel
             .require_open_surface(&binding)
             .map_err(|error| error.to_string())?;
-        match request {
+        let result = match request {
             managed_data::ManagedDataCommand::V1(request) => host
                 .managed_data
                 .lock()
@@ -3746,7 +2063,8 @@ async fn managed_data_request(
                 if contract_version != 1 {
                     return Err(format!(
                         "unsupported managed-data command contract version {contract_version}"
-                    ));
+                    )
+                    .into());
                 }
                 host.managed_data
                     .lock()
@@ -3760,14 +2078,16 @@ async fn managed_data_request(
                 if contract_version != 2 {
                     return Err(format!(
                         "unsupported managed-data command contract version {contract_version}"
-                    ));
+                    )
+                    .into());
                 }
                 host.managed_data
                     .lock()
                     .map_err(|_| "managed data lock poisoned".to_string())?
                     .request_v2(&binding.app_id, contract, request)
             }
-        }
+        };
+        result.map_err(CommandError::from)
     })
     .await
     .map_err(|error| format!("managed-data worker failed: {error}"))?
@@ -3775,18 +2095,40 @@ async fn managed_data_request(
 
 #[tauri::command]
 async fn revoke_grant(host: HostState<'_>, grant_id: GrantId) -> Result<(), String> {
-    with_kernel_blocking(host.inner().clone(), move |kernel| {
-        kernel
-            .revoke_grant(&grant_id)
-            .map_err(|error| error.to_string())
+    let memory = host.permission_memory.clone();
+    with_kernel_blocking(host.kernel.clone(), move |kernel| {
+        memory.revoke(kernel, &grant_id)
     })
     .await
 }
 
 /// The user's answer to a trusted-chrome prompt.
 #[tauri::command]
-fn resolve_approval(host: HostState<'_>, request_id: u64, approved: bool) -> Result<(), String> {
-    host.pending.resolve(request_id, approved)
+fn resolve_approval(
+    host: HostState<'_>,
+    request_id: u64,
+    approved: bool,
+) -> Result<chrome::Resolution, String> {
+    let asked = host.pending.request(request_id);
+    let resolution = host.pending.resolve(request_id, approved)?;
+    if let Some(chrome::ChromeRequest::GrantIssuance { prompt, .. }) = asked {
+        if resolution == chrome::Resolution::Recorded {
+            host.permission_memory
+                .remember_answers([(prompt, approved)]);
+        }
+    }
+    Ok(resolution)
+}
+
+/// Permission requests that were denied because nobody answered in time.
+#[tauri::command]
+fn list_timed_out_requests(host: HostState<'_>) -> Vec<chrome::ChromeRequest> {
+    host.pending.timed_out()
+}
+
+#[tauri::command]
+fn dismiss_timed_out_request(host: HostState<'_>, request_id: u64) {
+    host.pending.dismiss_timed_out(request_id);
 }
 
 /// The user's answer to a batched install checklist: one decision per grant
@@ -3797,96 +2139,23 @@ fn resolve_install_approval(
     request_id: u64,
     event_approved: Option<bool>,
     grant_approvals: Vec<bool>,
-) -> Result<(), String> {
-    host.pending
-        .resolve_install(request_id, event_approved, grant_approvals)
+) -> Result<chrome::Resolution, String> {
+    let asked = host.pending.request(request_id);
+    let resolution =
+        host.pending
+            .resolve_install(request_id, event_approved, grant_approvals.clone())?;
+    if let Some(chrome::ChromeRequest::InstallApproval { prompt, .. }) = asked {
+        if resolution == chrome::Resolution::Recorded {
+            host.permission_memory
+                .remember_answers(prompt.grants.into_iter().zip(grant_approvals));
+        }
+    }
+    Ok(resolution)
 }
 
 #[tauri::command]
 async fn start_llm_oauth(host: HostState<'_>, connector_id: String) -> Result<String, String> {
-    let profile = host
-        .config
-        .lock()
-        .map_err(|_| "config lock poisoned".to_string())?
-        .llm_profile(&connector_id)?;
-    if !profile.kind.defaults().oauth_credential_required {
-        return Err(format!(
-            "LLM profile '{connector_id}' is not an OAuth profile"
-        ));
-    }
-    if profile
-        .oauth_secret_ref
-        .as_deref()
-        .is_none_or(|name| name.trim().is_empty())
-    {
-        return Err(format!(
-            "LLM profile '{connector_id}' has no OAuth secret reference"
-        ));
-    }
-
-    let session_id = uuid::Uuid::new_v4().to_string();
-    let (sender, controls) = std::sync::mpsc::channel();
-    host.oauth
-        .register(session_id.clone(), connector_id.clone(), sender)?;
-    let host = host.inner().clone();
-    let task_session_id = session_id.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let result = llm_client::run_oauth_login(
-            &task_session_id,
-            profile.kind,
-            profile.base_url,
-            &host.oauth,
-            controls,
-        );
-        match result {
-            Ok(credential) => {
-                let persist = (|| {
-                    let serialized = credential.serialize()?;
-                    let mut kernel = host
-                        .kernel
-                        .lock()
-                        .map_err(|_| "kernel lock poisoned".to_string())?;
-                    host.config
-                        .lock()
-                        .map_err(|_| "config lock poisoned".to_string())?
-                        .write_llm_profile_oauth_credential(&mut kernel, &connector_id, serialized)
-                })();
-                match persist {
-                    Ok(()) => {
-                        let _ = host.oauth.publish(OAuthPublicEvent::Completed {
-                            session_id: task_session_id.clone(),
-                        });
-                    }
-                    Err(error) => {
-                        let _ = host.oauth.publish(OAuthPublicEvent::Failed {
-                            session_id: task_session_id.clone(),
-                            message: bounded_public_error(error),
-                        });
-                    }
-                }
-            }
-            Err(error) => {
-                let _ = host.oauth.publish(OAuthPublicEvent::Failed {
-                    session_id: task_session_id.clone(),
-                    message: bounded_public_error(error.to_string()),
-                });
-            }
-        }
-        host.oauth.finish(&task_session_id);
-    });
-    Ok(session_id)
-}
-
-fn bounded_public_error(mut value: String) -> String {
-    const MAX_BYTES: usize = 16 * 1024;
-    if value.len() > MAX_BYTES {
-        let mut end = MAX_BYTES;
-        while !value.is_char_boundary(end) {
-            end -= 1;
-        }
-        value.truncate(end);
-    }
-    value
+    provider_settings::start_oauth_login(host.chat.clone(), host.oauth.clone(), connector_id)
 }
 
 #[tauri::command]
@@ -3987,10 +2256,11 @@ fn build_host_with_lock(
         paths.profile_id().to_string(),
     )?;
     let chat_store = ChatStore::new(paths.chat_store_path().to_path_buf())?;
+    let identities = identities::Store::open(paths.root().join("identities.json"))?;
     let file_resources = Arc::new(Mutex::new(FileResourceRegistryService::new(
         file_resource_registry_path(paths.root()).to_path_buf(),
     )?));
-    let app_manager = AppManager::new(
+    let mut app_manager = AppManager::new(
         paths.app_store_path().to_path_buf(),
         paths.trust_store_path().to_path_buf(),
         paths.app_records_root().to_path_buf(),
@@ -3999,8 +2269,25 @@ fn build_host_with_lock(
     )?;
     let state_store =
         kernel_state::FileKernelStateStore::open_with_lock(paths.kernel_state_path(), profile_lock);
-    let mut kernel =
-        Kernel::with_state_store(chrome, state_store).map_err(|error| error.to_string())?;
+    let mut kernel = Kernel::with_state_store(chrome.clone(), state_store.clone())
+        .map_err(|error| error.to_string())?;
+    state_store.finish_migration()?;
+    kernel
+        .apply_artifact_retention(None)
+        .map_err(|e| e.to_string())?;
+    egress::refresh(&mut kernel, &config);
+    // A crash between kernel install and identity-store commit must not
+    // strand durable authority. Only the reserved UUID namespace is ours.
+    let orphaned: Vec<_> = kernel
+        .installed_apps()
+        .map(|app| app.manifest.app_id.clone())
+        .filter(|id| identities::valid_id(id.as_str()) && identities.get(id.as_str()).is_none())
+        .collect();
+    for id in orphaned {
+        kernel
+            .uninstall(&id)
+            .map_err(|e| format!("remove incomplete identity {id}: {e}"))?;
+    }
     // MCP connections are explicitly user-initiated and their handlers are
     // process-local. Remove durable bridged principals on restart instead of
     // exposing a stale app with grants but no live transport.
@@ -4013,12 +2300,25 @@ fn build_host_with_lock(
         })
         .collect();
     for app_id in stale_mcp_apps {
+        if let Some(server_id) = app_id.as_str().strip_prefix("mcp-") {
+            if let Err(error) = mcp::remembered_access::remember(paths.root(), &kernel, server_id) {
+                eprintln!("could not remember tool server access: {error}");
+            }
+        }
         kernel
             .uninstall(&app_id)
             .map_err(|error| format!("remove stale MCP app '{}': {error}", app_id))?;
     }
     let kernel = Arc::new(Mutex::new(kernel));
-    let kernel_invoker = agent_worker::KernelInvokerClient::spawn(kernel.clone());
+    let config = Arc::new(Mutex::new(config));
+    app_manager.set_app_config_source(&config);
+    let kernel_invoker =
+        agent_worker::KernelInvokerClient::spawn(kernel.clone(), Some(config.clone()));
+    kernel_invoker.use_file_resources(file_resources.clone());
+    let permission_memory = Arc::new(startup_grants::PermissionMemory::open(
+        paths.root().join("declined-permissions.json"),
+    )?);
+    let mcp_connections = Arc::new(McpConnections::default());
     let surface_ui = Arc::new(Mutex::new(SurfaceUiRegistry::new()));
     {
         let mut kernel_guard = kernel
@@ -4029,20 +2329,71 @@ fn build_host_with_lock(
             .map_err(|_| "file resource registry lock poisoned".to_string())?
             .reconcile_with_kernel(&mut kernel_guard)?;
     }
+    let chat_store = Arc::new(Mutex::new(chat_store));
+    let identity_store = Arc::new(Mutex::new(identities));
+    let chat_operations = Arc::<chat_operations::ChatOperations>::default();
+    let app_manager = Arc::new(Mutex::new(app_manager));
+    let managed_app_transition = Arc::new(tokio::sync::Mutex::new(()));
+    let identities = Arc::new(identities::IdentityHost {
+        kernel: kernel.clone(),
+        config: config.clone(),
+        kernel_invoker: kernel_invoker.clone(),
+        store: identity_store.clone(),
+        permission_memory: permission_memory.clone(),
+        managed_app_transition: managed_app_transition.clone(),
+    });
+    let routines = Arc::new(routines::RoutineHost {
+        store: Mutex::new(routines::Store::open(paths.root())?),
+        chrome,
+        kernel: kernel.clone(),
+        kernel_invoker: kernel_invoker.clone(),
+        config: config.clone(),
+        identities: identity_store.clone(),
+        permission_memory: permission_memory.clone(),
+    });
     Ok(Arc::new(Host {
+        chat: Arc::new(chat_runtime::ChatHost {
+            kernel: kernel.clone(),
+            kernel_invoker: kernel_invoker.clone(),
+            config: config.clone(),
+            chat_store: chat_store.clone(),
+            chat_operations: chat_operations.clone(),
+            file_resources: file_resources.clone(),
+            identities: identity_store,
+        }),
+        routines: routines.clone(),
+        dictation: Arc::new(dictation::DictationHost {
+            kernel: kernel.clone(),
+            active: Mutex::new(None),
+        }),
+        lifecycle: Arc::new(app_lifecycle::LifecycleHost {
+            kernel: kernel.clone(),
+            kernel_invoker,
+            config: config.clone(),
+            app_manager: app_manager.clone(),
+            surface_ui: surface_ui.clone(),
+            identities: identities.clone(),
+            routines,
+            mcp_connections: mcp_connections.clone(),
+            permission_memory: permission_memory.clone(),
+            managed_app_transition: managed_app_transition.clone(),
+        }),
+        identities,
         kernel,
-        kernel_invoker,
-        config: Arc::new(Mutex::new(config)),
-        chat_store: Arc::new(Mutex::new(chat_store)),
-        active_chat_sends: Arc::new(Mutex::new(std::collections::HashMap::new())),
+        config,
+        chat_store,
+        chat_operations,
+        microphone: Arc::default(),
         pending,
         oauth: Arc::new(PendingOAuthSessions::default()),
         notices,
         profiles,
         file_resources,
-        startup_apps_installed: Mutex::new(false),
+        startup: Startup::default(),
+        file_resource_watcher: Mutex::new(None),
         mcp_export_transition: tauri::async_runtime::Mutex::new(()),
-        mcp_connections: Arc::new(McpConnections::default()),
+        mcp_connections,
+        permission_memory,
         mcp_gateway: Mutex::new(None),
         mcp_audit: Arc::new(AuditLog::new(Some(paths.mcp_audit_path().to_path_buf()))),
         surface_ui,
@@ -4053,8 +2404,9 @@ fn build_host_with_lock(
         managed_data: Arc::new(Mutex::new(managed_data::ManagedDataStore::new(
             managed_data::data_root(paths.app_records_root()),
         ))),
-        app_manager: Arc::new(Mutex::new(app_manager)),
-        managed_app_transition: tauri::async_runtime::Mutex::new(()),
+        app_manager,
+        managed_app_transition,
+        completed_reset: Default::default(),
         paths,
         file_resource_transition: tauri::async_runtime::Mutex::new(()),
     }))
@@ -4079,12 +2431,18 @@ fn setup_host(app: &tauri::App) -> Result<(), String> {
     )?;
     portable::apply_pending(&host_paths)?;
     profile_migration::run(&host_paths)?;
-    system_reset::apply_pending(&host_paths)?;
+    let reset_applied = system_reset::apply_pending(&host_paths)?;
     let notices = Arc::new(Mutex::new(
         TrustedNoticeStore::new(host_paths.notices_path().to_path_buf())
             .map_err(|error| error.to_string())?,
     ));
-    let shell_chrome = ShellChrome::new(app.handle().clone(), pending.clone(), notices.clone());
+    let sources = Arc::new(approval_facts::ApprovalSources::default());
+    let shell_chrome = ShellChrome::new(
+        app.handle().clone(),
+        pending.clone(),
+        notices.clone(),
+        sources.clone(),
+    );
     let host = build_host_with_lock(
         host_paths,
         profile_lock,
@@ -4092,6 +2450,8 @@ fn setup_host(app: &tauri::App) -> Result<(), String> {
         pending,
         notices,
     )?;
+    host.completed_reset.record(reset_applied);
+    sources.attach(host.file_resources.clone());
     let surface_server = surface_ui::RunningSurfaceServer::start(host.surface_ui.clone())?;
     *host
         .surface_server
@@ -4115,97 +2475,6 @@ fn startup_failure_message(error: &str) -> String {
     )
 }
 
-const HOST_DOWNLOAD_EVENT: &str = "host-download:event";
-
-#[derive(Clone, Serialize)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
-enum HostDownloadEvent {
-    Requested {
-        file_name: String,
-        directory: String,
-    },
-    Finished {
-        file_name: String,
-        directory: String,
-        success: bool,
-    },
-    Failed {
-        file_name: String,
-        error: String,
-    },
-}
-
-fn download_file_name(path: &Path) -> String {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .filter(|name| !name.is_empty())
-        .unwrap_or("download")
-        .to_string()
-}
-
-fn available_download_path(
-    directory: &Path,
-    file_name: &str,
-    is_reserved: impl Fn(&Path) -> bool,
-) -> PathBuf {
-    let requested = Path::new(file_name);
-    let stem = requested
-        .file_stem()
-        .and_then(|value| value.to_str())
-        .filter(|value| !value.is_empty())
-        .unwrap_or("download");
-    let extension = requested
-        .extension()
-        .and_then(|value| value.to_str())
-        .filter(|value| !value.is_empty());
-    let initial = directory.join(file_name);
-    if !initial.exists() && !is_reserved(&initial) {
-        return initial;
-    }
-    for suffix in 1..10_000 {
-        let candidate = match extension {
-            Some(extension) => directory.join(format!("{stem} ({suffix}).{extension}")),
-            None => directory.join(format!("{stem} ({suffix})")),
-        };
-        if !candidate.exists() && !is_reserved(&candidate) {
-            return candidate;
-        }
-    }
-    let suffix = uuid::Uuid::new_v4().simple();
-    match extension {
-        Some(extension) => directory.join(format!("{stem}-{suffix}.{extension}")),
-        None => directory.join(format!("{stem}-{suffix}")),
-    }
-}
-
-fn emit_download_event<R: Runtime>(webview: &tauri::Webview<R>, event: HostDownloadEvent) {
-    if let Err(error) = webview.emit(HOST_DOWNLOAD_EVENT, event) {
-        eprintln!("failed to emit host download event: {error}");
-    }
-}
-
-type PendingDownloads = BTreeMap<String, VecDeque<PathBuf>>;
-
-fn reserve_download(pending: &mut PendingDownloads, url: String, path: PathBuf) {
-    pending.entry(url).or_default().push_back(path);
-}
-
-fn take_download(
-    pending: &mut PendingDownloads,
-    url: &str,
-    completed_path: Option<&Path>,
-) -> Option<PathBuf> {
-    let queue = pending.get_mut(url)?;
-    let path = completed_path
-        .and_then(|completed| queue.iter().position(|reserved| reserved == completed))
-        .and_then(|index| queue.remove(index))
-        .or_else(|| queue.pop_front());
-    if queue.is_empty() {
-        pending.remove(url);
-    }
-    path
-}
-
 fn create_main_window(app: &tauri::App) -> Result<(), String> {
     let config = app
         .config()
@@ -4217,97 +2486,16 @@ fn create_main_window(app: &tauri::App) -> Result<(), String> {
         return Err("main window must be configured for manual creation".to_string());
     }
 
-    let download_directory = app
-        .path()
-        .download_dir()
-        .or_else(|_| app.path().home_dir().map(|home| home.join("Downloads")))
-        .map_err(|error| format!("resolve download directory failed: {error}"));
-    let pending = Arc::new(Mutex::new(PendingDownloads::new()));
-    tauri::WebviewWindowBuilder::from_config(app, config)
+    let window = tauri::WebviewWindowBuilder::from_config(app, config)
         .map_err(|error| format!("build main window configuration failed: {error}"))?
-        .on_download(move |webview, event| match event {
-            DownloadEvent::Requested { url, destination } => {
-                let requested_name = download_file_name(destination);
-                let directory = match &download_directory {
-                    Ok(directory) => directory,
-                    Err(error) => {
-                        emit_download_event(
-                            &webview,
-                            HostDownloadEvent::Failed {
-                                file_name: requested_name,
-                                error: error.clone(),
-                            },
-                        );
-                        return false;
-                    }
-                };
-                if let Err(error) = std::fs::create_dir_all(directory) {
-                    emit_download_event(
-                        &webview,
-                        HostDownloadEvent::Failed {
-                            file_name: requested_name,
-                            error: format!("create download directory failed: {error}"),
-                        },
-                    );
-                    return false;
-                }
-                let selected = match pending.lock() {
-                    Ok(mut pending) => {
-                        let selected =
-                            available_download_path(directory, &requested_name, |candidate| {
-                                pending.values().flatten().any(|path| path == candidate)
-                            });
-                        reserve_download(&mut pending, url.to_string(), selected.clone());
-                        selected
-                    }
-                    Err(_) => {
-                        emit_download_event(
-                            &webview,
-                            HostDownloadEvent::Failed {
-                                file_name: requested_name,
-                                error: "download state lock poisoned".to_string(),
-                            },
-                        );
-                        return false;
-                    }
-                };
-                let file_name = download_file_name(&selected);
-                *destination = selected;
-                emit_download_event(
-                    &webview,
-                    HostDownloadEvent::Requested {
-                        file_name,
-                        directory: directory.display().to_string(),
-                    },
-                );
-                true
-            }
-            DownloadEvent::Finished { url, path, success } => {
-                let reserved = pending.lock().ok().and_then(|mut pending| {
-                    take_download(&mut pending, url.as_str(), path.as_deref())
-                });
-                let selected = path.or(reserved);
-                emit_download_event(
-                    &webview,
-                    HostDownloadEvent::Finished {
-                        file_name: selected
-                            .as_deref()
-                            .map(download_file_name)
-                            .unwrap_or_else(|| "download".to_string()),
-                        directory: selected
-                            .as_deref()
-                            .and_then(Path::parent)
-                            .map(|directory| directory.display().to_string())
-                            .unwrap_or_else(|| "the download directory".to_string()),
-                        success,
-                    },
-                );
-                true
-            }
-            _ => true,
-        })
+        .on_download(downloads::handler(app))
         .build()
         .map_err(|error| format!("create main window failed: {error}"))?;
+    #[cfg(any(target_os = "linux", windows))]
+    microphone::guard(&window, app.state::<Arc<Host>>().microphone.clone())
+        .map_err(|error| format!("attach microphone permission handler failed: {error}"))?;
+    #[cfg(not(any(target_os = "linux", windows)))]
+    let _ = window;
     Ok(())
 }
 
@@ -4356,12 +2544,31 @@ pub fn run() {
             available_capabilities_for,
             validate_extension_context,
             bootstrap_startup_apps,
+            list_routines,
+            create_routine,
+            set_routine_paused,
+            test_routine,
+            list_routine_approvals,
+            update_routine,
+            delete_routine,
+            preview_routine,
+            resolve_routine_approval,
             attach_chat_artifact,
             clear_secret,
             connect_mcp_server,
+            cancel_mcp_connect,
             create_chat_thread,
+            list_identities,
+            get_thread_identity,
+            create_identity,
+            delete_identity,
+            update_identity,
+            bind_thread_identity,
             create_kestral_profile,
             cancel_chat_message,
+            arm_microphone_capture,
+            transcribe_chat_audio,
+            cancel_chat_audio,
             cancel_llm_oauth,
             cancel_surface_action,
             compare_and_update_app_config,
@@ -4373,6 +2580,7 @@ pub fn run() {
             disconnect_mcp_server,
             export_portable_profile,
             discover_connector_models_draft,
+            get_chat_request_status,
             get_chat_thread,
             get_chat_prompt_preview,
             list_chat_profiles,
@@ -4384,13 +2592,18 @@ pub fn run() {
             remove_chat_contribution,
             get_config_storage_info,
             get_active_kestral_profile,
+            get_system_reset_status,
+            cancel_system_reset,
+            dismiss_system_reset_notice,
             get_app_config,
             get_host_config,
             get_portable_recovery_status,
             has_secret,
+            check_credential_store,
             has_mcp_http_auth_secret,
             grant_artifact_access,
             grant_file_resource_access,
+            set_file_resource_watch,
             list_file_resources,
             list_kestral_profiles,
             list_trusted_file_resources,
@@ -4403,8 +2616,13 @@ pub fn run() {
             list_mcp_export_profiles,
             ledger_records,
             list_artifacts,
+            purge_artifact,
+            artifact_retention,
+            set_artifact_retention,
             list_app_artifacts,
             app_surface_events,
+            event_inbox_status,
+            drain_event_inbox,
             get_surface_ui,
             get_surface_state,
             managed_data_request,
@@ -4427,6 +2645,8 @@ pub fn run() {
             put_surface_state,
             request_app_grants,
             request_manifest_grant,
+            list_package_permission_requests,
+            request_package_permission,
             submit_permission_proposal,
             request_system_reset,
             rename_chat_thread,
@@ -4437,6 +2657,8 @@ pub fn run() {
             issue_editor_grant,
             replace_grant,
             resolve_approval,
+            list_timed_out_requests,
+            dismiss_timed_out_request,
             resolve_install_approval,
             resolve_llm_oauth_prompt,
             register_file_resource,
@@ -4453,6 +2675,7 @@ pub fn run() {
             upsert_connector_config,
             upsert_mcp_server,
             upsert_mcp_export_profile,
+            list_mcp_shareable_capabilities,
             set_mcp_export_enabled,
             delete_mcp_export_profile,
             rotate_mcp_export_token,

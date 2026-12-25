@@ -130,6 +130,8 @@ struct AuthenticationCeremony {
 }
 
 struct OwnerSession {
+    // Independent, public correlation ID. Never accepted for authentication.
+    draft_scope: Uuid,
     created_at: DateTime<Utc>,
     last_seen_at: DateTime<Utc>,
 }
@@ -446,6 +448,11 @@ impl RemoteOwnerAuth {
         self.authenticate_cookie_until(cookie_header).is_some()
     }
 
+    pub(crate) fn draft_scope(&self, cookie_header: Option<&str>) -> Option<Uuid> {
+        let token = session_token(cookie_header)?;
+        self.sessions.get(&token_hash(token)).map(|s| s.draft_scope)
+    }
+
     pub(crate) fn authenticate_cookie_until(
         &mut self,
         cookie_header: Option<&str>,
@@ -529,6 +536,7 @@ impl RemoteOwnerAuth {
         self.sessions.insert(
             token_hash(&token),
             OwnerSession {
+                draft_scope: Uuid::new_v4(),
                 created_at: now,
                 last_seen_at: now,
             },
