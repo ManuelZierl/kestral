@@ -58,6 +58,8 @@ jobs:
           echo no | "$sdk/avdmanager" create avd --name phone --package "$IMAGE" --device pixel_7
           nohup "$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 &
           timeout 600 "$ANDROID_HOME/platform-tools/adb" wait-for-device shell 'until [ "$(getprop sys.boot_completed)" = 1 ]; do sleep 2; done'
+          # Other apps stop responding on a busy first start and would cover the page.
+          "$ANDROID_HOME/platform-tools/adb" shell settings put global hide_error_dialogs 1
           "$ANDROID_HOME/platform-tools/adb" shell dumpsys package com.android.chrome | grep -m1 versionName
       - name: Start Appium
         run: |
