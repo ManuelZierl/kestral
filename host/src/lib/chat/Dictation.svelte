@@ -4,6 +4,7 @@
   import { armMicrophoneCapture } from "$lib/hostTransport";
   import { workspaceSession } from "$lib/stores/workspace";
   import { record, type Clip } from "./recording";
+  import RecordingLevel from "./RecordingLevel.svelte";
 
   let { providers, insert }: {
     providers: CapabilityUseView[];
@@ -18,6 +19,7 @@
   let seconds = $state(0);
   let session: AbortController | undefined;
   let stop: (() => void) | undefined;
+  let microphone = $state.raw<MediaStream>();
   let clip: Clip | undefined;
   let requestId: string | undefined;
 
@@ -26,6 +28,7 @@
     session = undefined;
     clip = undefined;
     stop = undefined;
+    microphone = undefined;
     phase = "idle";
     failure = "";
     failureDetail = "";
@@ -45,7 +48,9 @@
     if (name === "NotFoundError" || name === "OverconstrainedError") {
       return "No microphone was found. Connect one and try again.";
     }
-    return String(error);
+    // Kestral's own sentences are plain errors; everything else is the browser's.
+    if (name === "Error" || name === "") return String(error).replace(/^Error: /, "");
+    return "The microphone could not be used. Close other programs that use it, then try again.";
   }
 
   $effect(() => {
@@ -61,17 +66,20 @@
     session = current;
     phase = "permission";
     try {
-      const result = await record(current.signal, finish => {
+      const result = await record(current.signal, (finish, stream) => {
         stop = finish;
+        microphone = stream;
         phase = "recording";
       }, armMicrophoneCapture);
       if (current.signal.aborted) return;
       clip = result;
+      microphone = undefined;
       phase = "ready";
     } catch (error) {
       if (current.signal.aborted) return;
       cancel();
       failure = recordingFailure(error);
+      if (error instanceof DOMException) failureDetail = String(error);
     }
   }
 
@@ -126,6 +134,8 @@
   {#if phase !== "idle"}
     <button type="button" onclick={cancel}>Cancel</button>
   {/if}
+  <!-- After the buttons, so they stay in place when its words change. -->
+  {#if phase === "recording" && microphone}<RecordingLevel stream={microphone} />{/if}
   {#if phase === "idle" || phase === "ready"}
     <select aria-label="Speech provider" value={provider?.provider_app_id}
       onchange={(event) => (selected = event.currentTarget.value)}>

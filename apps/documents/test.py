@@ -2,6 +2,7 @@ import base64
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -56,6 +57,23 @@ class Documents(unittest.TestCase):
 
     def search(self, query, caller="identity.a"):
         return self.query(query, caller)["sources"]
+
+    @unittest.skipUnless(sys.platform == "linux", "only the Linux parser depends on links below /usr")
+    def test_build_refuses_a_python_the_parser_cannot_reach(self):
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            links = temp / "elsewhere" / "python"
+            env = temp / "env"
+            for folder in (links.parent, env / "bin"):
+                folder.mkdir(parents=True)
+            links.symlink_to(os.path.realpath(sys.executable))
+            (env / "pyvenv.cfg").write_text(f"home = {links.parent}\n")
+            (env / "bin" / "python").symlink_to(links)
+            built = subprocess.run([env / "bin" / "python", Path(__file__).with_name("build.py"), "chat", __file__],
+                                   capture_output=True, text=True)
+            self.assertNotEqual(built.returncode, 0)
+            self.assertIn(f"uses Python from {links}, which the document parser cannot reach", built.stderr)
+            self.assertNotIn("Traceback", built.stderr)
 
     def test_scans_and_text_pdf(self):
         image = fixtures.picture(["Budget total 742"], (850, 200))

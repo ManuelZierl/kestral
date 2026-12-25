@@ -48,12 +48,15 @@ export function createHindsightClient(baseUrl, { fetchImpl = fetch, timeoutMs = 
       try {
         parsed = JSON.parse(raw);
       } catch {
-        if (response.ok) throw new HindsightError(`Hindsight returned a non-JSON response for ${method} ${path}.`, { status: response.status });
+        if (response.ok) throw new HindsightError(`The server at ${root} did not answer like a Hindsight server. Check its address in the app.`, { status: response.status });
       }
     }
     if (!response.ok) {
-      const detail = typeof parsed?.detail === "string" ? parsed.detail : parsed?.detail ? JSON.stringify(parsed.detail).slice(0, 300) : raw.slice(0, 300);
-      throw new HindsightError(`Hindsight ${method} ${path} failed with HTTP ${response.status}${detail ? `: ${detail}` : ""}.`, {
+      // A web page is an answer from something in between, not an explanation.
+      const said = parsed?.detail ?? (raw.trimStart().startsWith("<") ? "" : raw);
+      const detail = (typeof said === "string" ? said : JSON.stringify(said)).slice(0, 300);
+      const what = response.status >= 500 ? "had a problem" : "refused the request";
+      throw new HindsightError(`The Hindsight server ${what} (HTTP ${response.status}). Check its log, then try again.${detail ? ` Details: ${detail}` : ""}`, {
         status: response.status,
         outage: response.status >= 500,
       });

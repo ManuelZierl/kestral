@@ -24,6 +24,15 @@ if sys.prefix == sys.base_prefix:
     raise SystemExit("Build with a dedicated virtual environment")
 if sys.platform == "linux" and not Path("/usr/bin/bwrap").is_file():
     raise SystemExit("Install Bubblewrap at /usr/bin/bwrap")
+if sys.platform == "linux":
+    # The parser's sandbox sees only /usr and this environment. A link that
+    # passes through any other folder ends there, and only on the first preview.
+    step = Path(sys.executable)
+    while step.is_symlink():
+        step = Path(os.path.normpath(step.parent / os.readlink(step)))
+        if not any(step.is_relative_to(folder) for folder in ("/usr", sys.prefix)):
+            raise SystemExit(f"This environment uses Python from {step}, which the document parser cannot reach. "
+                             "Create the environment again with /usr/bin/python3 -m venv.")
 if sys.platform not in ("linux", "win32", "darwin"):
     raise SystemExit("Unsupported operating system")
 if sys.version_info < (3, 12):

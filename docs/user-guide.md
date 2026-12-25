@@ -429,7 +429,11 @@ directory under **Apps → Install an app**.
 It requires the unsafe native backend opt-in. Review its unsandboxed authority
 and grant Chat the requested approval-required transcription permission.
 
-Choose **Dictate**, allow microphone access, then **Stop**. The Linux
+Choose **Dictate**, allow microphone access, then **Stop**. While it records,
+Kestral shows the elapsed time, a bar that follows the sound, and the words
+**Microphone hears sound** or **No sound. Check your microphone.** If your system
+asks for reduced motion, only the words appear. The level is measured in the
+window and is not sent anywhere. The Linux
 desktop app then shows **Finishing recording…** for about a second more, with
 the microphone still open, so the last words are kept. Recording ends
 after two minutes and clips over 720 KB are rejected. Choose a language or
@@ -522,7 +526,8 @@ On Linux, keep the environment and English OCR model at those paths after
 installation. On Windows and macOS the package contains the parser libraries,
 the OCR model and, on Windows, Python itself; on macOS keep the Python
 installation. Rebuild on a different host. The builder checks the model's
-SHA-256 digest.
+SHA-256 digest. On Linux it also refuses an environment whose Python lies
+outside `/usr`, because the parser could not start there.
 
 ```sh
 /usr/bin/python3 -m venv "$HOME/.kestral-documents"
