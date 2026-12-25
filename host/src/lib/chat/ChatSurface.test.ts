@@ -140,7 +140,7 @@ const { grantsRevision } = await import("$lib/stores/grants");
 const { hostConfig } = await import("$lib/stores/config");
 const { hostInitialized } = await import("$lib/stores/hostState");
 const { currentTab, records } = await import("$lib/stores/hostState");
-const { appSettingsTarget } = await import("$lib/stores/navigation");
+const { appSettingsTarget, permissionTarget } = await import("$lib/stores/navigation");
 
 function installedChat(): InstalledApp {
   return {
@@ -931,6 +931,34 @@ describe("ChatSurface composer", () => {
 
     expect(await screen.findByText(/Couldn't send your message/)).toBeTruthy();
     expect((composer as HTMLTextAreaElement).value).toBe("important message");
+  });
+
+  it("leads from a refused send to the permissions of the chat's identity", async () => {
+    getThreadIdentity.mockResolvedValue({ identity_id: "identity-1", display_name: "Researcher", model_access: "local-only" });
+    seedActiveThread(thread({ identity_id: "identity-1" }));
+    sendMessageToActiveThread.mockRejectedValueOnce(new CommandError("command_failed", "no permission covers this run", false));
+    render(ChatSurface);
+    const composer = screen.getByLabelText("chat message");
+    await fireEvent.input(composer, { target: { value: "hello" } });
+    await fireEvent.keyDown(composer, { key: "Enter" });
+
+    expect(await screen.findByText(/No permission covers this run\./)).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "Open Permissions" }));
+    expect(get(permissionTarget)).toMatchObject({ kind: "app", appId: "identity-1" });
+  });
+
+  it("announces a finished reply once, not while it is written", async () => {
+    const question = chatMessage({ id: "m1", role: "user", text: "hi" });
+    seedActiveThread(thread({ messages: [question] }));
+    sendingChatThreadIds.set(new Set(["thread-1"]));
+    render(ChatSurface);
+    const announced = () => screen.queryByText(/^Reply finished\./);
+    expect(announced()).toBeNull();
+
+    activeChatThread.set(thread({ messages: [question, chatMessage({ id: "m2", role: "assistant", text: "Hello there" })] }));
+    sendingChatThreadIds.set(new Set());
+    await vi.waitFor(() => expect(announced()?.textContent).toBe("Reply finished. Hello there"));
+    expect(announced()?.getAttribute("role")).toBe("status");
   });
 
   it("keeps text typed before the first conversation opened", async () => {
