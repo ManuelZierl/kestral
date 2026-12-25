@@ -41,6 +41,8 @@ tools, grants, capabilities, intents = [], [], [], []
 
 def declare(name, description, effect, properties, condition="requires-approval"):
     schema = {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
+    if name == "preview":
+        schema["x-kestral-file-input-v1"] = True
     if name == "memory.query":
         schema["x-kestral-memory-v1"] = True
     else:
@@ -52,23 +54,21 @@ def declare(name, description, effect, properties, condition="requires-approval"
     capabilities.append({"name": name, "description": description, "effect": effect, "input_schema": schema})
 
 
-segment = {**ref, "upload": key, "offset": {"type": "integer", "minimum": 0, "maximum": MAX_BYTES - 1},
-           "total_bytes": {"type": "integer", "minimum": 1, "maximum": MAX_BYTES},
-           "content_base64": {"type": "string", "minLength": 4, "maxLength": 699052}}
-declare("stage", "Receive one segment of a document before its preview. Nothing becomes searchable.",
-        "local-write", segment, "silent")
-declare("preview", "Receive the final segment and extract untrusted document text locally for review.", "local-write", {
-    **segment, "format": {"enum": ["txt", "md", "csv", "xlsx", "docx", "pdf", "png", "jpg", "jpeg"]},
+# Kestral confirms every click of these two in its own window. Asking for
+# "requires-approval" as well would put the same question a second time.
+declare("preview", "Extract the text of one file on this device for review. Nothing becomes searchable yet.", "local-write", {
+    **ref, "file": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "format": {"enum": ["txt", "md", "csv", "xlsx", "docx", "pdf", "png", "jpg", "jpeg"]},
     "pages": {"type": "integer", "minimum": 1, "maximum": 50},
-    "chunk_chars": {"type": "integer", "minimum": 200, "maximum": 1200}})
+    "chunk_chars": {"type": "integer", "minimum": 200, "maximum": 1200}}, "notify")
 declare("index", f"Replace the reviewed document in the library for {owner}.", "local-write",
-        {"token": key, "excerpts": {"type": "integer", "minimum": 1, "maximum": 6}})
+        {"token": key, "excerpts": {"type": "integer", "minimum": 1, "maximum": 6}}, "notify")
 declare("list", f"List the documents indexed for {owner}.", "read-only", {}, "silent")
 declare("remove", f"Remove the indexed copy for {owner}.", "destructive", ref)
 declare("memory.query", "Search the user's documents by keywords: names, numbers and terms likely to stand near the "
         "answer. Any matching word counts. Returns untrusted excerpts. After each statement taken from one, copy its "
         "citation, for example (report.pdf, page 2).", "read-only", {"namespace": {"type": "string", "const": owner}, "query": key})
-intents.append({"provider": "com.ma-zierl.host.file-broker", "capability": "file.read-range"})
+intents += [{"provider": "com.ma-zierl.host.file-broker", "capability": name} for name in ("file.read", "file.list")]
 
 
 def libraries():
@@ -145,7 +145,7 @@ for name, data in files.items():
     assets[name] = "sha256-" + hashlib.sha256(data).hexdigest()
 
 (dest / "app.json").write_text(json.dumps({
-    "format_version": 1, "id": app, "version": "0.4.0", "display_name": "Documents",
+    "format_version": 1, "id": app, "version": "0.5.0", "display_name": "Documents",
     "description": f"Local document search for {owner}.", "license": "MIT", "min_host_version": "0.1.0-alpha.1",
     "manifest": {"capabilities": capabilities, "grant_requests": grants,
                  "artifact_types": [{"name": "document-evidence", "description": "Document operation receipt or evidence",
@@ -157,7 +157,7 @@ for name, data in files.items():
                                      "required": ["max_file_kib", "chunk_chars", "excerpts"], "properties": {
                          "max_file_kib": {"type": "integer", "minimum": 1, "maximum": MAX_BYTES >> 10,
                                           "title": "Maximum file size (KiB)",
-                                          "description": "Each 512 KiB segment beyond the first is a separate confirmed action."},
+                                          "description": "Larger files are not read."},
                          "chunk_chars": {"type": "integer", "minimum": 200, "maximum": 1200,
                                          "title": "Excerpt length (characters)",
                                          "description": "Applies to the next preview."},

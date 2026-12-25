@@ -48,7 +48,8 @@ A remote principal cannot name a file, folder, conversation, artifact or model
 profile for its permission, and nothing fills in input that Kestral itself
 supplies. Actions that need either are not listed and are not served: Chat, the
 file broker, the artifact library, model providers, permission tools, identity
-actions, agent engines, app memory, and app data exports and proposals. A
+actions, agent engines, app memory, app data exports and proposals, and actions
+that take a file from an app's own page. A
 profile saved by an earlier version keeps such an entry until you clear it, but
 remote clients do not see it.
 

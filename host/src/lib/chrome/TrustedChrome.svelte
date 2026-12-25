@@ -58,6 +58,7 @@
     sizeLabel,
     type ApprovalDirectory,
   } from "$lib/chrome/approvalSubjects";
+  import FileReadPanel from "$lib/chrome/FileReadPanel.svelte";
   import { artifacts } from "$lib/stores/artifacts";
   import { identities } from "$lib/stores/identities";
 
@@ -782,6 +783,7 @@
               {/if}
             </section>
           {/if}
+          {#if facts?.file_read}<FileReadPanel read={facts.file_read} />{/if}
           {#each binary as item}
             <p class="consequence">
               Sends {sizeLabel(item.bytes)} of {item.media_type ?? "binary data"} to {provider.name}
@@ -817,7 +819,7 @@
           {#if current.prompt.goal !== `Invoke ${ref.provider}/${ref.capability}`}
             <p class="detail"><span class="attribution">The app says:</span> {current.prompt.goal}</p>
           {/if}
-          {#if facts?.file_write || facts?.model_request || binary.length > 0}
+          {#if facts?.file_write || facts?.file_read || facts?.model_request || binary.length > 0}
             <details class="approval-details">
               <summary>Exact input as JSON{current.prompt.input_summary_truncated ? " (first 4 KB only)" : ""}</summary>
               <pre>{current.prompt.input_summary}</pre>

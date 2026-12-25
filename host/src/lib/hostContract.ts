@@ -360,6 +360,10 @@ export interface HostCommands {
     args: {};
     result: Routine[];
   };
+  list_surface_file_resources: {
+    args: { binding: SurfaceBinding };
+    result: SurfaceFileResource[];
+  };
   list_timed_out_requests: {
     args: {};
     result: ChromeRequest[];
@@ -411,9 +415,18 @@ export interface HostCommands {
     result: void;
     refreshes: ["config"];
   };
+  put_surface_file_part: {
+    args: { binding: SurfaceBinding; part: SurfaceFilePart };
+    result: SurfaceFileStatus;
+  };
   put_surface_state: {
     args: { binding: SurfaceBinding; key: string; expectedRevision: number; value?: JsonObject | null };
     result: SurfaceStateEntry;
+  };
+  read_surface_file: {
+    args: { binding: SurfaceBinding; request: SurfaceFileRequest };
+    result: SurfaceActionOutcome;
+    refreshes: ["artifacts", "records"];
   };
   register_file_resource: {
     args: { path: string };
@@ -799,6 +812,7 @@ export interface AppThemeColor {
 
 export interface ApprovalFacts {
   file_write?: FileWriteFacts;
+  file_read?: FileReadFacts;
   binary?: BinaryFacts[];
   model_request?: ModelRequestFacts;
 }
@@ -1395,6 +1409,13 @@ export interface ExtensionPointDeclaration {
   name: string;
   contract_version: number;
   context_schema: JsonObject;
+}
+
+export interface FileReadFacts {
+  resource_name: string;
+  relative_path: string;
+  total_bytes: number | null;
+  limit_bytes: number;
 }
 
 export type FileResourceGrantOperation =
@@ -2187,6 +2208,33 @@ export interface SurfaceDeclaration {
   title: string;
   description: string;
   intents: CapabilityRef[];
+}
+
+export interface SurfaceFilePart {
+  offsetBytes: number;
+  totalBytes: number;
+  contentBase64: string;
+}
+
+export interface SurfaceFileRequest {
+  resourceId: string;
+  relativePath?: string | null;
+  maxBytes: number;
+  goal: string;
+}
+
+export interface SurfaceFileResource {
+  resource_id: string;
+  display_name: string;
+  kind: FileResourceKind;
+  status: FileResourceStatus;
+  operations: FileResourceGrantOperation[];
+}
+
+export interface SurfaceFileStatus {
+  received_bytes: number;
+  total_bytes: number;
+  sha256: string | null;
 }
 
 export type SurfaceKind =

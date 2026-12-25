@@ -25,6 +25,8 @@ const MIN_UNLABELLED_BASE64: usize = 512;
 pub(crate) struct ApprovalFacts {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) file_write: Option<FileWriteFacts>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) file_read: Option<FileReadFacts>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) binary: Vec<BinaryFacts>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -57,6 +59,18 @@ pub(crate) struct FileWriteFacts {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct FileReadFacts {
+    /// The name the owner gave the registered file or folder.
+    pub(crate) resource_name: String,
+    /// Path inside a registered folder; empty for a registered file.
+    pub(crate) relative_path: String,
+    /// Size of the whole file; `None` when the host could not tell.
+    pub(crate) total_bytes: Option<u64>,
+    /// Most the request would return.
+    pub(crate) limit_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct BinaryFacts {
     pub(crate) field: String,
     pub(crate) media_type: Option<String>,
@@ -85,16 +99,42 @@ impl ApprovalSources {
                 };
             }
         }
+        if capability.provider == crate::file_resources::file_broker_app_id()
+            && capability.capability.as_str() == "file.read"
+        {
+            return ApprovalFacts {
+                file_read: self.describe_read(input),
+                ..ApprovalFacts::default()
+            };
+        }
         let mut binary = vec![];
         collect_binary(input, &mut binary);
         let model_request = matches!(capability.capability.as_str(), "agent.run" | "llm.generate")
             .then(|| describe_model_request(input))
             .flatten();
         ApprovalFacts {
-            file_write: None,
             binary,
             model_request,
+            ..ApprovalFacts::default()
         }
+    }
+
+    fn describe_read(&self, input: &JsonObject) -> Option<FileReadFacts> {
+        let relative_path = input
+            .get("relative_path")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let files = self.files.get()?.try_lock().ok()?;
+        let (resource_name, total_bytes) =
+            files.read_target(input.get("resource_id")?.as_str()?, relative_path)?;
+        Some(FileReadFacts {
+            resource_name,
+            relative_path: relative_path.to_string(),
+            total_bytes,
+            limit_bytes: crate::file_resources::read_limit(
+                input.get("limit_bytes").and_then(Value::as_u64),
+            ),
+        })
     }
 
     fn describe_write(&self, input: &JsonObject) -> Option<FileWriteFacts> {

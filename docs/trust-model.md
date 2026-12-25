@@ -79,6 +79,18 @@ authority. A sandboxed app surface does not sandbox its backend.
   synthesize that confirmation. It is a frontend guard rather than a single-use
   attestation consumed by the kernel, and it does not verify provider-declared
   effects. A separate trusted approval can therefore follow this confirmation.
+- **Files on an app's page:** a surface can list only the registered files and
+  folders its app holds an active File Broker grant for, without host paths. It
+  can have one of them read, which is an ordinary File Broker action with its own
+  grant check and approval, and gets the size and SHA-256 but not the content.
+  The host keeps the content in memory for that open surface and hands it only to
+  a capability of the same app that opted in, when an action names that hash. The
+  host confirmation of that action says that a file is sent, with its size, and
+  with its name if it came from the File Broker; the name of a file chosen in the
+  page is only the page's word. A file the page did not just hand over is called
+  that.
+  Both actions are separate Runs, and the recorded input identifies the content
+  by its hash.
 - **Scoped audit:** invocation and approval records identify the exact requested
   data scope, not only the broader grant that covered it.
 - **Broad resource grants stay explicit:** an `all-resources` grant covers every

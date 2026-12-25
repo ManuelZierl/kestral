@@ -46,38 +46,24 @@ async fn act(
     }
 }
 
-/// Read one shared file in ranges and index it, as the surface does.
+/// Read one shared file and index it, as the surface does.
 async fn index(host: &Arc<Host>, binding: &SurfaceBinding, folder: &str, name: &str) -> Value {
     let documents = AppId::new(DOCUMENTS);
-    let broker = file_resources::file_broker_app_id();
-    let (mut offset, mut version, upload) = (0, Value::Null, Uuid::new_v4().to_string());
-    let preview = loop {
-        let part = act(
-            host,
-            binding,
-            &broker,
-            "file.read-range",
-            DataScope::resources(vec![ResourceId::new(folder)]).unwrap(),
-            json!({"resource_id": folder, "relative_path": name, "offset_bytes": offset,
-                   "limit_bytes": 524288, "file_version": version}),
-        )
-        .await;
-        version = part["file_version"].clone();
-        let done = part["end_of_file"] == true;
-        let mut segment = json!({"resource_id": folder, "path": name, "upload": upload, "offset": offset,
-            "total_bytes": part["total_bytes"], "content_base64": part["content_base64"]});
-        if done {
-            segment["format"] = name.rsplit('.').next().unwrap().into();
-            segment["pages"] = 50.into();
-            segment["chunk_chars"] = 1200.into();
-        }
-        let tool = if done { "preview" } else { "stage" };
-        let result = act(host, binding, &documents, tool, DataScope::None, segment).await;
-        if done {
-            break result;
-        }
-        offset += part["bytes_read"].as_u64().unwrap();
+    let request = crate::surface_files::SurfaceFileRequest {
+        resource_id: ResourceId::new(folder),
+        relative_path: Some(name.into()),
+        max_bytes: 2 << 20,
+        goal: "qualification".into(),
     };
+    let read = read_surface_file(HostState::direct(host), binding.clone(), request)
+        .await
+        .unwrap();
+    let InvocationResult::Completed { result: read, .. } = read.result else {
+        panic!("file.read: {:?}", read.result)
+    };
+    let input = json!({"resource_id": folder, "path": name, "file": read["sha256"],
+        "format": name.rsplit('.').next().unwrap(), "pages": 50, "chunk_chars": 1200});
+    let preview = act(host, binding, &documents, "preview", DataScope::None, input).await;
     let input = json!({"token": preview["token"], "excerpts": 6});
     act(host, binding, &documents, "index", DataScope::None, input).await;
     json!({"path": name, "chunks": preview["count"], "gaps": preview["gaps"]})
@@ -141,7 +127,7 @@ fn grounded_chat_answers_from_indexed_documents() {
             HostState::direct(&host),
             documents.clone(),
             folder.clone(),
-            vec![FileResourceGrantOperation::ReadRange],
+            vec![FileResourceGrantOperation::Read],
         )
         .await
         .unwrap();

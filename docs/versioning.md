@@ -555,7 +555,7 @@ The optional Documents example owns `documents.sqlite` in its versioned
 app-data revision (format 1, SQLite `user_version` 1). On open, version 0.2.0
 or later adds unread-region and search-setting tables beside the FTS5 chunk index in one
 transaction. Version 0.1.0 ignores them, so reverting the app keeps the index
-usable. Version 0.3.0 changes no table. Any other `user_version` is refused. No package format transitions are
+usable. Versions 0.3.0 to 0.5.0 change no table. Any other `user_version` is refused. No package format transitions are
 declared.
 
 Managed app updates retain verified code revisions and can revert to a prior
