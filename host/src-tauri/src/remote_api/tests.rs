@@ -887,19 +887,35 @@ fn remote_chrome_replay_retains_only_a_capability_approval_wake_up_id() {
 
 #[test]
 fn a_finished_sign_in_is_not_replayed() {
-    let events = RemoteEventHub::default();
-    for (session, kind) in [("one", "progress"), ("two", "progress")] {
-        events
-            .publish(
-                CHROME_OAUTH_EVENT,
-                &json!({ "kind": kind, "session_id": session }),
-            )
-            .unwrap();
+    let session = |id: &str| id.to_string();
+    for end in [
+        OAuthPublicEvent::Completed {
+            session_id: session("one"),
+        },
+        OAuthPublicEvent::Cancelled {
+            session_id: session("one"),
+        },
+        OAuthPublicEvent::Failed {
+            session_id: session("one"),
+            message: "refused".into(),
+        },
+    ] {
+        let events = RemoteEventHub::default();
+        for id in ["one", "two"] {
+            events
+                .publish_oauth(&OAuthPublicEvent::Progress {
+                    session_id: session(id),
+                    message: "waiting".into(),
+                })
+                .unwrap();
+        }
+        events.publish_oauth(&end).unwrap();
+
+        // The end itself stays for a page that still shows the dialog. A page
+        // that never saw the session begin ignores it.
+        let replay = events.since(0).unwrap().events;
+        assert_eq!(replay.len(), 2);
+        assert_eq!(replay[0].payload["session_id"], "two");
+        assert_eq!(replay[1].payload, json!(end));
     }
-
-    events.forget_oauth_session("one").unwrap();
-
-    let replay = events.since(0).unwrap().events;
-    assert_eq!(replay.len(), 1);
-    assert_eq!(replay[0].payload["session_id"], "two");
 }

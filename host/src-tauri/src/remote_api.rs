@@ -41,7 +41,8 @@ use crate::approval_facts::ApprovalSources;
 #[cfg(test)]
 use crate::build_host;
 use crate::chrome::{
-    expiry, ChromeRequest, PendingApprovals, Removal, ResolvedRequest, TrustedNoticeStore,
+    expiry, ChromeRequest, OAuthPublicEvent, PendingApprovals, Removal, ResolvedRequest,
+    TrustedNoticeStore,
     CHROME_NOTICE_EVENT, CHROME_OAUTH_EVENT, CHROME_REQUEST_EVENT, CHROME_REQUEST_EXPIRED_EVENT,
     CHROME_REQUEST_RESOLVED_EVENT,
 };
@@ -130,6 +131,14 @@ impl RemoteEventHub {
         self.revision
             .send_replace(self.next_sequence.load(Ordering::Relaxed));
         Ok(())
+    }
+
+    /// A finished sign-in must not come back when a page replays events.
+    fn publish_oauth(&self, event: &OAuthPublicEvent) -> Result<(), String> {
+        if let Some(session_id) = event.ends() {
+            self.forget_oauth_session(session_id)?;
+        }
+        self.publish(CHROME_OAUTH_EVENT, event)
     }
 
     fn forget_oauth_session(&self, session_id: &str) -> Result<(), String> {
@@ -1857,13 +1866,8 @@ pub fn run_from_env() -> Result<(), String> {
     host.completed_reset.record(reset_applied);
     sources.attach(host.file_resources.clone());
     let oauth_events = events.clone();
-    host.oauth.set_publisher(Arc::new(move |event| {
-        // A finished sign-in must not come back when a page replays events.
-        if let Some(session_id) = event.ends() {
-            oauth_events.forget_oauth_session(session_id)?;
-        }
-        oauth_events.publish(CHROME_OAUTH_EVENT, event)
-    }))?;
+    host.oauth
+        .set_publisher(Arc::new(move |event| oauth_events.publish_oauth(event)))?;
     let state = Arc::new(ServerState {
         host,
         events,
