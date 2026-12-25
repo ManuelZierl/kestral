@@ -2,6 +2,7 @@
 // about ("Chat did X, it completed") — while keeping every raw event
 // available as the run's detail. Pure for unit testing.
 
+import { actionLabel, type Names } from "$lib/system/actionLabel";
 import type { Initiator, LedgerRecord, RunTerminalState } from "$lib/api";
 
 export interface RunGroup {
@@ -56,9 +57,11 @@ const GOAL_TITLES: Record<string, string> = {
   "Composer dictation": "Dictation",
 };
 
-export function runTitle(group: RunGroup): string {
+export function runTitle(group: RunGroup, names: Names): string {
   const goal = group.goal ?? "";
-  return GOAL_TITLES[goal] ?? goal.replace(/^Invoke /, "Use ");
+  const action = /^Invoke ([^/\s]+)\/(\S+)$/.exec(goal);
+  if (action) return actionLabel({ provider: action[1], capability: action[2] }, names);
+  return GOAL_TITLES[goal] ?? goal;
 }
 
 export function dayLabel(timestamp: string, now: Date = new Date()): string {
