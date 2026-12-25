@@ -1,7 +1,7 @@
 {
   "format_version": 1,
   "id": "com.ma-zierl.hindsight-memory",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "display_name": "Hindsight Memory",
   "description": "Durable, provider-independent memory backed by your own Hindsight server. Import ChatGPT, Claude, and Gemini history, optionally capture Kestral chats, and recall relevant context in any conversation.",
   "icon": {
@@ -84,7 +84,7 @@
         "name": "conversation-memory",
         "kind": "card",
         "title": "Memory",
-        "description": "Automatic capture and recall for the conversation you are viewing, with a per-conversation off switch.",
+        "description": "Automatic capture and recall for the conversation you are viewing, in memory that belongs to that conversation's identity, with a per-conversation off switch.",
         "intents": [
           {
             "provider": "com.ma-zierl.hindsight-memory",
@@ -111,6 +111,15 @@
           "entry": "ui/conversation.html",
           "connect_src": []
         }
+      }
+    ],
+    "connectors": [
+      {
+        "name": "hindsight-server",
+        "description": "API key of your Hindsight server, only if that server requires one. It is sent only to the server address you confirm in Hindsight Memory.",
+        "secret_names": [
+          "hindsight_api_key"
+        ]
       }
     ],
     "config_declarations": [
@@ -147,7 +156,7 @@
     "extension_contributions": [
       {
         "target_app": "chat",
-        "extension_point": "thread-actions",
+        "extension_point": "thread-principal-actions",
         "contract_version": 1,
         "surface": "conversation-memory"
       }
