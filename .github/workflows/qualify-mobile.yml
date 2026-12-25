@@ -56,7 +56,7 @@ jobs:
           (yes || true) | "$sdk/sdkmanager" emulator "$IMAGE" > /dev/null
           mkdir -p evidence "$ANDROID_AVD_HOME"
           echo no | "$sdk/avdmanager" create avd --name phone --package "$IMAGE" --device pixel_7
-          nohup "$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          nohup "$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -feature -Vulkan -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 &
           timeout 600 "$ANDROID_HOME/platform-tools/adb" wait-for-device shell 'until [ "$(getprop sys.boot_completed)" = 1 ]; do sleep 2; done'
           # Other apps stop responding on a busy first start and would cover the page.
           "$ANDROID_HOME/platform-tools/adb" shell settings put global hide_error_dialogs 1
@@ -71,7 +71,10 @@ jobs:
         timeout-minutes: 25
         run: node scripts/qualification/mobile/journey.mjs --platform android --host-server target/debug/host-server --output evidence
       - if: always()
-        run: cp "$RUNNER_TEMP"/*.log evidence/ || true
+        run: |
+          pgrep -a qemu || echo "the emulator is gone"
+          free -m; sudo dmesg | tail -20
+          cp "$RUNNER_TEMP"/*.log evidence/
       - uses: actions/upload-artifact@v6
         if: always()
         with:

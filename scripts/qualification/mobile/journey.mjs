@@ -396,7 +396,7 @@ try {
   await phone.describe("end");
 } catch (error) {
   failure = error;
-  await phone?.describe("stopped");
+  await phone?.describe("stopped").catch(console.error);
 } finally {
   await writeEvidence(join(output, `${platform}.json`), "mobile-chat", {
     run: runContext(),

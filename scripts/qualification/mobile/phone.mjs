@@ -2,6 +2,7 @@
 // Taps and typing go through the system, not through the page, so the real
 // on-screen keyboard, toolbars and system dialogs take part.
 import { writeFile } from "node:fs/promises";
+import { request as httpRequest } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 
 export async function until(description, probe, timeoutMs = 60_000) {
@@ -69,17 +70,32 @@ const platforms = {
   },
 };
 
+// Not `fetch`, which gives up after five minutes. A first session on a busy
+// machine takes longer.
+function send(url, method, body) {
+  return new Promise((resolve, reject) => {
+    const outgoing = httpRequest(url, {
+      method, headers: { "content-type": "application/json" }, timeout: 900_000,
+    }, async (response) => {
+      try {
+        let text = "";
+        for await (const chunk of response.setEncoding("utf8")) text += chunk;
+        resolve({ ok: response.statusCode < 300, status: response.statusCode, value: JSON.parse(text).value });
+      } catch (error) {
+        reject(error);
+      }
+    });
+    outgoing.on("timeout", () => outgoing.destroy(new Error(`${method} ${url} timed out`)));
+    outgoing.on("error", reject);
+    outgoing.end(body && JSON.stringify(body));
+  });
+}
+
 export async function connectPhone({ platform, server, capabilities, output }) {
   const { control, capabilities: base } = platforms[platform];
   const request = async (method, path, body) => {
-    const response = await fetch(`${server}${path}`, {
-      method,
-      headers: { "content-type": "application/json" },
-      body: method === "POST" ? JSON.stringify(body ?? {}) : undefined,
-      signal: AbortSignal.timeout(900_000),
-    });
-    const { value } = await response.json();
-    if (!response.ok) throw new Error(`${method} ${path.replace(/^\/session\/[^/]+/, "")}: ${value?.message ?? response.status}`);
+    const { ok, status, value } = await send(`${server}${path}`, method, method === "POST" ? body ?? {} : undefined);
+    if (!ok) throw new Error(`${method} ${path.replace(/^\/session\/[^/]+/, "")}: ${value?.message ?? status}`);
     return value;
   };
   const created = await request("POST", "/session", {
@@ -172,7 +188,7 @@ export async function connectPhone({ platform, server, capabilities, output }) {
       });
     },
     async describe(name) {
-      await phone.capture(name).catch(console.error);
+      await phone.capture(name);
       await phone.native(async () => writeFile(`${output}/${name}.xml`, await call("GET", "/source"))).catch(console.error);
       const page = await phone.web(() => `${location.href}\n${document.body.innerText}`).catch(String);
       await writeFile(`${output}/${name}.txt`, page);
