@@ -4,6 +4,7 @@
   import { isRemoteTransport } from "$lib/hostTransport";
   import { setFileResourceWatch } from "$lib/api";
   import { apps } from "$lib/stores/apps";
+  import { openAppPermissions } from "$lib/stores/navigation";
   import { grants, refreshGrants, revokeGrantAndRefresh } from "$lib/stores/grants";
   import {
     grantFileResourceAccessAndRefresh,
@@ -75,14 +76,44 @@
     );
   }
 
+  /** Active permissions that reach this resource without naming it alone. */
+  function broadGrants(resource: TrustedFileResourceView) {
+    return $grants.filter(
+      (grant) =>
+        grant.status === "active"
+        && grant.scope.provider === FILE_BROKER_APP_ID
+        && (grant.data_scope.kind === "all-resources"
+          || (grant.scope.kind === "all-provider-capabilities"
+            && grant.data_scope.kind === "resources"
+            && grant.data_scope.resource_ids.includes(resource.resource_id))),
+    );
+  }
+
+  function broadlyAllowed(resource: TrustedFileResourceView, holder: string, capability: string) {
+    return broadGrants(resource).some(
+      ({ holder: owner, scope }) =>
+        owner === holder && (scope.kind === "all-provider-capabilities" || scope.capability === capability),
+    );
+  }
+
   function accessSummary(resource: TrustedFileResourceView) {
-    const held = resourceGrants(resource);
+    const held = [...resourceGrants(resource), ...broadGrants(resource)];
     return [...new Set(held.map((grant) => grant.holder))].map((holder) => ({
       holder,
-      allowed: OPERATIONS.filter(({ capability }) => grantsFor(resource, holder, capability).length > 0)
+      broad: OPERATIONS.some(({ capability }) => broadlyAllowed(resource, holder, capability)),
+      allowed: OPERATIONS.filter(({ capability }) =>
+        grantsFor(resource, holder, capability).length > 0 || broadlyAllowed(resource, holder, capability))
         .map(({ label }) => label)
         .join(", "),
     }));
+  }
+
+  /** Names of the other files and folders these permissions cover. */
+  function alsoCovered(resource: TrustedFileResourceView, held: ReturnType<typeof grantsFor>): string[] {
+    const ids = held.flatMap(({ data_scope }) => data_scope.kind === "resources" ? data_scope.resource_ids : []);
+    return [...new Set(ids)]
+      .filter((id) => id !== resource.resource_id)
+      .map((id) => $fileResources.find((entry) => entry.resource_id === id)?.display_name ?? id);
   }
 
   async function pickResourcePath(directory: boolean) {
@@ -153,7 +184,16 @@
       if (input.checked) {
         await grantFileResourceAccessAndRefresh(holder, resourceId, [operation.operation]);
       } else {
-        for (const grant of grantsFor(resource, holder, operation.capability)) {
+        const held = grantsFor(resource, holder, operation.capability);
+        const others = alsoCovered(resource, held);
+        if (
+          others.length > 0
+          && !confirm(
+            `This permission also covers ${others.join(", ")}. `
+            + `Remove it from ${holderName(holder)} for all of them?`,
+          )
+        ) return;
+        for (const grant of held) {
           await revokeGrantAndRefresh(grant.grant_id);
         }
       }
@@ -212,7 +252,7 @@
     </div>
   {/if}
 
-  {#if !fileResourcesLoaded && !initialLoadFailed}
+  {#if !$fileResourcesLoaded && !initialLoadFailed}
     <p class="loading" role="status">Loading file resources…</p>
   {/if}
 
@@ -283,12 +323,13 @@
           </label>
           <div class="operations">
             {#each OPERATIONS as operation (operation.operation)}
-              {@const held = grantsFor(resource, selectedHolder(resource.resource_id), operation.capability).length > 0}
+              {@const broad = broadlyAllowed(resource, selectedHolder(resource.resource_id), operation.capability)}
+              {@const held = broad || grantsFor(resource, selectedHolder(resource.resource_id), operation.capability).length > 0}
               <label>
                 <input
                   type="checkbox"
                   checked={held}
-                  disabled={$apps.length === 0 || busyResourceId === resource.resource_id || (!held && resource.status !== "active")}
+                  disabled={broad || $apps.length === 0 || busyResourceId === resource.resource_id || (!held && resource.status !== "active")}
                   onchange={(event) => void setAccess(resource, operation, event.currentTarget)}
                 />
                 {operation.label}
@@ -297,6 +338,14 @@
           </div>
           {#each accessSummary(resource) as entry (entry.holder)}
             <p class="held">{holderName(entry.holder)} may: {entry.allowed}</p>
+            {#if entry.broad}
+              <p class="empty">
+                Part of this comes from a broader permission.
+                <button type="button" onclick={() => openAppPermissions(entry.holder)}>
+                  Manage permissions of {holderName(entry.holder)}
+                </button>
+              </p>
+            {/if}
           {:else}
             <p class="empty">No app has access yet.</p>
           {/each}
@@ -322,7 +371,7 @@
         {/if}
       </article>
     {:else}
-      {#if fileResourcesLoaded && !initialLoadFailed}
+      {#if $fileResourcesLoaded && !initialLoadFailed}
         <p class="empty">No file resources registered yet.</p>
       {/if}
     {/each}
