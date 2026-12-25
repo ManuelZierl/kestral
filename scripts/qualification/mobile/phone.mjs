@@ -22,6 +22,19 @@ export async function until(description, probe, timeoutMs = 30_000) {
 
 const quote = (text) => `"${text.replaceAll('"', '\\"')}"`;
 
+/** Runs in the page: the middle of a visible control, once a finger could hit it. */
+function locate(label) {
+  const control = [...document.querySelectorAll("button, a, textarea, input, [role=button], label")].find((node) =>
+    node.checkVisibility() && (node.getAttribute("aria-label") ?? node.innerText).trim() === label);
+  if (!control) return null;
+  control.scrollIntoView({ block: "nearest", inline: "nearest" });
+  const box = control.getBoundingClientRect();
+  const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+  const top = document.elementFromPoint(x, y);
+  if (!control.contains(top) || y > visualViewport.offsetTop + visualViewport.height) return null;
+  return { x: (x - visualViewport.offsetLeft) * devicePixelRatio, y: (y - visualViewport.offsetTop) * devicePixelRatio };
+}
+
 const platforms = {
   ios: {
     capabilities: {
@@ -109,6 +122,27 @@ export async function connectPhone({ platform, server, capabilities, output }) {
         await call("POST", `/element/${await phone.find(label)}/click`);
         return true;
       }, timeoutMs);
+    },
+    /** Touch a control of the page. */
+    async press(label, timeoutMs) {
+      if (platform === "ios") return phone.tap(label, timeoutMs);
+      // Chrome does not always describe its page to UiAutomator, so measure it.
+      let last;
+      const point = await until(`the ${label} control`, async () => {
+        const next = await phone.web(locate, label);
+        // It must have stopped moving.
+        const settled = next && last && next.x === last.x && next.y === last.y;
+        last = next;
+        return settled && next;
+      }, timeoutMs);
+      await phone.native(async () => {
+        const view = Object.values(await call("POST", "/element", { using: "class name", value: "android.webkit.WebView" }).catch(() =>
+          call("POST", "/element", { using: "accessibility id", value: "Web View" })))[0];
+        const frame = await call("GET", `/element/${view}/rect`);
+        await call("POST", "/execute/sync", { script: "mobile: clickGesture", args: [{
+          x: Math.round(frame.x + point.x), y: Math.round(frame.y + point.y),
+        }] });
+      });
     },
     async sees(text, timeoutMs) {
       await until(JSON.stringify(text), () =>

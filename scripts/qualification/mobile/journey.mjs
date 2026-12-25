@@ -89,7 +89,7 @@ const draft = () => phone.web((selector) => document.querySelector(selector).val
 const runs = (text) => model.prompts.filter((prompt) => prompt === text).length;
 
 async function type(text) {
-  await phone.tap("chat message");
+  await phone.press("chat message");
   if (ios) {
     const field = await phone.find("chat message");
     await phone.call("POST", `/element/${field}/value`, { text });
@@ -100,7 +100,7 @@ async function type(text) {
 }
 async function send(text) {
   await type(text);
-  await phone.tap("send message");
+  await phone.press("send message");
 }
 async function hideKeyboard() {
   await phone.web(() => document.activeElement?.blur());
@@ -118,7 +118,7 @@ async function pair() {
     field.dispatchEvent(new Event("input", { bubbles: true }));
     field.scrollIntoView({ block: "center" });
   }, code);
-  await phone.tap("Pair this browser");
+  await phone.press("Pair this browser");
   await passkey("create");
   await phone.sees("Grant selected");
 }
@@ -160,7 +160,7 @@ try {
   await check("pair with a passkey", pair);
   await check("grant Chat its permissions", async () => {
     await layout("first permissions");
-    await phone.tap("Grant selected");
+    await phone.press("Grant selected");
     await until("the message field", () => phone.web((selector) => !!document.querySelector(selector), labelled("chat message")));
   });
   await command("upsert_connector_config", {
@@ -182,11 +182,15 @@ try {
     return { before, during };
   });
   await check("approve the model permission", async () => {
-    await phone.tap("send message");
+    await phone.press("send message");
     await phone.sees("Permission request");
     await layout("model permission");
-    for (const label of ["Don't allow", "Grant permission"]) await phone.find(label);
-    await phone.tap("Grant permission");
+    assert.ok(await phone.web(() => ["Don't allow", "Grant permission"].every((label) => {
+      const button = [...document.querySelectorAll("button")].find((button) => button.innerText.trim() === label);
+      const box = button.getBoundingClientRect();
+      return box.top >= 0 && box.bottom <= visualViewport.height;
+    })));
+    await phone.press("Grant permission");
   });
   await check("a long reply fits the screen", async () => {
     await phone.sees("Here is a long answer.");
@@ -195,28 +199,28 @@ try {
     assert.ok(await reachable("chat message"));
   });
   await check("open a new chat and an existing one", async () => {
-    await phone.tap("All chats");
+    await phone.press("All chats");
     await phone.sees("long code please");
     await layout("thread list");
-    await phone.tap("New chat");
+    await phone.press("New chat");
     await phone.misses("Here is a long answer.");
-    await phone.tap("All chats");
+    await phone.press("All chats");
     await phone.describe("thread-list-native");
     await phone.web(() => [...document.querySelectorAll("button")]
       .find((button) => button.offsetParent && button.innerText.includes("long code please")).click());
     await phone.sees("Here is a long answer.");
   });
   await check("cancel a reply", async () => {
-    await phone.tap("New chat");
+    await phone.press("New chat");
     await send("slow answer to cancel");
     await phone.sees("Answer to: slow answer to cancel.");
-    await phone.tap("Cancel");
+    await phone.press("Cancel");
     await until("Cancel to go", () => phone.web(() =>
       ![...document.querySelectorAll("button")].some((button) => button.offsetParent && button.innerText.trim() === "Cancel")));
     assert.equal(runs("slow answer to cancel"), 1);
   });
   await check("a reply survives a locked phone", async () => {
-    await phone.tap("New chat");
+    await phone.press("New chat");
     await send("slow answer behind the lock screen");
     await phone.sees("Answer to: slow answer behind the lock screen.");
     await phone.mobile("lock");
@@ -232,7 +236,7 @@ try {
     assert.equal(runs("slow answer behind the lock screen"), 1);
   });
   await check("a reply survives switching apps and a lost connection", async () => {
-    await phone.tap("New chat");
+    await phone.press("New chat");
     await send("slow answer across a cut");
     await phone.sees("Answer to: slow answer across a cut.");
     gateway.cut();
@@ -247,16 +251,16 @@ try {
     assert.equal(runs("slow answer across a cut"), 1);
   });
   await check("unsent text returns after a lost connection", async () => {
-    await phone.tap("New chat");
+    await phone.press("New chat");
     await type("typed in a tunnel");
     gateway.cut();
-    await phone.tap("send message");
+    await phone.press("send message");
     await sleep(2_000);
     gateway.restore();
     await phone.sees("Kestral did not receive your last message.");
     assert.equal(await draft(), "typed in a tunnel");
     assert.equal(runs("typed in a tunnel"), 0);
-    await phone.tap("send message");
+    await phone.press("send message");
     await phone.sees("Answer to: typed in a tunnel.");
     assert.equal(runs("typed in a tunnel"), 1);
   });
@@ -287,9 +291,11 @@ try {
       await phone.tap("Add");
     } else {
       await phone.describe("chrome");
-      await phone.tap("Customize and control Google Chrome").catch(async () => phone.tap("More options"));
+      await phone.tap("Customize and control Google Chrome");
       await sleep(2_000);
       await phone.describe("chrome-menu");
+      await phone.native(() => phone.call("POST", "/element", { using: "-android uiautomator",
+        value: 'new UiScrollable(new UiSelector().scrollable(true)).scrollIntoView(new UiSelector().text("Add to Home screen"))' }));
       await phone.tap("Add to Home screen");
       await sleep(3_000);
       await phone.describe("chrome-add");
