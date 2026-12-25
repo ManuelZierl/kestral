@@ -20,6 +20,7 @@ import * as api from "$lib/api";
 import type { GrantView, InstalledApp } from "$lib/api";
 import { apps, appsLoaded } from "$lib/stores/apps";
 import { grants, grantsLoaded } from "$lib/stores/grants";
+import { artifacts, artifactsLoaded } from "$lib/stores/artifacts";
 import { permissionTarget } from "$lib/stores/navigation";
 
 const notes: InstalledApp = {
@@ -96,7 +97,7 @@ describe("GrantPolicyEditor", () => {
     render(GrantPolicyEditor);
 
     const group = within(screen.getByRole("group", { name: "Permissions held by Notes" }));
-    expect(group.getAllByText("Notes: create")).toHaveLength(1);
+    expect(group.getAllByText("Notes: Create")).toHaveLength(1);
     expect(group.getByText("Don’t ask")).toBeTruthy();
     expect(group.getByText("1 earlier audit record")).toBeTruthy();
     expect(group.getByText("1 active")).toBeTruthy();
@@ -112,8 +113,8 @@ describe("GrantPolicyEditor", () => {
     })]);
     render(GrantPolicyEditor);
 
-    await fireEvent.click(screen.getByRole("button", { name: /Edit LLM Provider: llm.generate/ }));
-    const editor = screen.getByRole("form", { name: /Edit LLM Provider: llm.generate/ });
+    await fireEvent.click(screen.getByRole("button", { name: /Edit LLM Provider: Send a request to a model/ }));
+    const editor = screen.getByRole("form", { name: /Edit LLM Provider: Send a request to a model/ });
     for (const name of [/llm-zone:local/, /llm-profile:llm-provider\/local/, /llm-zone:cloud/]) {
       await fireEvent.click(within(editor).getByRole("checkbox", { name }));
     }
@@ -132,7 +133,7 @@ describe("GrantPolicyEditor", () => {
     permissionTarget.set({ request: 1, kind: "grant", grantId: "grant-target" });
     render(GrantPolicyEditor);
 
-    const row = screen.getByRole("button", { name: "Edit Notes: create for Notes" }).closest("li");
+    const row = screen.getByRole("button", { name: "Edit Notes: Create for Notes" }).closest("li");
     expect(row).toBeTruthy();
     await waitFor(() => {
       expect(row?.classList.contains("highlighted")).toBe(true);
@@ -156,8 +157,8 @@ describe("GrantPolicyEditor", () => {
     grants.set([fact({})]);
     render(GrantPolicyEditor);
 
-    await fireEvent.click(screen.getByRole("button", { name: "Edit Notes: create for Notes" }));
-    const editor = screen.getByRole("form", { name: "Edit Notes: create" });
+    await fireEvent.click(screen.getByRole("button", { name: "Edit Notes: Create for Notes" }));
+    const editor = screen.getByRole("form", { name: "Edit Notes: Create" });
     await fireEvent.change(within(editor).getByLabelText("Approval"), { target: { value: "notify" } });
     await fireEvent.click(within(editor).getByRole("button", { name: "Apply change" }));
 
@@ -173,7 +174,7 @@ describe("GrantPolicyEditor", () => {
     grants.set([fact({})]);
     render(GrantPolicyEditor);
 
-    await fireEvent.click(screen.getByRole("button", { name: "Revoke Notes: create for Notes" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Revoke Notes: Create for Notes" }));
     expect(api.revokeGrant).not.toHaveBeenCalled();
 
     await fireEvent.click(screen.getByRole("button", { name: "Revoke" }));
@@ -186,7 +187,7 @@ describe("GrantPolicyEditor", () => {
     render(GrantPolicyEditor);
 
     expect(screen.getByRole("button", {
-      name: "Edit Notes: create for Resources: workspace for Notes",
+      name: "Edit Notes: Create for Resources: workspace for Notes",
     })).toBeTruthy();
   });
 
@@ -194,18 +195,18 @@ describe("GrantPolicyEditor", () => {
     grants.set([fact({})]);
     render(GrantPolicyEditor);
 
-    await fireEvent.click(screen.getByRole("button", { name: "Revoke Notes: create for Notes" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Revoke Notes: Create for Notes" }));
     await fireEvent.click(screen.getByRole("button", { name: "Keep" }));
 
     expect(api.revokeGrant).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "Revoke Notes: create for Notes" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Revoke Notes: Create for Notes" })).toBeTruthy();
   });
 
   it("re-grants a revoked manifest-declared permission in one click", async () => {
     grants.set([fact({ status: "revoked" })]);
     render(GrantPolicyEditor);
 
-    await fireEvent.click(screen.getByRole("button", { name: "Grant Notes: create for Notes again" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Grant Notes: Create for Notes again" }));
 
     expect(api.requestManifestGrant).toHaveBeenCalledWith("notes", notes.manifest.grant_requests[0]);
   });
@@ -214,7 +215,7 @@ describe("GrantPolicyEditor", () => {
     render(GrantPolicyEditor);
 
     expect(screen.getByText("Requested, not granted")).toBeTruthy();
-    await fireEvent.click(screen.getByRole("button", { name: "Grant Notes: create for Notes" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Grant Notes: Create for Notes" }));
 
     expect(api.requestManifestGrant).toHaveBeenCalledWith("notes", notes.manifest.grant_requests[0]);
   });
@@ -222,7 +223,7 @@ describe("GrantPolicyEditor", () => {
   it("issues a custom exact-capability grant with optional reason and expiry", async () => {
     render(GrantPolicyEditor);
 
-    await fireEvent.click(screen.getByRole("button", { name: "Issue grant" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Add permission" }));
 
     expect(api.issueEditorGrant).toHaveBeenCalledWith(expect.objectContaining({
       holder: "notes",
@@ -236,11 +237,11 @@ describe("GrantPolicyEditor", () => {
   it("replaces the exact capability control with provider-wide scope when advanced is selected", async () => {
     render(GrantPolicyEditor);
 
-    await fireEvent.click(screen.getByRole("checkbox", { name: /Advanced: all provider capabilities/ }));
+    await fireEvent.click(screen.getByRole("checkbox", { name: /Advanced: every action of this app/ }));
 
-    expect(screen.queryByLabelText("Capability")).toBeNull();
-    expect(screen.getByText("All current and future capabilities")).toBeTruthy();
-    await fireEvent.click(screen.getByRole("button", { name: "Issue grant" }));
+    expect(screen.queryByLabelText("Action")).toBeNull();
+    expect(screen.getByText("All current and future actions")).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "Add permission" }));
     expect(api.issueEditorGrant).toHaveBeenCalledWith(expect.objectContaining({
       scope: { kind: "all-provider-capabilities", provider: "notes" },
       allow_all_provider_scope: true,
@@ -260,9 +261,9 @@ describe("GrantPolicyEditor", () => {
     render(GrantPolicyEditor);
 
     await fireEvent.click(screen.getByRole("button", {
-      name: "Edit Calendar MCP: create_event for Notes",
+      name: "Edit Calendar MCP: Create event for Notes",
     }));
-    const editor = screen.getByRole("form", { name: "Edit Calendar MCP: create_event" });
+    const editor = screen.getByRole("form", { name: "Edit Calendar MCP: Create event" });
     await fireEvent.change(within(editor).getByLabelText("Approval"), {
       target: { value: "silent" },
     });
@@ -287,12 +288,12 @@ describe("GrantPolicyEditor", () => {
     await fireEvent.change(screen.getByLabelText("App that provides the action"), {
       target: { value: artifactBrowser.manifest.app_id },
     });
-    await fireEvent.click(screen.getByRole("button", { name: "Issue grant" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Add permission" }));
     expect(screen.getByRole("alert").textContent).toContain("Choose access to all artifacts");
     expect(api.issueEditorGrant).not.toHaveBeenCalled();
 
     await fireEvent.click(screen.getByRole("checkbox", { name: /All current and future artifacts/ }));
-    await fireEvent.click(screen.getByRole("button", { name: "Issue grant" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Add permission" }));
     expect(api.issueEditorGrant).toHaveBeenCalledWith(expect.objectContaining({
       scope: {
         kind: "exact-capability",
@@ -317,7 +318,7 @@ describe("GrantPolicyEditor", () => {
 
     expect(screen.getByText("No artifact access")).toBeTruthy();
     await fireEvent.click(screen.getByRole("button", {
-      name: "Edit All Artifacts capabilities for Notes",
+      name: "Edit Artifacts: all current and future actions for Notes",
     }));
     await fireEvent.click(screen.getByRole("checkbox", { name: /All current and future artifacts/ }));
     await fireEvent.click(screen.getByRole("button", { name: "Apply change" }));
@@ -338,7 +339,7 @@ describe("GrantPolicyEditor requested and unavailable permissions", () => {
     permissionTarget.set({ request: 41, kind: "app", appId: "notes" });
     render(GrantPolicyEditor);
 
-    await fireEvent.click(await screen.findByRole("button", { name: "Grant Notes: create for Chat" }));
+    await fireEvent.click(await screen.findByRole("button", { name: "Grant Notes: Create for Chat" }));
 
     expect(screen.getByText("Asked for by Notes")).toBeTruthy();
     expect(api.requestPackagePermission).toHaveBeenCalledWith(entry);
@@ -355,6 +356,30 @@ describe("GrantPolicyEditor requested and unavailable permissions", () => {
 
     expect(screen.queryByRole("button", { name: /again/ })).toBeNull();
     expect(screen.getByText(/no longer has this action/)).toBeTruthy();
+  });
+
+  it("offers neither a purged artifact again nor a requested action that is gone", () => {
+    const wanted = { ...notes.manifest.grant_requests[0], scope: { kind: "exact-capability" as const, provider: artifactBrowser.manifest.app_id, capability: "artifacts.shred" } };
+    apps.set([{ ...notes, manifest: { ...notes.manifest, grant_requests: [wanted] } }, artifactBrowser]);
+    artifacts.set([{ artifact_id: "kept", title: "Kept" }, { artifact_id: "purged", title: "Purged", purge: { version: "1" } }] as never);
+    artifactsLoaded.set(true);
+    const revoked = (id: string) => fact({
+      grant_id: `grant-${id}`,
+      status: "revoked",
+      origin: "user-added",
+      scope: { kind: "exact-capability", provider: artifactBrowser.manifest.app_id, capability: "artifacts.read" },
+      data_scope: { kind: "resources", resource_ids: [id] },
+    });
+    grants.set([revoked("kept"), revoked("purged")]);
+    render(GrantPolicyEditor);
+
+    expect(screen.getAllByRole("button", { name: /again/ })).toHaveLength(1);
+    expect(screen.getByText("The artifact no longer exists or its content was purged.")).toBeTruthy();
+    expect(screen.getByText("Artifacts 1 no longer has this action.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Grant .* for Notes$/ })).toBeNull();
+    expect(screen.getByText("0 active · 2 inactive · 1 requested")).toBeTruthy();
+    artifacts.set([]);
+    artifactsLoaded.set(false);
   });
 
   it("says when the app asked about has no permissions", async () => {
@@ -381,12 +406,21 @@ describe("GrantPolicyEditor requested and unavailable permissions", () => {
     grants.set([]);
     render(GrantPolicyEditor);
 
-    const field = await screen.findByLabelText(/Memory and artifact ids/);
+    const field = await screen.findByLabelText(/Memory name/);
     await waitFor(() => expect((field as HTMLInputElement).value).toBe("memory-ns:memory"));
     await fireEvent.input(field, { target: { value: "memory-ns:other" } });
-    await fireEvent.click(screen.getByRole("button", { name: "Issue grant" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Add permission" }));
 
     expect(screen.getByText(/is not this app's memory/)).toBeTruthy();
     expect(api.issueEditorGrant).not.toHaveBeenCalled();
+
+    artifacts.set([{ artifact_id: "artifact-1", title: "Tax notes" }] as never);
+    await fireEvent.input(field, { target: { value: "memory-ns:memory" } });
+    await fireEvent.click(await screen.findByRole("checkbox", { name: /Tax notes/ }));
+    await fireEvent.click(screen.getByRole("button", { name: "Add permission" }));
+    expect(api.issueEditorGrant).toHaveBeenCalledWith(expect.objectContaining({
+      data_scope: { kind: "resources", resource_ids: ["memory-ns:memory", "artifact-1"] },
+    }));
+    artifacts.set([]);
   });
 });

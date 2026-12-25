@@ -87,7 +87,7 @@ For example, give Finance Local access to a statement
 artifact and a local model. Only an identity created with a local model can be
 asked. To ask from another identity, grant the caller
 Finance Local's exact `identity.ask` capability with no resource scope and
-**Requires approval**. Supply `question` and `artifact_id`. The target must
+**Ask me every time**. Supply `question` and `artifact_id`. The target must
 have its own `artifacts.read` permission for that ID, and its own approved
 `identity.release_summary` permission. Review the proposed summary, recipient
 and source in Trusted Chrome. Deny release if it contains private details.
@@ -134,15 +134,17 @@ the failure counter, not the counted runs.
 
 A run that needs approval does not interrupt you. It appears under **Waiting
 for your approval** on the Routines page and in the pending approvals banner,
-and waits until you choose **Review…** and answer, or the wait time passes.
+and waits until you choose **Review…** and answer, or the wait time passes. The
+banner and the dialog show how much time is left.
 The host must be running to trigger work. A running backend-only server can
 continue with the desktop closed; quitting the only host stops scheduling.
 
 ### Approvals inside a routine
 
-A routine that runs an agent can reach steps with their own **Requires
-approval** permission, such as a tool call. Those steps wait in the same inbox,
-even when no owner is connected. The inbox shows the exact input of each step.
+A routine that runs an agent can reach steps with their own **Ask me every
+time** permission, such as a tool call. Those steps wait in the same inbox,
+even when no owner is connected. The dialog describes each step like any other
+approval, for example the file it would replace, and shows its exact input.
 **Allow once** lets that step run once and the agent continues. **Deny** tells
 the agent that the step was refused; it can finish without it.
 
@@ -174,7 +176,8 @@ The host issues a grant only after a trusted-chrome decision. A grant records:
 - one exact provider capability or all capabilities from one provider;
 - no registered resource scope, an exact set of resource IDs, or explicit
   access to all current and future resources governed by the capability;
-- an interaction policy: silent, notify, or requires approval;
+- an interaction policy: **Don't ask**, **Tell me**, or **Ask me every time**
+  (`silent`, `notify`, and `requires-approval` in manifests);
 - a non-expiring or time-limited duration; and
 - an audit reason.
 
@@ -185,8 +188,8 @@ infer neighboring artifacts. Its
 and its `artifacts.read` capability returns exact-id content plus provenance.
 
 Use **Settings → Permissions** to add, change, or revoke grants. Broader
-provider-wide scope and silent execution carry more authority than an exact,
-approval-required grant. Prefer the narrowest scope that completes the task.
+provider-wide scope and **Don't ask** carry more authority than an exact grant
+that asks every time. Prefer the narrowest scope that completes the task.
 An app manifest may request `all-resources`; this is persistent access to
 resources created later as well as resources that exist now. Trusted chrome
 marks it as broad and leaves it unchecked by default during install review.
@@ -244,7 +247,7 @@ Conversational proposals always start as exact, no-resource, non-expiring,
 approval-required grants. Resource-bound permissions, provider-wide access,
 revocation, and policy or duration changes remain deliberate Settings tasks.
 The user may later change the interaction policy in **Settings → Permissions**.
-For MCP tools, choosing `notify` or `silent` requires an explicit warning
+For MCP tools, choosing **Tell me** or **Don't ask** requires an explicit warning
 acknowledgement because future Chat and LLM-driven calls can then proceed
 without asking first. Kestral also reports when a broader or less interactive
 existing grant already controls the effective policy.
@@ -262,13 +265,12 @@ and leaves it unchecked by default. Each update is a Run. Chat also revalidates
 the update's original grant before every send, so revocation disables stored
 text and a replacement grant does not revive it.
 
-Kestral skips `notify` notices for same-provider surface actions. If the policy
-requires approval, trusted chrome asks you before each invocation, even for
+Kestral skips **Tell me** notices for same-provider surface actions. Under **Ask
+me every time**, trusted chrome asks you before each invocation, even for
 reads and local writes. Every action still
 follows the normal validated Run path and is auditable. Calls from another app,
 Chat or an LLM workflow, an agent, automation, or other programmatic code
-continue to use the grant's configured silent, notify, or approval-required
-policy.
+continue to use the grant's configured policy.
 
 {: .warning }
 For a custom app's own reads and local writes you may see two prompts.
@@ -278,7 +280,8 @@ the invocation when required by the grant. Effect labels come from the app.
 ## Let Chat use artifacts
 
 Choosing an Artifacts capability and choosing which artifacts it may use are
-separate decisions. **All Artifacts capabilities** means query and read; it does
+separate decisions. **Artifacts: all current and future actions** covers query
+and read, and whatever a later version adds; it does
 not by itself authorize any artifact content. Kestral labels that incomplete
 state **No artifact access** rather than treating it as broad data access.
 
@@ -332,8 +335,10 @@ Do not grant an app an arbitrary path. Instead:
 3. Under **App access**, choose the app after **Allow**.
 4. Check only what it needs: **List files**, **Read**, **Read in parts**,
    **Create or replace files**, or **Delete files**. A checked box shows current
-   access; unchecking it revokes that access. The card also lists every app that
-   has access.
+   access; unchecking it revokes that access. If the same permission covers
+   other files or folders, Kestral names them first. The card also lists every
+   app that has access, including through a permission for all files, which you
+   change under **Settings → Permissions**.
 5. Review the resulting entry under **Settings → Permissions**.
 
 A card marked **Missing** points at a file or folder that was moved or deleted.

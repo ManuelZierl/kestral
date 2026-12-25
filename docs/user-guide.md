@@ -517,7 +517,7 @@ curl.exe -fL https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416
 1. Use `chat` for ordinary Chat threads or replace it with a named identity's
    exact `identity.…` app ID. Install `dist` from **Apps**. Keep the
    management permissions exclusive to Documents. Sending a file segment is
-   `silent` because nothing becomes searchable, and listing is `silent` because
+   **Don't ask** because nothing becomes searchable, and so is listing, because
    it only reads this library's names; preview, indexing and removal keep
    per-use approval.
 2. Choose the source. For a file on the host, register it or its folder in
@@ -664,7 +664,7 @@ Before approving, verify:
 - the app requesting authority;
 - the provider and exact capability;
 - any selected file or folder resource;
-- whether calls are silent, notified, or require approval;
+- whether calls run without asking, tell you, or ask every time;
 - the grant duration and stated reason.
 
 Dialogs use names and keep ids under **Ids and details**. Below the name of an
@@ -694,8 +694,8 @@ permission that expires stops showing as active without a reload.
 granted**, what an app or its package asked for and does not have, with a
 **Grant** button. A permission runs as **Ask me every time**, **Tell me** or
 **Don't ask**. Under **Add permission** you tick files, artifacts or models by
-name. A permission about something that no longer exists cannot be granted
-again.
+name. A permission about something that no longer exists, such as a purged
+artifact, cannot be granted.
 
 Kestral remembers a permission you refused, revoked or changed and does not ask
 for it again when it restarts; grant it under **Settings → Permissions** when you
