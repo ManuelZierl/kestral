@@ -258,6 +258,40 @@ describe("SurfaceRenderer routing", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("Cancelled.");
   });
 
+  it("offers the choices of a schema as a menu", async () => {
+    availableCapabilitiesFor.mockResolvedValueOnce([{
+      provider_app_id: "weather",
+      provider_display_name: "Weather",
+      capability: "get_forecast",
+      description: "Forecast",
+      input_schema: {},
+      authorizations: [{ data_scope: { kind: "none" }, condition: "silent" }],
+    }]);
+    const schema = {
+      type: "object",
+      properties: { temperature_unit: { type: "string", enum: ["celsius", "kelvin"] }, day: { type: "integer" } },
+      required: ["temperature_unit"],
+    };
+    render(SurfaceRenderer, { app: app(form, schema), surface: form, onOutcome: () => {} });
+
+    const menu = await screen.findByRole("combobox", { name: "Temperature unit" }) as HTMLSelectElement;
+    await waitFor(() => expect(menu.disabled).toBe(false));
+    await fireEvent.click(screen.getByRole("button", { name: "Forecast" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Temperature unit is required");
+
+    await fireEvent.change(menu, { target: { value: "kelvin" } });
+    await fireEvent.input(screen.getByRole("textbox", { name: "Day" }), { target: { value: "x" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Forecast" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Day must be a whole number");
+    await fireEvent.input(screen.getByRole("textbox", { name: "Day" }), { target: { value: "2" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Forecast" }));
+    await waitFor(() => expect(submitAction).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ input: { temperature_unit: "kelvin", day: 2 } }),
+      expect.anything(),
+    ));
+  });
+
   it("disables a managed-data export form without a covering data authorization", async () => {
     const inputSchema = {
       type: "object",

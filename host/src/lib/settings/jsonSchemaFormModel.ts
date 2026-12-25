@@ -1,4 +1,5 @@
 import type { JsonObject, JsonValue } from "$lib/api";
+import { humanName } from "$lib/apps/humanName";
 
 export interface JsonSchemaField {
   name: string;
@@ -142,12 +143,16 @@ export function parseJsonObjectInput(source: string): JsonObject {
   return object;
 }
 
+/**
+ * The fields of a form: required ones first, then by title. The host does not
+ * keep the order in which a schema lists its properties.
+ */
 export function schemaFields(schema: JsonObject): JsonSchemaField[] {
   const properties = (schema.properties ?? {}) as Record<string, PropertySchema>;
   const required = new Set(((schema.required ?? []) as JsonValue[]).map(String));
-  return Object.entries(properties).map(([name, property]) => ({
+  const fields: JsonSchemaField[] = Object.entries(properties).map(([name, property]) => ({
     name,
-    title: property.title ?? name,
+    title: property.title && property.title !== name ? property.title : humanName(name),
     type: property.type ?? "string",
     input: property["x-kestral-input"] === "multiline" ? "multiline" : "single-line",
     description: property.description ?? "",
@@ -158,6 +163,7 @@ export function schemaFields(schema: JsonObject): JsonSchemaField[] {
     maximum: property.maximum,
     ...(isStringMenu(property) ? { options: property.enum as string[] } : {}),
   }));
+  return fields.sort((a, b) => Number(b.required) - Number(a.required) || a.title.localeCompare(b.title));
 }
 
 export function toInputValue(value: JsonValue | undefined): string {
@@ -172,14 +178,15 @@ export function coerceFieldValue(type: string, rawValue: string): JsonValue {
   const value = rawValue.trim();
   if (type === "integer") {
     const parsed = Number(value);
-    if (!Number.isSafeInteger(parsed)) throw new Error("must be a safe integer");
+    if (!Number.isInteger(parsed)) throw new Error("must be a whole number");
+    if (!Number.isSafeInteger(parsed)) throw new Error("is too large");
     return parsed;
   }
   if (type === "number") {
     const parsed = Number(value);
-    if (!Number.isFinite(parsed)) throw new Error("must be a finite number");
+    if (!Number.isFinite(parsed)) throw new Error("must be a number");
     if (Number.isInteger(parsed) && !Number.isSafeInteger(parsed)) {
-      throw new Error("must be within JavaScript's safe integer range");
+      throw new Error("is too large");
     }
     return parsed;
   }
