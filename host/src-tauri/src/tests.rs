@@ -26,6 +26,7 @@ use std::path::PathBuf;
 use uuid::Uuid;
 mod grounded_chat;
 
+mod app_secrets;
 mod provider_change;
 
 pub(super) struct StartupTestChrome;

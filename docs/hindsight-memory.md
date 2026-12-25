@@ -56,9 +56,8 @@ processes. See Hindsight's model documentation for the full list of providers
 and settings.
 
 Kestral does not start, stop, or update the Hindsight server. Hindsight's own
-API key authentication is not supported yet because packaged MCP backends
-cannot receive broker-managed secrets. Bind the server to loopback or a network
-you trust instead of putting a key in plain configuration.
+API key authentication is not supported by this app yet. Bind the server to
+loopback or a network you trust instead of putting a key in plain configuration.
 
 ## Install and set up
 
@@ -297,8 +296,7 @@ both gone.
   `forget_source`, and `apply_retention`, serve the owner's dashboard and act
   on any namespace. Granting one of them, or a permission for the whole app, to
   Chat, an identity, or Routines lets that holder use it on every namespace.
-- Hindsight API-key authentication is not supported, because packaged
-  backends cannot receive broker-managed secrets.
+- Hindsight API-key authentication is not supported yet.
 - Recalled context reflects the conversation up to its last completed message.
 - The Memory strip remembers each conversation's switch and sync progress in
   Kestral's per-app surface state, which holds at most 2,000 entries. After

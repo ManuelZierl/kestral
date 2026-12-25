@@ -5,8 +5,9 @@ use super::{
     PreparedActivation, Weak,
 };
 use crate::agent_worker::{self, PackageWorkerAgentEngine, WorkerIsolation};
-use app_host_kernel::ids::ArtifactTypeName;
-use app_host_kernel::invocation::{CapabilityOutcome, HandlerFailure};
+use app_host_kernel::errors::KernelError;
+use app_host_kernel::ids::{ArtifactTypeName, SecretName};
+use app_host_kernel::invocation::{CapabilityOutcome, HandlerFailure, InvocationContext};
 use app_host_kernel::primitives::artifact::ArtifactDraft;
 use app_host_kernel::JsonObject;
 use mcp_adapter::{
@@ -92,16 +93,16 @@ impl ActivationPreparation {
                     .artifact_types
                     .first()
                     .map(|declaration| declaration.name.clone());
-                let call = match (&self.app_config, &document.manifest.config_declarations[..]) {
-                    (Some(source), [declaration]) => {
-                        client.as_tool_call_with_meta(app_config_meta(
-                            source.clone(),
-                            self.id.clone(),
-                            declaration.default.clone(),
-                        ))
-                    }
-                    _ => client.as_tool_call(),
+                let config = match (self.app_config, &document.manifest.config_declarations[..]) {
+                    (Some(source), [declaration]) => Some(AppConfigSource {
+                        source,
+                        app_id: self.id.clone(),
+                        default: declaration.default.clone(),
+                    }),
+                    _ => None,
                 };
+                let secrets = deliverable_secrets(backend, &document.manifest.connectors);
+                let call = provider_tool_call(&client, config, secrets);
                 let handlers =
                     handlers_for_capabilities(&document.manifest.capabilities, artifact_type, call);
                 (handlers, Some(client))
@@ -273,31 +274,149 @@ fn resolve_sandboxed_command(command: &str, payload_dir: &Path) -> Result<String
 /// The `tools/call` `_meta` key carrying the provider's own host-stored config.
 const APP_CONFIG_META_KEY: &str = "kestral/app-config";
 
-/// Read the owner's current config for every call, so a saved change applies
-/// to the next call without restarting the backend. Until the owner saves a
-/// value, the backend receives the declaration's default.
-fn app_config_meta(
+/// The `tools/call` `_meta` key carrying the provider's own broker secrets.
+const APP_SECRETS_META_KEY: &str = "kestral/app-secrets";
+
+/// Shorter values are not credentials worth hiding, and replacing them would
+/// corrupt ordinary output.
+const MIN_REDACTED_SECRET_BYTES: usize = 4;
+
+struct AppConfigSource {
     source: Weak<Mutex<HostConfigService>>,
     app_id: String,
     default: Option<Value>,
-) -> ToolCallMeta {
-    Arc::new(move || {
-        let config = source
+}
+
+impl AppConfigSource {
+    /// Read the owner's current config for every call, so a saved change
+    /// applies to the next call without restarting the backend. Until the
+    /// owner saves a value, the backend receives the declaration's default.
+    fn current(&self) -> Result<JsonObject, String> {
+        let config = self
+            .source
             .upgrade()
             .ok_or_else(|| "host app config is unavailable".to_string())?;
         let stored = config
             .lock()
             .map_err(|_| "config lock poisoned".to_string())?
-            .get_app_config(&app_id);
-        let effective = match (&default, stored.is_empty()) {
+            .get_app_config(&self.app_id);
+        Ok(match (&self.default, stored.is_empty()) {
             (Some(Value::Object(default)), true) => default.clone(),
             _ => stored,
-        };
-        Ok(Some(JsonObject::from_iter([(
-            APP_CONFIG_META_KEY.to_string(),
-            Value::Object(effective),
-        )])))
+        })
+    }
+}
+
+/// The secret names a backend may receive: the exact names its own manifest
+/// declares, and only over the stdio pipe of a process this host started. A
+/// packaged HTTP endpoint is another party and never receives them.
+fn deliverable_secrets(
+    backend: &Backend,
+    connectors: &[app_host_kernel::manifest::ConnectorDeclaration],
+) -> Vec<SecretName> {
+    match backend {
+        Backend::McpStdio { .. } | Backend::Executable { .. } => connectors
+            .iter()
+            .flat_map(|connector| connector.secret_names.iter().cloned())
+            .collect(),
+        Backend::None | Backend::McpStreamableHttp { .. } | Backend::AgentWorker { .. } => {
+            Vec::new()
+        }
+    }
+}
+
+/// The values the owner has stored for `names`, from the snapshot the broker
+/// scoped to this invocation. A name without a value is left out, so the
+/// backend can report which one it needs.
+fn stored_secrets<'a>(
+    names: &'a [SecretName],
+    context: &'a InvocationContext,
+) -> Result<Vec<(&'a SecretName, &'a str)>, String> {
+    let mut stored = Vec::new();
+    for name in names {
+        match context.secrets.resolve(name) {
+            Ok(value) => stored.push((name, value)),
+            Err(KernelError::UnknownSecret(_)) => {}
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Ok(stored)
+}
+
+/// The call seam for a packaged backend: the provider's own config and
+/// secrets travel in `_meta`, beside the arguments, and secret values that
+/// come back verbatim are removed before the result leaves the handler.
+fn provider_tool_call(
+    client: &Arc<McpClient>,
+    config: Option<AppConfigSource>,
+    secrets: Vec<SecretName>,
+) -> McpToolCall {
+    if config.is_none() && secrets.is_empty() {
+        return client.as_tool_call();
+    }
+    let names = secrets.clone();
+    let meta: ToolCallMeta = Arc::new(move |context| {
+        let mut meta = JsonObject::new();
+        if let Some(config) = &config {
+            meta.insert(APP_CONFIG_META_KEY.into(), Value::Object(config.current()?));
+        }
+        if !names.is_empty() {
+            let values = stored_secrets(&names, context)?
+                .into_iter()
+                .map(|(name, value)| (name.to_string(), Value::from(value)))
+                .collect();
+            meta.insert(APP_SECRETS_META_KEY.into(), Value::Object(values));
+        }
+        Ok(Some(meta))
+    });
+    let call = client.as_tool_call_with_meta(meta);
+    if secrets.is_empty() {
+        return call;
+    }
+    Arc::new(move |tool, arguments, context| {
+        let result = call(tool, arguments, context);
+        let mut values: Vec<&str> = stored_secrets(&secrets, context)?
+            .into_iter()
+            .map(|(_, value)| value.trim())
+            .filter(|value| value.len() >= MIN_REDACTED_SECRET_BYTES)
+            .collect();
+        // Longest first, so a value contained in another leaves no remainder.
+        values.sort_unstable_by_key(|value| std::cmp::Reverse(value.len()));
+        match result {
+            Ok(result) => Ok(redact_value(result, &values)),
+            Err(error) => Err(redact_text(error, &values)),
+        }
     })
+}
+
+/// Remove verbatim copies of delivered secrets. This stops accidental echoes,
+/// such as an error quoting a request; it cannot stop a backend that encodes
+/// or splits the value first.
+fn redact_text(text: String, secrets: &[&str]) -> String {
+    secrets.iter().fold(text, |text, secret| {
+        if text.contains(secret) {
+            text.replace(secret, "[redacted]")
+        } else {
+            text
+        }
+    })
+}
+
+fn redact_value(value: Value, secrets: &[&str]) -> Value {
+    match value {
+        Value::String(text) => Value::String(redact_text(text, secrets)),
+        Value::Array(items) => items
+            .into_iter()
+            .map(|item| redact_value(item, secrets))
+            .collect(),
+        Value::Object(fields) => Value::Object(
+            fields
+                .into_iter()
+                .map(|(key, value)| (redact_text(key, secrets), redact_value(value, secrets)))
+                .collect(),
+        ),
+        other => other,
+    }
 }
 
 /// Bind each declared capability to a handler that forwards to the backend by
@@ -342,3 +461,6 @@ fn handlers_for_capabilities(
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests;

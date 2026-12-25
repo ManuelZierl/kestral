@@ -1,7 +1,7 @@
 # Web Search
 
-Searches Wikipedia, Stack Overflow or your own SearXNG instance and reads the text
-of a page that a search returned. Each search and page read needs approval by
+Searches Wikipedia, Stack Overflow, your own SearXNG instance or the Brave Search
+API and reads the text of a page that a search returned. Each search and page read needs approval by
 default.
 
 See the [user guide](https://manuelzierl.github.io/kestral/user-guide.html#optional-web-search)

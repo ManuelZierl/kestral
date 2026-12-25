@@ -70,8 +70,10 @@ The install record retains app/version identity, package and manifest digests,
 install time, host-version floor, active state, and verified code revisions. It
 does not persist the approved permission subset separately. Declared secret
 names appear during review, but values are entered later through the app's
-host-owned settings and secret UI; secret values are never part of a package or
-install record.
+host-owned settings under **Settings → Apps**; secret values are never part of a
+package or install record. Uninstalling keeps them unless you choose **Also
+delete stored secrets**. A kept secret is available again to an app you install
+later under the same ID.
 
 For `data.kind = "host-managed"`, review explains direct owning-screen access,
 delegated grants and Runs, retention, reinstall, and explicit purge behavior.
