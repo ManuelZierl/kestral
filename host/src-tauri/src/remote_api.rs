@@ -42,9 +42,8 @@ use crate::approval_facts::ApprovalSources;
 use crate::build_host;
 use crate::chrome::{
     expiry, ChromeRequest, OAuthPublicEvent, PendingApprovals, Removal, ResolvedRequest,
-    TrustedNoticeStore,
-    CHROME_NOTICE_EVENT, CHROME_OAUTH_EVENT, CHROME_REQUEST_EVENT, CHROME_REQUEST_EXPIRED_EVENT,
-    CHROME_REQUEST_RESOLVED_EVENT,
+    TrustedNoticeStore, CHROME_NOTICE_EVENT, CHROME_OAUTH_EVENT, CHROME_REQUEST_EVENT,
+    CHROME_REQUEST_EXPIRED_EVENT, CHROME_REQUEST_RESOLVED_EVENT,
 };
 use crate::remote_auth::{AuthFailure, AuthenticationFinish, RegistrationFinish, RemoteOwnerAuth};
 use crate::{host_paths::HostPaths, ChatStreamEvent, Host, HostState};
