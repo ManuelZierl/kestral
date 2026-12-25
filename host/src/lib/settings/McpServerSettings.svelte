@@ -48,7 +48,6 @@
   async function refreshServers() {
     try {
       servers = await listMcpServers();
-      error = null;
       loaded = true;
     } catch (failure) {
       error = String(failure);
@@ -144,6 +143,8 @@
     try {
       await cancelMcpConnect(serverId);
     } catch (failure) {
+      // Still connecting: what becomes of it is news again.
+      cancellingId = null;
       error = String(failure);
     }
   }

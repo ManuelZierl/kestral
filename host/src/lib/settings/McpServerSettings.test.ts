@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   listMcpServers: vi.fn(),
   connectMcpServer: vi.fn(),
   cancelMcpConnect: vi.fn(),
+  disconnectMcpServer: vi.fn(),
   refreshHost: vi.fn(async () => undefined),
 }));
 
@@ -13,7 +14,7 @@ vi.mock("$lib/api", () => ({
   connectMcpServer: mocks.connectMcpServer,
   cancelMcpConnect: mocks.cancelMcpConnect,
   deleteMcpServer: vi.fn(async () => undefined),
-  disconnectMcpServer: vi.fn(async () => undefined),
+  disconnectMcpServer: mocks.disconnectMcpServer,
   hasMcpHttpAuthSecret: vi.fn(async () => false),
   listMcpServers: mocks.listMcpServers,
   putMcpHttpAuthSecret: vi.fn(async () => undefined),
@@ -84,6 +85,38 @@ describe("McpServerSettings", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Retry connection" }));
     await fireEvent.click(await screen.findByRole("button", { name: "Connect without isolation" }));
     await vi.waitFor(() => expect(mocks.connectMcpServer).toHaveBeenLastCalledWith("local", true));
+  });
+});
+
+describe("McpServerSettings failures", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("keeps saying that a disconnect failed after the list is refreshed", async () => {
+    mocks.listMcpServers.mockResolvedValue([{ ...server, connected: true }]);
+    mocks.disconnectMcpServer.mockRejectedValueOnce(new Error("still running a call"));
+    render(McpServerSettings);
+
+    await fireEvent.click(await screen.findByRole("button", { name: "Disconnect" }));
+
+    await vi.waitFor(() => expect(mocks.listMcpServers).toHaveBeenCalledTimes(2));
+    expect((await screen.findByRole("alert")).textContent).toContain("still running a call");
+  });
+
+  it("reports the connection again when cancelling it did not work", async () => {
+    let fail: (error: Error) => void = () => undefined;
+    mocks.listMcpServers.mockResolvedValue([local]);
+    mocks.connectMcpServer.mockReturnValue(new Promise((_, reject) => { fail = reject; }));
+    mocks.cancelMcpConnect.mockRejectedValueOnce(new Error("no answer"));
+    render(McpServerSettings);
+
+    await fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    await fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    await screen.findByText(/no answer/);
+    fail(new Error("the server crashed"));
+
+    expect(await screen.findByText(/the server crashed/)).toBeTruthy();
   });
 });
 
