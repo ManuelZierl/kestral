@@ -264,9 +264,26 @@ export async function selectChatThread(threadId: string) {
   });
   // The thread itself shows a send that is still open, including one made from
   // another device. Before the host has recorded it, only this browser knows.
-  const open = thread.messages.findLast((message) => message.status === "pending" && message.client_request_id);
+  const open = openMessage(thread.messages);
   const openRequest = open?.client_request_id ?? pendingSend(threadId)?.requestId;
   if (openRequest) void reattachSend(threadId, openRequest, open?.created_at);
+}
+
+/** Follow a reply that started elsewhere, so this page knows the chat is busy. */
+export async function followOpenReply(threadId: string): Promise<void> {
+  if (get(sendingChatThreadIds).has(threadId)) return;
+  try {
+    const { messages } = await getChatThread(threadId);
+    const open = openMessage(messages);
+    if (open?.client_request_id) await reattachSend(threadId, open.client_request_id, open.created_at);
+  } catch (error) {
+    // Deleting still works or explains itself; only the early hint is missing.
+    console.error("Could not check for a running reply", error);
+  }
+}
+
+function openMessage(messages: ChatThread["messages"]) {
+  return messages.findLast((message) => message.status === "pending" && message.client_request_id);
 }
 
 let ensureChatThreadInFlight: Promise<void> | null = null;

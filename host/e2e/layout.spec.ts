@@ -64,7 +64,7 @@ for (const colorScheme of ["light", "dark"] as const) {
         expect(await code.evaluate((block) => block.scrollWidth > block.clientWidth)).toBe(true);
 
         await chat.getByRole("button", { name: "Tools" }).click();
-        await expect(chat.getByText("permissions.list_active", { exact: true })).toBeVisible();
+        await expect(chat.getByText("List the permissions that are in force", { exact: true })).toBeVisible();
         await look("tools");
         await chat.getByRole("button", { name: "Tools" }).click();
         await chat.getByRole("button", { name: "Model context" }).click();
@@ -101,6 +101,26 @@ for (const colorScheme of ["light", "dark"] as const) {
     }
   });
 }
+
+test("forms and filters fit between phone and desktop widths", async ({ chat, kestral }) => {
+  // The identity form needs an app that provides an agent; only the page is told so.
+  await chat.route("**/api/invoke/list_apps", async (route) => {
+    const response = await route.fetch();
+    const apps = await response.json();
+    if (response.ok()) apps[0].manifest.capabilities.push({ ...apps[0].manifest.capabilities[0], name: "agent.run" });
+    await route.fulfill({ response, json: apps });
+  });
+  await chat.setViewportSize({ width: 820, height: 900 });
+  await chat.goto(`${kestral.origin}/#/settings/identities`);
+  await chat.reload();
+  await expect(chat.getByRole("heading", { name: "Create identity" })).toBeVisible();
+  await expectSoundLayout(chat, "identity form at 820px");
+
+  await chat.setViewportSize({ width: 680, height: 900 });
+  await chat.goto(`${kestral.origin}/#/artifacts`);
+  await expect(chat.getByLabel("Made by")).toBeVisible();
+  await expectSoundLayout(chat, "artifact filters at 680px");
+});
 
 test("the composer stays usable above a keyboard that resizes the page", async ({ chat }) => {
   await chat.setViewportSize({ width: 360, height: 740 });

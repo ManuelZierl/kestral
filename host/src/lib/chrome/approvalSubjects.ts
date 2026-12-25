@@ -48,6 +48,14 @@ export function hostActionTitle(capability: CapabilityRef): string | null {
   return HOST_ACTIONS[`${capability.provider}/${capability.capability}`] ?? null;
 }
 
+/** A readable name for an action, for places that show the exact id beside it. */
+export function actionTitle(capability: CapabilityRef): string {
+  const known = hostActionTitle(capability);
+  if (known) return known;
+  const words = capability.capability.split(/[^\p{L}\p{N}]+/u).filter(Boolean).join(" ");
+  return words === "" ? capability.capability : words.charAt(0).toUpperCase() + words.slice(1);
+}
+
 export interface AppSubject {
   id: string;
   name: string;

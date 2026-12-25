@@ -171,7 +171,7 @@ from a cancelled Run are not committed.
 While a reply runs, one bar above the conversation shows what it is waiting
 for, the elapsed time and **Cancel**. You can leave the chat and open it again
 to watch the same reply. Deleting a chat that is still replying offers **Cancel
-and delete**.
+and delete**, also when the reply was started from another browser.
 
 Chat serializes sends within each thread and records a durable request identity
 and lifecycle state before model work begins. If Kestral stops while a request
@@ -189,13 +189,14 @@ attached to it. A reply cut off at a length limit offers **Continue**.
 A cancelled or failed reply keeps the text that had already arrived, followed by
 a note that it is incomplete.
 A failed reply says what went wrong: a refused key, a rate limit, a provider
-error, a redirect, an unreachable or interrupted connection, or an address that
-does not answer like a model API. It links to **Model providers** or
-**Permissions** where one of them can fix it, and to the recorded activity. An
-agent engine's own error is shown with its name, with **Retry with Plain LLM**.
-A selected engine that cannot run is announced above the send button before you
-send. When a model calls a tool with arguments the tool does not accept, the
-model gets the error and can correct itself within the step limit.
+error, a redirect, an unreachable or interrupted connection, data Kestral could
+not read, or an address that does not answer like a model API. It links to
+**Model providers** or **Permissions** where one of them can fix it, and to the
+recorded activity. An agent engine's own error is shown with its name, with
+**Retry with Plain LLM**. A selected engine that cannot run is announced above
+the send button before you send. When a model calls a tool with arguments the
+tool does not accept, the model gets the error and can correct itself within
+the step limit.
 If a model or tool call may have run but Kestral could not record it, the
 reply says so. Restart Kestral and check **System** before sending again.
 

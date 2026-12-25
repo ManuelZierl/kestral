@@ -86,6 +86,7 @@ vi.mock("$lib/stores/chatThreads", async () => {
     createNewChatThread: vi.fn(async () => {}),
     deleteExistingChatThread: vi.fn(async () => {}),
     cancelAndDeleteChatThread: vi.fn(async () => {}),
+    followOpenReply: vi.fn(async () => {}),
     chatSendStartedAt: new Map(),
     renameExistingChatThread: vi.fn(async () => {}),
     selectChatThread: vi.fn(async () => {}),
@@ -139,7 +140,7 @@ const { grantsRevision } = await import("$lib/stores/grants");
 const { hostConfig } = await import("$lib/stores/config");
 const { hostInitialized } = await import("$lib/stores/hostState");
 const { currentTab, records } = await import("$lib/stores/hostState");
-const { appSettingsTarget } = await import("$lib/stores/navigation");
+const { appSettingsTarget, permissionTarget } = await import("$lib/stores/navigation");
 
 function installedChat(): InstalledApp {
   return {
@@ -488,6 +489,25 @@ describe("ChatSurface prompt context", () => {
 
     await fireEvent.keyDown(window, { key: "Escape" });
     expect(context.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("names tools in words and keeps the identifier under Details", async () => {
+    availableCapabilitiesFor.mockResolvedValue([{
+      provider_app_id: "com.example.tasks",
+      provider_display_name: "Tasks",
+      capability: "tasks.create_item",
+      description: "Creates a task. Fails without a title.",
+      input_schema: {},
+      output_schema: null,
+      authorizations: [],
+    } as unknown as import("$lib/api").CapabilityUseView]);
+    seedActiveThread();
+    render(ChatSurface);
+    await fireEvent.click(screen.getByRole("button", { name: "Tools" }));
+
+    expect(await screen.findByText("Tasks create item")).toBeTruthy();
+    expect(screen.queryByText("tasks.create_item")).toBeNull();
+    expect(screen.getByText("com.example.tasks/tasks.create_item").closest("details")).toBeTruthy();
   });
 
   it("removes stale prompt details when the latest refresh fails", async () => {
@@ -913,6 +933,34 @@ describe("ChatSurface composer", () => {
     expect((composer as HTMLTextAreaElement).value).toBe("important message");
   });
 
+  it("leads from a refused send to the permissions of the chat's identity", async () => {
+    getThreadIdentity.mockResolvedValue({ identity_id: "identity-1", display_name: "Researcher", model_access: "local-only" });
+    seedActiveThread(thread({ identity_id: "identity-1" }));
+    sendMessageToActiveThread.mockRejectedValueOnce(new CommandError("command_failed", "no permission covers this run", false));
+    render(ChatSurface);
+    const composer = screen.getByLabelText("chat message");
+    await fireEvent.input(composer, { target: { value: "hello" } });
+    await fireEvent.keyDown(composer, { key: "Enter" });
+
+    expect(await screen.findByText(/No permission covers this run\./)).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "Open Permissions" }));
+    expect(get(permissionTarget)).toMatchObject({ kind: "app", appId: "identity-1" });
+  });
+
+  it("announces a finished reply once, not while it is written", async () => {
+    const question = chatMessage({ id: "m1", role: "user", text: "hi" });
+    seedActiveThread(thread({ messages: [question] }));
+    sendingChatThreadIds.set(new Set(["thread-1"]));
+    render(ChatSurface);
+    const announced = () => screen.queryByText(/^Reply finished\./);
+    expect(announced()).toBeNull();
+
+    activeChatThread.set(thread({ messages: [question, chatMessage({ id: "m2", role: "assistant", text: "Hello there" })] }));
+    sendingChatThreadIds.set(new Set());
+    await vi.waitFor(() => expect(announced()?.textContent).toBe("Reply finished. Hello there"));
+    expect(announced()?.getAttribute("role")).toBe("status");
+  });
+
   it("keeps text typed before the first conversation opened", async () => {
     render(ChatSurface);
     const composer = screen.getByLabelText("chat message") as HTMLTextAreaElement;
@@ -1155,6 +1203,18 @@ describe("ChatSurface thread management", () => {
 
     expect(cancelAndDeleteChatThread).toHaveBeenCalledWith(active.id);
     expect(deleteExistingChatThread).not.toHaveBeenCalled();
+  });
+
+  it("offers to stop a reply that another page started", async () => {
+    const active = thread();
+    seedActiveThread(active);
+    vi.mocked(chatStores.followOpenReply).mockImplementationOnce(async (threadId) => {
+      sendingChatThreadIds.set(new Set([threadId]));
+    });
+    render(ChatSurface);
+
+    await fireEvent.click(screen.getByLabelText("delete chat"));
+    expect(await screen.findByRole("button", { name: "Cancel and delete" })).toBeTruthy();
   });
 });
 
