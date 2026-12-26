@@ -90,14 +90,24 @@ jobs:
           path: evidence
 
   ios:
-    name: iOS Safari
-    runs-on: macos-26
+    name: iOS Safari ${{ matrix.ios }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { ios: "26.5", phone: iPhone 17e, runner: macos-26, xcode: "26.6" }
+          - { ios: "26.2", phone: iPhone 16e, runner: macos-15, xcode: "26.3" }
+    runs-on: ${{ matrix.runner }}
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_${{ matrix.xcode }}.app
     timeout-minutes: 120
     steps:
       # First, because a new phone is busy with itself for some minutes.
       - name: Start an iPhone
         run: |
-          udid="$(xcrun simctl list devices available --json | jq -r '.devices["com.apple.CoreSimulator.SimRuntime.iOS-26-5"][] | select(.name == "iPhone 17e").udid')"
+          runtime="com.apple.CoreSimulator.SimRuntime.iOS-$(tr . - <<< '${{ matrix.ios }}')"
+          udid="$(xcrun simctl list devices available --json |
+            jq -r --arg runtime "$runtime" '.devices[$runtime][] | select(.name == "${{ matrix.phone }}").udid')"
           xcrun simctl bootstatus "$udid" -b
           echo "IPHONE=$udid" >> "$GITHUB_ENV"
       - uses: actions/checkout@v6
@@ -133,5 +143,5 @@ jobs:
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: ios
+          name: ios-${{ matrix.ios }}
           path: evidence
