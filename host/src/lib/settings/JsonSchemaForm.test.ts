@@ -103,4 +103,36 @@ describe("JsonSchemaForm", () => {
     expect(onSubmit).toHaveBeenCalledWith({ label: "" });
     expect(screen.queryByRole("alert")).toBeNull();
   });
+
+  it("refuses to save a choice whose own setting is empty", async () => {
+    const onSubmit = vi.fn();
+    render(JsonSchemaForm, {
+      schema: {
+        type: "object",
+        required: ["service", "address"],
+        properties: {
+          service: { type: "string", title: "Search service", enum: ["public", "own"] },
+          address: { type: "string", title: "Server address", "x-kestral-required-when": { service: ["own"] } },
+        },
+      },
+      initialValue: { service: "public", address: "" },
+      onSubmit,
+    });
+    const service = screen.getByLabelText("Search service");
+    const address = screen.getByLabelText("Server address");
+    const save = screen.getByRole("button", { name: "Save" }).closest("form")!;
+    expect(address.getAttribute("aria-required")).toBeNull();
+    await fireEvent.submit(save);
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+
+    await fireEvent.change(service, { target: { value: "own" } });
+    expect(address.getAttribute("aria-required")).toBe("true");
+    await fireEvent.submit(save);
+    expect(screen.getByRole("alert").textContent).toBe("Server address is required when Search service is own");
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+
+    await fireEvent.input(address, { target: { value: "https://search.example" } });
+    await fireEvent.submit(save);
+    expect(onSubmit).toHaveBeenLastCalledWith({ service: "own", address: "https://search.example" });
+  });
 });

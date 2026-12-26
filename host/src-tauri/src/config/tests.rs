@@ -1769,6 +1769,36 @@ fn update_app_config_validates_against_manifest_schema() {
 }
 
 #[test]
+fn a_setting_another_choice_needs_is_checked_on_save_but_not_for_stored_settings() {
+    let mut service = HostConfigService::default();
+    let mut manifest = test_manifest();
+    manifest.config_declarations[0].json_schema = serde_json::from_value(json!({
+        "type": "object",
+        "properties": {
+            "service": {"type": "string", "title": "Service"},
+            "address": {
+                "type": "string", "title": "Address",
+                "x-kestral-required-when": {"service": ["own"]}
+            },
+        },
+    }))
+    .unwrap();
+    let config: JsonObject =
+        serde_json::from_value(json!({"service": "own", "address": ""})).unwrap();
+    let stored = service.get_app_config("chat");
+    let message = "Address is required when Service is own";
+    let update = service.update_app_config("chat", &manifest, config.clone());
+    assert_eq!(update.unwrap_err(), message);
+    let update =
+        service.compare_and_update_app_config("chat", &manifest, stored.clone(), config.clone());
+    assert_eq!(update.unwrap_err(), message);
+    assert_eq!(service.get_app_config("chat"), stored);
+    // Settings stored before the rule existed are still valid.
+    let kept = service.validate_candidate_app_config("chat", &manifest, config);
+    assert!(kept.is_ok());
+}
+
+#[test]
 fn compare_and_update_app_config_refuses_a_stale_baseline_without_losing_data() {
     let mut service = HostConfigService::default();
     let manifest = test_manifest();

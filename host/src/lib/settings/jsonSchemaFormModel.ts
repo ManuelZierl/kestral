@@ -14,6 +14,8 @@ export interface JsonSchemaField {
   maxLength?: number;
   minimum?: number;
   maximum?: number;
+  /** Must not stay empty once every named setting has one of these values. */
+  requiredWhen?: Record<string, string[]>;
 }
 
 interface PropertySchema {
@@ -26,6 +28,7 @@ interface PropertySchema {
   maximum?: number;
   enum?: unknown;
   "x-kestral-input"?: string;
+  "x-kestral-required-when"?: Record<string, string[]>;
 }
 
 const supportedFieldTypes = new Set(["string", "integer", "number", "boolean"]);
@@ -175,6 +178,7 @@ export function schemaFields(schema: JsonObject): JsonSchemaField[] {
     maxLength: property.maxLength,
     minimum: property.minimum,
     maximum: property.maximum,
+    requiredWhen: property["x-kestral-required-when"],
     ...(isStringMenu(property) ? { options: property.enum as string[] } : {}),
   }));
   return fields.sort((a, b) => Number(b.required) - Number(a.required) || a.title.localeCompare(b.title));
@@ -213,15 +217,32 @@ export function coerceFieldValue(type: string, rawValue: string): JsonValue {
   return rawValue;
 }
 
+/** Whether the values shown now make this field necessary, and which do. */
+export function neededFor(
+  field: JsonSchemaField,
+  fields: JsonSchemaField[],
+  values: Record<string, string>,
+): string | null {
+  const conditions = Object.entries(field.requiredWhen ?? {});
+  if (conditions.length === 0) return null;
+  if (!conditions.every(([name, choices]) => choices.includes(values[name] ?? ""))) return null;
+  return conditions
+    .map(([name]) => `${fields.find((other) => other.name === name)?.title ?? name} is ${values[name]}`)
+    .join(" and ");
+}
+
 export function collectJsonObject(
   schema: JsonObject,
   values: Record<string, string>,
 ): JsonObject {
   const collected: JsonObject = {};
-  for (const field of schemaFields(schema)) {
+  const fields = schemaFields(schema);
+  for (const field of fields) {
     const present = Object.prototype.hasOwnProperty.call(values, field.name);
     const raw = values[field.name] ?? "";
     const blank = raw.trim() === "";
+    const reason = blank ? neededFor(field, fields, values) : null;
+    if (reason) throw new Error(`${field.title} is required when ${reason}`);
     if (!present) {
       if (field.required) throw new Error(`${field.title} is required`);
       continue;

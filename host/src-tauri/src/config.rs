@@ -26,6 +26,7 @@ mod endpoint;
 mod mcp;
 mod probe;
 mod provider_credentials;
+pub(crate) mod required_when;
 mod secret_store;
 
 use endpoint::{
@@ -472,7 +473,7 @@ impl HostConfigService {
         manifest: &AppManifest,
         config: JsonObject,
     ) -> Result<JsonObject, String> {
-        validate_app_config(manifest, app_id, &config)?;
+        validate_saved_app_config(manifest, app_id, &config)?;
         self.persist_app_config(app_id, config)
     }
 
@@ -483,7 +484,7 @@ impl HostConfigService {
         expected: JsonObject,
         config: JsonObject,
     ) -> Result<CompareAppConfigResult, String> {
-        validate_app_config(manifest, app_id, &config)?;
+        validate_saved_app_config(manifest, app_id, &config)?;
         let current = self.get_app_config(app_id);
         if current != expected {
             return Ok(CompareAppConfigResult::Conflict { current });
@@ -1204,6 +1205,20 @@ fn validate_host_config(config: &HostConfig) -> Result<(), String> {
     }
     validate_mcp_gateway_settings(&config.mcp_gateway)?;
     Ok(())
+}
+
+/// What an owner or app may save. Stored settings are held only to the schema.
+fn validate_saved_app_config(
+    manifest: &AppManifest,
+    app_id: &str,
+    config: &JsonObject,
+) -> Result<(), String> {
+    validate_app_config(manifest, app_id, config)?;
+    let missing = manifest
+        .config_declarations
+        .iter()
+        .find_map(|declaration| required_when::missing_setting(&declaration.json_schema, config));
+    missing.map_or(Ok(()), Err)
 }
 
 fn validate_app_config(

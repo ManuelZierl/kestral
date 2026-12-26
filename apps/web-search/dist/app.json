@@ -1,7 +1,7 @@
 {
   "format_version": 1,
   "id": "com.ma-zierl.web-search",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "display_name": "Web Search",
   "description": "Search the web through a service you choose and read selected result pages.",
   "license": "MIT",
@@ -151,6 +151,11 @@
               "type": "string",
               "title": "SearXNG address",
               "maxLength": 2048,
+              "x-kestral-required-when": {
+                "backend": [
+                  "searxng"
+                ]
+              },
               "description": "Your SearXNG instance with JSON output enabled, used by the searxng service. Use https://, or http:// only for localhost."
             },
             "max_results": {
@@ -267,7 +272,7 @@
   "integrity": {
     "algorithm": "sha256",
     "assets": {
-      "backend/server.mjs": "sha256-f84644607c8e076bdbab4b010827719dbaf01596049d64e5048803f4a62eb8f6"
+      "backend/server.mjs": "sha256-453600675de74df067aef04372710b0c5b0c45a1e559566a083b6801336be989"
     }
   }
 }
