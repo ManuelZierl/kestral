@@ -31,7 +31,8 @@ must provide an object-root `inputSchema`; an advertised `outputSchema`, availab
 from newer servers, must also have an object root. Malformed servers and revisions
 outside this supported set fail the connection.
 
-One HTTP, SSE, or stdio JSON-RPC message is limited to 8 MiB, and one complete
+One HTTP, SSE, or stdio JSON-RPC message from a server is limited to 8 MiB; a
+message Kestral sends to a stdio server is limited to 12 MiB. One complete
 paginated tool discovery is limited to 16 MiB and 10,000 tools. Invalid cursors,
 incomplete JSON-RPC responses, and results without a valid MCP content array fail
 closed. Text-only results remain convenient JSON or text values; structured

@@ -50,6 +50,43 @@ fn a_file_write_is_stated_with_its_target_and_text() {
 }
 
 #[test]
+fn a_file_read_is_stated_with_its_name_and_whole_size() {
+    let directory =
+        std::env::temp_dir().join(format!("host-approval-facts-{}", uuid::Uuid::new_v4()));
+    let folder = directory.join("papers");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("report.pdf"), vec![0u8; 3000]).unwrap();
+    let mut registry = FileResourceRegistryService::new(directory.join("resources.json")).unwrap();
+    let resource = registry.register_resource(&folder).unwrap().resource;
+    let sources = ApprovalSources::default();
+    sources.attach(Arc::new(Mutex::new(registry)));
+    let read = |value| {
+        sources
+            .describe(
+                &capability("com.ma-zierl.host.file-broker", "file.read"),
+                &input(value),
+            )
+            .file_read
+    };
+
+    assert_eq!(
+        read(
+            json!({"resource_id": resource.resource_id, "relative_path": "report.pdf", "limit_bytes": 5000})
+        ),
+        Some(FileReadFacts {
+            resource_name: "papers".into(),
+            relative_path: "report.pdf".into(),
+            total_bytes: Some(3000),
+            limit_bytes: 5000,
+        })
+    );
+    let unknown = read(json!({"resource_id": resource.resource_id, "relative_path": "none.pdf"}));
+    assert_eq!(unknown.unwrap().total_bytes, None);
+    assert_eq!(read(json!({"resource_id": "made-up"})), None);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn binary_input_is_stated_by_type_and_size() {
     let facts = ApprovalSources::default().describe(
         &capability("com.example.voice", "speech.transcribe"),

@@ -962,6 +962,26 @@ async fn dispatch(
             )
             .await
         ),
+        "list_surface_file_resources" => done!(crate::list_surface_file_resources(
+            state!(),
+            argument(&arguments, "binding")?
+        )),
+        "put_surface_file_part" => done!(
+            crate::put_surface_file_part(
+                state!(),
+                argument(&arguments, "binding")?,
+                argument(&arguments, "part")?
+            )
+            .await
+        ),
+        "read_surface_file" => done!(
+            crate::read_surface_file(
+                state!(),
+                argument(&arguments, "binding")?,
+                argument(&arguments, "request")?
+            )
+            .await
+        ),
         "managed_data_request" => done!(
             crate::managed_data_request(
                 state!(),
@@ -1167,9 +1187,10 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "set_file_resource_watch" => Some(&["config", "grants"]),
         "grant_artifact_access" => Some(&["grants", "records"]),
         "purge_artifact" | "set_artifact_retention" => Some(&["artifacts"]),
-        "submit_action" | "submit_action_with_progress" | "cancel_surface_action" => {
-            Some(&["artifacts", "records"])
-        }
+        "submit_action"
+        | "submit_action_with_progress"
+        | "cancel_surface_action"
+        | "read_surface_file" => Some(&["artifacts", "records"]),
         "revoke_grant"
         | "request_app_grants"
         | "request_manifest_grant"
@@ -1217,6 +1238,7 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "has_mcp_export_token"
         | "has_mcp_http_auth_secret"
         | "check_credential_store"
+        | "list_surface_file_resources"
         | "list_timed_out_requests"
         | "get_approval_input"
         | "get_app_data_entry"
@@ -1255,6 +1277,7 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "mcp_gateway_status"
         | "open_surface"
         | "plan_managed_app_transition"
+        | "put_surface_file_part"
         | "put_surface_state"
         | "get_system_reset_status"
         | "resolve_approval"

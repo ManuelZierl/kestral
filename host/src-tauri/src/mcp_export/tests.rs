@@ -100,6 +100,10 @@ fn actions_that_need_a_scope_or_host_input_are_not_shared() {
                 "current",
                 serde_json::json!({"type": "object", "properties": {"thread": {"type": "string", "x-kestral-host-input": "current-chat-thread-id"}}}),
             ),
+            declaration(
+                "extract",
+                serde_json::json!({"type": "object", "x-kestral-file-input-v1": true, "properties": {"file": {"type": "string"}}, "required": ["file"]}),
+            ),
         ],
     );
 

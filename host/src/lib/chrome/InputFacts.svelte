@@ -2,6 +2,7 @@
   // What the host knows about the input of an action that waits for approval,
   // in words a person can check. The exact input is shown by ExactInput.
   import type { ApprovalFacts } from "$lib/api";
+  import FileReadPanel from "$lib/chrome/FileReadPanel.svelte";
   import { sizeLabel } from "$lib/chrome/approvalSubjects";
 
   interface Props {
@@ -38,6 +39,7 @@
     {/if}
   </section>
 {/if}
+{#if facts?.file_read}<FileReadPanel read={facts.file_read} />{/if}
 {#each facts?.binary ?? [] as item}
   <p class="consequence">
     Sends {sizeLabel(item.bytes)} of {item.media_type ?? "binary data"} to {providerName}

@@ -353,15 +353,21 @@ the exact folder resource ID; file names, contents, and paths are not included.
 Watching does not grant an app any additional read or write access, and the
 same switch turns it off.
 
+An app's own screen can offer the files and folders you granted it as a list.
+It sees their names, their kind and the operations you allowed, and nothing about
+any other registered file. Without a grant, that list is empty.
+
 The File Broker keeps the canonical path in host-owned settings. Apps receive a
 bounded resource view and must call the broker with the resource ID. When Chat
 may use a resource, the model receives that ID together with the file or folder
 name, so that it can tell resources apart. File errors name the resource and the
 relative path, never the location on the host. Different
 files and folders can be granted to different apps independently.
-One list call accepts at most 1,024 directory entries. Reads and create-or-replace
-writes accept at most 1 MiB per call; register a narrower folder or split larger
-work instead of sending an unbounded broker request. **Read in parts** lets an
+One list call accepts at most 1,024 directory entries. A read returns at most
+1 MiB, or up to 8 MiB if the app asks for that much; the approval names the file
+and says whether the whole file is read. Create-or-replace writes accept at most
+1 MiB per call; register a narrower folder or split larger work instead of
+sending an unbounded broker request. **Read in parts** lets an
 app read a larger file in ranges. The first range returns a file version, and
 Kestral refuses every further range once the file has changed, so an app never
 joins parts of two versions. **Read** does not include it.

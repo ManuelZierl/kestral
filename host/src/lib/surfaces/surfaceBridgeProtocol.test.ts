@@ -60,12 +60,31 @@ describe("parseAppMessage", () => {
       { kind: "data-v2", request: { kind: "begin-batch", mutationId: "batch-1", expectedGeneration: 0, operations: [], documents: [{ kind: "create", stageId: "scene", collection: "scenes", metadata: { title: "One" }, contentLength: 5, contentSha256: `sha256-${"0".repeat(64)}` }, { kind: "update-metadata", collection: "scenes", id: RECORD_ID, expectedRevision: 1, metadata: { title: "Two" } }] } },
       { kind: "data-v2", request: { kind: "append-batch-operations", mutationId: "append-1", batchId: "batch-1", operations: [{ kind: "create", collection: "items", value: { title: "One" } }] } },
       { kind: "data-v2", request: { kind: "append-document-chunk", mutationId: "chunk-1", batchId: "batch-1", documentId: RECORD_ID, chunkIndex: 0, contentBase64: "aGVsbG8=" } },
+      { kind: "list-file-resources" },
+      { kind: "put-file-part", part: { offsetBytes: 0, totalBytes: 5, contentBase64: "aGVsbG8=" } },
+      { kind: "read-file", request: { resourceId: "file-1", relativePath: null, maxBytes: 1024, goal: "Preview" } },
       { kind: "list-artifacts" },
       { kind: "list-events" },
     ];
     for (const op of ops) {
       const result = parseAppMessage(envelope({ type: "request", requestId: 1, op }));
       expect(result.ok, JSON.stringify(op)).toBe(true);
+    }
+  });
+
+  it("rejects malformed file operations", () => {
+    const part = { offsetBytes: 0, totalBytes: 5, contentBase64: "aGVsbG8=" };
+    const request = { resourceId: "file-1", relativePath: null, maxBytes: 1024, goal: "" };
+    for (const op of [
+      { kind: "list-file-resources", appId: "other" },
+      { kind: "put-file-part", part: { ...part, offsetBytes: -1 } },
+      { kind: "put-file-part", part: { ...part, name: "report.pdf" } },
+      { kind: "put-file-part", part: { ...part, contentBase64: "a".repeat(700_000) } },
+      { kind: "read-file", request: { ...request, resourceId: "" } },
+      { kind: "read-file", request: { ...request, maxBytes: 0 } },
+      { kind: "read-file", request: { ...request, holder: "other" } },
+    ]) {
+      expect(parseAppMessage(envelope({ type: "request", requestId: 1, op })).ok, JSON.stringify(op).slice(0, 200)).toBe(false);
     }
   });
 

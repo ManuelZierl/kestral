@@ -215,7 +215,7 @@
   const APPROVAL_SECONDS = 300;
 
   function isSummarised(facts: ApprovalFacts | undefined): boolean {
-    return Boolean(facts?.file_write || facts?.model_request || facts?.binary?.length);
+    return Boolean(facts?.file_write || facts?.file_read || facts?.model_request || facts?.binary?.length);
   }
 
   /** `limit` keeps a wrong clock in this browser from promising more time than there is. */

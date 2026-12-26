@@ -9,7 +9,17 @@ import {
   isRemoteTransport,
   resolveHostResourceUrl,
 } from "$lib/hostTransport";
-import type { GrantEditorRequest, ManagedAppTransitionRequest, ManagedDataCommand, ManagedDataV2Request } from "./hostContract";
+import type {
+  FileReadFacts,
+  GrantEditorRequest,
+  ManagedAppTransitionRequest,
+  ManagedDataCommand,
+  ManagedDataV2Request,
+  SurfaceFilePart,
+  SurfaceFileRequest,
+  SurfaceFileResource,
+  SurfaceFileStatus,
+} from "./hostContract";
 
 // Bundled app adapters may use the same typed host transport without
 // duplicating the invoke boundary.
@@ -18,6 +28,7 @@ export { invoke };
 // The compiler compares the types below with `hostContract.ts`, which is
 // generated from Rust. New types need no copy here; re-export them like these.
 export type {
+  FileReadFacts,
   GrantEditorRequest,
   ManagedAppTransitionRequest,
   ManagedDataCommand,
@@ -27,6 +38,10 @@ export type {
   ManagedDataV2DocumentOperation as ManagedDocumentOperation,
   ManagedDataV2Read,
   ManagedDataV2Request,
+  SurfaceFilePart,
+  SurfaceFileRequest,
+  SurfaceFileResource,
+  SurfaceFileStatus,
 } from "./hostContract";
 
 export type JsonValue =
@@ -859,6 +874,7 @@ export interface ApprovalFacts {
     text: string | null;
     text_truncated: boolean;
   };
+  file_read?: FileReadFacts;
   binary?: Array<{ field: string; media_type: string | null; bytes: number }>;
   /** The input with binary data replaced by its size. */
   outline?: { text: string; truncated: boolean };
@@ -1771,6 +1787,13 @@ export const putSurfaceState = (
   expectedRevision,
   value,
 });
+/** The registered files and folders the app behind this surface may use. */
+export const listSurfaceFileResources = (binding: SurfaceBinding) =>
+  invoke<SurfaceFileResource[]>("list_surface_file_resources", { binding });
+export const putSurfaceFilePart = (binding: SurfaceBinding, part: SurfaceFilePart) =>
+  invoke<SurfaceFileStatus>("put_surface_file_part", { binding, part });
+export const readSurfaceFile = (binding: SurfaceBinding, request: SurfaceFileRequest) =>
+  invoke<SurfaceActionOutcome>("read_surface_file", { binding, request });
 export const requestManagedData = (binding: SurfaceBinding, request: ManagedDataCommand) =>
   invoke<JsonValue>("managed_data_request", { binding, request });
 export const requestManagedDataV2 = (binding: SurfaceBinding, request: ManagedDataV2Request) =>

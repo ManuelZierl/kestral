@@ -983,6 +983,12 @@ pub(crate) fn structural_error(document: &PackageDocument) -> Option<String> {
             document.integrity.algorithm
         ));
     }
+    for capability in &document.manifest.capabilities {
+        let refused = crate::surface_files::declaration_error(&capability.input_schema);
+        if let Some(error) = refused {
+            return Some(format!("capability '{}': {error}", capability.name));
+        }
+    }
     let mut theme_color_names = BTreeSet::new();
     for color in &document.theme_colors {
         if !theme_color_names.insert(color.name.as_str()) {

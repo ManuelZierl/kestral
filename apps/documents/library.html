@@ -8,56 +8,73 @@ fieldset { border: 1px solid var(--color-border, GrayText); border-radius: 12px;
 input, select, button { font: inherit; max-width: 100%; box-sizing: border-box; padding: .4rem .7rem;
   border: 1px solid var(--color-border-strong, GrayText); border-radius: 8px;
   color: var(--color-text, CanvasText); background: var(--color-surface, Canvas) }
-input { display: block; width: 100% }
+input, label > select:not(#format) { display: block; width: 100% }
 button { margin-bottom: .5rem; cursor: pointer }
 button:disabled { opacity: .5; cursor: default }
-progress:not([hidden]) { display: block; width: 100% }
 pre { white-space: pre-wrap; overflow-wrap: anywhere }
 ul { padding: 0; list-style: none }
 li { display: flex; flex-wrap: wrap; gap: .5rem; align-items: baseline; justify-content: space-between }
 li span { overflow-wrap: anywhere; min-width: 0 }
 </style>
 <h1>Documents</h1>
-<p>Preview a registered file or a file on this device locally. A preview is kept for 2 minutes; index it in that time. Indexing replaces the copy for this resource and path. Previews and search results also persist as artifacts. Budgets are in this app's settings.</p>
+<p>Preview a registered file or a file on this device locally. A preview is kept for 2 minutes; index it in that time. Indexing replaces the copy of the same file. Previews and search results also persist as artifacts. Budgets are in this app's settings.</p>
 <form>
 <fieldset><legend>Source</legend>
-<label>Resource ID<input id="resource" maxlength="256"></label>
-<label>Relative path (leave empty for a registered file)<input id="path" maxlength="500"></label>
-<label>Or choose a file on this device (its copy uses resource ID “device” and the file name)<input id="file" type="file"></label>
+<label>Registered file or folder<select id="resource"><option value="">Choose…</option></select></label>
+<button type="button" id="reload">Update list</button>
+<div id="folder" hidden>
+<label>File in this folder<select id="path"><option value="">Choose…</option></select></label>
+<button type="button" id="show">Show files</button>
+</div>
+<button type="button" id="read" disabled>Read file</button>
+<label>Or choose a file on this device<input id="file" type="file"></label>
 <label>Format <select id="format"><option>pdf</option><option>txt</option><option>md</option><option>csv</option><option>xlsx</option><option>docx</option><option>png</option><option>jpg</option><option>jpeg</option></select></label>
 <label>Maximum PDF pages<input id="pages" type="number" min="1" max="50" value="15" required></label>
-<button>Preview</button> <button type="button" id="remove">Remove indexed copy</button>
+<button id="preview" disabled>Preview</button> <button type="button" id="remove" disabled>Remove indexed copy</button>
 </fieldset>
 <button type="button" id="index" disabled>Index preview</button>
 <button type="button" id="cancel" disabled>Cancel preview</button>
 </form>
-<progress hidden></progress>
 <p role="status"></p><pre id="sample"></pre><pre id="gaps"></pre>
 <h2>Indexed documents</h2>
 <button type="button" id="list">Show indexed documents</button>
 <ul id="documents"></ul>
 <script>
-const SEGMENT = 524288;
+const BROKER = "com.ma-zierl.host.file-broker";
 const DEFAULTS = { max_file_kib: 2048, chunk_chars: 1200, excerpts: 6 };
 const $ = selector => document.querySelector(selector);
 const statusText = text => $("p[role]").textContent = text;
 const picked = () => $("#file").files?.[0];
-const source = () => picked() ? { resource_id: "device", path: picked().name }
-  : { resource_id: $("#resource").value.trim(), path: $("#path").value };
-const label = ref => ref.path ? `${ref.resource_id}/${ref.path}` : ref.resource_id;
-let generation = 0, token;
-const uploadId = () => [...crypto.getRandomValues(new Uint32Array(4))].join("-");
-function show(sent, total) {
-  $("progress").hidden = !total;
-  $("progress").max = total || 1;
-  $("progress").value = sent || 0;
+// Kestral lists only what the owner lets this app use.
+let resources = [];
+const chosen = () => resources.find(entry => entry.resource_id === $("#resource").value);
+function source() {
+  if (picked()) return { resource_id: "device", path: picked().name };
+  const resource = chosen();
+  if (!resource) return null;
+  if (resource.kind === "file") return { resource_id: resource.resource_id, path: "" };
+  const path = $("#path").value;
+  return path && !path.endsWith("/") ? { resource_id: resource.resource_id, path } : null;
 }
+function label(ref) {
+  if (ref.resource_id === "device") return `${ref.path} (from this device)`;
+  const name = resources.find(entry => entry.resource_id === ref.resource_id)?.display_name ?? `Unlisted resource ${ref.resource_id}`;
+  return ref.path ? `${name}/${ref.path}` : name;
+}
+// `held` is the file Kestral keeps for the next preview; its content never comes back here.
+let generation = 0, token, held;
 function reset() {
   generation++;
   token = null;
-  show();
   $("#sample").textContent = $("#gaps").textContent = "";
   $("#index").disabled = $("#cancel").disabled = true;
+}
+function show() {
+  const ref = source();
+  $("#folder").hidden = chosen()?.kind !== "directory";
+  $("#read").disabled = !ref || Boolean(picked());
+  $("#remove").disabled = !ref;
+  $("#preview").disabled = !held;
 }
 const REFUSALS = {
   "approval-denied": "You did not approve this action.",
@@ -71,102 +88,171 @@ function result(response) {
     || "Documents does not have permission for this. Check Settings → Permissions.");
   throw Error(outcome?.error?.replace(/^(invocation failed: )?(MCP tool failed: )?/, "") || "The action failed. See System for details.");
 }
-async function own(capability, input) {
-  return result(await window.appHost.invoke({ provider: window.appHost.appId, capability }, input, `Documents: ${capability}`));
+async function own(capability, input, goal) {
+  return result(await window.appHost.invoke({ provider: window.appHost.appId, capability }, input, goal));
 }
 async function budgets() {
   return { ...DEFAULTS, ...await window.appHost.getConfig() };
 }
-function encode(bytes) {
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i, i + 32768));
-  return btoa(binary);
+// Name what is missing, because the person has to allow it elsewhere.
+function broker(response, permission) {
+  if (response.result?.kind === "refused" && !REFUSALS[response.result.reason]) {
+    throw Error(`Allow Documents to “${permission}” for this resource in Settings → File resources.`);
+  }
+  return result(response);
 }
-// Only one 512 KiB segment is in memory at a time; the backend stages them.
-// The File Broker returns further ranges only while the file is unchanged.
-async function open(ref, file) {
-  if (file) return { total: file.size, part: async offset => encode(new Uint8Array(await file.slice(offset, offset + SEGMENT).arrayBuffer())) };
-  const read = async (offset_bytes, file_version) => {
-    const response = await window.appHost.invokeScoped(
-      {provider:"com.ma-zierl.host.file-broker", capability:"file.read-range"},
-      {resource_id:ref.resource_id, relative_path:ref.path || null, offset_bytes, limit_bytes:SEGMENT, file_version},
-      {kind:"resources",resource_ids:[ref.resource_id]}, "Read document for local preview");
-    if (response.result?.kind === "refused" && !REFUSALS[response.result.reason]) throw Error("Allow Documents to “Read in parts” for this resource in Settings → File resources.");
-    return result(response);
+function options(select, first, entries) {
+  const make = (value, text) => {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = text;
+    return option;
   };
-  const first = await read(0, null);
-  return { total: first.total_bytes, part: async offset => (offset ? await read(offset, first.file_version) : first).content_base64 };
+  select.replaceChildren(make("", first), ...entries.map(([value, text]) => make(value, text)));
 }
-$("form").oninput = () => { reset(); statusText(""); };
-$("#file").onchange = () => {
-  const extension = picked()?.name.split(".").pop().toLowerCase();
+async function loadResources() {
+  const before = $("#resource").value;
+  resources = await window.appHost.files.resources();
+  options($("#resource"), "Choose…", resources.map(entry => [entry.resource_id,
+    `${entry.display_name}${entry.kind === "directory" ? " (folder)" : ""}${entry.status === "active" ? "" : " (missing)"}`]));
+  if (resources.some(entry => entry.resource_id === before)) $("#resource").value = before;
+  show();
+  return resources.length;
+}
+const NO_RESOURCES = "Documents may not use any registered file yet. In Settings → File resources, add a file and allow Documents to “Read” it; for a folder also “List files”. Or choose a file on this device.";
+function chooseFormat(name) {
+  const extension = name.split(".").pop().toLowerCase();
   if ([...$("#format").options].some(option => option.value === extension)) $("#format").value = extension;
-};
-// A typed source replaces a chosen file, so Preview and Remove use what is shown last.
-$("#resource").oninput = $("#path").oninput = () => { $("#file").value = ""; };
-$("#cancel").onclick = () => { reset(); statusText("Preview discarded. A running extraction finishes locally; nothing is indexed."); };
-$("form").onsubmit = async event => {
-  event.preventDefault();
+}
+// Runs one step for the source shown now. A newer choice makes its answer irrelevant.
+async function step(waiting, work) {
   reset();
-  const current = generation, ref = source();
-  if (!ref.resource_id) return statusText("Enter a Resource ID or choose a file.");
+  const current = generation;
+  statusText(waiting);
   $("#cancel").disabled = false;
-  statusText("Reading file…");
   try {
+    await work(() => generation === current);
+  } catch (error) { if (generation === current) statusText(error.message); }
+  if (generation === current && !token) $("#cancel").disabled = true;
+  if (generation === current) show();
+}
+function ready(ref, sha256, bytes) {
+  held = { ref, sha256 };
+  statusText(`${label(ref)} is ready (${Math.ceil(bytes / 1024)} KiB). Choose Preview to extract its text.`);
+}
+const tooLarge = (bytes, budget) => Error(`The file has ${Math.ceil(bytes / 1024)} KiB. The Documents settings allow ${budget.max_file_kib} KiB.`);
+function forget() {
+  held = null;
+  reset();
+  statusText("");
+  show();
+}
+$("#format").oninput = $("#pages").oninput = () => { reset(); statusText(""); };
+$("#file").onchange = () => {
+  forget();
+  const file = picked();
+  if (!file) return;
+  $("#resource").value = "";
+  show();
+  chooseFormat(file.name);
+  return step("Reading file…", async live => {
+    const budget = await budgets(), ref = source();
+    if (!file.size) throw Error("The file is empty.");
+    if (file.size > budget.max_file_kib * 1024) throw tooLarge(file.size, budget);
+    const { sha256 } = await window.appHost.files.put(file);
+    if (live()) ready(ref, sha256, file.size);
+  });
+};
+// A registered source replaces a chosen file, so Preview and Remove use what is shown last.
+$("#resource").onchange = () => {
+  $("#file").value = "";
+  options($("#path"), "Choose…", []);
+  forget();
+  if (chosen()?.kind === "file") chooseFormat(chosen().display_name);
+  if (chosen()?.kind === "directory") statusText("Choose Show files to pick a file in this folder.");
+};
+$("#path").onchange = () => {
+  forget();
+  const path = $("#path").value;
+  if (path.endsWith("/")) statusText(`Choose Show files to open ${path}`);
+  else chooseFormat(path);
+};
+$("#reload").onclick = async () => {
+  try { statusText(await loadResources() ? "" : NO_RESOURCES); } catch (error) { statusText(error.message); }
+};
+$("#show").onclick = () => {
+  const resource = chosen(), folder = $("#path").value.endsWith("/") ? $("#path").value.slice(0, -1) : "";
+  held = null;
+  return step("Waiting for your approval in Kestral…", async live => {
+    const { entries } = broker(await window.appHost.invokeScoped({ provider: BROKER, capability: "file.list" },
+      { resource_id: resource.resource_id, relative_path: folder || null },
+      { kind: "resources", resource_ids: [resource.resource_id] }, "Show the files in this folder"), "List files");
+    if (!live()) return;
+    const files = entries.filter(entry => entry.kind === "file" || entry.kind === "directory")
+      .map(entry => entry.kind === "directory" ? [`${entry.path}/`, `${entry.path}/ (folder)`] : [entry.path, entry.path]);
+    options($("#path"), files.length ? "Choose…" : "No files here", files);
+    statusText(folder ? `Showing ${folder}. Choose Show files again to go back to the top.` : "");
+  });
+};
+$("#read").onclick = () => {
+  const ref = source();
+  held = null;
+  return step("Waiting for your approval in Kestral…", async live => {
     const budget = await budgets();
-    const { total, part } = await open(ref, picked());
-    if (generation !== current) return;
-    if (!total) throw Error("The file is empty.");
-    if (total > budget.max_file_kib * 1024) throw Error(`The file exceeds the ${budget.max_file_kib} KiB budget in Documents settings.`);
-    const parts = Math.ceil(total / SEGMENT);
-    const upload = uploadId();
-    let preview;
-    for (let offset = 0; offset < total; offset += SEGMENT) {
-      const number = offset / SEGMENT + 1, last = number === parts;
-      if (parts > 1) show(offset, total);
-      statusText(last ? "Confirm in Kestral. Text is extracted on this device after that…" : `Sending part ${number} of ${parts}. Confirm each part in Kestral…`);
-      const input = { ...ref, upload, offset, total_bytes: total, content_base64: await part(offset) };
-      if (generation !== current) return;
-      if (last) preview = await own("preview", { ...input, format: $("#format").value, pages: $("#pages").valueAsNumber, chunk_chars: budget.chunk_chars });
-      else await own("stage", input);
-      if (generation !== current) return;
-    }
-    show();
+    const file = broker(await window.appHost.files.read(
+      { resourceId: ref.resource_id, relativePath: ref.path, maxBytes: budget.max_file_kib * 1024 },
+      "Read this file for a preview"), "Read");
+    if (!live()) return;
+    if (!file.total_bytes) throw Error("The file is empty.");
+    if (file.truncated) throw tooLarge(file.total_bytes, budget);
+    ready(ref, file.sha256, file.total_bytes);
+  });
+};
+$("#cancel").onclick = () => { reset(); show(); statusText("Preview discarded. A running extraction finishes locally; nothing is indexed."); };
+$("form").onsubmit = event => {
+  event.preventDefault();
+  const file = held;
+  if (!file) return statusText("Choose a file first.");
+  return step("Confirm in Kestral. Text is extracted on this device after that…", async live => {
+    const { chunk_chars } = await budgets();
+    if (!live()) return;
+    const preview = await own("preview", { ...file.ref, file: file.sha256, format: $("#format").value,
+      pages: $("#pages").valueAsNumber, chunk_chars }, `Preview ${label(file.ref)}`);
+    if (!live()) return;
     token = preview.token;
     $("#index").disabled = false;
     const missed = preview.gaps.length ? `; ${preview.gaps.length} unread region(s)` : "";
-    statusText(`${preview.count} chunks of ${label(ref)} for ${preview.owner}${missed}. Review the sample and index it within 2 minutes.`);
+    statusText(`${preview.count} chunks of ${label(file.ref)} for ${preview.owner}${missed}. Review the sample and index it within 2 minutes.`);
     $("#sample").textContent = preview.preview.map(([where,method,start,text])=>`${where} · ${method} · ${start}\n${text}`).join("\n\n");
     if (preview.gaps.length) $("#gaps").textContent = "Not read (needs vision):\n" + preview.gaps.map(([where, why]) => `${where} · ${why}`).join("\n");
-  } catch (error) { if (generation === current) { show(); statusText(error.message); } }
+  });
 };
-async function change(action, input, ref) {
+async function change(action, input, ref, goal) {
   reset();
   $("fieldset").disabled = true;
   statusText("Waiting for your confirmation in Kestral…");
   try {
-    const receipt = await own(action, input);
+    const receipt = await own(action, input, goal);
     statusText(`${label(ref)}: indexed ${receipt.indexed} chunks; removed ${receipt.removed}.`);
     // A shown list would be out of date; listing again is the person's choice.
     $("#documents").replaceChildren?.();
   } catch (error) { statusText(error.message); }
-  finally { $("fieldset").disabled = false; }
+  finally { $("fieldset").disabled = false; show(); }
 }
 $("#index").onclick = async () => {
-  const current = generation, chosen = token, ref = source();
+  const current = generation, preview = token, { ref } = held;
   let excerpts;
   try { ({ excerpts } = await budgets()); } catch (error) { return statusText(error.message); }
-  if (generation === current) return change("index", { token: chosen, excerpts }, ref);
+  if (generation === current) return change("index", { token: preview, excerpts }, ref, `Index ${label(ref)}`);
 };
 $("#remove").onclick = () => {
   const ref = source();
-  if (!ref.resource_id) return statusText("Enter a Resource ID or choose a file.");
-  return change("remove", ref, ref);
+  if (ref) return change("remove", ref, ref, `Remove the indexed copy of ${label(ref)}`);
 };
 $("#list").onclick = async () => {
   statusText("Waiting for your confirmation in Kestral…");
   try {
-    const { documents, omitted } = await own("list", {});
+    const { documents, omitted } = await own("list", {}, "Show indexed documents");
     $("#documents").replaceChildren(...documents.map(entry => {
       const item = document.createElement("li"), name = document.createElement("span"), button = document.createElement("button");
       const ref = { resource_id: entry.resource_id, path: entry.path };
@@ -174,7 +260,7 @@ $("#list").onclick = async () => {
       button.type = "button";
       button.textContent = "Remove";
       button.setAttribute("aria-label", `Remove ${label(ref)}`);
-      button.onclick = () => change("remove", ref, ref);
+      button.onclick = () => change("remove", ref, ref, `Remove the indexed copy of ${label(ref)}`);
       item.append(name, button);
       return item;
     }));
@@ -194,4 +280,5 @@ $("#list").onclick = async () => {
 };
 // The host shows the surface only after this handshake; without it the frame is stopped.
 window.appHost.ready();
+loadResources().then(count => { if (!count && !held) statusText(NO_RESOURCES); }, error => statusText(error.message));
 </script></html>
