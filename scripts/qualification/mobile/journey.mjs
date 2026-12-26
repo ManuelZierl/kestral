@@ -159,9 +159,9 @@ async function pair() {
   // A new Chrome sometimes starts in its overview of open tabs.
   if (!ios) await phone.tap("Kestral, tab", 3_000).catch(() => {});
   await layout("sign in");
-  // A new Safari points at its menu with a tip that lies over the page.
-  if (ios) await phone.tap("Close", 5_000).catch(() => console.log("Safari showed no tip"));
   for (let attempt = 1; ; attempt += 1) {
+    // A new Safari points at its menu with a tip that lies over the page.
+    if (ios) await phone.tap("Close", 10_000).catch(() => console.log("Safari showed no tip"));
     if (ios) await enrollFace();
     await phone.web((code) => {
       const field = document.querySelector("input.code");
@@ -169,10 +169,19 @@ async function pair() {
       field.dispatchEvent(new Event("input", { bubbles: true }));
       field.scrollIntoView({ block: "center" });
     }, backend.pairingCode());
-    await phone.press("Pair this browser");
+    try {
+      await phone.press("Pair this browser");
+    } catch (error) {
+      // The tip can also appear late.
+      if (!ios || attempt === 5) throw error;
+      continue;
+    }
     await passkey("create");
-    const refused = await phone.web(() => document.body.innerText.includes("No passkey was created."));
-    if (!refused) break;
+    const outcome = await until("an answer to the passkey", () => phone.web(() => {
+      const shown = document.body.innerText;
+      return shown.includes("No passkey was created.") ? "refused" : !shown.includes("Connect to your host") && "paired";
+    }));
+    if (outcome === "paired") break;
     if (!ios || attempt === 5) throw new Error("the phone created no passkey");
     console.log("the simulator did not know its Face ID yet");
   }
@@ -449,7 +458,7 @@ try {
     await phone.sees("All chats");
   });
   await check("signing out leaves no conversation behind", async () => {
-    await phone.press("Sign out");
+    await phone.press("Sign out", { leaves: true });
     await phone.tap("OK");
     await phone.sees("Connect to your host");
     await phone.web(() => history.back());

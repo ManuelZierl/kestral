@@ -40,6 +40,21 @@ function locate(label) {
   return { x: x * devicePixelRatio, y: (y - seenFrom) * devicePixelRatio };
 }
 
+/** Runs in the page: remember whether the next tap reaches this control. */
+function awaitTap(label) {
+  const name = (node) => (node.getAttribute("aria-label") ?? node.innerText).trim().split("\n")[0];
+  const reached = (event) => {
+    const node = event.target.closest?.("button, a, textarea, input, [role=button], label");
+    return !!node && name(node) === label;
+  };
+  const tap = window.lastTap = {};
+  for (const [kind, key] of [["touchstart", "touched"], ["click", "clicked"]]) {
+    document.addEventListener(kind, (event) => {
+      if (window.lastTap === tap) tap[key] ||= reached(event);
+    }, { capture: true, once: true });
+  }
+}
+
 const platforms = {
   ios: {
     capabilities: {
@@ -183,12 +198,26 @@ export async function connectPhone({ platform, server, capabilities, output }) {
         return true;
       }, timeoutMs);
     },
-    /** Touch a control of the page. */
-    async press(label, timeoutMs) {
+    /**
+     * Touch a control of the page. `leaves` says that the page cannot answer
+     * afterwards, for example because it asks for a confirmation.
+     */
+    async press(label, { timeoutMs, leaves = false } = {}) {
       if (platform === "ios") {
-        await until(`the ${label} control`, () => phone.web(locate, label), timeoutMs);
-        // A row reads its whole content out, so its label only starts with the title.
-        return phone.tap(label, 5_000).catch(() => phone.tap(label, timeoutMs, "BEGINSWITH"));
+        for (let attempt = 1; attempt <= 3; attempt += 1) {
+          await until(`the ${label} control`, () => phone.web(locate, label), timeoutMs);
+          await phone.web(awaitTap, label);
+          // A row reads its whole content out, so its label only starts with the title.
+          await phone.tap(label, 5_000).catch(() => phone.tap(label, timeoutMs, "BEGINSWITH"));
+          if (leaves) return;
+          const tap = await until("the tap", () => phone.web(() => window.lastTap?.clicked && window.lastTap), 3_000)
+            .catch(() => phone.web(() => window.lastTap ?? { clicked: true }));
+          if (tap.clicked) return;
+          if (tap.touched) throw new Error(`the page ignored a tap on ${label}`);
+          // While the keyboard is open, iOS can report where the control used to be.
+          console.log(`tap ${attempt} went past ${label}`);
+        }
+        throw new Error(`could not hit ${label}`);
       }
       // Chrome does not always describe its page to UiAutomator, so measure it.
       let last;
