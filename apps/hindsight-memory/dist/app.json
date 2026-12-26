@@ -1199,7 +1199,7 @@
     "algorithm": "sha256",
     "assets": {
       "backend/adapters.mjs": "sha256-878776cb71056a4c64079ffbaba4dec3528360d7034cd551359b7086e47e37b3",
-      "backend/hindsight.mjs": "sha256-11e2b9673f7d8d2665e4b1321c22d501e4f0359ff6ba49ed44a4daa03343be4f",
+      "backend/hindsight.mjs": "sha256-fa6dbe51db4fb3e92c3725585371971e592d3cf8e52ae601a83c794402ea1455",
       "backend/migrate.mjs": "sha256-1499511fa40f4fc60f9144136f9175e646dfec7290743a755b83f76511d3982c",
       "backend/server.mjs": "sha256-f34ddcde33d6394fa18e544fba63b4c3f15975f0ce196243a409665ec2d7930d",
       "backend/service.mjs": "sha256-51f71159ffce9dbb61a243842522cbf167bae66690f532be6de0d649adfec293",

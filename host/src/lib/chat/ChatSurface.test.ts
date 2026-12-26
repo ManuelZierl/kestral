@@ -265,7 +265,7 @@ describe("ChatSurface tool discovery", () => {
       authorizations: [{ condition: "requires-approval", data_scope: {kind: "none"} }],
     }]);
     return vi.spyOn(microphone, "record").mockImplementationOnce(async (_, started) =>
-      new Promise(resolve => started(() => resolve({ audio_base64: "YWJj", mime_type: "audio/webm" }))));
+      new Promise(resolve => started(() => resolve({ audio_base64: "YWJj", mime_type: "audio/webm" }), {} as MediaStream)));
   }
 
   it("folds the chat controls behind an Options button that announces its state", async () => {

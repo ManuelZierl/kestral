@@ -730,3 +730,17 @@ test("the migration command speaks the Kestral protocol", async (t) => {
   assert.deepEqual((await run({ protocol_version: 1, from_format_version: 1, to_format_version: 1 })).result, { protocol_version: 1, format_version: 1 });
   assert.match((await run({ protocol_version: 1, from_format_version: 1, to_format_version: 2 })).error.message, /no migration/);
 });
+
+test("a server error is a plain sentence without request paths", async () => {
+  const answer = async (body, init) => {
+    const client = createHindsightClient("http://127.0.0.1:1", { fetchImpl: async () => new Response(body, init) });
+    return client.recall("bank", {}).then(() => assert.fail("the request must fail"), (error) => error.message);
+  };
+  assert.equal(await answer('{"detail":"The database is locked"}', { status: 500 }),
+    "The Hindsight server had a problem (HTTP 500). Check its log, then try again. Details: The database is locked");
+  assert.equal(await answer("<html>Bad gateway</html>", { status: 502 }),
+    "The Hindsight server had a problem (HTTP 502). Check its log, then try again.");
+  assert.match(await answer('{"detail":[{"msg":"query is too long"}]}', { status: 422 }), /^The Hindsight server refused the request \(HTTP 422\)\..*query is too long/);
+  assert.equal(await answer("<html>Router</html>", { status: 200 }),
+    "The server at http://127.0.0.1:1 did not answer like a Hindsight server. Check its address in the app.");
+});
