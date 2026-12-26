@@ -17,6 +17,8 @@ export interface ApprovalDirectory {
   artifacts: Artifact[];
   resources: TrustedFileResourceView[];
   identities: Identity[];
+  /** Some list was never read, so an absent entry proves nothing yet. */
+  incomplete?: boolean;
 }
 
 export const EMPTY_DIRECTORY: ApprovalDirectory = {
@@ -33,6 +35,7 @@ const ARTIFACTS = "com.ma-zierl.kestral-artifacts";
 const HOST_ACTIONS: Record<string, string> = {
   "com.ma-zierl.host.file-broker/file.list": "List the files in a folder",
   "com.ma-zierl.host.file-broker/file.read": "Read a file",
+  "com.ma-zierl.host.file-broker/file.read-range": "Read part of a file",
   "com.ma-zierl.host.file-broker/file.create-or-replace": "Create or replace a file",
   "com.ma-zierl.host.file-broker/file.delete": "Delete a file",
   "com.ma-zierl.kestral-artifacts/artifacts.query": "Search your artifacts",
@@ -42,7 +45,24 @@ const HOST_ACTIONS: Record<string, string> = {
   "com.ma-zierl.host.permissions/permissions.list_requestable": "List the permissions that can be asked for",
   "llm-provider/llm.generate": "Send a request to a model",
   "chat/chat.inject_user_context": "Add text to your next chat message",
+  "chat/chat.propose_draft": "Suggest a draft in a chat",
+  "chat/chat.list_threads": "List your chats",
+  "chat/chat.read_thread": "Read a chat",
 };
+
+/** The apps Kestral ships with, whose names are Kestral's own. */
+const BUNDLED_APPS = new Set([
+  "chat",
+  "llm-provider",
+  "routines",
+  FILE_BROKER,
+  ARTIFACTS,
+  "com.ma-zierl.host.permissions",
+]);
+
+export function isBundledApp(id: string): boolean {
+  return BUNDLED_APPS.has(id);
+}
 
 export function hostActionTitle(capability: CapabilityRef): string | null {
   return HOST_ACTIONS[`${capability.provider}/${capability.capability}`] ?? null;
@@ -71,6 +91,9 @@ export function appSubject(id: string, fallbackName: string, directory: Approval
     return { id, name: identity.display_name, provenance: "One of your identities", selfNamed: false };
   }
   const app = directory.apps.find((entry) => entry.id === id);
+  if (!app && directory.incomplete) {
+    return { id, name: fallbackName, provenance: "Kestral has not looked this app up yet", selfNamed: false };
+  }
   if (app?.bundled) {
     return { id, name: app.display_name, provenance: "Part of Kestral", selfNamed: false };
   }
@@ -106,10 +129,17 @@ export interface Named {
   name: string;
 }
 
-/** What an app keeps for itself: "tasks saved by Daily Review". */
+/** What an app keeps for itself: "tasks saved by Daily Review", or one entry of it. */
 export function appDataName(id: string, appName: (appId: string) => string | undefined): string | null {
-  const data = /^app-data:([^:]+):(.+)$/.exec(id);
-  return data ? `${data[2]} saved by ${appName(data[1]) ?? data[1]}` : null;
+  const data = /^app-data:([^:]+):([^:]+)(:(?:record|document):.+)?$/.exec(id);
+  if (!data) return null;
+  const collection = `${data[2]} saved by ${appName(data[1]) ?? data[1]}`;
+  return data[3] ? `One entry in ${collection}` : collection;
+}
+
+/** Whether an id names one stored entry of an app, whose content the host can quote. */
+export function isStoredEntry(id: string): boolean {
+  return /^app-data:[^:]+:[^:]+:(?:record|document):[^:]+$/.test(id);
 }
 
 /** A registered file or folder, an artifact, app data, an identity or a model. */
@@ -120,7 +150,8 @@ export function namedResource(id: string, directory: ApprovalDirectory): Named |
   }
   const artifact = directory.artifacts.find((entry) => entry.artifact_id === id);
   if (artifact) {
-    const producer = artifact.provenance.produced_by;
+    const by = artifact.provenance.produced_by;
+    const producer = directory.apps.find((app) => app.id === by)?.display_name ?? by;
     return { id, name: `Artifact “${artifact.title}” (title written by ${producer})` };
   }
   const identity = directory.identities.find((entry) => entry.id === id);
@@ -148,12 +179,13 @@ export function scopeText(
 ): ScopeText {
   if (scope.kind === "none") return { summary: dataScopeLabel(scope), ids: [] };
   if (scope.kind === "all-resources") {
+    const count = (known: unknown[]) => directory.incomplete ? "" : ` (${known.length} now)`;
     if (provider === ARTIFACTS) {
-      return { summary: `All current and future artifacts (${directory.artifacts.length} now)`, ids: [] };
+      return { summary: `All current and future artifacts${count(directory.artifacts)}`, ids: [] };
     }
     if (provider === FILE_BROKER) {
       return {
-        summary: `All current and future registered files and folders (${directory.resources.length} now)`,
+        summary: `All current and future registered files and folders${count(directory.resources)}`,
         ids: [],
       };
     }
@@ -169,6 +201,11 @@ export function scopeText(
     summary: `${ids.length} ${noun}: ${named.slice(0, LISTED).join(", ")} and ${ids.length - LISTED} more`,
     ids,
   };
+}
+
+/** Exact ids with their names, as details rows. */
+export function resourceRows(ids: string[], directory: ApprovalDirectory): [string, string][] {
+  return ids.map((id) => [namedResource(id, directory)?.name ?? "Resource", id]);
 }
 
 /** Known things an action input refers to by id. */

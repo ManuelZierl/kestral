@@ -2,7 +2,7 @@
   import { onMount } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import { listFileResources, type FileResourceView } from "$lib/api";
-  import { humanName } from "$lib/apps/humanName";
+  import { actionLabel } from "$lib/system/actionLabel";
   import { dataScopeCovers, scopeCovers } from "$lib/apps/appMetadata";
   import { apps } from "$lib/stores/apps";
   import { artifacts } from "$lib/stores/artifacts";
@@ -125,10 +125,6 @@
     });
   }
 
-  function appName(appId: string): string {
-    return $apps.find((app) => app.manifest.app_id === appId)?.manifest.display_name ?? appId;
-  }
-
   function holderName(routine: Routine): string {
     const id = routine.spec.identity_id;
     return id ? identities.find((identity) => identity.id === id)?.display_name ?? "a deleted identity" : "Routines";
@@ -178,7 +174,7 @@
       <ul>
         {#each pending as request (request.run_id)}
           <li>
-            <span><strong>{request.routine_name}</strong> wants to use {humanName(request.capability.capability)}. Expires {localTime(request.expires_at)}.</span>
+            <span><strong>{request.routine_name}</strong> asks for: {actionLabel(request.capability, { apps: $apps, identities: [] })}. Expires {localTime(request.expires_at)}.</span>
             <button type="button" onclick={() => routineReview.set(request.run_id)}>Review…</button>
           </li>
         {/each}
@@ -205,7 +201,7 @@
             <strong>{routine.paused ? "Paused" : "Active"}</strong>
           </div>
           <p class="schedule">{schedule(routine)}</p>
-          <p class="muted">{humanName(routine.spec.capability.capability)} ({appName(routine.spec.capability.provider)}), as {holderName(routine)}. {describeBudget(routine.spec.budget)}.</p>
+          <p class="muted">{actionLabel(routine.spec.capability, { apps: $apps, identities: [] })}, as {holderName(routine)}. {describeBudget(routine.spec.budget)}.</p>
           {#if routine.pause_reason}<p class="muted">Reason: {routine.pause_reason}</p>{/if}
           {#if freesAt !== null}<p class="muted">The run limit is used up. A slot is free at {localTime(freesAt)}.</p>{/if}
           {#if !permitted(routine)}

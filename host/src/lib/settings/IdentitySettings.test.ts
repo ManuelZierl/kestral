@@ -115,6 +115,14 @@ describe("IdentitySettings", () => {
     }));
   });
 
+  it("says that an identity cannot run once its model connector was deleted", async () => {
+    listConnectorConfigs.mockResolvedValue([]);
+    render(IdentitySettings);
+
+    expect(await screen.findByText(/model connector llm:research was deleted/)).toBeTruthy();
+    expect(screen.queryByText("Cannot run: permission missing.")).toBeNull();
+  });
+
   it("deletes an identity through the host contract", async () => {
     vi.stubGlobal("confirm", () => true);
     render(IdentitySettings);

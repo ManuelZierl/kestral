@@ -557,7 +557,7 @@ curl.exe -fL https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416
 1. Use `chat` for ordinary Chat threads or replace it with a named identity's
    exact `identity.…` app ID. Install `dist` from **Apps**. Keep the
    management permissions exclusive to Documents. Sending a file segment is
-   `silent` because nothing becomes searchable, and listing is `silent` because
+   **Don't ask** because nothing becomes searchable, and so is listing, because
    it only reads this library's names; preview, indexing and removal keep
    per-use approval.
 2. Choose the source. For a file on the host, register it or its folder in
@@ -704,15 +704,20 @@ Before approving, verify:
 - the app requesting authority;
 - the provider and exact capability;
 - any selected file or folder resource;
-- whether calls are silent, notified, or require approval;
+- whether calls run without asking, tell you, or ask every time;
 - the grant duration and stated reason.
 
 Dialogs use names and keep ids under **Ids and details**. Below the name of an
 app that does not ship with Kestral, the dialog says where it comes from and
 that the app chose the name itself. A file write shows the folder, the file
-name, whether it replaces a file and the new text; binary input is described by
-type and size. A request to a model or agent shows the message being sent, with
-the JSON under **Exact input as JSON**. **Exact input** shows what is sent.
+name, whether it replaces a file and the new text; if Kestral cannot tell, it
+says that the file may be replaced. Binary input is described by type and size,
+next to the other fields. A request to a model or agent shows the message being
+sent and names the other fields of the input. The JSON itself is under **Exact
+action input** or **Exact input as JSON**. A large one starts as a preview of
+its first 4 KB; **Show complete input** loads the rest.
+When a request is about one entry that Kestral stores for an app, such as a
+task, the dialog quotes the entry's fields as the app stored them.
 **Grant selected** stays unavailable until something is ticked.
 
 **Escape** or **Review later** sets a request aside without answering it; the
@@ -731,8 +736,8 @@ permission that expires stops showing as active without a reload.
 granted**, what an app or its package asked for and does not have, with a
 **Grant** button. A permission runs as **Ask me every time**, **Tell me** or
 **Don't ask**. Under **Add permission** you tick files, artifacts or models by
-name. A permission about something that no longer exists cannot be granted
-again.
+name. A permission about something that no longer exists, such as a purged
+artifact, cannot be granted.
 
 Kestral remembers a permission you refused, revoked or changed and does not ask
 for it again when it restarts; grant it under **Settings → Permissions** when you
@@ -755,7 +760,8 @@ Run history, trusted notices, publisher trust decisions, tool and file-resource
 registrations, remote-owner credentials, and Kestral audit and update logs. The
 desktop host restarts automatically to apply the reset before opening any store.
 In backend-only mode, stop and restart the backend after scheduling the reset;
-the remote console must pair again.
+it also removes every passkey, so each browser must pair again with
+`host-server owner pair`.
 
 While a reset is scheduled, every page shows **Reset pending** with a **Cancel
 reset** button, and **System → Storage and reset** offers **Keep my data**. Either

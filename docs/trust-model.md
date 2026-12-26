@@ -57,7 +57,8 @@ authority. A sandboxed app surface does not sandbox its backend.
 - **Informed per-use approval:** trusted chrome receives a preparation-time
   snapshot of the provider's capability description and declared effect, the
   exact requested data scope, and up to the first 4 KB of the validated JSON
-  input. A larger input is visibly marked as truncated. The input preview is
+  input. A larger input is visibly marked as truncated, and the owner can load
+  the complete input from the pending approval while it waits. The input is
   carried only by the pending approval and is not copied into the ledger. In
   remote mode the replay feed stores only a wake-up ID; the full prompt comes
   from the authoritative current-pending endpoint.
@@ -72,6 +73,17 @@ authority. A sandboxed app surface does not sandbox its backend.
   size. These statements are derived by the host from the validated input and
   are not copied into the ledger or the stored approval. Whether a file exists
   is read when the question is asked and can change before the write.
+- **One stored entry of an app:** when a request is about a single record or
+  document that Kestral stores for an app, the dialog and
+  **Settings → Permissions** quote its fields from the host's store. The host
+  does not know which field is a title. It shows up to eight readable fields,
+  each on one line of at most 200 characters, as plain text that the app
+  stored, and says what it leaves out: shortened values, further or nested
+  fields, and a document's content. The text is app data, not a statement by
+  Kestral. Only the owner's window can ask for it. It is not written to the
+  ledger, the event feed or notices. A missing entry, or one that cannot be
+  read at that moment, is named as such and does not delay the decision. The
+  entry can change before the action runs.
 - **Conservative custom-surface confirmation:** an iframe message alone cannot
   prove a human gesture. The host frame requires a physical confirmation in
   host-owned UI before forwarding every own-provider `read-only`/`local-write`

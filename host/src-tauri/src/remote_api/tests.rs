@@ -291,6 +291,36 @@ fn remote_create_chat_thread_does_not_nest_async_runtimes() {
 }
 
 #[test]
+fn describing_app_data_never_waits_and_leaves_no_record() {
+    let (path, host, events) = chat_host();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let describe = || {
+        let arguments = json!({"resourceId": "app-data:com.example.tasks:tasks:record:one"});
+        let arguments = arguments.as_object().unwrap().clone();
+        runtime
+            .block_on(dispatch(&host, &events, "get_app_data_entry", arguments))
+            .unwrap()
+    };
+    let records = || host.kernel.lock().unwrap().records().len();
+    let before = records();
+
+    assert_eq!(describe(), json!({"state": "missing"}));
+    {
+        // Neither the kernel nor the app's own data operations hold it up.
+        let _kernel = host.kernel.lock().unwrap();
+        let _data = host.managed_data.lock().unwrap();
+        assert_eq!(describe(), json!({"state": "unavailable"}));
+    }
+    assert_eq!(records(), before);
+    assert_eq!(state_change_scopes("get_app_data_entry"), None);
+    drop(host);
+    let _ = std::fs::remove_dir_all(path);
+}
+
+#[test]
 fn an_accepted_command_finishes_after_its_client_disconnects() {
     let (path, host, events) = chat_host();
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -887,7 +917,10 @@ fn remote_chrome_replay_retains_only_a_capability_approval_wake_up_id() {
         grant_id: GrantId::new("grant-1"),
         run_id: RunId::new("run-1"),
         goal: "Save a note".into(),
-        input: Default::default(),
+        input: json!({"secret": "do-not-replay"})
+            .as_object()
+            .unwrap()
+            .clone(),
     };
 
     let approval = std::thread::spawn(move || chrome.approve_capability(prompt));
@@ -930,7 +963,16 @@ fn remote_chrome_replay_retains_only_a_capability_approval_wake_up_id() {
         .unwrap()
         .contains("do-not-replay"));
 
+    // The complete input is there on request, and only while it is needed.
+    assert!(!serde_json::to_string(&pending.pending_requests())
+        .unwrap()
+        .contains("\"input\":"));
+    assert_eq!(
+        pending.input(request_id).unwrap()["secret"],
+        "do-not-replay"
+    );
     pending.resolve(request_id, false).unwrap();
+    assert!(pending.input(request_id).is_none());
     assert_eq!(approval.join().unwrap(), ApprovalDecision::Denied);
     let _ = std::fs::remove_file(notice_path);
 }

@@ -24,6 +24,7 @@ use app_host_kernel::services::chrome::{
     EventSubscriptionPrompt, GrantIssuancePrompt, InstallApprovalDecision, InstallApprovalPrompt,
     TrustedChrome,
 };
+use app_host_kernel::JsonObject;
 
 mod notices;
 
@@ -559,6 +560,14 @@ impl PendingApprovals {
             .map(|entry| entry.request.clone())
     }
 
+    /// The complete input of an action that still waits for an answer.
+    pub(crate) fn input(&self, request_id: u64) -> Option<Arc<JsonObject>> {
+        match self.request(request_id)? {
+            ChromeRequest::CapabilityApproval { input, .. } => Some(input),
+            _ => None,
+        }
+    }
+
     pub(crate) fn pending_requests(&self) -> Vec<ChromeRequest> {
         self.entries
             .lock()
@@ -583,6 +592,9 @@ pub(crate) enum ChromeRequest {
         prompt: CapabilityApprovalPrompt,
         /// What the host knows about the input, stated next to it.
         facts: Box<ApprovalFacts>,
+        /// The complete input, sent to the dialog only when the owner asks.
+        #[serde(skip)]
+        input: Arc<JsonObject>,
     },
     EventSubscription {
         request_id: u64,
@@ -741,6 +753,7 @@ impl TrustedChrome for ShellChrome {
                 expires_at: expiry(),
                 prompt,
                 facts: Box::new(facts),
+                input: Arc::new(input),
             },
             request_id,
         );

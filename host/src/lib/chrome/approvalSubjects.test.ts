@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { AppStatusView, Artifact, TrustedFileResourceView } from "$lib/api";
 import {
   actionTitle,
+  appDataName,
   appSubject,
   EMPTY_DIRECTORY,
   firstSentence,
@@ -38,6 +39,19 @@ describe("names in trusted chrome", () => {
     expect(scope.ids).toEqual(["app-data:com.example.review:tasks"]);
   });
 
+  it("does not pass an entry's id off as a name", () => {
+    const names = () => "Daily Review";
+    expect(appDataName("app-data:com.example.review:tasks:record:42", names)).toBe("One entry in tasks saved by Daily Review");
+  });
+
+  it("states nothing about apps and counts it has not read", () => {
+    const unread = { ...EMPTY_DIRECTORY, incomplete: true };
+    expect(appSubject("chat", "Chat", unread).provenance).toBe("Kestral has not looked this app up yet");
+    expect(scopeText({ kind: "all-resources" }, "com.ma-zierl.kestral-artifacts", unread).summary).toBe(
+      "All current and future artifacts",
+    );
+  });
+
   it("says what the host knows about an app and marks a self-chosen name", () => {
     expect(appSubject("chat", "x", directory)).toMatchObject({ provenance: "Part of Kestral", selfNamed: false });
     expect(appSubject("com.example.notes", "x", directory)).toMatchObject({
@@ -55,7 +69,7 @@ describe("names in trusted chrome", () => {
       directory,
     );
 
-    expect(scope.summary).toContain("5 artifacts: Artifact “Note 1” (title written by com.example.notes)");
+    expect(scope.summary).toContain("5 artifacts: Artifact “Note 1” (title written by Kestral Security)");
     expect(scope.summary).toContain("and 2 more");
     expect(scope.ids).toHaveLength(5);
     expect(scopeText({ kind: "all-resources" }, "com.ma-zierl.kestral-artifacts", directory).summary).toBe(

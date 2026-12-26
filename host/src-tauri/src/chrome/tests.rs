@@ -139,6 +139,7 @@ fn cancelling_one_app_prefix_denies_and_removes_its_pending_approval() {
         request_id: 7,
         expires_at: expiry(),
         facts: Default::default(),
+        input: Default::default(),
         prompt: CapabilityApprovalPrompt {
             app_id: AppId::new("mcp-export/profile-1"),
             app_display_name: "Remote profile".into(),
@@ -193,6 +194,7 @@ fn an_answer_given_elsewhere_closes_the_request_and_is_named_to_later_answers() 
         request_id: 3,
         expires_at: expiry(),
         facts: Default::default(),
+        input: Default::default(),
         prompt: CapabilityApprovalPrompt {
             app_id: AppId::new("notes"),
             app_display_name: "Notes".into(),

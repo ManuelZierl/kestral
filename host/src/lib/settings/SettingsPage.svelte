@@ -1,6 +1,7 @@
 <script lang="ts">
   import { settingsSection, type SettingsSection } from "$lib/stores/navigation";
   import { onDestroy, tick } from "svelte";
+  import { scopeTitle } from "$lib/system/actionLabel";
   import { missingRequestedCapabilities } from "$lib/apps/appMetadata";
   import { apps } from "$lib/stores/apps";
   import { grants, requestAppGrantsAndRefresh } from "$lib/stores/grants";
@@ -331,7 +332,9 @@
         <div class="warning">
           <strong>Chat is missing permissions.</strong>
           <p>
-            Missing: {missingChatCapabilities.map((capability) => capability.label).join(", ")}
+            Missing: {missingChatCapabilities
+              .map((capability) => scopeTitle(capability.scope, { apps: $apps, identities: [] }))
+              .join(", ")}
           </p>
           <button type="button" disabled={restoringPermissions} onclick={() => void restoreChatPermissions()}>
             Restore permissions

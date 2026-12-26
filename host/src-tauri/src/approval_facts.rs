@@ -27,8 +27,18 @@ pub(crate) struct ApprovalFacts {
     pub(crate) file_write: Option<FileWriteFacts>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) binary: Vec<BinaryFacts>,
+    /// The input with binary data replaced by its size, so that the size facts
+    /// above never hide the other fields. Set only next to `binary`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) outline: Option<InputOutline>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) model_request: Option<ModelRequestFacts>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct InputOutline {
+    pub(crate) text: String,
+    pub(crate) truncated: bool,
 }
 
 /// The parts of a model or agent request a person can check.
@@ -40,12 +50,15 @@ pub(crate) struct ModelRequestFacts {
     pub(crate) earlier_messages: usize,
     /// Characters of standing instructions sent along.
     pub(crate) instruction_chars: usize,
+    /// Names of the input's other fields, which the summary does not describe.
+    pub(crate) other_fields: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct FileWriteFacts {
-    /// The name the owner gave the registered file or folder.
-    pub(crate) resource_name: String,
+    /// The name the owner gave the registered file or folder. `None` when the
+    /// host could not look it up just now, or knows no such resource.
+    pub(crate) resource_name: Option<String>,
     /// Path inside a registered folder; empty for a registered file.
     pub(crate) relative_path: String,
     /// `None` when the host could not tell.
@@ -86,13 +99,15 @@ impl ApprovalSources {
             }
         }
         let mut binary = vec![];
-        collect_binary(input, &mut binary);
+        let outline = outline_binary(input, &mut binary);
+        let outline = (!binary.is_empty()).then(|| clip_outline(&outline));
         let model_request = matches!(capability.capability.as_str(), "agent.run" | "llm.generate")
             .then(|| describe_model_request(input))
             .flatten();
         ApprovalFacts {
             file_write: None,
             binary,
+            outline,
             model_request,
         }
     }
@@ -107,8 +122,13 @@ impl ApprovalSources {
             .and_then(Value::as_str)
             .unwrap_or_default();
         // Never wait: an approval must not depend on another file operation.
-        let files = self.files.get()?.try_lock().ok()?;
-        let (resource_name, replaces_existing) = files.write_target(resource_id, relative_path)?;
+        // What it cannot tell now is stated as unknown, never left out.
+        let (resource_name, replaces_existing) = self
+            .files
+            .get()
+            .and_then(|files| files.try_lock().ok())
+            .and_then(|files| files.write_target(resource_id, relative_path))
+            .map_or((None, None), |(name, replaces)| (Some(name), replaces));
         let bytes = content.len();
         let text = String::from_utf8(content)
             .ok()
@@ -162,39 +182,72 @@ fn describe_model_request(input: &JsonObject) -> Option<ModelRequestFacts> {
         message: content.map(|text| text.chars().take(MAX_MESSAGE_CHARS).collect()),
         earlier_messages: turns.len() - usize::from(newest.is_some()),
         instruction_chars: instructions.chars().count(),
+        other_fields: input
+            .keys()
+            .filter(|name| !matches!(name.as_str(), "messages" | "system_prompt"))
+            .cloned()
+            .collect(),
     })
 }
 
-fn collect_binary(input: &JsonObject, found: &mut Vec<BinaryFacts>) {
-    for (field, value) in input {
-        match value {
-            Value::String(text) => {
-                let labelled = field.ends_with("base64");
-                if !labelled && text.len() < MIN_UNLABELLED_BASE64 {
-                    continue;
-                }
-                let Ok(decoded) = STANDARD.decode(text) else {
-                    continue;
-                };
-                let media_type = ["mime_type", "media_type", "content_type"]
-                    .iter()
-                    .find_map(|key| input.get(*key).and_then(Value::as_str))
-                    .map(str::to_string);
-                found.push(BinaryFacts {
-                    field: field.clone(),
-                    media_type,
-                    bytes: decoded.len(),
-                });
-            }
-            Value::Object(nested) => collect_binary(nested, found),
-            Value::Array(items) => {
-                for nested in items.iter().filter_map(Value::as_object) {
-                    collect_binary(nested, found);
-                }
-            }
-            _ => {}
-        }
+/// Copy `input`, replacing every binary field with its size.
+fn outline_binary(input: &JsonObject, found: &mut Vec<BinaryFacts>) -> JsonObject {
+    input
+        .iter()
+        .map(|(field, value)| {
+            let outlined = match value {
+                Value::String(text) => match binary_facts(input, field, text) {
+                    Some(facts) => {
+                        let note = format!("({} bytes of binary data)", facts.bytes);
+                        found.push(facts);
+                        Value::String(note)
+                    }
+                    None => value.clone(),
+                },
+                Value::Object(nested) => Value::Object(outline_binary(nested, found)),
+                Value::Array(items) => Value::Array(
+                    items
+                        .iter()
+                        .map(|item| match item {
+                            Value::Object(nested) => Value::Object(outline_binary(nested, found)),
+                            other => other.clone(),
+                        })
+                        .collect(),
+                ),
+                other => other.clone(),
+            };
+            (field.clone(), outlined)
+        })
+        .collect()
+}
+
+fn binary_facts(input: &JsonObject, field: &str, text: &str) -> Option<BinaryFacts> {
+    if !field.ends_with("base64") && text.len() < MIN_UNLABELLED_BASE64 {
+        return None;
     }
+    let bytes = STANDARD.decode(text).ok()?.len();
+    let media_type = ["mime_type", "media_type", "content_type"]
+        .iter()
+        .find_map(|key| input.get(*key).and_then(Value::as_str))
+        .map(str::to_string);
+    Some(BinaryFacts {
+        field: field.to_string(),
+        media_type,
+        bytes,
+    })
+}
+
+fn clip_outline(outline: &JsonObject) -> InputOutline {
+    let text = pretty(outline);
+    InputOutline {
+        truncated: text.chars().count() > MAX_PREVIEW_CHARS,
+        text: text.chars().take(MAX_PREVIEW_CHARS).collect(),
+    }
+}
+
+/// An input as a person reads it, with nothing left out.
+pub(crate) fn pretty(input: &JsonObject) -> String {
+    serde_json::to_string_pretty(input).unwrap_or_else(|error| format!("not valid JSON: {error}"))
 }
 
 #[cfg(test)]
