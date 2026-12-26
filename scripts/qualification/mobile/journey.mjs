@@ -54,7 +54,10 @@ async function check(name, run) {
     checks.push({ name, passed: false, error: String(error.message) });
     console.log(`not ok - ${name}: ${error.stack}`);
     await phone.describe(`failed-${checks.length}`);
-    console.log("trace", await phone.web(() => (window.trace ?? []).slice(-60).join("\n")).catch(String));
+    console.log("trace", JSON.stringify(await phone.web(() => window.trace && ({
+      now: Math.round(performance.now()), taps: window.trace.taps, open: [...window.trace.open.values()],
+      first: window.trace.sent.slice(0, 40), last: window.trace.sent.slice(-10),
+    })).catch(String)));
   }
 }
 
@@ -127,16 +130,19 @@ async function newChat() {
   await until("the page to load again", () => phone.web(() =>
     !window.leaving && document.body.innerText.includes("Host connected")));
   await phone.web(() => {
-    window.trace = [];
-    const note = (text) => window.trace.push(`${Math.round(performance.now())} ${text}`);
-    for (const kind of ["touchstart", "touchend", "touchcancel", "click", "blur", "focus"]) {
-      addEventListener(kind, (event) => note(`${kind} ${event.target?.getAttribute?.("aria-label") ?? event.target?.tagName}`), true);
+    // Taps and unfinished requests, for the log of a failed check.
+    window.trace = { taps: [], open: new Map(), sent: [] };
+    for (const kind of ["touchstart", "touchend", "touchcancel", "click"]) {
+      document.addEventListener(kind, (event) => window.trace.taps.push(
+        `${Math.round(performance.now())} ${kind} ${event.target.getAttribute?.("aria-label") ?? event.target.innerText?.slice(0, 20)}`), true);
     }
     const original = window.fetch;
     window.fetch = (...args) => {
-      const path = String(args[0]).split("/api/")[1];
-      return original(...args).then((response) => { note(`${path} ${response.status}`); return response; },
-        (error) => { note(`${path} ${error}`); throw error; });
+      const key = {};
+      const path = `${Math.round(performance.now())} ${String(args[0]).split("/api/")[1]}`;
+      window.trace.open.set(key, path);
+      return original(...args).then((response) => { if (/chat/.test(path)) window.trace.sent.push(`${path} ${response.status}`); return response; },
+        (error) => { window.trace.sent.push(`${path} ${error}`); throw error; }).finally(() => window.trace.open.delete(key));
     };
   });
   await phone.press("New chat");
@@ -265,53 +271,6 @@ try {
     })));
     await phone.press("Grant permission");
   });
-  if (process.env.KESTRAL_TAPS) {
-    const watch = () => phone.web(() => {
-      window.touches = [];
-      const note = (text) => window.touches.push(`${Math.round(performance.now())} ${text}`);
-      const name = (node) => node?.getAttribute?.("aria-label") ?? node?.closest?.("button,textarea")?.className ?? node?.tagName;
-      for (const kind of ["touchstart", "touchend", "touchcancel", "pointercancel", "mousemove", "mousedown", "click", "blur", "focus"]) {
-        document.addEventListener(kind, (event) => {
-          const touch = event.changedTouches?.[0] ?? event;
-          note(`${kind} ${name(event.target)} ${Math.round(touch.clientX ?? -1)},${Math.round(touch.clientY ?? -1)}`);
-        }, true);
-      }
-      visualViewport.addEventListener("resize", () => note(`resize ${visualViewport.height}`));
-      new MutationObserver((all) => note(`dom ${all.length} ${[...new Set(all.flatMap((one) => [...one.addedNodes]).map((node) => node.className || node.nodeName))].slice(0, 6).join("|")}`))
-        .observe(document.body, { subtree: true, childList: true });
-    });
-    const touches = () => phone.web(() => window.touches.splice(0));
-    const box = (label) => phone.web((label) => {
-      const node = [...document.querySelectorAll("button")].find((one) => (one.getAttribute("aria-label") ?? one.innerText.trim()) === label);
-      const { x, y, width, height } = node.getBoundingClientRect();
-      return [x, y, width, height].map(Math.round).join(" ");
-    }, label);
-    for (let round = 1; round <= 14; round += 1) {
-      try {
-        await phone.web(() => { window.leaving = true; });
-        await phone.open(origin);
-        await until("reload", () => phone.web(() => !window.leaving && document.body.innerText.includes("Host connected")));
-        await watch();
-        if (round % 2) await sleep(3_000);
-        await phone.press("New chat");
-        await sleep(2_500);
-        const opened = await phone.web(() => document.body.innerText.includes("Ask anything"));
-        console.log(`round ${round} new chat ${opened} at ${await box("New chat")}`, JSON.stringify(await touches()));
-        if (!opened) { await phone.press("New chat"); await phone.sees("Ask anything", 20_000); }
-        await type(`Round ${round}`);
-        if (round % 3 === 0) await sleep(3_000);
-        console.log("send at", await box("send message"), JSON.stringify(await touches()));
-        await phone.press("send message");
-        await sleep(3_000);
-        const sent = await phone.web((text) => document.body.innerText.includes(text), `Answer to: Round ${round}.`);
-        console.log(`round ${round} sent ${sent}`, JSON.stringify(await touches()));
-        if (!sent) await phone.describe(`tap-${round}`);
-      } catch (error) {
-        console.log(`round ${round} stopped`, error.message);
-      }
-    }
-    throw new Error("end of the tap experiment");
-  }
   await check("a long reply fits the screen", async () => {
     await phone.sees("Here is a long answer.");
     await hideKeyboard();
@@ -374,6 +333,8 @@ try {
     await newChat();
     await type("Typed in a tunnel");
     gateway.cut();
+    // The warning moves the button, so wait for it like a person would.
+    await phone.sees("Can't reach your Kestral host.");
     await phone.press("send message");
     await sleep(2_000);
     gateway.restore();
@@ -412,7 +373,13 @@ try {
       await phone.tap("Share");
       await sleep(3_000);
       await phone.describe("safari-share");
-      await phone.tap("View More");
+      // iOS 26.2 calls this entry "More", like the one that lists more apps.
+      await phone.tap("View More", 10_000).catch(() => phone.native(async () => {
+        const [entry] = Object.values(await phone.call("POST", "/element", {
+          using: "-ios predicate string", value: 'name == "actionGroupCell" AND label == "More"',
+        }));
+        await phone.call("POST", `/element/${entry}/click`);
+      }));
       await sleep(2_000);
       await phone.describe("safari-view-more");
       await phone.tap("Add to Home Screen");
@@ -435,13 +402,21 @@ try {
     await phone.describe("installed");
   });
   const openInstalled = async (name) => {
-    if (ios) await phone.mobile("pressButton", { name: "home" });
-    else adb("shell", "input", "keyevent", "KEYCODE_HOME");
-    await sleep(3_000);
-    await phone.describe(`${name}-home`);
-    // iOS puts a new app on the next page of the home screen.
-    if (ios) await phone.mobile("swipe", { direction: "left" });
-    await sleep(2_000);
+    if (ios) {
+      // A new app is on the next page, and a busy phone can miss the swipe.
+      await until("Kestral on the home screen", async () => {
+        await phone.mobile("pressButton", { name: "home" });
+        await sleep(3_000);
+        await phone.mobile("swipe", { direction: "left" });
+        await sleep(2_000);
+        await phone.capture(`${name}-home`);
+        return phone.find("Kestral");
+      });
+    } else {
+      adb("shell", "input", "keyevent", "KEYCODE_HOME");
+      await sleep(3_000);
+      await phone.capture(`${name}-home`);
+    }
     await phone.tap("Kestral");
     await sleep(5_000);
     await phone.enterInstalledApp();
