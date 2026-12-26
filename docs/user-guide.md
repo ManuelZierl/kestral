@@ -305,8 +305,10 @@ choice is kept in this browser or desktop window for the current profile, and
 clearing the box returns new chats to Plain LLM. Replies from an engine carry
 its name.
 
-In a small window, the model profile, agent engine, dictation and app controls
-above the message box are behind **Options**.
+The agent engine, dictation and installed apps share one row in the message box.
+An app such as Hindsight Memory shows a button there with its name and state;
+choose it to open or close the app's card. In a small window, this row and the
+model profile are behind **Options**.
 
 If the optional Agent Engine is absent or the `agent.run` grant is missing,
 Chat uses the plain grant-aware model/tool loop instead. It excludes the engine

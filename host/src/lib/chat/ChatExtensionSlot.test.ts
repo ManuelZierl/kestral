@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/svelte";
+import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { InstalledApp, SurfaceUiBundle } from "$lib/api";
@@ -137,6 +137,44 @@ describe("ChatExtensionSlot", () => {
 
     await screen.findByTitle("Text Annotator: Message annotation");
     expect(getSurfaceUi).toHaveBeenCalledTimes(2);
+  });
+
+  it("opens a card from the owner's row and shows its bounded summary", async () => {
+    getSurfaceUi.mockResolvedValue(bundle);
+    apps.set([app("chat"), app("org.example.annotator")]);
+    const props = { pointName: "message-actions", context: {}, onToggleCard: vi.fn() };
+    const { container, rerender } = render(ChatExtensionSlot, { props: { ...props, openCards: {} } });
+
+    // Without a summary the button carries the app's host-owned name and the card's title.
+    const button = await screen.findByRole("button", { name: "Text Annotator Message annotation" });
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    const card = document.getElementById(button.getAttribute("aria-controls")!)!;
+    const frame = await waitFor(() => {
+      const found = card.querySelector("iframe");
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    expect(card.classList.contains("closed")).toBe(true);
+
+    await waitFor(() => expect(api.openSurface).toHaveBeenCalled());
+    const publish = (payload: Record<string, unknown>) => window.dispatchEvent(Object.assign(
+      new MessageEvent("message", { origin: "null", source: frame.contentWindow, data: {
+        protocol: SURFACE_BRIDGE_PROTOCOL, v: SURFACE_BRIDGE_VERSION, instanceId: "surface-1", type: "extension-state", payload,
+      } })));
+    await waitFor(() => {
+      publish({ surface_summary: `On\n\u202e${"x".repeat(60)}` });
+      expect(button.querySelector(".card-summary")?.textContent).toBe(`On ${"x".repeat(21)}`);
+    });
+
+    await fireEvent.click(button);
+    expect(props.onToggleCard).toHaveBeenCalledWith("org.example.annotator/message-annotation");
+    await rerender({ ...props, openCards: { "org.example.annotator/message-annotation": true } });
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    expect(card.classList.contains("closed")).toBe(false);
+    expect(card.querySelector("iframe"), "opening must not reload the running card").toBe(frame);
+
+    publish({ surface_visible: false });
+    await waitFor(() => expect(container.querySelector(".card-toggle")).toBeNull());
   });
 
   it("shows a permanent loading failure instead of hiding the extension", async () => {

@@ -1205,7 +1205,7 @@
       "backend/service.mjs": "sha256-51f71159ffce9dbb61a243842522cbf167bae66690f532be6de0d649adfec293",
       "backend/store.mjs": "sha256-b93e6bdf106a59bd8ce5481a112297d8990e42bcb6e1c948aa7ed987c57deb69",
       "backend/tools.mjs": "sha256-73b73c3b8a982d59d4a4750f5bf1a6a9f5a5760a0b486ba5fd1ca7b09080c713",
-      "ui/conversation.html": "sha256-5cc433237501b391a62e3ead41345d91a561759e4d348d7b7ef1acbee8cf0c0b",
+      "ui/conversation.html": "sha256-01ad06adcd47cd496ac1aeaef4078e3582e55f4de26123efe2b44ea4ed62144e",
       "ui/dashboard.html": "sha256-77db16e6c5d4a52a858e3de264ab5b93fd069ce424933f1b967eb003c7102e90"
     }
   }
