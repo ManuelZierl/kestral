@@ -8,7 +8,8 @@ import { apps } from "$lib/stores/apps";
 import { grants } from "$lib/stores/grants";
 import { approvalsAnswered } from "$lib/stores/routineReview";
 
-const { listRoutines, listIdentities, createRoutine, setRoutinePaused, testRoutine, updateRoutine, deleteRoutine } = vi.hoisted(() => ({
+const { listRoutines, listIdentities, createRoutine, setRoutinePaused, testRoutine, updateRoutine, deleteRoutine, listenHostStateScope } = vi.hoisted(() => ({
+  listenHostStateScope: vi.fn(),
   updateRoutine: vi.fn(),
   deleteRoutine: vi.fn(),
   listRoutines: vi.fn(),
@@ -29,6 +30,10 @@ vi.mock("$lib/routinesApi", async (importOriginal) => ({
   deleteRoutine,
   listRoutineApprovals: vi.fn(async () => []),
   previewRoutine: vi.fn(async () => ({ data_scope: null, next_at: null })),
+}));
+vi.mock("$lib/hostTransport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("$lib/hostTransport")>()),
+  listenHostStateScope,
 }));
 vi.mock("$lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("$lib/api")>()),
@@ -77,6 +82,7 @@ function routine(overrides: Partial<Routine> = {}): Routine {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  listenHostStateScope.mockResolvedValue(() => {});
   listRoutines.mockResolvedValue([routine()]);
   listIdentities.mockResolvedValue([]);
   createRoutine.mockResolvedValue(undefined);
@@ -257,5 +263,21 @@ describe("RoutinesSurface", () => {
     const before = listRoutines.mock.calls.length;
     approvalsAnswered.update((count) => count + 1);
     await waitFor(() => expect(listRoutines.mock.calls.length).toBe(before + 1));
+  });
+
+  it("shows a pause made in another browser without waiting for the next poll", async () => {
+    const stop = vi.fn();
+    listenHostStateScope.mockResolvedValue(stop);
+    const view = render(RoutinesSurface);
+    await screen.findByRole("button", { name: /^Pause/ });
+
+    listRoutines.mockResolvedValue([routine({ paused: true, pause_reason: "Paused by owner" })]);
+    const [scope, changed] = listenHostStateScope.mock.calls[0];
+    expect(scope).toBe("routines");
+    changed();
+    await screen.findByRole("button", { name: /^Resume/ }, { timeout: 1000 });
+
+    view.unmount();
+    await waitFor(() => expect(stop).toHaveBeenCalledOnce());
   });
 });

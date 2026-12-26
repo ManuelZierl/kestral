@@ -1166,9 +1166,10 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         "send_chat_message" => Some(&["artifacts", "chat", "grants", "records"]),
         "cancel_chat_message" => Some(&["artifacts", "chat", "records"]),
         // An event-triggered routine installs its host subscription app.
-        "create_routine" | "update_routine" => Some(&["apps", "grants", "records"]),
-        "delete_routine" => Some(&["records"]),
-        "test_routine" | "resolve_routine_approval" => Some(&["artifacts", "records"]),
+        "create_routine" | "update_routine" => Some(&["apps", "grants", "records", "routines"]),
+        "delete_routine" => Some(&["records", "routines"]),
+        "set_routine_paused" => Some(&["routines"]),
+        "test_routine" | "resolve_routine_approval" => Some(&["artifacts", "records", "routines"]),
         "transcribe_chat_audio" | "cancel_chat_audio" => Some(&["artifacts", "records"]),
         "update_host_config"
         | "update_app_config"
@@ -1283,7 +1284,6 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "resolve_approval"
         | "resolve_install_approval"
         | "resolve_llm_oauth_prompt"
-        | "set_routine_paused"
         | "start_llm_oauth"
         | "test_connector_config"
         | "validate_extension_context" => None,

@@ -766,6 +766,19 @@ fn state_change_notifications_exclude_read_commands() {
             "{command}"
         );
     }
+    for command in [
+        "create_routine",
+        "update_routine",
+        "delete_routine",
+        "set_routine_paused",
+        "test_routine",
+        "resolve_routine_approval",
+    ] {
+        assert!(
+            state_change_scopes(command).unwrap().contains(&"routines"),
+            "{command}"
+        );
+    }
     assert_eq!(
         state_change_scopes("create_kestral_profile"),
         Some(&["profiles"][..])
@@ -803,8 +816,6 @@ fn commands_without_refresh_scopes_are_reads_or_deliberate_exceptions() {
         "open_surface",
         "put_surface_file_part",
         "put_surface_state",
-        // Changes routine state, which no scope covers yet.
-        "set_routine_paused",
         // Ends in the result of the `connect_mcp_server` it stops.
         "cancel_mcp_connect",
         // Reported on their own event channel.
