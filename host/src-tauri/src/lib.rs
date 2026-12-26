@@ -1617,9 +1617,10 @@ async fn open_surface(
 /// already-closed or unknown binding is a no-op, so teardown never fails.
 #[tauri::command]
 async fn close_surface(host: HostState<'_>, binding: SurfaceBinding) -> Result<(), String> {
-    host.surface_files.release(&binding);
+    let files = host.surface_files.clone();
     with_kernel_blocking(host.kernel.clone(), move |kernel| {
         kernel.close_surface(&binding);
+        files.release(&binding);
         Ok(())
     })
     .await
@@ -2060,7 +2061,14 @@ async fn put_surface_file_part(
             .map_err(|error| error.to_string())
     })
     .await?;
-    host.surface_files.append(&binding, &part)
+    let host = host.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let status = host.surface_files.append(&binding, &part)?;
+        surface_files::release_if_closed(&host.surface_files, &host.kernel, &binding)?;
+        Ok(status)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 /// Read one registered file completely, as one File Broker action of the

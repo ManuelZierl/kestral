@@ -1393,19 +1393,25 @@ fn a_file_input_declaration_is_checked_before_install() {
         serde_json::from_slice(&fs::read(fixture.0.join(APP_JSON)).unwrap()).unwrap();
     value["backend"] =
         json!({"kind": "mcp-stdio", "command": "node", "args": [], "authority_mode": "sandboxed"});
-    let mut refused = |schema: Value| {
+    let mut refused = |schema: &Value, effect: &str| {
         value["manifest"]["capabilities"] = json!([{
             "name": "extract",
             "description": "Extract text",
             "input_schema": schema,
-            "effect": "local-write"
+            "effect": effect
         }]);
         structural_error(&serde_json::from_value(value.clone()).unwrap())
     };
     let file = json!({"file": {"type": "string"}});
     let valid = json!({"type": "object", "x-kestral-file-input-v1": true, "properties": file, "required": ["file"]});
-    assert_eq!(refused(valid), None);
+    assert_eq!(refused(&valid, "local-write"), None);
+    assert_eq!(refused(&valid, "read-only"), None);
+    // Kestral's confirmation names the file for these two effects only.
+    for effect in ["external-write", "destructive"] {
+        let error = refused(&valid, effect).unwrap();
+        assert!(error.contains("local-write"), "{error}");
+    }
     let optional = json!({"type": "object", "x-kestral-file-input-v1": true, "properties": file});
-    let error = refused(optional).unwrap();
+    let error = refused(&optional, "local-write").unwrap();
     assert!(error.contains("extract"), "{error}");
 }

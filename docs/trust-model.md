@@ -100,9 +100,11 @@ authority. A sandboxed app surface does not sandbox its backend.
   host confirmation of that action says that a file is sent, with its size, and
   with its name if it came from the File Broker; the name of a file chosen in the
   page is only the page's word. A file the page did not just hand over is called
-  that.
+  that. A capability that writes outside or deletes cannot take a file this way.
   Both actions are separate Runs, and the recorded input identifies the content
-  by its hash.
+  by its hash. A file is dropped when its page closes, its app is turned off, or
+  after ten minutes without use. Revoking the read permission does not take back
+  a file that was already read.
 - **Scoped audit:** invocation and approval records identify the exact requested
   data scope, not only the broader grant that covered it.
 - **Broad resource grants stay explicit:** an `all-resources` grant covers every

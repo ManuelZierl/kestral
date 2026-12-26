@@ -105,6 +105,7 @@ impl ActivationPreparation {
                 let secrets = deliverable_secrets(backend, &document.manifest.connectors);
                 let call = provider_tool_call(&client, config, secrets);
                 let handlers = handlers_for_capabilities(
+                    &AppId::new(self.id.as_str()),
                     &document.manifest.capabilities,
                     artifact_type,
                     call,
@@ -428,6 +429,7 @@ fn redact_value(value: Value, secrets: &[&str]) -> Value {
 /// capability name. Authored packages declare their capabilities statically,
 /// so this needs no live discovery.
 fn handlers_for_capabilities(
+    app_id: &AppId,
     declarations: &[app_host_kernel::primitives::capability::CapabilityDeclaration],
     artifact_type: Option<ArtifactTypeName>,
     call: McpToolCall,
@@ -443,6 +445,7 @@ fn handlers_for_capabilities(
             let tool = name.to_string();
             let call = call.clone();
             let artifact_type = artifact_type.clone();
+            let app_id = app_id.clone();
             let handler: CapabilityHandler = Box::new(move |input, context| {
                 if context.cancellation.is_cancelled() {
                     return Err(HandlerFailure("backend call cancelled".into()));
@@ -452,7 +455,7 @@ fn handlers_for_capabilities(
                     bound = crate::memory_contract::bind(&tool, input, context)?;
                     &bound
                 } else if let Some(files) = &files {
-                    bound = files.bind(input, context)?;
+                    bound = files.bind(&app_id, input, context)?;
                     &bound
                 } else {
                     input

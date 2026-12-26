@@ -1706,8 +1706,10 @@ Invoke it with that `sha256` as `file`. Your backend receives the content as
 says to choose it again. A new file replaces the surface's previous one; closing
 the surface or ten minutes without use removes it, and Kestral holds at most four
 such files at a time. The input schema of such a capability is checked at install.
-It works only from your own surface: another app cannot name your file, and it
-cannot be shared under **Share actions over MCP**.
+Its effect must be `read-only` or `local-write`, because Kestral's confirmation
+names the file and its size for these two only. It works only from your own
+surface: another app cannot name your file or send you one, and it cannot be
+shared under **Share actions over MCP**.
 
 ### Private surface state
 

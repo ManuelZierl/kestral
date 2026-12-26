@@ -69,6 +69,18 @@ fn reader_schema() -> JsonObject {
     }))
 }
 
+fn extract(input_schema: JsonObject) -> CapabilityDeclaration {
+    CapabilityDeclaration {
+        output_data_class: None,
+        projection: false,
+        name: CapabilityName::new("extract"),
+        description: "Extract text".into(),
+        input_schema,
+        output_schema: None,
+        effect: CapabilityEffect::LocalWrite,
+    }
+}
+
 fn manifest(app: &str) -> AppManifest {
     let own = CapabilityRef {
         provider: AppId::new(APP),
@@ -81,15 +93,7 @@ fn manifest(app: &str) -> AppManifest {
         display_name: "Reader".into(),
         description: "Reads files".into(),
         capabilities: own_app
-            .then(|| CapabilityDeclaration {
-                output_data_class: None,
-                projection: false,
-                name: own.capability.clone(),
-                description: "Extract text".into(),
-                input_schema: reader_schema(),
-                output_schema: None,
-                effect: CapabilityEffect::LocalWrite,
-            })
+            .then(|| extract(reader_schema()))
             .into_iter()
             .collect(),
         surfaces: vec![SurfaceDeclaration {
@@ -159,7 +163,7 @@ impl World {
             CapabilityName::new("extract"),
             Box::new(move |input: &JsonObject, context: &InvocationContext| {
                 Ok(CapabilityOutcome {
-                    result: Value::Object(store.bind(input, context)?),
+                    result: Value::Object(store.bind(&AppId::new(APP), input, context)?),
                     artifacts: vec![],
                 })
             }) as app_host_kernel::invocation::CapabilityHandler,
@@ -408,6 +412,14 @@ fn a_held_file_belongs_to_the_app_that_handed_it_over() {
         panic!("{refused:?}")
     };
     assert!(error.contains("Choose it again"), "{error}");
+
+    // Nor may that app send its own file to this backend, permission or not.
+    let page = world.open("com.example.other");
+    let sha256 = world.files.hold(&page, b"abc".to_vec()).unwrap();
+    let InvocationResult::Failed { error, .. } = world.extract(&page, &sha256) else {
+        panic!("the file reached another app")
+    };
+    assert!(error.contains("own page"), "{error}");
 }
 
 #[test]
@@ -420,8 +432,13 @@ fn a_page_file_is_complete_only_after_its_last_part() {
     let sha256 = last.sha256.unwrap();
     assert_eq!(**files.content(&page.app_id, &sha256).unwrap(), *b"abcdef");
 
-    // A closed page takes its file with it.
+    // A closed page takes its file with it, and so does an app turned off.
     files.release(&page);
+    assert!(files.content(&page.app_id, &sha256).is_none());
+    let sha256 = files.hold(&page, b"abcdef".to_vec()).unwrap();
+    files.release_app(&AppId::new("com.example.other"));
+    assert!(files.content(&page.app_id, &sha256).is_some());
+    files.release_app(&page.app_id);
     assert!(files.content(&page.app_id, &sha256).is_none());
 }
 
@@ -468,8 +485,11 @@ fn held_files_are_bounded_in_size_number_and_time() {
 
 #[test]
 fn a_file_input_must_be_declared_completely() {
-    assert_eq!(declaration_error(&reader_schema()), None);
-    assert_eq!(declaration_error(&object(json!({"type": "object"}))), None);
+    assert_eq!(declaration_error(&extract(reader_schema())), None);
+    assert_eq!(
+        declaration_error(&extract(object(json!({"type": "object"})))),
+        None
+    );
     for (field, value) in [
         ("required", json!([])),
         ("properties", json!({"file": {"type": "integer"}})),
@@ -477,6 +497,6 @@ fn a_file_input_must_be_declared_completely() {
     ] {
         let mut schema = reader_schema();
         schema.insert(field.into(), value);
-        assert!(declaration_error(&schema).is_some(), "{field}");
+        assert!(declaration_error(&extract(schema)).is_some(), "{field}");
     }
 }

@@ -195,6 +195,18 @@ describe("AppSurfaceFrame action confirmation", () => {
     expect(dialog.textContent).toContain("The whole file report.pdf (3.0 MB)");
   });
 
+  it("names a registered file the page read without listing it", async () => {
+    vi.mocked(api.listSurfaceFileResources).mockResolvedValue([
+      { resource_id: "file-1", display_name: "taxes.pdf", kind: "file", status: "active", operations: ["read"] },
+    ]);
+    vi.mocked(api.readSurfaceFile).mockResolvedValue({
+      run_id: "run-0",
+      result: { kind: "completed", artifacts: [], result: { sha256, total_bytes: 3 << 20, truncated: false } },
+    });
+    const { dialog } = await requestOwnAction("local-write", withFile, [{ kind: "read-file", request: read }], takesFile);
+    expect(dialog.textContent).toContain("The whole file taxes.pdf (3.0 MB)");
+  });
+
   it("does not vouch for the name of content the page sent", async () => {
     vi.mocked(api.putSurfaceFilePart).mockResolvedValue({ received_bytes: 5, total_bytes: 5, sha256 });
     const part = { offsetBytes: 0, totalBytes: 5, contentBase64: "aGVsbG8=" };

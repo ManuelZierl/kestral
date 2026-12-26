@@ -36,7 +36,8 @@ export function heldFromRead(
   return {
     sha256: read.sha256,
     bytes: read.total_bytes,
-    name: resource ? resource.display_name + path : null,
+    // The host read it, so it is a registered file even if its name is unknown.
+    name: (resource?.display_name ?? "from a registered file or folder") + path,
   };
 }
 

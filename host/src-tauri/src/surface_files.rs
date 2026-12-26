@@ -15,7 +15,9 @@ use std::time::{Duration, Instant};
 use app_host_kernel::ids::{AppId, ResourceId};
 use app_host_kernel::invocation::{HandlerFailure, InvocationContext, InvocationResult};
 use app_host_kernel::kernel::{Kernel, SurfaceActionOutcome};
-use app_host_kernel::primitives::capability::CapabilityRef;
+use app_host_kernel::primitives::capability::{
+    CapabilityDeclaration, CapabilityEffect, CapabilityRef,
+};
 use app_host_kernel::primitives::grant::{DataScope, GrantStatus};
 use app_host_kernel::primitives::surface::ActionIntent;
 use app_host_kernel::services::surfaces::SurfaceBinding;
@@ -191,6 +193,11 @@ impl SurfaceFiles {
         self.slots().remove(binding);
     }
 
+    /// Forget what the pages of an app that is no longer active handed over.
+    pub(crate) fn release_app(&self, app_id: &AppId) {
+        self.slots().retain(|_, file| &file.app_id != app_id);
+    }
+
     fn content(&self, app_id: &AppId, sha256: &str) -> Option<Arc<Vec<u8>>> {
         self.slots()
             .values()
@@ -199,12 +206,18 @@ impl SurfaceFiles {
     }
 
     /// The backend's input with the held file added. Only the app that handed
-    /// the file over can name it.
+    /// the file over can name it, and only its own backend receives it.
     pub(crate) fn bind(
         &self,
+        provider: &AppId,
         input: &JsonObject,
         context: &InvocationContext,
     ) -> Result<JsonObject, HandlerFailure> {
+        if &context.invoked_by != provider {
+            return Err(HandlerFailure(
+                "Only this app's own page can hand it a file.".into(),
+            ));
+        }
         let named = input.get("file").and_then(Value::as_str).unwrap_or("");
         let bytes = self.content(&context.invoked_by, named).ok_or_else(|| {
             HandlerFailure(
@@ -230,9 +243,19 @@ pub(crate) fn enabled(schema: &JsonObject) -> bool {
 }
 
 /// Why a package may not declare this input, if it asks for a file.
-pub(crate) fn declaration_error(schema: &JsonObject) -> Option<String> {
+pub(crate) fn declaration_error(declaration: &CapabilityDeclaration) -> Option<String> {
+    let schema = &declaration.input_schema;
     if !schema.contains_key(MARKER) {
         return None;
+    }
+    // Only these actions get the confirmation that names the file and its size.
+    if !matches!(
+        declaration.effect,
+        CapabilityEffect::ReadOnly | CapabilityEffect::LocalWrite
+    ) {
+        return Some(format!(
+            "'{MARKER}' needs the effect 'read-only' or 'local-write'"
+        ));
     }
     let required = schema
         .get("required")
@@ -289,15 +312,28 @@ pub(crate) fn keep_read(
         _ => return Err("The file could not be read.".into()),
     };
     if read.get("truncated") == Some(&Value::Bool(false)) {
-        // The page may have been closed while the owner was asked.
-        kernel
-            .lock()
-            .map_err(|_| "kernel lock poisoned".to_string())?
-            .require_open_surface(binding)
-            .map_err(|error| error.to_string())?;
         files.hold(binding, content)?;
+        // The page may have been closed while the owner was asked.
+        release_if_closed(files, kernel, binding)?;
     }
     Ok(outcome)
+}
+
+/// Checked after the content is held: a page that closes later releases it.
+pub(crate) fn release_if_closed(
+    files: &SurfaceFiles,
+    kernel: &Mutex<Kernel>,
+    binding: &SurfaceBinding,
+) -> Result<(), String> {
+    let open = kernel
+        .lock()
+        .map_err(|_| "kernel lock poisoned".to_string())?
+        .require_open_surface(binding)
+        .map_err(|error| error.to_string());
+    if open.is_err() {
+        files.release(binding);
+    }
+    open
 }
 
 /// The registered files and folders this app may already use, named as the

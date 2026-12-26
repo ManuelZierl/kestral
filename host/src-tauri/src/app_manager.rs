@@ -1471,6 +1471,7 @@ impl AppManager {
     ) -> Result<(), String> {
         let app_id = AppId::new(id);
         surface_ui.remove_app(&app_id);
+        self.surface_files.release_app(&app_id);
         self.clients.remove(id);
         kernel.uninstall(&app_id).map_err(|error| error.to_string())
     }
@@ -1491,6 +1492,7 @@ impl AppManager {
                 .map_err(|error| format!("uninstall app from kernel failed: {error}"))?;
         }
         surface_ui.remove_app(&app_id);
+        self.surface_files.release_app(&app_id);
         Ok(self.clients.remove(id))
     }
 

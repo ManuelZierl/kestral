@@ -380,6 +380,11 @@
         // asks, exactly as when the surface invokes the capability itself.
         readFile: async (request) => {
           const outcome = await readSurfaceFile(openedBinding, request);
+          // The confirmation names the file even if the page never listed it.
+          if (!fileResources.some((entry) => entry.resource_id === request.resourceId)) {
+            fileResources = await retryKernelBusy(openedBinding, () => listSurfaceFileResources(openedBinding))
+              .catch(() => fileResources);
+          }
           heldFile = heldFromRead(outcome, request, fileResources);
           if (lifecycle.current(openedBinding)) {
             noteOutcome({ provider: "com.ma-zierl.host.file-broker", capability: "file.read" }, outcome);
