@@ -810,6 +810,24 @@ describe("remote owner session", () => {
     await expect(pending).rejects.toMatchObject({ name: "AbortError" });
   });
 
+  it("signs out again when the last step answers after Cancel", async () => {
+    let answer = (_: Response) => {};
+    const fetch = vi.fn((url: string) => {
+      if (url.endsWith("/start")) return Promise.resolve(Response.json({ ceremony_id: "c", options: {} }));
+      if (url.endsWith("/finish")) return new Promise<Response>((resolve) => { answer = resolve; });
+      return Promise.resolve(Response.json({ authenticated: false }));
+    });
+    vi.stubGlobal("fetch", fetch);
+    const pending = signInRemoteConnection("https://kestral.example");
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+
+    cancelRemoteConnection();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(isRemoteConnectionReady()).toBe(false);
+    answer(Response.json({ authenticated: true }));
+    await vi.waitFor(() => expect(fetch.mock.lastCall?.[0]).toBe("https://kestral.example/api/auth/logout"));
+  });
+
   it("tells a used pairing code from one the host never took", async () => {
     const refused = Response.json({ error: "pairing code is invalid or expired" }, { status: 401 });
     const started = Response.json({ ceremony_id: "c", options: {} });

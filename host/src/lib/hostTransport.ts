@@ -710,6 +710,19 @@ export async function signInRemoteConnection(url: string): Promise<void> {
   await connectWithPasskey(url, "login", {}, getPasskey);
 }
 
+/** Stop waiting on Cancel. `undo` runs if the answer still arrives. */
+function untilCancelled<T>(answer: Promise<T>, signal: AbortSignal, undo: () => Promise<void>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const cancel = () => {
+      reject(signal.reason);
+      answer.then(undo).catch(() => {});
+    };
+    if (signal.aborted) return cancel();
+    signal.addEventListener("abort", cancel, { once: true });
+    answer.then(resolve, reject).finally(() => signal.removeEventListener("abort", cancel));
+  });
+}
+
 async function connectWithPasskey(
   url: string,
   action: "register" | "login",
@@ -735,11 +748,15 @@ async function connectWithPasskey(
     requireCurrentConnection(generation);
     const credential = await usePasskey(start.options, signal);
     requireCurrentConnection(generation);
+    const finish = authFetch(nextUrl, `/api/auth/${action}/finish`, {
+      method: "POST",
+      body: JSON.stringify({ ceremony_id: start.ceremony_id, credential }),
+    });
     const session = await responseValue<{ draft_scope?: string }>(
-      await authFetch(nextUrl, `/api/auth/${action}/finish`, {
-        method: "POST",
-        body: JSON.stringify({ ceremony_id: start.ceremony_id, credential }),
-        signal,
+      await untilCancelled(finish, signal, async () => {
+        // The host may have signed this browser in although the owner cancelled.
+        if (attempt?.signal !== signal) return;
+        await authFetch(nextUrl, "/api/auth/logout", { method: "POST", body: "{}" });
       }),
     );
     requireCurrentConnection(generation);
