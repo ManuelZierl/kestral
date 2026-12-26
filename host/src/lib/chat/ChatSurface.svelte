@@ -1596,7 +1596,9 @@
       {/if}
     </div>
 
-    <form class="composer" onsubmit={send}>
+    <!-- Safari does not focus a button that is tapped. The form takes the focus
+         instead, so the layout for typing stays until the click arrives. -->
+    <form class="composer" tabindex="-1" onsubmit={send}>
       {#if $hostConfig && !modelProviderConfigured}
         <div class="provider-setup" role="status">
           <span>No model provider is configured. Chat will return setup guidance until you choose one.</span>
@@ -2461,6 +2463,7 @@
   }
 
   .composer {
+    outline: none;
     border-top: 1px solid var(--color-border-subtle);
     padding: 0.85rem 1.25rem 1rem;
     background: var(--color-surface-raised);
@@ -2901,7 +2904,7 @@
     @container shell (max-height: 30em) {
       .chat:has(.composer:focus-within) {
         min-height: 0;
-        grid-template-rows: minmax(0, 1fr);
+        grid-template: minmax(0, 1fr) / minmax(0, 1fr);
       }
       .chat:has(.composer:focus-within) :is(.threads, .conversation-header, .identity-binding, .draft-recovery, .composer-hint) {
         display: none;
@@ -2910,9 +2913,19 @@
         padding-block: 0.4rem;
       }
       .composer:focus-within textarea {
-        max-height: 5rem;
+        max-height: min(5rem, 100cqh - 1rem);
         /* The inline value was chosen for the taller limit above. */
         overflow-y: auto !important;
+      }
+    }
+    /* A phone on its side keeps little more than one line above its keyboard. */
+    @container shell (max-height: 10em) {
+      .chat .composer:focus-within .options-toggle {
+        display: none;
+      }
+      .composer:focus-within,
+      .composer:focus-within .composer-box {
+        padding-block: 0.1rem;
       }
     }
   }

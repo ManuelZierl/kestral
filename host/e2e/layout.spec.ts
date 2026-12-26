@@ -139,6 +139,21 @@ test("the composer stays usable above a keyboard that resizes the page", async (
   await expect(chat.getByRole("button", { name: "New chat" })).toBeVisible();
 });
 
+test("the composer stays usable in landscape above a keyboard", async ({ chat }) => {
+  // What Android Chrome leaves of a Pixel 7 on its side.
+  await chat.setViewportSize({ width: 863, height: 310 });
+  await composer(chat).tap();
+  await chat.setViewportSize({ width: 863, height: 66 });
+  for (const text of ["one line", "one line\nand another\nand a third"]) {
+    await composer(chat).fill(text);
+    await expectReachable(chat, "chat message");
+    await expectReachable(chat, "send message");
+  }
+  // The hidden thread list leaves its room to the message.
+  expect((await composer(chat).boundingBox())!.width).toBeGreaterThan(400);
+  await shot(chat, "keyboard-landscape");
+});
+
 test("the composer stays usable above a keyboard that covers the page", async ({ page, context, kestral }) => {
   // iOS keeps the layout viewport and only shrinks and moves the visual one.
   // Chromium cannot do that, so the page sees a stand-in that a test controls.
@@ -146,6 +161,7 @@ test("the composer stays usable above a keyboard that covers the page", async ({
     const seen = Object.assign(new EventTarget(), {
       width: innerWidth, height: innerHeight, offsetTop: 0, offsetLeft: 0, scale: 1,
     });
+    Object.defineProperty(seen, "pageTop", { get: () => seen.offsetTop + scrollY });
     Object.defineProperty(window, "visualViewport", { value: seen });
   });
   await page.setViewportSize({ width: 390, height: 844 });
@@ -165,6 +181,26 @@ test("the composer stays usable above a keyboard that covers the page", async ({
   // Browser toolbars also change the visual height, but not the layout.
   await keyboard(790, 0);
   await expect(page.locator(".shell")).toHaveCSS("height", "844px");
+});
+
+test("a tap on send above an iPhone keyboard sends the message", async ({ chat }) => {
+  // Safari does not focus a button that is tapped. Its nearest focusable parent
+  // gets the focus, before the click is sent to whatever is then at that place.
+  await chat.evaluate(() => document.addEventListener("mousedown", (event) => {
+    const button = (event.target as Element).closest("button");
+    if (!button) return;
+    event.preventDefault();
+    const parent = button.parentElement?.closest<HTMLElement>("[tabindex]");
+    if (parent) parent.focus();
+    else (document.activeElement as HTMLElement).blur();
+  }));
+  await chat.setViewportSize({ width: 390, height: 699 });
+  await composer(chat).tap();
+  await chat.setViewportSize({ width: 390, height: 389 });
+  await composer(chat).fill("Sent above the keyboard");
+  const { x, y, width, height } = (await chat.getByRole("button", { name: "send message" }).boundingBox())!;
+  await chat.touchscreen.tap(x + width / 2, y + height / 2);
+  await expect(chat.getByText("Answer to: Sent above the keyboard.", { exact: true })).toBeVisible();
 });
 
 test("everything needed to chat works from a keyboard", async ({ chat }) => {

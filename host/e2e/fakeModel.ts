@@ -36,7 +36,7 @@ export async function startFakeModel(replies: Record<string, string>) {
     response.writeHead(200, { "content-type": "text/event-stream" });
     const reply = Object.entries(replies).find(([key]) => prompt.includes(key))?.[1] ?? `Answer to: ${prompt}.`;
     write({ role: "assistant", content: reply });
-    if (!prompt.includes("slow")) return answer.end();
+    if (!/slow/i.test(prompt)) return answer.end();
     open.add(answer);
     response.on("close", () => open.delete(answer));
   });

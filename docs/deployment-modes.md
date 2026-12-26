@@ -483,10 +483,33 @@ Closing a tab or storage eviction can lose drafts.
 
 Automated tests run the client in desktop Chromium with phone viewports from
 320 to 412 CSS pixels wide, touch input, both color schemes, a reduced height
-for the on-screen keyboard and cut connections. Safari's engine is not tested,
-and iOS keyboard behavior is only simulated. **No physical iPhone or Android
-phone has been qualified yet.** To check one, use iOS Safari and Android
-Chrome over your HTTPS address:
+for the on-screen keyboard and cut connections.
+
+A second test uses Chat in the browsers that ship with the phones' systems:
+Safari on simulated iPhones (16e with iOS 26.2, 17e with iOS 26.5), and Chrome
+124 and 133 on emulated Pixel 7 phones with Android 15 and 16. It goes through the systems'
+own passkey dialogs, keyboards, lock screen and home screen. It checks:
+
+- pairing, permission requests, new and existing chats, a long reply and
+  **Cancel**;
+- the message field and send button above the keyboard, upright and in
+  landscape;
+- a reply that continues while the phone is locked for a minute, and while the
+  owner uses another app and the connection is lost;
+- unsent text after a lost connection;
+- adding Kestral to the home screen, signing in there, closing and opening it
+  again, and signing out.
+
+**These are simulated phones. No physical iPhone or Android phone has been
+qualified yet**, and neither has a change from Wi-Fi to mobile data. An
+installed iPhone app keeps its own login, so it asks you to sign in once more.
+An installed Android app shares Chrome's login. While an Android phone is
+offline, Chrome may open its own saved copy of the page, marked **Offline** in
+the address bar. That copy does not update itself. Reload it once you are
+connected.
+
+To check a physical phone, use iOS Safari and Android Chrome over your HTTPS
+address:
 
 1. Pair or sign in with the phone's passkey.
 2. Add Kestral to the home screen, open it from there and sign in if asked.
