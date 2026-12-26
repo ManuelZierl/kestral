@@ -18,6 +18,7 @@
   import { openAppPermissions, openAppSettings } from "$lib/stores/navigation";
   import { managedAppOperationLabel } from "$lib/apps/managedAppLifecycle";
   import { standaloneSurfaces } from "$lib/apps/standaloneSurfaces";
+  import { confirmAction } from "$lib/confirmAction";
 
   interface Props {
     app: AppStatusView;
@@ -30,6 +31,8 @@
 
   let busy = $state(false);
   let error = $state<string | null>(null);
+  // Shown inside the revert section, which can be collapsed.
+  let revertError = $state<string | null>(null);
   let revisionError = $state<string | null>(null);
   let revisionBusy = $state(false);
   let revisions = $state<ManagedAppRevisionView[]>([]);
@@ -123,7 +126,7 @@
       return;
     }
     busy = true;
-    error = null;
+    revertError = null;
     try {
       revertPlan = await planManagedAppTransition({
         operation: "revert",
@@ -135,7 +138,7 @@
         acknowledge_revert_data_caveat: true,
       });
     } catch (failure) {
-      error = String(failure);
+      revertError = String(failure);
       revertPlan = null;
     } finally {
       busy = false;
@@ -146,7 +149,7 @@
     if (!revertPlan) return;
     const version = revertPlan.target_version;
     busy = true;
-    error = null;
+    revertError = null;
     try {
       await onChanged(await applyManagedAppTransition(revertPlan));
       revertedTo = version;
@@ -155,7 +158,7 @@
       revertPlan = null;
       await loadRevisions();
     } catch (failure) {
-      error = String(failure);
+      revertError = String(failure);
     } finally {
       busy = false;
     }
@@ -165,7 +168,7 @@
   async function confirmEngineOff(): Promise<boolean> {
     const using = (await listIdentities()).filter((identity) => identity.agent_app_id === app.id);
     if (using.length === 0) return true;
-    return confirm(
+    return confirmAction(
       `Turn off ${app.display_name}? These identities cannot run while it is off: `
       + `${using.map((identity) => identity.display_name).join(", ")}. `
       + "Kestral asks for their permissions again when you turn it on.",
@@ -371,8 +374,8 @@
             </button>
           </div>
         {/if}
-        {#if error}
-          <p class="notice danger" role="alert">{error}</p>
+        {#if revertError}
+          <p class="notice danger" role="alert">{revertError}</p>
         {/if}
       </div>
     {:else if revertedTo}
@@ -424,7 +427,7 @@
     {/if}
   </div>
 
-  {#if error && !selectedRevision}
+  {#if error}
     <p class="notice danger" role="alert">{error}</p>
   {/if}
 

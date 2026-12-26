@@ -25,6 +25,7 @@
     type RoutineIdentity,
     type RoutineSpec,
   } from "$lib/routinesApi";
+  import { confirmAction } from "$lib/confirmAction";
   import RoutineForm from "./RoutineForm.svelte";
   import { budgetFreesAt, describeBudget, describeTrigger, localTime } from "./schedule";
 
@@ -126,8 +127,8 @@
     void load();
   }
 
-  function remove(routine: Routine) {
-    if (!confirm(`Delete the routine ${routine.spec.name} and its history? A run still waiting is cancelled.`)) return;
+  async function remove(routine: Routine) {
+    if (!(await confirmAction(`Delete the routine ${routine.spec.name} and its history? A run still waiting is cancelled.`))) return;
     void act(routine, async () => {
       await deleteRoutine(routine.id);
       if (form !== "new" && form?.id === routine.id) form = null;

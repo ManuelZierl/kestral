@@ -15,6 +15,7 @@
     refreshFileResources,
   } from "$lib/stores/fileResources";
   import type { FileResourceGrantOperation, TrustedFileResourceView } from "$lib/api";
+  import { confirmAction } from "$lib/confirmAction";
 
   const FILE_BROKER_APP_ID = "com.ma-zierl.host.file-broker";
   const OPERATIONS: { operation: FileResourceGrantOperation; capability: string; label: string }[] = [
@@ -188,10 +189,10 @@
         const others = alsoCovered(resource, held);
         if (
           others.length > 0
-          && !confirm(
+          && !(await confirmAction(
             `This permission also covers ${others.join(", ")}. `
             + `Remove it from ${holderName(holder)} for all of them?`,
-          )
+          ))
         ) return;
         for (const grant of held) {
           await revokeGrantAndRefresh(grant.grant_id);

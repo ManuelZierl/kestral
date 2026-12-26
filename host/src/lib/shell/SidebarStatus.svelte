@@ -6,6 +6,7 @@
   import { hostUnreachable, isRemoteTransport, signOutRemoteConnection } from "$lib/hostTransport";
   import { shellError } from "$lib/stores/hostState";
   import { isInternalPrincipal } from "$lib/identities/principals";
+  import { confirmAction } from "$lib/confirmAction";
 
   interface Props {
     compact?: boolean;
@@ -19,7 +20,7 @@
   );
 
   async function disconnectRemoteHost() {
-    if (!window.confirm("Sign out of this browser? Unsent text in this tab is erased.")) return;
+    if (!(await confirmAction("Sign out of this browser? Unsent text in this tab is erased."))) return;
     signOutError = null;
     try {
       await signOutRemoteConnection();
