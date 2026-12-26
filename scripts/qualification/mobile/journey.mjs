@@ -265,6 +265,53 @@ try {
     })));
     await phone.press("Grant permission");
   });
+  if (process.env.KESTRAL_TAPS) {
+    const watch = () => phone.web(() => {
+      window.touches = [];
+      const note = (text) => window.touches.push(`${Math.round(performance.now())} ${text}`);
+      const name = (node) => node?.getAttribute?.("aria-label") ?? node?.closest?.("button,textarea")?.className ?? node?.tagName;
+      for (const kind of ["touchstart", "touchend", "touchcancel", "pointercancel", "mousemove", "mousedown", "click", "blur", "focus"]) {
+        document.addEventListener(kind, (event) => {
+          const touch = event.changedTouches?.[0] ?? event;
+          note(`${kind} ${name(event.target)} ${Math.round(touch.clientX ?? -1)},${Math.round(touch.clientY ?? -1)}`);
+        }, true);
+      }
+      visualViewport.addEventListener("resize", () => note(`resize ${visualViewport.height}`));
+      new MutationObserver((all) => note(`dom ${all.length} ${[...new Set(all.flatMap((one) => [...one.addedNodes]).map((node) => node.className || node.nodeName))].slice(0, 6).join("|")}`))
+        .observe(document.body, { subtree: true, childList: true });
+    });
+    const touches = () => phone.web(() => window.touches.splice(0));
+    const box = (label) => phone.web((label) => {
+      const node = [...document.querySelectorAll("button")].find((one) => (one.getAttribute("aria-label") ?? one.innerText.trim()) === label);
+      const { x, y, width, height } = node.getBoundingClientRect();
+      return [x, y, width, height].map(Math.round).join(" ");
+    }, label);
+    for (let round = 1; round <= 14; round += 1) {
+      try {
+        await phone.web(() => { window.leaving = true; });
+        await phone.open(origin);
+        await until("reload", () => phone.web(() => !window.leaving && document.body.innerText.includes("Host connected")));
+        await watch();
+        if (round % 2) await sleep(3_000);
+        await phone.press("New chat");
+        await sleep(2_500);
+        const opened = await phone.web(() => document.body.innerText.includes("Ask anything"));
+        console.log(`round ${round} new chat ${opened} at ${await box("New chat")}`, JSON.stringify(await touches()));
+        if (!opened) { await phone.press("New chat"); await phone.sees("Ask anything", 20_000); }
+        await type(`Round ${round}`);
+        if (round % 3 === 0) await sleep(3_000);
+        console.log("send at", await box("send message"), JSON.stringify(await touches()));
+        await phone.press("send message");
+        await sleep(3_000);
+        const sent = await phone.web((text) => document.body.innerText.includes(text), `Answer to: Round ${round}.`);
+        console.log(`round ${round} sent ${sent}`, JSON.stringify(await touches()));
+        if (!sent) await phone.describe(`tap-${round}`);
+      } catch (error) {
+        console.log(`round ${round} stopped`, error.message);
+      }
+    }
+    throw new Error("end of the tap experiment");
+  }
   await check("a long reply fits the screen", async () => {
     await phone.sees("Here is a long answer.");
     await hideKeyboard();
