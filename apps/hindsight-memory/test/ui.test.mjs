@@ -154,6 +154,21 @@ test("the card syncs completed messages, injects recall, and does not loop on it
   assert.deepEqual(remountCalls.map((call) => call.capability), ["chat.read_thread", "chat.read_thread"], "only the transcript is re-read");
 });
 
+test("a failed capture still needs attention after the card is remounted", async () => {
+  const config = { auto_capture: true, auto_recall: true };
+  const messages = [message(0, "user", "Pack for Yosemite"), message(1, "assistant", "Layers")];
+  const state = new Map();
+  const syncResult = () => ({ thread_id: "thread-1", namespace: "personal", excluded: false, capture: { status: "failed", error: "server full" }, recall: { status: "ok", revision: 4, result_count: 1, context: "ctx" } });
+  const first = await launch("../dist/ui/conversation.html", chatHost({ config, messages, syncResult, state }));
+  await first.init();
+  await flush();
+  const remount = await launch("../dist/ui/conversation.html", chatHost({ config, messages, syncResult: () => assert.fail("must not sync again"), state }));
+  await remount.init();
+  await flush();
+  assert.equal(remount.published.at(-1), "Needs attention");
+  assert.match(remount.$("#summary").textContent, /not stored \(server full\)/);
+});
+
 test("the namespace picker offers only available namespaces of the conversation's own principal", async () => {
   const identity = "identity.6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b";
   const namespaces = [
