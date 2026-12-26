@@ -54,6 +54,7 @@ async function check(name, run) {
     checks.push({ name, passed: false, error: String(error.message) });
     console.log(`not ok - ${name}: ${error.stack}`);
     await phone.describe(`failed-${checks.length}`);
+    console.log("trace", await phone.web(() => (window.trace ?? []).slice(-60).join("\n")).catch(String));
   }
 }
 
@@ -109,10 +110,35 @@ async function send(text) {
   await type(text);
   await phone.press("send message");
 }
+/** A simulated iPhone forgets an enrolled face while it is still starting. */
+async function enrollFace() {
+  await until("Face ID", async () => {
+    await phone.mobile("enrollBiometric", { isEnabled: true });
+    await sleep(2_000);
+    return phone.mobile("isBiometricEnrolled");
+  });
+}
 const threadListOpen = () => phone.web(() =>
   [...document.querySelectorAll('[aria-label="delete chat"]')].some((button) => button.checkVisibility()));
 async function newChat() {
+  // The address stays the same, so the old page must be told from the new one.
+  await phone.web(() => { window.leaving = true; });
   await phone.open(origin);
+  await until("the page to load again", () => phone.web(() =>
+    !window.leaving && document.body.innerText.includes("Host connected")));
+  await phone.web(() => {
+    window.trace = [];
+    const note = (text) => window.trace.push(`${Math.round(performance.now())} ${text}`);
+    for (const kind of ["touchstart", "touchend", "touchcancel", "click", "blur", "focus"]) {
+      addEventListener(kind, (event) => note(`${kind} ${event.target?.getAttribute?.("aria-label") ?? event.target?.tagName}`), true);
+    }
+    const original = window.fetch;
+    window.fetch = (...args) => {
+      const path = String(args[0]).split("/api/")[1];
+      return original(...args).then((response) => { note(`${path} ${response.status}`); return response; },
+        (error) => { note(`${path} ${error}`); throw error; });
+    };
+  });
   await phone.press("New chat");
   await phone.sees("Ask anything");
 }
@@ -136,6 +162,7 @@ async function pair() {
   }, code);
   // A new Safari points at its menu with a tip that lies over the page.
   if (ios) await phone.tap("Close", 5_000).catch(() => console.log("Safari showed no tip"));
+  if (ios) await enrollFace();
   await phone.press("Pair this browser");
   await passkey("create");
   await phone.sees("Grant selected");
@@ -191,7 +218,7 @@ try {
   });
   console.log(JSON.stringify(phone.capabilities));
   // Passkeys need a phone with a screen lock.
-  if (ios) await phone.mobile("enrollBiometric", { isEnabled: true });
+  if (ios) await enrollFace();
   else console.log(adb("shell", "locksettings", "set-pin", PIN));
 
   await check("pair with a passkey", pair);
@@ -285,6 +312,8 @@ try {
     model.finish();
     await phone.misses("Cancel");
     assert.equal(runs("slow answer across a cut"), 1);
+    // While the phone looks for its network, Chrome opens a saved copy of the page.
+    await until("the network", () => phone.web(() => navigator.onLine));
   });
   await check("unsent text returns after a lost connection", async () => {
     await newChat();
@@ -306,7 +335,7 @@ try {
     try {
       await sleep(2_000);
       await type("typed sideways");
-      const size = await viewport();
+      const size = { ...await viewport(), pageTop: await phone.web(() => visualViewport.pageTop), scrollY: await phone.web(() => scrollY) };
       const boxes = await phone.web(() => Object.fromEntries([".frame", ".shell", ".composer", ".composer textarea", ".send-btn"]
         .map((selector) => [selector, document.querySelector(selector)?.getBoundingClientRect().toJSON()])));
       console.log("landscape", JSON.stringify({ size, boxes }));
@@ -345,6 +374,7 @@ try {
       await sleep(3_000);
       await phone.describe("chrome-add");
       await phone.tap("Install");
+      await phone.tap("Add to home screen");
       await sleep(10_000);
     }
     await phone.describe("installed");
@@ -390,6 +420,7 @@ try {
   });
   await check("signing out leaves no conversation behind", async () => {
     await phone.press("Sign out");
+    await phone.tap("OK");
     await phone.sees("Connect to your host");
     await phone.web(() => history.back());
     await sleep(3_000);

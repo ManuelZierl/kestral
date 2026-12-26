@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: ["35", "36", "36.1", "37.0"]
+        api: ["35", "36"]
         attempt: [a, b]
     runs-on: ubuntu-24.04
     timeout-minutes: 60

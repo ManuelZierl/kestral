@@ -33,8 +33,9 @@ function locate(label) {
   const box = control.getBoundingClientRect();
   const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
   const top = document.elementFromPoint(x, y);
-  if (!control.contains(top) || y > visualViewport.offsetTop + visualViewport.height) return null;
-  return { x: x * devicePixelRatio, y: (y - visualViewport.offsetTop) * devicePixelRatio };
+  const seenFrom = visualViewport.pageTop - scrollY;
+  if (!control.contains(top) || y > seenFrom + visualViewport.height) return null;
+  return { x: x * devicePixelRatio, y: (y - seenFrom) * devicePixelRatio };
 }
 
 const platforms = {

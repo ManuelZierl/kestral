@@ -59,8 +59,10 @@ export async function expectSoundLayout(page: Page, view: string): Promise<void>
 export function isReachable(element: Element): boolean {
   const box = element.getBoundingClientRect();
   const seen = window.visualViewport!;
+  // Not `offsetTop`: Safari scrolls the page up to the field above its keyboard.
+  const seenFrom = seen.pageTop - window.scrollY;
   const top = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
-  return box.top >= seen.offsetTop && box.bottom <= seen.offsetTop + seen.height &&
+  return box.top >= seenFrom && box.bottom <= seenFrom + seen.height &&
     box.left >= 0 && box.right <= seen.width && (top === element || element.contains(top));
 }
 
