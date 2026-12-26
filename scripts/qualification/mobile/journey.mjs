@@ -389,8 +389,8 @@ try {
     await sleep(2_000);
     await phone.tap("Kestral");
     await sleep(5_000);
-    await phone.describe(`${name}-opened`);
     await phone.enterInstalledApp();
+    await phone.describe(`${name}-opened`);
   };
   await check("open Kestral from the home screen", async () => {
     await openInstalled("app");

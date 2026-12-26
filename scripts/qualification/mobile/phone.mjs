@@ -1,6 +1,7 @@
 // Drives the browser that ships with a phone's operating system through Appium.
 // Taps and typing go through the system, not through the page, so the real
 // on-screen keyboard, toolbars and system dialogs take part.
+import { execFileSync } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -92,6 +93,43 @@ function send(url, method, body) {
   });
 }
 
+/**
+ * Run an expression in the page of the installed Android app. ChromeDriver
+ * would bring the ordinary browser tab in front of the app, and clear Chrome's
+ * data after it was closed.
+ */
+export async function evaluateInApp(port, expression) {
+  const pages = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json())
+    .filter((target) => target.type === "page" && target.url.startsWith("http"));
+  for (const page of pages) {
+    const answer = await evaluate(page.webSocketDebuggerUrl,
+      `matchMedia("(display-mode: standalone)").matches && !document.hidden ? { value: ${expression} } : null`);
+    if (answer) return answer.value ?? null;
+  }
+  throw new Error(`no installed app among ${pages.length} pages`);
+}
+
+function evaluate(url, expression) {
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket(url);
+    const timer = setTimeout(() => finish(reject, new Error("the page did not answer")), 10_000);
+    const finish = (settle, value) => {
+      clearTimeout(timer);
+      socket.close();
+      settle(value);
+    };
+    socket.onopen = () => socket.send(JSON.stringify({
+      id: 1, method: "Runtime.evaluate", params: { expression: `(${expression})`, returnByValue: true },
+    }));
+    socket.onerror = () => finish(reject, new Error("the page refused the connection"));
+    socket.onmessage = ({ data }) => {
+      const { result, error } = JSON.parse(data);
+      const failure = error?.message ?? result.exceptionDetails?.exception?.description;
+      finish(failure ? reject : resolve, failure ? new Error(failure) : result.result.value);
+    };
+  });
+}
+
 export async function connectPhone({ platform, server, capabilities, output }) {
   const { control, capabilities: base } = platforms[platform];
   const request = async (method, path, body) => {
@@ -105,6 +143,7 @@ export async function connectPhone({ platform, server, capabilities, output }) {
   const session = `/session/${created.sessionId}`;
   const call = (method, path, body) => request(method, `${session}${path}`, body);
   let context;
+  let appPort;
   const enter = async (name) => {
     if (context === name) return;
     await call("POST", "/context", { name });
@@ -117,6 +156,7 @@ export async function connectPhone({ platform, server, capabilities, output }) {
     call,
     /** Run a function in the page and return its result. */
     async web(run, ...args) {
+      if (appPort) return evaluateInApp(appPort, `(${run}).apply(null, ${JSON.stringify(args)})`);
       if (!context || context === "NATIVE_APP") {
         await until("a web page", async () => {
           const contexts = await call("GET", "/contexts");
@@ -159,16 +199,17 @@ export async function connectPhone({ platform, server, capabilities, output }) {
       }, timeoutMs);
       // The page starts below Chrome's toolbar, or at the top of an installed app.
       await phone.native(async () => {
-        const edge = async (using, value) => {
-          const found = Object.values(await call("POST", "/element", { using, value }))[0];
-          return call("GET", `/element/${found}/rect`);
-        };
-        const top = await edge("id", "com.android.chrome:id/control_container").then((bar) => bar.y + bar.height)
-          .catch(() => edge("accessibility id", "Web View").then((view) => view.y));
+        const { y, height } = await phone.rect(appPort ? "compositor_view_holder" : "control_container");
+        const top = appPort ? y : y + height;
         await call("POST", "/execute/sync", { script: "mobile: clickGesture", args: [{
           x: Math.round(point.x), y: Math.round(top + point.y),
         }] });
       });
+    },
+    /** Where a part of Chrome's own window is. */
+    async rect(id) {
+      const found = await call("POST", "/element", { using: "id", value: `com.android.chrome:id/${id}` });
+      return call("GET", `/element/${Object.values(found)[0]}/rect`);
     },
     async sees(text, timeoutMs) {
       await until(JSON.stringify(text), () =>
@@ -196,25 +237,22 @@ export async function connectPhone({ platform, server, capabilities, output }) {
     },
     /** Continue in the page of the app that was started from the home screen. */
     async enterInstalledApp() {
-      const installed = () => call("POST", "/execute/sync", {
-        script: "return matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;", args: [] });
+      if (platform === "android") {
+        await enter("NATIVE_APP");
+        appPort = Number(execFileSync("adb", ["forward", "tcp:0", "localabstract:chrome_devtools_remote"], { encoding: "utf8" }));
+        await until("the installed app", () => phone.web(() => true));
+        return;
+      }
       await until("the installed app", async () => {
         for (const entry of await call("GET", "/contexts")) {
           const name = entry.id ?? entry;
           if (name === "NATIVE_APP") continue;
           context = undefined;
           await enter(name);
-          if (platform === "ios") {
-            if (await installed()) return true;
-            continue;
-          }
-          for (const handle of await call("GET", "/window/handles")) {
-            await call("POST", "/window", { handle });
-            if (await installed()) return true;
-          }
+          if (await phone.web(() => navigator.standalone === true)) return true;
         }
         return false;
-      }, 60_000);
+      });
     },
     close: () => request("DELETE", session),
   };
