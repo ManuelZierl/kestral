@@ -67,6 +67,7 @@
   import ExactInput from "$lib/chrome/ExactInput.svelte";
   import InputFacts from "$lib/chrome/InputFacts.svelte";
   import StoredEntries from "$lib/chrome/StoredEntries.svelte";
+  import { humanName } from "$lib/apps/humanName";
 
   interface Props {
     onReady: () => void;
@@ -797,7 +798,7 @@
           <h2 id="chrome-title">Allow this action once?</h2>
           <p>
             <strong>{holder.name}</strong> wants to
-            {#if title}<strong>{title.toLowerCase()}</strong>{:else}run <code>{ref.capability}</code>{/if}{provider.id === holder.id ? "" : ` with ${provider.name}`},
+            {#if title}<strong>{title.toLowerCase()}</strong>{:else}use its action <strong>{humanName(ref.capability)}</strong>{/if}{provider.id === holder.id ? "" : ` with ${provider.name}`},
             one time.
           </p>
           {@render origin(holder)}
@@ -992,7 +993,7 @@
         {@const ref = currentRoutineApproval.capability}
         {@const provider = appSubject(ref.provider, ref.provider, directory)}
         {@const title = hostActionTitle(ref)}
-        <p><strong>{currentRoutineApproval.routine_name}</strong> wants to {#if title}<strong>{title.toLowerCase()}</strong>{:else}run <code>{ref.capability}</code>{/if} with {provider.name}.</p>
+        <p><strong>{currentRoutineApproval.routine_name}</strong> wants to {#if title}<strong>{title.toLowerCase()}</strong>{:else}use its action <strong>{humanName(ref.capability)}</strong>{/if} with {provider.name}.</p>
         {@render origin(provider)}
         {#if currentRoutineApproval.origin === "step"}
           <p class="detail">This is one step of a running routine. The routine waits for your answer.</p>

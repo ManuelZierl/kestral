@@ -19,6 +19,7 @@ use webauthn_rs::prelude::{
 use crate::atomic_json::{
     load_json_document, persist_json_document, standard_writer, AtomicFileWriter, AtomicJsonError,
 };
+use crate::command_error::CommandErrorCode;
 
 const AUTH_FORMAT_VERSION: u32 = 1;
 const PAIRING_FORMAT_VERSION: u32 = 1;
@@ -61,6 +62,8 @@ pub(crate) fn validate_persisted_owner_auth(path: &Path) -> Result<(), String> {
 pub(crate) struct AuthFailure {
     pub(crate) status: u16,
     pub(crate) message: String,
+    /// Set where the browser client reacts to the reason, not only shows it.
+    pub(crate) code: Option<CommandErrorCode>,
 }
 
 impl AuthFailure {
@@ -68,6 +71,7 @@ impl AuthFailure {
         Self {
             status: 400,
             message: message.into(),
+            code: None,
         }
     }
 
@@ -75,6 +79,14 @@ impl AuthFailure {
         Self {
             status: 401,
             message: message.into(),
+            code: None,
+        }
+    }
+
+    fn pairing_code_rejected() -> Self {
+        Self {
+            code: Some(CommandErrorCode::PairingCodeRejected),
+            ..Self::unauthorized("pairing code is invalid or expired")
         }
     }
 
@@ -82,6 +94,7 @@ impl AuthFailure {
         Self {
             status: 409,
             message: message.into(),
+            code: None,
         }
     }
 
@@ -89,6 +102,7 @@ impl AuthFailure {
         Self {
             status: 429,
             message: message.into(),
+            code: None,
         }
     }
 
@@ -96,6 +110,7 @@ impl AuthFailure {
         Self {
             status: 500,
             message: message.into(),
+            code: None,
         }
     }
 }
@@ -500,14 +515,12 @@ impl RemoteOwnerAuth {
         now: DateTime<Utc>,
     ) -> Result<(), AuthFailure> {
         if supplied_code.len() > 256 {
-            return Err(AuthFailure::unauthorized(
-                "pairing code is invalid or expired",
-            ));
+            return Err(AuthFailure::pairing_code_rejected());
         }
         let document =
             load_json_document::<PairingDocument>(&self.pairing_path, "remote owner pairing code")
                 .map_err(AuthFailure::internal)?
-                .ok_or_else(|| AuthFailure::unauthorized("pairing code is invalid or expired"))?;
+                .ok_or_else(AuthFailure::pairing_code_rejected)?;
         if document.format_version != PAIRING_FORMAT_VERSION
             || document.expires_at <= now
             || !constant_time_equal(&document.code_sha256, &token_hash(supplied_code))
@@ -515,9 +528,7 @@ impl RemoteOwnerAuth {
             if document.expires_at <= now {
                 let _ = fs::remove_file(&self.pairing_path);
             }
-            return Err(AuthFailure::unauthorized(
-                "pairing code is invalid or expired",
-            ));
+            return Err(AuthFailure::pairing_code_rejected());
         }
         fs::remove_file(&self.pairing_path).map_err(|error| {
             AuthFailure::internal(format!("consume remote owner pairing code failed: {error}"))

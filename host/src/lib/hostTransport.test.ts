@@ -829,7 +829,7 @@ describe("remote owner session", () => {
   });
 
   it("tells a used pairing code from one the host never took", async () => {
-    const refused = Response.json({ error: "pairing code is invalid or expired" }, { status: 401 });
+    const refused = Response.json({ code: "pairing_code_rejected", message: "pairing code is invalid or expired", retryable: false }, { status: 401 });
     const started = Response.json({ ceremony_id: "c", options: {} });
     const failed = Response.json({ error: "passkey registration failed" }, { status: 401 });
     vi.stubGlobal("fetch", vi.fn()

@@ -14,6 +14,9 @@ pub enum CommandErrorCode {
     McpIsolatedStartFailed,
     /// This computer offers no OS isolation.
     McpSandboxUnavailable,
+    /// The page's address is not the one the host was set up for.
+    OriginNotAllowed,
+    PairingCodeRejected,
 }
 
 /// Only admission failures can be retried automatically. Never infer this
@@ -33,6 +36,10 @@ impl CommandError {
             message: message.into(),
             retryable: false,
         }
+    }
+
+    pub(crate) fn is_retryable(&self) -> bool {
+        self.retryable
     }
 
     /// A busy lock. Only for a command that has not changed anything yet: the

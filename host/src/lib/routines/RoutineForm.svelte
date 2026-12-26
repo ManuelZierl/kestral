@@ -27,6 +27,7 @@
     type RoutineSpec,
   } from "$lib/routinesApi";
   import type { AppDataChangeKind } from "$lib/api";
+  import { CONDITION_NAMES } from "$lib/chrome/approvalLanguage";
   import { FILE_BROKER_APP_ID, TIME_UNITS } from "./constants";
   import { decodeText, encodeText } from "./fileText";
   import { dailyClock, dailyCron, localTime, splitSeconds } from "./schedule";
@@ -360,8 +361,8 @@
         <span>{identity ? identity.display_name : "Routines"} may not use this yet. Without permission every run is refused.</span>
         <label>Permission
           <select bind:value={grantCondition}>
-            <option value="requires-approval">Ask me on every run</option>
-            <option value="silent">Run without asking</option>
+            <option value="requires-approval">{CONDITION_NAMES["requires-approval"]}</option>
+            <option value="silent">{CONDITION_NAMES.silent}</option>
           </select>
         </label>
         <button type="button" onclick={() => void grant()}>Grant permission…</button>

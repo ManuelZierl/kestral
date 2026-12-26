@@ -409,16 +409,17 @@ describe("GrantPolicyEditor requested and unavailable permissions", () => {
     expect(await screen.findByText("Quiet holds no permissions and is not asking for any.")).toBeTruthy();
   });
 
+  const memory = {
+    ...notes,
+    manifest: {
+      ...notes.manifest,
+      app_id: "memory",
+      display_name: "Memory",
+      capabilities: [{ ...notes.manifest.capabilities[0], name: "memory.query", input_schema: { "x-kestral-memory-v1": true } }],
+    },
+  };
+
   it("refuses another app's memory name at the field", async () => {
-    const memory = {
-      ...notes,
-      manifest: {
-        ...notes.manifest,
-        app_id: "memory",
-        display_name: "Memory",
-        capabilities: [{ ...notes.manifest.capabilities[0], name: "memory.query", input_schema: { "x-kestral-memory-v1": true } }],
-      },
-    };
     apps.set([memory]);
     grants.set([]);
     render(GrantPolicyEditor);
@@ -439,5 +440,19 @@ describe("GrantPolicyEditor requested and unavailable permissions", () => {
       data_scope: { kind: "resources", resource_ids: ["memory-ns:memory", "artifact-1"] },
     }));
     artifacts.set([]);
+  });
+
+  it("accepts a shared memory name, the documented way to pass summaries on", async () => {
+    apps.set([memory]);
+    grants.set([]);
+    render(GrantPolicyEditor);
+
+    const field = await screen.findByLabelText(/Memory name/);
+    await waitFor(() => expect((field as HTMLInputElement).value).toBe("memory-ns:memory"));
+    await fireEvent.input(field, { target: { value: "memory-ns:shared.budget" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Add permission" }));
+    expect(api.issueEditorGrant).toHaveBeenCalledWith(expect.objectContaining({
+      data_scope: { kind: "resources", resource_ids: ["memory-ns:shared.budget"] },
+    }));
   });
 });

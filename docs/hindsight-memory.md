@@ -176,7 +176,7 @@ To give a named identity its own memory:
    `memory-ns:finance` as the resource ID. Repeat for `memory.summarize` if
    you want it.
 3. For `memory.put`, enter the namespace resource and the artifact ID,
-   separated by a comma, and keep **Requires approval**. For `memory.delete`,
+   separated by a comma, and keep **Ask me every time**. For `memory.delete`,
    enter only the namespace resource.
 
 Chat's install-time permissions cover only `memory-ns:personal`. Add the same
@@ -302,7 +302,7 @@ schedule, create a
 for the Routines app that calls `apply_retention` from Hindsight Memory with
 input `{"namespace": "personal"}` on a UTC cron such as `0 3 * * *`. Grant the
 Routines app `apply_retention` in **Settings → Permissions**. With
-**Requires approval**, each run waits in the routine approval inbox on the Routines page. The app
+**Ask me every time**, each run waits in the routine approval inbox on the Routines page. The app
 itself has no scheduler, so retention does not run while Kestral is closed.
 
 ## Data and recovery

@@ -109,8 +109,11 @@ export class Client {
     await this.page.getByRole("navigation", { name: "Primary" }).waitFor();
   }
 
-  /** Answers the next trusted-chrome dialog after checking what it asks. */
-  async answer(expected, button) {
+  /**
+   * Answers the next trusted-chrome dialog after checking what it asks. An
+   * install lists every permission; `withhold` unticks the matching ones.
+   */
+  async answer(expected, button, { withhold } = {}) {
     const dialog = this.page.getByRole("alertdialog");
     await dialog.waitFor();
     // Current builds keep the exact action and resource ids folded away here.
@@ -118,6 +121,11 @@ export class Client {
     if (await details.count()) await details.click();
     const request = (await dialog.innerText()).replace(/\s+/g, " ").trim();
     assert.match(request, expected, "unexpected approval request");
+    if (withhold) {
+      const items = await dialog.getByRole("listitem").filter({ hasText: withhold }).getByRole("checkbox").all();
+      assert.ok(items.length > 0, "no permission to withhold");
+      for (const item of items) await item.uncheck();
+    }
     await dialog.getByRole("button", { name: button, exact: true }).click();
     // The dialog can be replaced by the next request, so wait for this text to
     // go. The countdown and the button's "Working…" below it change earlier.

@@ -102,14 +102,49 @@ for (const colorScheme of ["light", "dark"] as const) {
   });
 }
 
-test("forms and filters fit between phone and desktop widths", async ({ chat, kestral }) => {
-  // The identity form needs an app that provides an agent; only the page is told so.
-  await chat.route("**/api/invoke/list_apps", async (route) => {
+/**
+ * Show the identity form and one identity. Both need an app that provides an
+ * agent, which no bundled app does, so only the page is told that one exists.
+ */
+async function showIdentities(page: Page): Promise<void> {
+  await page.route("**/api/invoke/list_apps", async (route) => {
     const response = await route.fetch();
     const apps = await response.json();
     if (response.ok()) apps[0].manifest.capabilities.push({ ...apps[0].manifest.capabilities[0], name: "agent.run" });
     await route.fulfill({ response, json: apps });
   });
+  await page.route("**/api/invoke/list_identities", (route) => route.fulfill({
+    json: [{
+      id: "identity.0f8fad5b-d9cb-469f-a165-70867728950e",
+      display_name: "Household budget and insurance paperwork assistant",
+      instructions: `Answer briefly. ${"Donaudampfschifffahrtsgesellschaft".repeat(3)}`,
+      skills: ["research", "writing"],
+      agent_app_id: "com.example.an-agent-that-is-not-installed",
+      profile_id: "a-model-connector-with-a-long-name",
+      zone: "local",
+      model_access: "local-only",
+    }],
+  }));
+}
+
+for (const colorScheme of ["light", "dark"] as const) {
+  test(`identities fit every phone width in ${colorScheme}`, async ({ chat, kestral }) => {
+    await chat.emulateMedia({ colorScheme });
+    await showIdentities(chat);
+    await chat.goto(`${kestral.origin}/#/settings/identities`);
+    await chat.reload();
+    await expect(chat.getByRole("heading", { name: "Create identity" })).toBeVisible();
+    await expect(chat.getByRole("button", { name: /^Delete identity/ })).toBeVisible();
+    for (const viewport of phones) {
+      await chat.setViewportSize(viewport);
+      await expectSoundLayout(chat, `identities at ${viewport.width}px`);
+      await shot(chat, `${colorScheme}-${viewport.width}-identities`);
+    }
+  });
+}
+
+test("forms and filters fit between phone and desktop widths", async ({ chat, kestral }) => {
+  await showIdentities(chat);
   await chat.setViewportSize({ width: 820, height: 900 });
   await chat.goto(`${kestral.origin}/#/settings/identities`);
   await chat.reload();
@@ -152,6 +187,14 @@ test("the composer stays usable in landscape above a keyboard", async ({ chat })
   // The hidden thread list leaves its room to the message.
   expect((await composer(chat).boundingBox())!.width).toBeGreaterThan(400);
   await shot(chat, "keyboard-landscape");
+
+  // Controls left open under Options would push the message away.
+  await chat.locator("#composer-tools").evaluate((tools) => {
+    tools.classList.add("open");
+    tools.append(Object.assign(document.createElement("button"), { textContent: "App card" }));
+  });
+  await expect(chat.locator("#composer-tools")).toBeHidden();
+  await expectReachable(chat, "chat message");
 });
 
 test("the composer stays usable above a keyboard that covers the page", async ({ page, context, kestral }) => {

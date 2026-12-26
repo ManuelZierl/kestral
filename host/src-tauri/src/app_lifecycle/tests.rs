@@ -32,6 +32,25 @@ fn app_status_waits_for_manager_without_owning_kernel() {
     let _ = std::fs::remove_dir_all(path);
 }
 
+#[test]
+fn a_finished_change_waits_for_a_busy_kernel_instead_of_failing() {
+    let path = startup_test_dir("app-status-after-change");
+    let host = build_test_host(path.clone()).unwrap();
+    let kernel = host.kernel.lock().unwrap();
+    let lifecycle = host.lifecycle.clone();
+    let reader = std::thread::spawn(move || {
+        tauri::async_runtime::block_on(status_views_after_change(&lifecycle))
+    });
+
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert!(!reader.is_finished());
+
+    drop(kernel);
+    reader.join().unwrap().unwrap();
+    drop(host);
+    let _ = std::fs::remove_dir_all(path);
+}
+
 /// Answers `agent.run` with whether it could read the file named in the prompt.
 const FILE_READING_AGENT_WORKER: &str = r#"import { createInterface } from "node:readline";
 import { readFileSync } from "node:fs";

@@ -202,7 +202,7 @@
         capability: { provider: submittedAppId, capability: submittedCapabilityName },
         input,
         data_scope: submittedDataScope,
-        goal: `${submittedCapabilityName} via ${submittedSurface} form`,
+        goal: `Invoke ${submittedAppId}/${submittedCapabilityName}`,
       }, (progress) => {
         if (isCurrent() && isInvocationStart(progress)) {
           const runId = progress.run_id;

@@ -1300,7 +1300,9 @@ export type CommandErrorCode =
   | "kernel_busy"
   | "mcp_authentication_failed"
   | "mcp_isolated_start_failed"
-  | "mcp_sandbox_unavailable";
+  | "mcp_sandbox_unavailable"
+  | "origin_not_allowed"
+  | "pairing_code_rejected";
 
 export type CompareAppConfigResult =
   | { kind: "updated"; config: JsonObject }

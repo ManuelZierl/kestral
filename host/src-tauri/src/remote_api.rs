@@ -372,6 +372,7 @@ fn optional_argument<T: DeserializeOwned>(
         .map_err(|error| format!("invalid command argument '{name}': {error}"))
 }
 
+use crate::command_error::CommandErrorCode;
 use crate::CommandError;
 
 fn output<T: Serialize>(value: T) -> Result<Value, CommandError> {
@@ -1345,6 +1346,7 @@ async fn read_json_body<T: DeserializeOwned>(body: &mut Body) -> Result<T, AuthF
         .map_err(|_| AuthFailure {
             status: 413,
             message: "request body is too large".into(),
+            code: None,
         })?;
     serde_json::from_slice(&body)
         .map_err(|error| AuthFailure::bad_request(format!("invalid request body: {error}")))
@@ -1357,7 +1359,11 @@ struct RegistrationStartRequest {
 }
 
 fn auth_failure_response(failure: AuthFailure, origin: Option<&str>) -> Response<Body> {
-    json_response(failure.status, json!({ "error": failure.message }), origin)
+    let body = match failure.code {
+        Some(code) => json!(CommandError::new(code, failure.message)),
+        None => json!({ "error": failure.message }),
+    };
+    json_response(failure.status, body, origin)
 }
 
 fn cookie_header(headers: &HeaderMap) -> Option<&str> {
@@ -1509,7 +1515,9 @@ async fn route_request(
     let origin = match request_origin(state, &parts.headers) {
         Ok(origin) => origin,
         Err(()) => {
-            return json_response(403, json!({ "error": "origin not allowed" }), None);
+            let failure =
+                CommandError::new(CommandErrorCode::OriginNotAllowed, "origin not allowed");
+            return json_response(403, json!(failure), None);
         }
     };
     if parts.method == Method::OPTIONS {
@@ -1539,6 +1547,7 @@ async fn route_request(
             .map_err(|_| AuthFailure {
                 status: 500,
                 message: "remote owner authentication lock poisoned".into(),
+                code: None,
             });
         return match result {
             Ok(value) => json_response(200, value, origin.as_deref()),
@@ -1568,6 +1577,7 @@ async fn route_request(
                     .map_err(|_| AuthFailure {
                         status: 500,
                         message: "remote owner authentication lock poisoned".into(),
+                        code: None,
                     })
                     .and_then(|mut auth| auth.start_registration(&input.pairing_code));
                 match result {
@@ -1586,6 +1596,7 @@ async fn route_request(
                     .map_err(|_| AuthFailure {
                         status: 500,
                         message: "remote owner authentication lock poisoned".into(),
+                        code: None,
                     })
                     .and_then(|mut auth| {
                         let token = auth.finish_registration(input)?;
@@ -1618,6 +1629,7 @@ async fn route_request(
                     .map_err(|_| AuthFailure {
                         status: 500,
                         message: "remote owner authentication lock poisoned".into(),
+                        code: None,
                     })
                     .and_then(|mut auth| auth.start_authentication());
                 match result {
@@ -1636,6 +1648,7 @@ async fn route_request(
                     .map_err(|_| AuthFailure {
                         status: 500,
                         message: "remote owner authentication lock poisoned".into(),
+                        code: None,
                     })
                     .and_then(|mut auth| {
                         let token = auth.finish_authentication(input)?;

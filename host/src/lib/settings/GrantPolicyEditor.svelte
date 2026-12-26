@@ -488,11 +488,13 @@
     expiryError = duration ? "" : "Enter a whole number, or leave empty for no expiry.";
     if (scopedMemory) {
       const own = `memory-ns:${customHolder}`;
-      const stranger = ids.find((id) => id.startsWith("memory-ns:") && id !== own);
-      if (stranger || !ids.includes(own)) {
+      const shared = "memory-ns:shared.";
+      const names = ids.filter((id) => id.startsWith("memory-ns:"));
+      const stranger = names.find((id) => id !== own && !(id.startsWith(shared) && id !== shared));
+      if (stranger || names.length === 0) {
         resourceError = stranger
-          ? `“${stranger}” is not this app's memory. Use ${own}.`
-          : `Include the app's own memory, ${own}.`;
+          ? `“${stranger}” is not this app's memory. Use ${own}, or a shared one such as ${shared}budget.`
+          : `Include the app's own memory, ${own}, or a shared one.`;
       }
     } else if (scopedProvider && !customAllArtifacts && !ids.length) {
       resourceError = customProvider === ARTIFACTS_APP_ID

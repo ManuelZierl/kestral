@@ -69,10 +69,10 @@
       onConnected();
     } catch (failure) {
       const codeUsed = failure instanceof PairingCodeUsedError;
-      const message = connectionErrorMessage(codeUsed ? failure.cause : failure, action);
-      error = /origin not allowed/i.test(message)
+      const cause = codeUsed ? failure.cause : failure;
+      error = hasErrorCode(cause, "origin_not_allowed")
         ? (await checkRemoteSetup(url, window.location.origin)).message
-        : message;
+        : connectionErrorMessage(cause, action);
       if (codeUsed) {
         error += ` ${CODE_USED}`;
         pairingCode = "";
@@ -94,11 +94,10 @@
     if (hasErrorCode(failure, "host_unreachable")) {
       return `Could not connect to the Kestral backend at ${url}. Check the Host URL, backend, and tunnel. If the origins differ, verify HOST_REMOTE_ORIGIN matches this page.`;
     }
-    const message = failure instanceof Error ? failure.message : String(failure);
-    if (/pairing code is invalid or expired/i.test(message)) {
+    if (hasErrorCode(failure, "pairing_code_rejected")) {
       return "That pairing code is wrong, expired or already used. Run host-server owner pair for a new one.";
     }
-    return message;
+    return failure instanceof Error ? failure.message : String(failure);
   }
 
   function passkeyErrorMessage(name: string, action: "sign-in" | "pair"): string {

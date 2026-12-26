@@ -29,6 +29,7 @@
     type CustomThemeProfile,
     type ThemePreference,
   } from "$lib/stores/theme";
+  import { counted } from "$lib/plural";
 
   const previewTokens: ThemeColorToken[] = ["bgGradientB", "surfaceRaised", "text", "accent", "successText", "dangerText"];
 
@@ -339,7 +340,7 @@
           <details open={index === 0}>
             <summary>
               <span>{group.label}</span>
-              <small>{group.description} {group.tokens.length} colors</small>
+              <small>{group.description} {counted(group.tokens.length, "color")}</small>
             </summary>
             <div class="color-grid">
               {#each group.tokens as token (token)}
@@ -375,7 +376,7 @@
           <details>
             <summary>
               <span>{app.name}</span>
-              <small>Colors declared by {app.name}. {app.colors.length} colors</small>
+              <small>Colors declared by {app.name}. {counted(app.colors.length, "color")}</small>
             </summary>
             <div class="color-grid">
               {#each app.colors as declaration (declaration.name)}

@@ -1062,6 +1062,12 @@ fn user_facing_chat_error(error: &str, tools_ran: bool) -> String {
     if error.contains("kernel busy") {
         return "The host is waiting on another trusted decision. Finish that prompt and try again.".into();
     }
+    if error.contains("LLM call refused: ApprovalDenied") {
+        return format!("You did not allow the model request, so there is no reply.{history}");
+    }
+    if error.contains("LLM call refused: ApprovalExpired") {
+        return format!("The model request waited too long for your approval. Send the message again to decide.{history}");
+    }
     if error.contains("LLM call refused:") {
         return "Chat's model permission is no longer available. Open Settings -> Permissions to review it, then try again.".into();
     }

@@ -251,6 +251,17 @@ describe("Apps manager", () => {
     expect(managed.textContent).toContain("Uninstall");
   });
 
+  it("lists a connected tool server with the owner's apps", async () => {
+    listInstalledApps.mockResolvedValue([
+      status({ id: "mcp-docs", display_name: "Docs server", bundled: true }),
+      status({ id: "notes", display_name: "Notes", bundled: true }),
+    ]);
+    render(AppsPage);
+
+    expect((await screen.findByTestId("app-mcp-docs")).closest("details")).toBeNull();
+    expect(screen.getByText("Bundled with Kestral (1)")).toBeTruthy();
+  });
+
   it("loads once on mount instead of reacting to its own loaded state", async () => {
     listInstalledApps.mockResolvedValue([status({ display_name: "Loaded once" })]);
     render(AppsPage);
