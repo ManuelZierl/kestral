@@ -1,5 +1,5 @@
 import { invoke } from "$lib/api";
-import type { Identity, AppDataChangeKind, CapabilityEffect, CapabilityRef, DataScope, JsonObject } from "$lib/api";
+import type { ApprovalFacts, Identity, AppDataChangeKind, CapabilityEffect, CapabilityRef, DataScope, JsonObject } from "$lib/api";
 
 /** Event topics a routine can wait for: every Run ledger event kind plus
  * host app-data changes. A host test keeps this list equal to the kernel's
@@ -107,6 +107,8 @@ export interface PendingRoutineApproval {
   /** What approving continues: the routine's own action, a step of a waiting
    * agent, or a step whose agent a restart interrupted. */
   origin: "routine" | "step" | "interrupted-step";
+  /** What the host itself knows about the input. */
+  facts?: ApprovalFacts;
 }
 
 export const listRoutines = () => invoke<Routine[]>("list_routines", {});

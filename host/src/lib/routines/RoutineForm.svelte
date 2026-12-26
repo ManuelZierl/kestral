@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { appDataName } from "$lib/chrome/approvalSubjects";
+  import { appDataName, hostActionTitle } from "$lib/chrome/approvalSubjects";
   import { onMount, untrack } from "svelte";
   import { listConnectorConfigs, listFileResources, type ConnectorConfigView, type DataScope, type FileResourceView, type JsonObject } from "$lib/api";
   import { humanName } from "$lib/apps/humanName";
@@ -27,7 +27,9 @@
     type RoutineSpec,
   } from "$lib/routinesApi";
   import type { AppDataChangeKind } from "$lib/api";
+  import { CONDITION_NAMES } from "$lib/chrome/approvalLanguage";
   import { FILE_BROKER_APP_ID, TIME_UNITS } from "./constants";
+  import { decodeText, encodeText } from "./fileText";
   import { dailyClock, dailyCron, localTime, splitSeconds } from "./schedule";
 
   interface Props {
@@ -117,7 +119,7 @@
   const takesMessages = $derived(properties.includes("messages"));
   const takesProfile = $derived(takesMessages && properties.includes("profile"));
   const fields = $derived(
-    declaration && !takesMessages && supportsJsonSchemaForm(declaration.input_schema)
+    declaration && !takesMessages && supportsJsonSchemaForm(declaration.input_schema, { omitNull: true })
       ? schemaFields(declaration.input_schema)
       : null,
   );
@@ -286,7 +288,7 @@
       <select bind:value={action} disabled={!target} onchange={() => { values = {}; json = "{}"; }}>
         <option value="" disabled>Choose an action</option>
         {#each target?.manifest.capabilities ?? [] as capability (capability.name)}
-          <option value={capability.name}>{humanName(capability.name)}</option>
+          <option value={capability.name}>{hostActionTitle({ provider, capability: capability.name }) ?? humanName(capability.name)}</option>
         {/each}
       </select>
     </label>
@@ -310,7 +312,10 @@
       {/if}
     {:else}
       {#each fields ?? [] as field (field.name)}
-        {@const label = field.title === field.name ? humanName(field.name) : field.title}
+        {@const text = field.name === "content_base64" && provider === FILE_BROKER_APP_ID ? decodeText(values[field.name] ?? "") : null}
+        {@const label = text !== null ? "Text to write"
+          : field.name === "resource_id" && provider === FILE_BROKER_APP_ID ? "File or folder"
+          : field.title === field.name ? humanName(field.name) : field.title}
         <label class:check={field.type === "boolean"}>
           <span>{label}{field.required ? " *" : ""}</span>
           {#if field.type === "boolean"}
@@ -328,6 +333,13 @@
               {#each $artifacts as artifact (artifact.artifact_id)}
                 <option value={artifact.artifact_id}>{artifact.title}</option>
               {/each}
+            </select>
+          {:else if text !== null}
+            <textarea value={text} rows="4" oninput={(changed) => (values[field.name] = encodeText(changed.currentTarget.value))}></textarea>
+          {:else if field.options}
+            <select bind:value={values[field.name]}>
+              <option value="">Choose one</option>
+              {#each field.options as option (option)}<option value={option}>{option}</option>{/each}
             </select>
           {:else if field.type === "string" && field.input === "multiline"}
             <textarea bind:value={values[field.name]}></textarea>
@@ -349,8 +361,8 @@
         <span>{identity ? identity.display_name : "Routines"} may not use this yet. Without permission every run is refused.</span>
         <label>Permission
           <select bind:value={grantCondition}>
-            <option value="requires-approval">Ask me on every run</option>
-            <option value="silent">Run without asking</option>
+            <option value="requires-approval">{CONDITION_NAMES["requires-approval"]}</option>
+            <option value="silent">{CONDITION_NAMES.silent}</option>
           </select>
         </label>
         <button type="button" onclick={() => void grant()}>Grant permission…</button>

@@ -48,13 +48,13 @@ it("clears saved text on submit, opt-out and logout", () => {
 
 it("keeps unsent text through a session that ended on its own, until Sign out", () => {
   bindWorkspaceStorage("https://a.example", "one");
-  bindDraftSession("login");
+  bindDraftSession("this passkey");
   configureTabDrafts(true, new Map([["thread", { text: "kept" }]]));
   holdDrafts(new Map([["other", { text: "in memory only" }]]));
   interruptDraftSession();
-  // A reload while signed out, then the next login.
+  // A reload while signed out, then the next login with the same passkey.
   bindDraftSession(null);
-  bindDraftSession("after restart");
+  bindDraftSession("this passkey");
   expect(get(keepTabDrafts)).toBe(true);
   expect(recoverText("thread")).toBe("kept");
   expect(recoverText("other")).toBe("in memory only");
@@ -62,4 +62,28 @@ it("keeps unsent text through a session that ended on its own, until Sign out", 
   endDraftSession();
   expect(sessionStorage.length).toBe(0);
   expect(recoverText("other")).toBeUndefined();
+});
+
+it("erases kept text when another passkey signs in", () => {
+  bindWorkspaceStorage("https://a.example", "one");
+  bindDraftSession("this passkey");
+  configureTabDrafts(true, new Map([["thread", { text: "saved" }]]));
+  interruptDraftSession();
+  holdDrafts(new Map([["other", { text: "in memory only" }]]));
+
+  bindDraftSession("another passkey");
+  expect(sessionStorage.length).toBe(0);
+  expect(recoverText("thread")).toBeUndefined();
+  expect(recoverText("other")).toBeUndefined();
+
+  // Nor does it come back for the first one.
+  bindDraftSession("this passkey");
+  expect(recoverText("thread")).toBeUndefined();
+  expect(recoverText("other")).toBeUndefined();
+});
+
+it("erases text an earlier version kept without naming its owner", () => {
+  sessionStorage.setItem("kestral.tab-drafts.v1", JSON.stringify({ interrupted: true, drafts: [["a", "b"]] }));
+  bindDraftSession("this passkey");
+  expect(sessionStorage.length).toBe(0);
 });

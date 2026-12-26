@@ -18,7 +18,7 @@ const file = "backend/server.mjs";
 const bytes = await readFile(new URL(`dist/${file}`, import.meta.url));
 const digest = createHash("sha256").update(bytes).digest("hex");
 const app = {
-  format_version: 1, id, version: "0.3.0", display_name: "Web Search",
+  format_version: 1, id, version: "0.3.1", display_name: "Web Search",
   description: "Search the web through a service you choose and read selected result pages.",
   license: "MIT", min_host_version: "0.1.0-alpha.1",
   manifest: {

@@ -19,6 +19,7 @@ use webauthn_rs::prelude::{
 use crate::atomic_json::{
     load_json_document, persist_json_document, standard_writer, AtomicFileWriter, AtomicJsonError,
 };
+use crate::command_error::CommandErrorCode;
 
 const AUTH_FORMAT_VERSION: u32 = 1;
 const PAIRING_FORMAT_VERSION: u32 = 1;
@@ -61,6 +62,8 @@ pub(crate) fn validate_persisted_owner_auth(path: &Path) -> Result<(), String> {
 pub(crate) struct AuthFailure {
     pub(crate) status: u16,
     pub(crate) message: String,
+    /// Set where the browser client reacts to the reason, not only shows it.
+    pub(crate) code: Option<CommandErrorCode>,
 }
 
 impl AuthFailure {
@@ -68,6 +71,7 @@ impl AuthFailure {
         Self {
             status: 400,
             message: message.into(),
+            code: None,
         }
     }
 
@@ -75,6 +79,14 @@ impl AuthFailure {
         Self {
             status: 401,
             message: message.into(),
+            code: None,
+        }
+    }
+
+    fn pairing_code_rejected() -> Self {
+        Self {
+            code: Some(CommandErrorCode::PairingCodeRejected),
+            ..Self::unauthorized("pairing code is invalid or expired")
         }
     }
 
@@ -82,6 +94,7 @@ impl AuthFailure {
         Self {
             status: 409,
             message: message.into(),
+            code: None,
         }
     }
 
@@ -89,6 +102,7 @@ impl AuthFailure {
         Self {
             status: 429,
             message: message.into(),
+            code: None,
         }
     }
 
@@ -96,6 +110,7 @@ impl AuthFailure {
         Self {
             status: 500,
             message: message.into(),
+            code: None,
         }
     }
 }
@@ -130,8 +145,8 @@ struct AuthenticationCeremony {
 }
 
 struct OwnerSession {
-    // Independent, public correlation ID. Never accepted for authentication.
-    draft_scope: Uuid,
+    // Names the passkey that signed in. Never accepted for authentication.
+    draft_scope: String,
     created_at: DateTime<Utc>,
     last_seen_at: DateTime<Utc>,
 }
@@ -347,6 +362,7 @@ impl RemoteOwnerAuth {
                 "the maximum number of owner passkeys is already registered",
             ));
         }
+        let draft_scope = passkey_draft_scope(candidate.owner_user_id, passkey.cred_id());
         candidate.credentials.push(passkey);
         match self.persist_document(&candidate) {
             Ok(()) => self.document = Some(candidate),
@@ -356,7 +372,7 @@ impl RemoteOwnerAuth {
             }
             Err(error) => return Err(AuthFailure::internal(error.into_message())),
         }
-        Ok(self.issue_session(now))
+        Ok(self.issue_session(now, draft_scope))
     }
 
     pub(crate) fn start_authentication(&mut self) -> Result<AuthenticationStart, AuthFailure> {
@@ -431,6 +447,7 @@ impl RemoteOwnerAuth {
         let Some(updated) = matched else {
             return Err(AuthFailure::unauthorized("owner passkey is not registered"));
         };
+        let draft_scope = passkey_draft_scope(candidate.owner_user_id, result.cred_id());
         if updated {
             match self.persist_document(&candidate) {
                 Ok(()) => self.document = Some(candidate),
@@ -441,16 +458,18 @@ impl RemoteOwnerAuth {
                 Err(error) => return Err(AuthFailure::internal(error.into_message())),
             }
         }
-        Ok(self.issue_session(now))
+        Ok(self.issue_session(now, draft_scope))
     }
 
     pub(crate) fn authenticate_cookie(&mut self, cookie_header: Option<&str>) -> bool {
         self.authenticate_cookie_until(cookie_header).is_some()
     }
 
-    pub(crate) fn draft_scope(&self, cookie_header: Option<&str>) -> Option<Uuid> {
+    pub(crate) fn draft_scope(&self, cookie_header: Option<&str>) -> Option<&str> {
         let token = session_token(cookie_header)?;
-        self.sessions.get(&token_hash(token)).map(|s| s.draft_scope)
+        self.sessions
+            .get(&token_hash(token))
+            .map(|session| session.draft_scope.as_str())
     }
 
     pub(crate) fn authenticate_cookie_until(
@@ -496,14 +515,12 @@ impl RemoteOwnerAuth {
         now: DateTime<Utc>,
     ) -> Result<(), AuthFailure> {
         if supplied_code.len() > 256 {
-            return Err(AuthFailure::unauthorized(
-                "pairing code is invalid or expired",
-            ));
+            return Err(AuthFailure::pairing_code_rejected());
         }
         let document =
             load_json_document::<PairingDocument>(&self.pairing_path, "remote owner pairing code")
                 .map_err(AuthFailure::internal)?
-                .ok_or_else(|| AuthFailure::unauthorized("pairing code is invalid or expired"))?;
+                .ok_or_else(AuthFailure::pairing_code_rejected)?;
         if document.format_version != PAIRING_FORMAT_VERSION
             || document.expires_at <= now
             || !constant_time_equal(&document.code_sha256, &token_hash(supplied_code))
@@ -511,16 +528,14 @@ impl RemoteOwnerAuth {
             if document.expires_at <= now {
                 let _ = fs::remove_file(&self.pairing_path);
             }
-            return Err(AuthFailure::unauthorized(
-                "pairing code is invalid or expired",
-            ));
+            return Err(AuthFailure::pairing_code_rejected());
         }
         fs::remove_file(&self.pairing_path).map_err(|error| {
             AuthFailure::internal(format!("consume remote owner pairing code failed: {error}"))
         })
     }
 
-    fn issue_session(&mut self, now: DateTime<Utc>) -> String {
+    fn issue_session(&mut self, now: DateTime<Utc>, draft_scope: String) -> String {
         self.prune(now);
         if self.sessions.len() >= MAX_SESSIONS {
             if let Some(oldest) = self
@@ -536,7 +551,7 @@ impl RemoteOwnerAuth {
         self.sessions.insert(
             token_hash(&token),
             OwnerSession {
-                draft_scope: Uuid::new_v4(),
+                draft_scope,
                 created_at: now,
                 last_seen_at: now,
             },
@@ -647,6 +662,16 @@ fn random_token() -> String {
     let mut bytes = [0u8; 32];
     OsRng.fill_bytes(&mut bytes);
     URL_SAFE_NO_PAD.encode(bytes)
+}
+
+/// A public name for one owner passkey, the same at every sign-in with it. A
+/// browser keeps unsent text under this name, so another passkey never sees it.
+fn passkey_draft_scope(owner_user_id: Uuid, credential_id: &[u8]) -> String {
+    let mut digest = Sha256::new();
+    digest.update(b"kestral-draft-scope-v1\0");
+    digest.update(owner_user_id.as_bytes());
+    digest.update(credential_id);
+    URL_SAFE_NO_PAD.encode(digest.finalize())
 }
 
 fn token_hash(token: &str) -> [u8; 32] {

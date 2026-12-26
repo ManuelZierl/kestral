@@ -104,33 +104,21 @@ export function authenticationCredentialToJson(credential: PublicKeyCredential):
   };
 }
 
-let ceremony: AbortController | null = null;
-
-/** Close the passkey prompt that is waiting, if any. */
-export function cancelPasskey(): void {
-  ceremony?.abort();
-}
-
-function beginCeremony(): AbortSignal {
-  ceremony = new AbortController();
-  return ceremony.signal;
-}
-
-export async function createPasskey(challenge: unknown): Promise<unknown> {
+export async function createPasskey(challenge: unknown, signal: AbortSignal): Promise<unknown> {
   requirePasskeys();
   const credential = await navigator.credentials.create({
     ...creationOptionsFromJson(challenge as CreationChallenge),
-    signal: beginCeremony(),
+    signal,
   });
   if (!(credential instanceof PublicKeyCredential)) throw new Error("Passkey creation returned no credential");
   return registrationCredentialToJson(credential);
 }
 
-export async function getPasskey(challenge: unknown): Promise<unknown> {
+export async function getPasskey(challenge: unknown, signal: AbortSignal): Promise<unknown> {
   requirePasskeys();
   const credential = await navigator.credentials.get({
     ...requestOptionsFromJson(challenge as RequestChallenge),
-    signal: beginCeremony(),
+    signal,
   });
   if (!(credential instanceof PublicKeyCredential)) throw new Error("Passkey sign-in returned no credential");
   return authenticationCredentialToJson(credential);

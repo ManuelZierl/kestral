@@ -16,20 +16,20 @@ KESTRAL_DOCUMENTS_FIXTURES=/tmp/kestral-documents cargo test --locked -p host --
 ```
 
 The Python suite uses actual offline OCR, mixed-page PDFs, spreadsheet and
-word-processing fixtures, multi-part uploads, unread-region reports and the
+word-processing fixtures, large files, unread-region reports and the
 parser's resource limits. On Windows and macOS it parses its own synthetic
 files outside Kestral's sandbox. `node --test library.test.mjs` covers the
-surface's parts, ranged reads, budgets and cancellation. The Rust test, which CI
+surface's file list, budgets, cancellation and that each click asks for one action. The Rust test, which CI
 runs on Ubuntu 24.04, Windows and macOS, installs the generated package and
-submits stage, preview, index and remove surface actions for a text PDF, a
+submits preview, index and remove surface actions for a text PDF, a
 scanned PDF, an image, a DOCX and a spreadsheet; on Windows and macOS the parser
-then runs inside Kestral's backend sandbox. None of them test the picker, webview
-or model answers.
+then runs inside Kestral's backend sandbox. None of them test the browser's file
+dialog, a desktop webview or model answers.
 
 ## Answers from a real model
 
 `qualify.py` starts the host's own startup path, installs the package, shares the
-five fixtures as a folder, reads them in ranges through the File Broker, indexes
+five fixtures as a folder, reads them through the File Broker, indexes
 them, grants Chat the search, and asks nine questions in new Chat threads. It
 approves every prompt itself. It needs an OpenAI-compatible endpoint for a model
 that can call tools:

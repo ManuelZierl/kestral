@@ -1287,3 +1287,23 @@ fn a_grant_on_all_resources_still_names_what_is_registered() {
     );
     assert_eq!(schema, available[0].input_schema);
 }
+
+#[test]
+fn a_read_returns_a_whole_file_only_up_to_the_limit_it_asks_for() {
+    let root = temp_dir("whole-read");
+    let mut registry = registry_service(root.path());
+    let path = root.path().join("large.bin");
+    fs::write(&path, vec![1u8; 9 * 1024 * 1024]).unwrap();
+    let id = registry
+        .register_resource(&path)
+        .unwrap()
+        .resource
+        .resource_id;
+    for (asked, returned) in [(None, 1), (Some(3), 3), (Some(100), 8)] {
+        let limit = asked.map(|mebibytes: u64| mebibytes * 1024 * 1024);
+        let read = registry.read_file(&id, None, limit).unwrap();
+        assert_eq!(read.bytes_read, returned * 1024 * 1024);
+        assert_eq!(read.total_bytes, 9 * 1024 * 1024);
+        assert!(read.truncated);
+    }
+}

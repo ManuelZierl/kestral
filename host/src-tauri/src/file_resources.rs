@@ -13,7 +13,9 @@ use app_host_kernel::manifest::{AppManifest, GrantRequest};
 use app_host_kernel::primitives::capability::{
     CapabilityDeclaration, CapabilityEffect, CapabilityRef,
 };
-use app_host_kernel::primitives::grant::{DataScope, GrantCondition, GrantDuration, GrantScope};
+use app_host_kernel::primitives::grant::{
+    DataScope, Grant, GrantCondition, GrantDuration, GrantScope,
+};
 use app_host_kernel::JsonObject;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
@@ -29,7 +31,10 @@ use crate::atomic_json::{
 
 const STORE_VERSION: u32 = 1;
 const FILE_BROKER_APP_ID: &str = "com.ma-zierl.host.file-broker";
+/// Most of a file one read returns unless the caller asks for more.
 const MAX_READ_BYTES: usize = 1024 * 1024;
+/// Most of a file a caller can ask `file.read` for.
+pub(crate) const MAX_WHOLE_FILE_BYTES: usize = 8 * 1024 * 1024;
 /// Coarsest modification-time resolution of a supported filesystem (FAT). Two
 /// writes closer together than this can leave the same timestamp.
 const TIMESTAMP_RESOLUTION: Duration = Duration::from_secs(2);
@@ -86,6 +91,17 @@ pub struct FileResourceView {
     pub created_at: DateTime<Utc>,
     pub status: FileResourceStatus,
     pub watch_enabled: bool,
+}
+
+/// A registered file or folder as an app that may use it sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SurfaceFileResource {
+    pub(crate) resource_id: ResourceId,
+    pub(crate) display_name: String,
+    pub(crate) kind: FileResourceKind,
+    pub(crate) status: FileResourceStatus,
+    pub(crate) operations: Vec<FileResourceGrantOperation>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -404,6 +420,59 @@ impl FileResourceRegistryService {
             .collect();
         views.sort_by(|left, right| left.display_name.cmp(&right.display_name));
         views
+    }
+
+    /// The resources these grants cover, with what each allows. Nothing is said
+    /// about any other resource.
+    pub(crate) fn resources_granted_by(&self, grants: &[Grant]) -> Vec<SurfaceFileResource> {
+        self.list_resources()
+            .into_iter()
+            .filter_map(|resource| {
+                let needed = DataScope::Resources {
+                    resource_ids: vec![resource.resource_id.clone()],
+                };
+                let operations: Vec<_> = FileResourceGrantOperation::ALL
+                    .into_iter()
+                    .filter(|operation| {
+                        let capability = CapabilityRef {
+                            provider: file_broker_app_id(),
+                            capability: CapabilityName::new(operation.capability_name()),
+                        };
+                        grants.iter().any(|grant| {
+                            grant.scope.covers(&capability) && grant.data_scope.covers(&needed)
+                        })
+                    })
+                    .collect();
+                (!operations.is_empty()).then_some(SurfaceFileResource {
+                    resource_id: resource.resource_id,
+                    display_name: resource.display_name,
+                    kind: resource.kind,
+                    status: resource.status,
+                    operations,
+                })
+            })
+            .collect()
+    }
+
+    /// Name and size of the file a read would open; `None` for what cannot be
+    /// told.
+    pub(crate) fn read_target(
+        &self,
+        resource_id: &str,
+        relative_path: &str,
+    ) -> Option<(String, Option<u64>)> {
+        let resource = self.resource(&ResourceId::new(resource_id))?;
+        let bytes = resolve_target(
+            Path::new(&resource.canonical_path),
+            resource.kind,
+            Some(relative_path),
+            false,
+        )
+        .ok()
+        .and_then(|target| fs::metadata(target).ok())
+        .filter(|metadata| metadata.is_file())
+        .map(|metadata| metadata.len());
+        Some((resource.display_name.clone(), bytes))
     }
 
     pub fn list_trusted_resources(&self) -> Vec<TrustedFileResourceView> {
@@ -812,14 +881,24 @@ impl FileResourceRegistryService {
         let resource = self.active_resource(resource_id)?;
         let (mut file, metadata, target) =
             open_regular_file(resource, relative_path, OpenOptions::new().read(true))?;
-        let limit = limit_bytes
-            .map(|value| value.min(MAX_READ_BYTES as u64) as usize)
-            .unwrap_or(MAX_READ_BYTES);
+        let limit = read_limit(limit_bytes) as usize;
+        // A long read must not join two states of a file that is being written.
+        let before = (limit > MAX_READ_BYTES)
+            .then(|| file_state(&file, &target).map(|state| state.version(resource_id)))
+            .transpose()?;
         let mut buffer = Vec::new();
         std::io::Read::by_ref(&mut file)
             .take((limit + 1) as u64)
             .read_to_end(&mut buffer)
             .map_err(|error| format!("read file '{}' failed: {error}", target.display()))?;
+        if let Some(before) = before {
+            if file_state(&file, &target)?.version(resource_id) != before {
+                return Err(format!(
+                    "file '{}' changed while it was read; try again",
+                    target.display()
+                ));
+            }
+        }
         let truncated = buffer.len() > limit;
         if truncated {
             buffer.truncate(limit);
@@ -1078,6 +1157,14 @@ pub enum FileResourceGrantOperation {
 }
 
 impl FileResourceGrantOperation {
+    const ALL: [Self; 5] = [
+        Self::List,
+        Self::Read,
+        Self::CreateOrReplace,
+        Self::Delete,
+        Self::ReadRange,
+    ];
+
     pub fn capability_name(self) -> &'static str {
         match self {
             Self::List => "file.list",
@@ -1087,6 +1174,13 @@ impl FileResourceGrantOperation {
             Self::ReadRange => "file.read-range",
         }
     }
+}
+
+/// What `file.read` returns at most for this `limit_bytes`.
+pub(crate) fn read_limit(limit_bytes: Option<u64>) -> u64 {
+    limit_bytes
+        .unwrap_or(MAX_READ_BYTES as u64)
+        .min(MAX_WHOLE_FILE_BYTES as u64)
 }
 
 pub fn invocation_data_scope(capability: &CapabilityRef, input: &JsonObject) -> DataScope {

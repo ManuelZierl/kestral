@@ -64,18 +64,23 @@ function observeResponse(response: Response, seen: ProviderObservation): Respons
   seen.contentType = response.headers.get("content-type") ?? "";
   if (!response.body) return response;
   const reader = response.body.getReader();
+  let cancelled = false;
   const body = new ReadableStream<Uint8Array>({
     async pull(controller) {
-      try {
-        const { done, value } = await reader.read();
-        if (done) controller.close();
-        else controller.enqueue(value);
-      } catch (error) {
+      const { done, value } = await reader.read().catch((error: unknown) => {
         seen.bodyFailed = true;
-        controller.error(error);
-      }
+        throw error;
+      });
+      // A client that cannot parse the data cancels the body; that closes this
+      // stream and is not a dropped connection.
+      if (cancelled) return;
+      if (done) controller.close();
+      else controller.enqueue(value);
     },
-    cancel: (reason) => reader.cancel(reason),
+    cancel(reason) {
+      cancelled = true;
+      return reader.cancel(reason);
+    },
   });
   return new Response(body, response);
 }

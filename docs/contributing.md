@@ -63,8 +63,10 @@ npm test
 ```
 
 The browser tests drive the built client in Chromium against a real
-`host-server` and a scripted local model. They cover phone viewports, keyboard
-use, lost connections and installability:
+`host-server` and a scripted local model, under the browser policy from
+[Deployment modes]({{ internal_link_prefix }}{% link deployment-modes.md %}).
+They cover phone viewports, keyboard use, lost connections, the instructions a
+model receives, and installability:
 
 ```sh
 cargo build -p host --release --bin host-server
@@ -79,6 +81,13 @@ Set `KESTRAL_E2E_HOST_SERVER` to test another binary,
 `KESTRAL_E2E_CHANNEL=chrome` to use an installed Chrome instead of a download,
 and `KESTRAL_E2E_SCREENSHOTS` to an existing directory to keep a picture of
 every view.
+
+The **Qualify Chat on phone browsers** workflow repeats the main paths in
+Safari on simulated iPhones and in Chrome on emulated Android phones, through
+[Appium](https://appium.io). It runs when the browser client's shell, Chat or
+sign-in changes, or when you start it by hand. The iPhones need macOS runners
+and can wait for them. Each run keeps screenshots, logs and one evidence file
+per phone. To add a check, edit `scripts/qualification/mobile/journey.mjs`.
 
 ### Change a host command or wire type
 

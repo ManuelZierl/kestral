@@ -16,6 +16,7 @@ const {
   getHostConfig,
   hasSecret,
   listConnectorConfigs,
+  putSecret,
   startLlmOAuth,
   updateHostConfig,
   upsertConnectorConfig,
@@ -24,6 +25,7 @@ const {
   getHostConfig: vi.fn(),
   hasSecret: vi.fn(),
   listConnectorConfigs: vi.fn(),
+  putSecret: vi.fn(),
   startLlmOAuth: vi.fn(),
   updateHostConfig: vi.fn(),
   upsertConnectorConfig: vi.fn(),
@@ -37,6 +39,7 @@ vi.mock("$lib/api", async (importOriginal) => {
     getHostConfig,
     hasSecret,
     listConnectorConfigs,
+    putSecret,
     startLlmOAuth,
     updateHostConfig,
     upsertConnectorConfig,
@@ -204,6 +207,8 @@ describe("LlmProviderSettings default profile", () => {
     expect(screen.getByRole("alert").textContent).toContain(
       "work-openai: chat content and tool results may leave this device.",
     );
+    // One question at a time: the card does not ask the same thing again.
+    expect(screen.queryByRole("button", { name: "Accept data sharing" })).toBeNull();
     await fireEvent.click(screen.getByRole("button", { name: "Accept and make default" }));
 
     expect(updateHostConfig).toHaveBeenCalledWith({
@@ -278,5 +283,30 @@ describe("LlmProviderSettings default profile", () => {
         host: { default_llm_profile: "Home server" },
       });
     });
+  });
+
+  it("stores a typed key with Save and keeps it in the editor when that fails", async () => {
+    connectorConfigs.set([]);
+    putSecret.mockRejectedValueOnce(new Error("store is locked"));
+    upsertConnectorConfig.mockImplementation(async (connector) => {
+      listConnectorConfigs.mockResolvedValue([connector]);
+      return connector;
+    });
+    render(LlmProviderSettings);
+
+    await fireEvent.click(screen.getByRole("button", { name: "Add another provider" }));
+    await fireEvent.input(screen.getByLabelText("Name"), { target: { value: "Work" } });
+    await fireEvent.change(screen.getByLabelText("Kind"), { target: { value: "openai" } });
+    await fireEvent.input(screen.getByLabelText("Default model"), { target: { value: "gpt-4.1" } });
+    await fireEvent.input(screen.getByLabelText(/API key/), { target: { value: "typed-key" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(await screen.findByText(/The profile was saved, but the key was not/)).toBeTruthy();
+    expect((screen.getByLabelText(/API key/) as HTMLInputElement).value).toBe("typed-key");
+
+    await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(putSecret).toHaveBeenCalledTimes(2));
+    expect(putSecret).toHaveBeenLastCalledWith("llm-provider", expect.stringContaining("Work"), "typed-key");
+    await waitFor(() => expect(screen.queryByLabelText(/API key/)).toBeNull());
   });
 });

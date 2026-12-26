@@ -324,14 +324,23 @@ async function webView2Inspector() {
   return inspectorControl(page.send);
 }
 
+// Retries a busy host the way the app itself does.
 const hostCall = (command, args) => runAsync(`
   const [command, input, native] = args;
-  if (native) return window.__TAURI_INTERNALS__.invoke(command, input);
-  const response = await fetch("/api/invoke/" + command, { method: "POST", credentials: "include",
-    headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) });
-  const body = await response.json();
-  if (!response.ok) throw new Error(JSON.stringify(body));
-  return body;`, command, args, native);
+  const call = async () => {
+    if (native) return window.__TAURI_INTERNALS__.invoke(command, input);
+    const response = await fetch("/api/invoke/" + command, { method: "POST", credentials: "include",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) });
+    const body = await response.json();
+    if (!response.ok) throw body;
+    return body;
+  };
+  for (let attempt = 0; ; attempt += 1) {
+    try { return await call(); } catch (failure) {
+      if (!failure?.retryable || attempt === 50) throw new Error(JSON.stringify(failure));
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  }`, command, args, native);
 
 // --- Virtual microphone for WebKitGTK ---------------------------------------
 
@@ -591,12 +600,7 @@ try {
   evidence.userAgent = await run("return navigator.userAgent");
   await see("Host connected");
   const inspection = await hostCall("inspect_package", { packageDir: path.join(packageDirectory, "dist") });
-  await hostCall("install_app", { stagedId: inspection.staged_id, packageDigest: inspection.package_digest })
-    .catch(error => {
-      // The app is installed by then; only the refreshed app list was refused
-      // because another read held the kernel. `openChat` proves the result.
-      if (!/owns the kernel/.test(error.message)) throw error;
-    });
+  await hostCall("install_app", { stagedId: inspection.staged_id, packageDigest: inspection.package_digest });
   await reload();
 
   if (native) {

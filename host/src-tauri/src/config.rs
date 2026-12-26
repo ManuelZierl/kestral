@@ -26,13 +26,14 @@ mod endpoint;
 mod mcp;
 mod probe;
 mod provider_credentials;
+pub(crate) mod required_when;
 mod secret_store;
 
-pub(crate) use endpoint::runtime_base_url;
 use endpoint::{
-    active_llm_connector_id, cloud_profile_acknowledged, connector_is_cloud, validate_base_url,
+    active_llm_connector_id, cloud_profile_acknowledged, connector_is_cloud,
     validate_cloud_llm_activation_change, validate_connector_view,
 };
+pub(crate) use endpoint::{runtime_base_url, validate_base_url};
 use mcp::{
     mcp_http_auth_owner, validate_mcp_export_profile, validate_mcp_gateway_settings,
     validate_mcp_server_view,
@@ -472,7 +473,7 @@ impl HostConfigService {
         manifest: &AppManifest,
         config: JsonObject,
     ) -> Result<JsonObject, String> {
-        validate_app_config(manifest, app_id, &config)?;
+        validate_saved_app_config(manifest, app_id, &config)?;
         self.persist_app_config(app_id, config)
     }
 
@@ -483,7 +484,7 @@ impl HostConfigService {
         expected: JsonObject,
         config: JsonObject,
     ) -> Result<CompareAppConfigResult, String> {
-        validate_app_config(manifest, app_id, &config)?;
+        validate_saved_app_config(manifest, app_id, &config)?;
         let current = self.get_app_config(app_id);
         if current != expected {
             return Ok(CompareAppConfigResult::Conflict { current });
@@ -568,7 +569,7 @@ impl HostConfigService {
         acknowledge_data_egress: bool,
     ) -> Result<ConnectorConfigView, String> {
         validate_connector_view(&connector)?;
-        validate_base_url(&connector)?;
+        validate_base_url(&connector.base_url)?;
         // A secret ref is addressed by (owner, local_name); two connectors
         // sharing one would make rotating or clearing one silently change the
         // other. Reject creating that collision at upsert time. (Existing state
@@ -785,9 +786,16 @@ impl HostConfigService {
         self.secrets.clear(&ref_)
     }
 
-    /// Whether protected credentials can be stored on this computer at all.
-    pub(crate) fn probe_secret_storage(&self) -> Result<(), String> {
-        self.secrets.probe()
+    /// Fail with a plain explanation when credentials cannot be stored on this
+    /// computer at all. The platform error goes to the log only.
+    pub(crate) fn require_credential_store(&self) -> Result<(), String> {
+        self.secrets.probe().map_err(|error| {
+            eprintln!("credential store unavailable: {error}");
+            "This computer has no usable credential store, so Kestral cannot keep a key or a \
+             sign-in. On Linux, install and unlock a Secret Service provider such as GNOME \
+             Keyring or KWallet, then restart Kestral."
+                .to_string()
+        })
     }
 
     pub fn has_secret(&self, owner: &AppId, local_name: &str) -> Result<bool, String> {
@@ -1197,6 +1205,20 @@ fn validate_host_config(config: &HostConfig) -> Result<(), String> {
     }
     validate_mcp_gateway_settings(&config.mcp_gateway)?;
     Ok(())
+}
+
+/// What an owner or app may save. Stored settings are held only to the schema.
+fn validate_saved_app_config(
+    manifest: &AppManifest,
+    app_id: &str,
+    config: &JsonObject,
+) -> Result<(), String> {
+    validate_app_config(manifest, app_id, config)?;
+    let missing = manifest
+        .config_declarations
+        .iter()
+        .find_map(|declaration| required_when::missing_setting(&declaration.json_schema, config));
+    missing.map_or(Ok(()), Err)
 }
 
 fn validate_app_config(

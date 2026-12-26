@@ -78,6 +78,8 @@ const TEXT_PAIRS: Pair[] = [
   // Timestamps, hints and placeholders are body text for contrast purposes.
   { foreground: "textFaint", background: "surfaceRaised", label: "timestamps and placeholders" },
   { foreground: "textFaint", background: "surfaceMuted", label: "hints on muted fills" },
+  { foreground: "textFaint", background: "bgGradientA", label: "section introductions, top of the workspace" },
+  { foreground: "textFaint", background: "bgGradientB", label: "section introductions, bottom of the workspace" },
   { foreground: "accent", background: "surfaceRaised", label: "accent text on panels" },
   { foreground: "accentText", background: "surfaceRaised", label: "accent-colored text" },
   { foreground: "accentText", background: "accentSoft", label: "accent text in info banners" },

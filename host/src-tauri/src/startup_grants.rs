@@ -148,6 +148,17 @@ pub(crate) fn names_no_model(scope: &GrantScope, data_scope: &DataScope) -> bool
         && *data_scope == DataScope::None
 }
 
+fn request_of(prompt: GrantIssuancePrompt) -> (AppId, GrantRequest) {
+    let request = GrantRequest {
+        scope: prompt.scope,
+        data_scope: prompt.data_scope,
+        condition: prompt.condition,
+        duration: prompt.duration,
+        reason: prompt.reason,
+    };
+    (prompt.app_id, request)
+}
+
 /// Requests of restored apps that are still worth asking about: not refused,
 /// and not already held under any origin.
 fn still_wanted(
@@ -194,17 +205,28 @@ impl PermissionMemory {
         if !restoring {
             return Ok(());
         }
-        let requests = withheld.into_iter().map(|prompt| {
-            let request = GrantRequest {
-                scope: prompt.scope,
-                data_scope: prompt.data_scope,
-                condition: prompt.condition,
-                duration: prompt.duration,
-                reason: prompt.reason,
-            };
-            (prompt.app_id, request)
+        self.defer_requests(kernel, withheld.into_iter().map(request_of))
+    }
+
+    /// Starting a registered app again asks only what the owner has not
+    /// answered: neither what they refused, revoked or replaced, nor what is
+    /// already granted.
+    pub(crate) fn drop_answered(
+        &self,
+        kernel: &Kernel,
+        prepared: &mut PreparedInstall,
+        consumers: &mut Vec<(AppId, GrantRequest)>,
+    ) -> Result<(), String> {
+        let declined = self
+            .declined
+            .lock()
+            .map_err(|_| "declined permission lock poisoned".to_string())?;
+        prepared.withhold_grant_prompts(|prompt| {
+            let (holder, request) = request_of(prompt.clone());
+            !still_wanted(kernel, &declined, &holder, &request)
         });
-        self.defer_requests(kernel, requests)
+        consumers.retain(|(holder, request)| still_wanted(kernel, &declined, holder, request));
+        Ok(())
     }
 
     pub(crate) fn defer_requests(
@@ -233,6 +255,19 @@ impl PermissionMemory {
             .lock()
             .map(|mut deferred| std::mem::take(&mut *deferred))
             .map_err(|_| "deferred permission lock poisoned".to_string())
+    }
+
+    /// What waits to be asked about one app that was restored after startup.
+    pub(crate) fn take_deferred_of(&self, holder: &AppId) -> Result<Vec<GrantRequest>, String> {
+        let mut deferred = self
+            .deferred
+            .lock()
+            .map_err(|_| "deferred permission lock poisoned".to_string())?;
+        let (wanted, rest) = std::mem::take(&mut *deferred)
+            .into_iter()
+            .partition::<Vec<_>, _>(|(app, _)| app == holder);
+        *deferred = rest;
+        Ok(wanted.into_iter().map(|(_, request)| request).collect())
     }
 
     /// The owner's own revocation: a restart must not ask for it again.

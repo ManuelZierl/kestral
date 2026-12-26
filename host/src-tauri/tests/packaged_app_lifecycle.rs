@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Map, Value};
 
-use app_host_kernel::ids::{AppId, CapabilityName, SurfaceName};
+use app_host_kernel::ids::{AppId, CapabilityName, SurfaceInstanceId, SurfaceName};
 use app_host_kernel::invocation::InvocationResult;
 use app_host_kernel::kernel::Kernel;
 use app_host_kernel::primitives::capability::CapabilityRef;
@@ -158,20 +158,18 @@ fn documents_preview_and_index_through_packaged_surface() {
         other => panic!("{other:?}"),
     };
     assert_eq!(call("list", json!({}))["documents"], json!([]));
-    use base64::Engine as _;
-    let encode = |data: &[u8]| base64::engine::general_purpose::STANDARD.encode(data);
 
-    let mut segment = json!({
-        "resource_id": "fixture", "path": "notes.txt", "upload": "u", "total_bytes": 11,
-        "offset": 0, "content_base64": encode(b"hello "),
+    // The page hands the whole file to Kestral; the action names it.
+    let page = app_host_kernel::services::surfaces::SurfaceBinding {
+        app_id: AppId::new(id),
+        surface: SurfaceName::new("library"),
+        instance_id: SurfaceInstanceId::new("page"),
+    };
+    let mut input = json!({
+        "resource_id": "fixture", "path": "notes.txt", "format": "txt", "pages": 1, "chunk_chars": 1200,
+        "file": manager.hold_surface_file(&page, b"hello world".to_vec()).unwrap(),
     });
-    assert_eq!(call("stage", segment.clone())["received"], 6);
-    segment["offset"] = json!(6);
-    segment["content_base64"] = json!(encode(b"world"));
-    segment["format"] = json!("txt");
-    segment["pages"] = json!(1);
-    segment["chunk_chars"] = json!(1200);
-    let preview = call("preview", segment.clone());
+    let preview = call("preview", input.clone());
     assert_eq!(preview["preview"][0][3], "hello world");
     assert_eq!(
         preview["sha256"],
@@ -224,13 +222,11 @@ fn documents_preview_and_index_through_packaged_surface() {
         ),
     ] {
         let data = std::fs::read(Path::new(&fixtures).join(name)).unwrap();
-        segment["path"] = json!(name);
-        segment["total_bytes"] = json!(data.len());
-        segment["offset"] = json!(0);
-        segment["content_base64"] = json!(encode(&data));
-        segment["format"] = json!(name.rsplit('.').next().unwrap());
-        segment["pages"] = json!(5);
-        let preview = call("preview", segment.clone());
+        input["path"] = json!(name);
+        input["file"] = json!(manager.hold_surface_file(&page, data).unwrap());
+        input["format"] = json!(name.rsplit('.').next().unwrap());
+        input["pages"] = json!(5);
+        let preview = call("preview", input.clone());
         assert_eq!(preview["count"], chunks, "{name}: {preview}");
         assert_eq!(preview["gaps"], gaps, "{name}");
         assert!(

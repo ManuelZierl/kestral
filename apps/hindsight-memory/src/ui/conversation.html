@@ -31,8 +31,12 @@ const MAX_PAGES = 200;
 const $ = (selector) => document.querySelector(selector);
 let context = null;
 let saved = { revision: 0, value: null };
+let automatic = false;
 
 function show(text, kind = "") {
+  // Chat shows this beside its message box while the card is closed.
+  const state = kind === "warn" ? "Needs attention" : automatic && saved.value?.excluded !== true ? "On" : "Off";
+  window.appHost.publishExtensionState({ surface_summary: state });
   $("#summary").textContent = text;
   $("#summary").className = kind;
 }
@@ -102,10 +106,10 @@ function applyContext(operation) {
 // Every context change bumps the thread revision and remounts this card, so
 // the fingerprint is saved first: a remount must find it, and a failed save
 // must never be followed by an injection that would remount into a new sync.
-async function finishSync(result, fingerprint, summary) {
+async function finishSync(result, fingerprint, summary, warn = false) {
   const injected = saved.value?.injected === true;
   const operation = contextOperation(result.recall, injected);
-  await saveState({ ...saved.value, excluded: result.excluded, fingerprint, summary, injected: operation ? operation.kind === "upsert" : injected });
+  await saveState({ ...saved.value, excluded: result.excluded, fingerprint, summary, warn, injected: operation ? operation.kind === "upsert" : injected });
   if (operation) await applyContext(operation);
 }
 
@@ -157,6 +161,7 @@ async function sync() {
   const capture = config?.auto_capture === true;
   const recall = config?.auto_recall === true;
   const excluded = saved.value?.excluded === true;
+  automatic = capture || recall;
   renderToggle(excluded);
   if (excluded) return show("Memory is off for this conversation.");
   if (!capture && !recall) {
@@ -174,16 +179,17 @@ async function sync() {
   // An identity's conversation carries its principal, so one an earlier
   // version synced to Chat's memory syncs again under the right owner.
   const fingerprint = `${capture}|${recall}|${messages.length}|${last ? last.message_id : "none"}${isIdentity() ? `|${context.principal}` : ""}`;
-  if (saved.value?.fingerprint === fingerprint) return show(saved.value.summary ?? "Memory is up to date.", "muted");
+  if (saved.value?.fingerprint === fingerprint) return show(saved.value.summary ?? "Memory is up to date.", saved.value.warn ? "warn" : "muted");
   if (messages.length === 0) return show("Memory will start after the first reply.", "muted");
   show("Updating memory…", "muted");
   const result = await own("sync_thread", { thread_id: context.thread_id, principal: context.principal, title, capture, recall, messages, retract_context: saved.value?.injected === true }, "Update memory for this conversation");
   const summary = describe(result);
   const skipped = result.capture.status === "no-namespace";
   // A skip is not saved as done, so a namespace created later is used.
-  await finishSync(result, skipped ? null : fingerprint, summary);
+  const warn = skipped || Boolean(result.foreign_captures?.length) || result.capture.status === "failed" || result.recall.status === "failed";
+  await finishSync(result, skipped ? null : fingerprint, summary, warn);
   renderToggle(result.excluded);
-  show(summary, skipped || result.foreign_captures?.length || result.capture.status === "failed" || result.recall.status === "failed" ? "warn" : "");
+  show(summary, warn ? "warn" : "");
 }
 
 $("#toggle").addEventListener("click", async () => {

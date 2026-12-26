@@ -214,6 +214,13 @@ impl GrantScope {
             }
         }
     }
+
+    /// Whether everything `requested` names is already inside this scope.
+    pub fn includes(&self, requested: &GrantScope) -> bool {
+        self == requested
+            || matches!(self, GrantScope::AllProviderCapabilities { provider }
+                if provider == requested.provider())
+    }
 }
 
 /// An issued permission. A fact of issuance — revocation is broker state.

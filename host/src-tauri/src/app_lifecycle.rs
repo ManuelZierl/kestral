@@ -4,11 +4,11 @@
 //! Every write runs under the managed-app transition guard. The kernel, app
 //! manager and surface registry are locked only for short prepare and commit
 //! steps, never while a backend starts or trusted chrome waits for the owner.
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use app_host_kernel::ids::AppId;
-use app_host_kernel::kernel::{Kernel, PreparedGrant};
+use app_host_kernel::kernel::Kernel;
 
 use crate::app_manager::{
     AppManager, AppStatusView, ManagedAppOperation, ManagedAppTransitionPlan,
@@ -59,6 +59,21 @@ pub(crate) fn status_views_now(
         }
         Ok(views)
     })
+}
+
+/// The app list once a change has been made. It waits for a busy kernel: the
+/// change is done, so refusing the list would report it as failed.
+async fn status_views_after_change(
+    host: &Arc<LifecycleHost>,
+) -> Result<Vec<AppStatusView>, String> {
+    loop {
+        match status_views_now(host) {
+            Err(error) if error.is_retryable() => {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            views => return views.map_err(|error| error.message),
+        }
+    }
 }
 
 pub(crate) async fn require_secret_owner(
@@ -120,16 +135,19 @@ async fn activate_managed_app_checked(
         let mut activation = manager
             .prepare_kernel_activation(kernel, &prepare_app_id, prepared)
             .map_err(|error| error.reason)?;
+        let mut consumers: Vec<_> = std::mem::take(&mut activation.consumer_grant_requests)
+            .into_iter()
+            .map(|consumer| (consumer.holder, consumer.request))
+            .collect();
         if at_startup {
             memory.defer_restored_prompts(kernel, &mut activation.install)?;
-            let requests = std::mem::take(&mut activation.continuation.consumer_grant_requests);
-            memory.defer_requests(
-                kernel,
-                requests
-                    .into_iter()
-                    .map(|consumer| (consumer.holder, consumer.request)),
-            )?;
+            memory.defer_requests(kernel, std::mem::take(&mut consumers))?;
+        } else if activation.install.restores_registered_app() {
+            memory.drop_answered(kernel, &mut activation.install, &mut consumers)?;
         }
+        kernel
+            .add_consumer_grants(&mut activation.install, consumers)
+            .map_err(|error| error.to_string())?;
         Ok(activation)
     })
     .await;
@@ -143,130 +161,63 @@ async fn activate_managed_app_checked(
         }
     };
 
+    // One checklist, before the app is in the kernel: its own permissions and
+    // what other apps may do with it.
     let approval =
         tauri::async_runtime::spawn_blocking(move || activation.install.await_approval())
             .await
             .map_err(|error| format!("app approval task failed: {error}"))?;
-    let continuation = {
-        let manager = host.app_manager.clone();
-        let activation = activation.continuation;
-        let config = host.config.clone();
-        let app_id = app_id.clone();
-        with_kernel_blocking(host.kernel.clone(), move |kernel| {
-            // The manager lock ends here: other paths take config before it.
-            let continuation = manager
-                .lock()
-                .map_err(|_| "app manager lock poisoned".to_string())?
-                .commit_kernel_activation(kernel, &app_id, approval, activation)
-                .map_err(|error| error.reason)?;
-            if let Err(error) = restore_app_secrets(kernel, &config, &continuation.app_id) {
-                let error = format!("stored secrets could not be read: {error}");
-                return Err(match kernel.uninstall(&continuation.app_id) {
-                    Ok(()) => error,
-                    Err(rollback) => format!("{error}; activation rollback failed: {rollback}"),
-                });
-            }
-            Ok(continuation)
-        })
-        .await
-    };
-    let continuation = match continuation {
-        Ok(continuation) => continuation,
-        Err(error) => {
-            if let Some(client) = prepared_client.clone() {
-                client.shutdown();
-            }
-            return Err(error);
-        }
-    };
-
-    let activation_client = continuation.client.clone();
-    let prepared_grants = {
-        let manager = host.app_manager.clone();
-        // One checklist per app that would be allowed to use this one.
-        let mut by_holder = BTreeMap::<AppId, Vec<_>>::new();
-        for consumer in continuation.consumer_grant_requests.clone() {
-            by_holder
-                .entry(consumer.holder.clone())
-                .or_default()
-                .push(consumer);
-        }
-        with_kernel_blocking(host.kernel.clone(), move |kernel| {
-            let manager = manager
-                .lock()
-                .map_err(|_| "app manager lock poisoned".to_string())?;
-            by_holder
-                .into_values()
-                .map(|requests| manager.prepare_consumer_grants(kernel, requests))
-                .collect::<Result<Vec<_>, _>>()
-        })
-        .await
-    };
-    let grant_plans = match prepared_grants {
-        Ok(grant_plans) => grant_plans,
-        Err(error) => {
-            let rollback = with_kernel_blocking(host.kernel.clone(), {
-                let app_id = continuation.app_id.clone();
-                move |kernel| {
-                    if kernel.installed_app(&app_id).is_ok() {
-                        kernel
-                            .uninstall(&app_id)
-                            .map_err(|value| value.to_string())?;
-                    }
-                    Ok(())
-                }
-            })
-            .await;
-            if let Some(client) = activation_client {
-                client.shutdown();
-            }
-            let reason = match rollback {
-                Ok(()) => error,
-                Err(rollback) => format!("{error}; activation rollback failed: {rollback}"),
-            };
-            return Err(reason);
-        }
-    };
-    let grant_approvals = tauri::async_runtime::spawn_blocking(move || {
-        let mut approvals = Vec::new();
-        for group in grant_plans {
-            approvals.extend(
-                PreparedGrant::await_grouped_approvals(group).map_err(|error| error.to_string())?,
-            );
-        }
-        Ok::<_, String>(approvals)
-    })
-    .await
-    .map_err(|error| format!("consumer grant approval task failed: {error}"))??;
-
     let surface_ui = host.surface_ui.clone();
     let manager = host.app_manager.clone();
-    let finish_app_id = app_id.clone();
+    let config = host.config.clone();
     let result = with_kernel_blocking(host.kernel.clone(), move |kernel| {
-        let mut manager = manager
-            .lock()
-            .map_err(|_| "app manager lock poisoned".to_string())?;
-        let mut surface_ui = surface_ui
-            .lock()
-            .map_err(|_| "surface UI registry lock poisoned".to_string())?;
-        manager
-            .finish_kernel_activation(
-                kernel,
-                &mut surface_ui,
-                &finish_app_id,
-                continuation,
-                grant_approvals,
-            )
-            .map_err(|error| error.reason)
+        let owner = activation.continuation.app_id.clone();
+        with_manager_and_surfaces(&manager, &surface_ui, |manager, surface_ui| {
+            manager
+                .commit_kernel_activation(
+                    kernel,
+                    surface_ui,
+                    &app_id,
+                    approval,
+                    activation.continuation,
+                )
+                .map_err(|error| error.reason)
+        })?;
+        // The manager lock is free again: other paths take config before it.
+        let Err(error) = restore_app_secrets(kernel, &config, &owner) else {
+            return Ok(());
+        };
+        let error = format!("stored secrets could not be read: {error}");
+        let undone = with_manager_and_surfaces(&manager, &surface_ui, |manager, surface_ui| {
+            manager.undo_kernel_activation(kernel, surface_ui, &app_id)
+        });
+        Err(match undone {
+            Ok(()) => error,
+            Err(rollback) => format!("{error}; activation rollback failed: {rollback}"),
+        })
     })
     .await;
     if let Err(error) = result {
-        if let Some(client) = activation_client {
+        if let Some(client) = prepared_client {
             client.shutdown();
         }
         return Err(error);
     }
     Ok(())
+}
+
+fn with_manager_and_surfaces<T>(
+    manager: &Mutex<AppManager>,
+    surface_ui: &Mutex<SurfaceUiRegistry>,
+    change: impl FnOnce(&mut AppManager, &mut SurfaceUiRegistry) -> Result<T, String>,
+) -> Result<T, String> {
+    let mut manager = manager
+        .lock()
+        .map_err(|_| "app manager lock poisoned".to_string())?;
+    let mut surface_ui = surface_ui
+        .lock()
+        .map_err(|_| "surface UI registry lock poisoned".to_string())?;
+    change(&mut manager, &mut surface_ui)
 }
 
 fn restore_app_secrets(
@@ -520,13 +471,13 @@ pub(crate) async fn install_app(
                 .lock()
                 .map_err(|_| "app manager lock poisoned".to_string())?
                 .record_failure(&record.id, reason);
-            return status_views_now(host).map_err(|error| error.message);
+            return status_views_after_change(host).await;
         }
     };
 
     let record_id = record.id.clone();
     activate_managed_app(host.clone(), record_id, prepared, false).await?;
-    status_views_now(host).map_err(|error| error.message)
+    status_views_after_change(host).await
 }
 
 pub(crate) async fn set_app_enabled(
@@ -550,7 +501,7 @@ pub(crate) async fn set_app_enabled(
         })
         .await?
         {
-            return status_views_now(host).map_err(|error| error.message);
+            return status_views_after_change(host).await;
         }
         let preparation = manager
             .lock()
@@ -594,7 +545,7 @@ pub(crate) async fn set_app_enabled(
             .set_enabled_state(&app_id, false)?;
     }
 
-    status_views_now(host).map_err(|error| error.message)
+    status_views_after_change(host).await
 }
 
 /// Remove every named identity that runs on the app being uninstalled.
@@ -642,14 +593,16 @@ pub(crate) async fn uninstall_app(
     if let Some(client) = client {
         client.shutdown();
     }
-    let mut config = config
-        .lock()
-        .map_err(|_| "config lock poisoned".to_string())?;
-    manager
-        .lock()
-        .map_err(|_| "app manager lock poisoned".to_string())?
-        .finish_uninstall(&mut config, &app_id)?;
-    status_views_now(host).map_err(|error| error.message)
+    {
+        let mut config = config
+            .lock()
+            .map_err(|_| "config lock poisoned".to_string())?;
+        manager
+            .lock()
+            .map_err(|_| "app manager lock poisoned".to_string())?
+            .finish_uninstall(&mut config, &app_id)?;
+    }
+    status_views_after_change(host).await
 }
 
 pub(crate) fn plan_transition(
@@ -696,10 +649,10 @@ pub(crate) async fn apply_transition(
         .map_err(|_| "app manager lock poisoned".to_string())?
         .begin_journaled_transition(plan)?;
     let Some(journal) = journal else {
-        return status_views_now(host).map_err(|error| error.message);
+        return status_views_after_change(host).await;
     };
     continue_journaled_transition(host, journal, true).await?;
-    status_views_now(host).map_err(|error| error.message)
+    status_views_after_change(host).await
 }
 
 #[cfg(test)]

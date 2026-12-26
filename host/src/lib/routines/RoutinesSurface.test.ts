@@ -2,12 +2,14 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/sve
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import RoutinesSurface from "./RoutinesSurface.svelte";
 import type { Routine } from "$lib/routinesApi";
-import type { InstalledApp } from "$lib/api";
+import { get } from "svelte/store";
+import { listApps, type InstalledApp } from "$lib/api";
 import { apps } from "$lib/stores/apps";
 import { grants } from "$lib/stores/grants";
 import { approvalsAnswered } from "$lib/stores/routineReview";
 
-const { listRoutines, listIdentities, createRoutine, setRoutinePaused, testRoutine, updateRoutine, deleteRoutine } = vi.hoisted(() => ({
+const { listRoutines, listIdentities, createRoutine, setRoutinePaused, testRoutine, updateRoutine, deleteRoutine, listenHostStateScope } = vi.hoisted(() => ({
+  listenHostStateScope: vi.fn(),
   updateRoutine: vi.fn(),
   deleteRoutine: vi.fn(),
   listRoutines: vi.fn(),
@@ -29,10 +31,16 @@ vi.mock("$lib/routinesApi", async (importOriginal) => ({
   listRoutineApprovals: vi.fn(async () => []),
   previewRoutine: vi.fn(async () => ({ data_scope: null, next_at: null })),
 }));
+vi.mock("$lib/hostTransport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("$lib/hostTransport")>()),
+  listenHostStateScope,
+}));
 vi.mock("$lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("$lib/api")>()),
   listApps: vi.fn(async () => [workspace()]),
-  listFileResources: vi.fn(async () => []),
+  listFileResources: vi.fn(async () => [
+    { resource_id: "resource-1", display_name: "Journal", kind: "directory", status: "active" },
+  ]),
   listConnectorConfigs: vi.fn(async () => []),
 }));
 
@@ -74,6 +82,7 @@ function routine(overrides: Partial<Routine> = {}): Routine {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  listenHostStateScope.mockResolvedValue(() => {});
   listRoutines.mockResolvedValue([routine()]);
   listIdentities.mockResolvedValue([]);
   createRoutine.mockResolvedValue(undefined);
@@ -189,6 +198,49 @@ describe("RoutinesSurface", () => {
     expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("");
   });
 
+  it("fills in a file action without ids, JSON or base64", async () => {
+    const optional = { type: ["string", "null"] };
+    apps.set([{
+      manifest: {
+        app_id: "com.ma-zierl.host.file-broker",
+        display_name: "File Broker",
+        capabilities: [{
+          name: "file.create-or-replace",
+          description: "Create or replace a file",
+          effect: "local-write",
+          input_schema: {
+            type: "object",
+            properties: { resource_id: { type: "string" }, relative_path: optional, content_base64: { type: "string" }, expected_sha256: optional },
+            required: ["resource_id", "content_base64"],
+            additionalProperties: false,
+          },
+        }],
+      },
+    } as unknown as InstalledApp]);
+    vi.mocked(listApps).mockResolvedValue(get(apps));
+    listRoutines.mockResolvedValue([]);
+    render(RoutinesSurface);
+    await screen.findByText("No routines yet");
+    await fireEvent.click(screen.getByRole("button", { name: "Create routine" }));
+    await fireEvent.input(screen.getByLabelText("Name"), { target: { value: "Daily note" } });
+    await fireEvent.change(screen.getByLabelText("App"), { target: { value: "com.ma-zierl.host.file-broker" } });
+    await fireEvent.change(screen.getByLabelText("Action"), { target: { value: "file.create-or-replace" } });
+
+    expect(screen.queryByLabelText("Inputs (JSON)")).toBeNull();
+    await screen.findByRole("option", { name: "Journal (directory)" });
+    await fireEvent.change(screen.getByLabelText("File or folder *"), { target: { value: "resource-1" } });
+    await fireEvent.input(screen.getByLabelText("Relative path"), { target: { value: "today.md" } });
+    await fireEvent.input(screen.getByLabelText("Text to write *"), { target: { value: "Grüße" } });
+    await fireEvent.submit(screen.getByRole("button", { name: "Create routine" }).closest("form")!);
+
+    await waitFor(() => expect(createRoutine).toHaveBeenCalledTimes(1));
+    expect(createRoutine.mock.calls[0][0].input).toEqual({
+      resource_id: "resource-1",
+      relative_path: "today.md",
+      content_base64: "R3LDvMOfZQ==",
+    });
+  });
+
   it("edits and deletes a routine", async () => {
     vi.stubGlobal("confirm", () => true);
     render(RoutinesSurface);
@@ -211,5 +263,21 @@ describe("RoutinesSurface", () => {
     const before = listRoutines.mock.calls.length;
     approvalsAnswered.update((count) => count + 1);
     await waitFor(() => expect(listRoutines.mock.calls.length).toBe(before + 1));
+  });
+
+  it("shows a pause made in another browser without waiting for the next poll", async () => {
+    const stop = vi.fn();
+    listenHostStateScope.mockResolvedValue(stop);
+    const view = render(RoutinesSurface);
+    await screen.findByRole("button", { name: /^Pause/ });
+
+    listRoutines.mockResolvedValue([routine({ paused: true, pause_reason: "Paused by owner" })]);
+    const [scope, changed] = listenHostStateScope.mock.calls[0];
+    expect(scope).toBe("routines");
+    changed();
+    await screen.findByRole("button", { name: /^Resume/ }, { timeout: 1000 });
+
+    view.unmount();
+    await waitFor(() => expect(stop).toHaveBeenCalledOnce());
   });
 });

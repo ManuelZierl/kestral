@@ -904,6 +904,7 @@ function memoryRow(namespace, memory) {
   const row = element("div", { class: "item" });
   const editor = element("textarea", { value: memory.text, hidden: true, maxLength: 4000, ariaLabel: "Corrected memory text" });
   const text = element("div", { textContent: memory.text });
+  let stored = memory.text;
   const edit = (open) => {
     editor.hidden = !open;
     save.hidden = !open;
@@ -914,12 +915,14 @@ function memoryRow(namespace, memory) {
   const correct = element("button", { type: "button", class: "secondary", textContent: "Correct", onclick: () => edit(true) });
   const save = element("button", { type: "button", textContent: "Save correction", hidden: true, onclick: () => guarded("Saving correction", "#memory-status", async () => {
     const corrected = editor.value.trim();
-    await call("correct_memory", { namespace, memory_id: memory.id, text: corrected }, "Correct a memory");
-    text.textContent = corrected;
+    const result = await call("correct_memory", { namespace, memory_id: memory.id, current_text: stored, text: corrected }, "Correct a memory");
+    // The server may keep the correction in a slightly different form.
+    stored = result.updated?.text ?? corrected;
+    text.textContent = stored;
     edit(false);
     say("Correction saved.");
   }) });
-  const cancel = element("button", { type: "button", class: "secondary", textContent: "Cancel", hidden: true, onclick: () => { editor.value = text.textContent || memory.text; edit(false); } });
+  const cancel = element("button", { type: "button", class: "secondary", textContent: "Cancel", hidden: true, onclick: () => { editor.value = stored; edit(false); } });
   row.append(
     text,
     element("div", { class: "meta" },
@@ -930,7 +933,7 @@ function memoryRow(namespace, memory) {
     element("div", { class: "actions" },
       correct, save, cancel,
       element("button", { type: "button", class: "danger", textContent: "Forget", onclick: () => guarded("Forgetting", "#memory-status", async () => {
-        await call("forget_memory", { namespace, memory_id: memory.id }, "Forget a memory");
+        await call("forget_memory", { namespace, memory_id: memory.id, text: stored }, "Forget a memory");
         row.remove();
         say("Memory forgotten. Forget its source to erase what it came from.");
       }) }),

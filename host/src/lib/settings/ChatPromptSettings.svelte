@@ -91,7 +91,8 @@
   }
 
   $effect(() => {
-    draft;
+    // Read every field: an edit changes one of them, not the draft itself.
+    JSON.stringify(draft);
     schedulePreview();
   });
 

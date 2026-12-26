@@ -130,6 +130,22 @@ describe("ChatPromptSettings", () => {
     expect(screen.queryByText("assistant")).toBeNull();
   });
 
+  it("keeps unsaved instructions across a visit elsewhere and never saves them empty", async () => {
+    const first = render(ChatPromptSettings);
+    await fireEvent.click(screen.getByRole("radio", { name: /^Custom/ }));
+    const save = () => screen.getByRole("button", { name: "Save Chat settings" }) as HTMLButtonElement;
+    expect(save().disabled).toBe(true);
+    await fireEvent.input(screen.getByLabelText("Custom instructions"), { target: { value: "Be brief." } });
+    first.unmount();
+
+    render(ChatPromptSettings);
+    expect((screen.getByLabelText("Custom instructions") as HTMLTextAreaElement).value).toBe("Be brief.");
+    expect(screen.getByText("Unsaved changes")).toBeTruthy();
+    expect(save().disabled).toBe(false);
+    await fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    expect(screen.queryByText("Unsaved changes")).toBeNull();
+  });
+
   it("saves settings revealed through progressive disclosure", async () => {
     render(ChatPromptSettings);
     await waitFor(() => expect(getChatPromptPreview).toHaveBeenCalled());

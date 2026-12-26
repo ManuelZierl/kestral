@@ -34,3 +34,11 @@ export function isKernelBusy(error: unknown): boolean {
 /// interrupted. The command may still be running, so a caller must ask the
 /// host for the outcome instead of treating this as a refusal.
 export class HostUnreachableError extends Error {}
+
+/// Pairing failed after the host had accepted the one-time code, which is
+/// therefore used up. `cause` says what went wrong.
+export class PairingCodeUsedError extends Error {
+  constructor(cause: unknown) {
+    super("The pairing code is used up", { cause });
+  }
+}

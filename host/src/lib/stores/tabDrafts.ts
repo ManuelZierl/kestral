@@ -1,20 +1,25 @@
 import { get, writable } from "svelte/store";
 import { workspaceKey } from "./workspace";
 
-// One opt-in window per browser tab. The public session ID is unrelated to
-// the HttpOnly cookie. Text survives a session that ended on its own, because
-// the owner did not ask to lose it; Sign out erases it.
+// One opt-in window per browser tab. The session ID is public, names the
+// passkey that signed in and is the same at its next sign-in. Text therefore
+// survives a session that ended on its own, but only for that passkey: any
+// other login erases it, and so does Sign out.
 const key = "kestral.tab-drafts.v1";
 let session: string | null = null;
 let drafts = new Map<string, string>();
 /** Unsent text held in memory only, while the owner signs in again. */
-let held = new Map<string, string>();
+const held = new Map<string, string>();
+/** Whose text `held` is. */
+let heldFor: string | null = null;
 export const tabDraftsAvailable = writable(false);
 export const keepTabDrafts = writable(false);
 export const tabDraftError = writable(false);
 
 export function bindDraftSession(id: unknown) {
+  if (session) heldFor = session;
   session = typeof id === "string" && id.length > 0 ? id : null;
+  if (session && session !== heldFor) held.clear();
   drafts.clear();
   keepTabDrafts.set(false);
   tabDraftError.set(false);
@@ -26,14 +31,11 @@ export function bindDraftSession(id: unknown) {
     if (!Array.isArray(saved?.drafts) ||
         !saved.drafts.every((entry: unknown) => Array.isArray(entry) && entry.length === 2 &&
           typeof entry[0] === "string" && typeof entry[1] === "string") ||
-        (session && !saved.interrupted && saved.session !== session)) {
+        (session && saved.session !== session)) {
       sessionStorage.removeItem(key);
       return;
     }
-    if (!session) {
-      sessionStorage.setItem(key, JSON.stringify({ interrupted: true, drafts: saved.drafts }));
-      return;
-    }
+    if (!session) return;
     drafts = new Map(saved.drafts);
     keepTabDrafts.set(true);
     flush();

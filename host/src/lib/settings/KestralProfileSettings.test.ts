@@ -1,6 +1,12 @@
 import { fireEvent, render, screen } from "@testing-library/svelte";
 import { beforeEach, expect, it, vi } from "vitest";
 
+const host = vi.hoisted(() => ({ remote: false }));
+vi.mock("$lib/hostTransport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("$lib/hostTransport")>()),
+  isRemoteTransport: () => host.remote,
+  listenHostStateScope: async () => () => {},
+}));
 vi.mock("$lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("$lib/api")>();
   return {
@@ -71,10 +77,12 @@ vi.mock("$lib/api", async (importOriginal) => {
   };
 });
 
+import { createKestralProfile } from "$lib/api";
 import KestralProfileSettings from "./KestralProfileSettings.svelte";
 
 beforeEach(() => {
   vi.clearAllMocks();
+  host.remote = false;
 });
 
 it("distinguishes the runtime profile from the next-launch selection", async () => {
@@ -98,4 +106,34 @@ it("opens the create form and delete confirmation", async () => {
 
   await fireEvent.click(screen.getByRole("button", { name: "Delete Old profile" }));
   expect(screen.getByPlaceholderText("Old profile")).toBeTruthy();
+  expect(screen.getByText(/permanently removes the profile's chats, artifacts, apps and their data/)).toBeTruthy();
+});
+
+it("explains an unusable short name at its field", async () => {
+  render(KestralProfileSettings);
+  await screen.findByRole("heading", { name: "Old profile" });
+  await fireEvent.click(screen.getByRole("button", { name: "Create profile" }));
+  await fireEvent.input(screen.getByLabelText("Name"), { target: { value: "Work" } });
+  const slug = screen.getByLabelText(/Short name/);
+
+  for (const [value, problem] of [["Bad Name", "Use lowercase letters"], ["old", "already has this short name"]]) {
+    await fireEvent.input(slug, { target: { value } });
+    await fireEvent.click(screen.getByRole("button", { name: "Create profile" }));
+    expect(screen.getByRole("alert").textContent).toContain(problem);
+    expect(slug.getAttribute("aria-invalid")).toBe("true");
+  }
+  expect(createKestralProfile).not.toHaveBeenCalled();
+});
+
+it("gives the exact server commands for a new profile, including pairing", async () => {
+  host.remote = true;
+  render(KestralProfileSettings);
+  await fireEvent.click(screen.getByRole("button", { name: "Create profile" }));
+  await fireEvent.input(screen.getByLabelText("Name"), { target: { value: "Personal" } });
+  await fireEvent.click(screen.getByRole("button", { name: "Create profile" }));
+
+  const notice = (await screen.findByText("Restart required")).parentElement;
+  expect(notice?.textContent).toContain("host-server --profile personal");
+  expect(notice?.textContent).toContain("host-server owner pair --profile personal");
+  expect(screen.queryByText("Next launch")).toBeNull();
 });

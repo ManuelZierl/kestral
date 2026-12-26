@@ -1,13 +1,16 @@
 <script lang="ts">
   import "$lib/stores/theme";
-  import { hasErrorCode } from "$lib/commandError";
+  import { hasErrorCode, PairingCodeUsedError } from "$lib/commandError";
   import {
+    HOST_UNREACHABLE_MESSAGE,
+    cancelRemoteConnection,
+    hostUnreachable,
     pairRemoteConnection,
     remoteSessionEnded,
     remoteUrlDefault,
     signInRemoteConnection,
   } from "$lib/hostTransport";
-  import { cancelPasskey, passkeysAvailable } from "$lib/remotePasskeys";
+  import { passkeysAvailable } from "$lib/remotePasskeys";
   import { onMount } from "svelte";
   import { hasUnsentText } from "$lib/stores/tabDrafts";
   import { checkRemoteSetup, type RemoteSetupCheck } from "$lib/remoteSetupCheck";
@@ -27,8 +30,12 @@
   let paired = $state<boolean | null>(null);
 
   onMount(() => {
-    void checkRemoteSetup(url, window.location.origin).then((result) => {
+    const openedUrl = url;
+    void checkRemoteSetup(openedUrl, window.location.origin).then((result) => {
+      if (url !== openedUrl) return;
       paired = result.paired ?? null;
+      // The host answered, but not for this page: sign-in cannot work here.
+      if (!result.ok && result.paired !== undefined) checkResult = result;
     });
   });
 
@@ -37,7 +44,9 @@
     checking = true;
     try {
       const result = await checkRemoteSetup(checkedUrl, window.location.origin);
-      if (url === checkedUrl) checkResult = result;
+      if (url !== checkedUrl) return;
+      checkResult = result;
+      paired = result.paired ?? paired;
     } finally {
       checking = false;
     }
@@ -59,14 +68,23 @@
       await connect();
       onConnected();
     } catch (failure) {
-      error = connectionErrorMessage(failure, action);
-      if (/origin not allowed/i.test(error)) {
-        error = (await checkRemoteSetup(url, window.location.origin)).message;
+      const codeUsed = failure instanceof PairingCodeUsedError;
+      const cause = codeUsed ? failure.cause : failure;
+      error = hasErrorCode(cause, "origin_not_allowed")
+        ? (await checkRemoteSetup(url, window.location.origin)).message
+        : connectionErrorMessage(cause, action);
+      if (codeUsed) {
+        error += ` ${CODE_USED}`;
+        pairingCode = "";
       }
     } finally {
       connecting = false;
     }
   }
+
+  // The host gives a pairing code away when pairing starts, so an attempt that
+  // then fails leaves it used up.
+  const CODE_USED = "The pairing code is now used up. Run host-server owner pair for a new one.";
 
   // A failed `fetch` to an unreachable host carries a bare browser message such
   // as "Failed to fetch", which tells the user nothing actionable. Validation and
@@ -76,29 +94,25 @@
     if (hasErrorCode(failure, "host_unreachable")) {
       return `Could not connect to the Kestral backend at ${url}. Check the Host URL, backend, and tunnel. If the origins differ, verify HOST_REMOTE_ORIGIN matches this page.`;
     }
-    const message = failure instanceof Error ? failure.message : String(failure);
-    if (/pairing code is invalid or expired/i.test(message)) {
+    if (hasErrorCode(failure, "pairing_code_rejected")) {
       return "That pairing code is wrong, expired or already used. Run host-server owner pair for a new one.";
     }
-    return message;
+    return failure instanceof Error ? failure.message : String(failure);
   }
 
-  // The host gives a pairing code away when pairing starts, so a passkey that
-  // then does not happen leaves it used up.
   function passkeyErrorMessage(name: string, action: "sign-in" | "pair"): string {
-    const usedCode = "The pairing code is now used up. Run host-server owner pair for a new one.";
-    if (name === "NotAllowedError" || name === "AbortError") {
+    if (name === "AbortError") return action === "pair" ? "Pairing was cancelled." : "Sign-in was cancelled.";
+    if (name === "NotAllowedError") {
       return action === "pair"
-        ? `No passkey was created. ${usedCode}`
+        ? "No passkey was created."
         : "No passkey was used. If this browser is new, pair it below.";
     }
     if (name === "InvalidStateError" && action === "pair") {
-      return `This device already has a passkey for Kestral, so sign in with it. ${usedCode}`;
+      return "This device already has a passkey for Kestral, so sign in with it.";
     }
-    const reason = name === "SecurityError"
+    return name === "SecurityError"
       ? "This address cannot use passkeys for this host. Open Kestral at the address it was set up for."
       : "The passkey could not be used. Try again.";
-    return action === "pair" ? `${reason} ${usedCode}` : reason;
   }
 </script>
 
@@ -142,10 +156,12 @@
     <p class="description">
       Sign in with a passkey to use this browser as your trusted owner console. Kestral files, configuration, and provider secrets stay on the host.
     </p>
-    {#if $remoteSessionEnded}
+    {#if $hostUnreachable}
+      <p class="session-ended" role="status">{HOST_UNREACHABLE_MESSAGE}</p>
+    {:else if $remoteSessionEnded}
       <p class="session-ended" role="status">
         Your session ended. This happens when the host restarts or after a long pause.
-        {hasUnsentText() ? "Sign in again; your unsent text is still here." : "Sign in again to continue."}
+        {hasUnsentText() ? "Sign in again with the same passkey and your unsent text is still here." : "Sign in again to continue."}
       </p>
     {/if}
     <label>
@@ -184,7 +200,7 @@
       {@render pairingStep(false)}
     {/if}
     {#if connecting}
-      <button type="button" class="secondary" onclick={cancelPasskey}>Cancel</button>
+      <button type="button" class="secondary" onclick={cancelRemoteConnection}>Cancel</button>
     {/if}
   </section>
 </main>

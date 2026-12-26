@@ -17,6 +17,11 @@
     /// contribution is chosen by app ID, then surface name — never by the
     /// app-chosen display name — and it cannot hide its own host frame.
     single?: boolean;
+    /// Show each contribution as a button in the owner's row; its card opens
+    /// below on demand. The owner keeps which ones are open, because a new
+    /// context remounts this slot. Frames stay mounted while closed.
+    openCards?: Record<string, boolean>;
+    onToggleCard?: (extensionKey: string) => void;
     /// An extension surface published slot state (untrusted, already
     /// bridge-validated as an object). Keyed by the extension's slot key so
     /// the owner can hold state per contributing app.
@@ -36,7 +41,7 @@
     sendExtensionEvent: (payload: JsonObject) => void;
   }
 
-  let { pointName, context, single = false, onExtensionState, onExtensionRemoved, onExtensionStatus }: Props = $props();
+  let { pointName, context, single = false, openCards, onToggleCard, onExtensionState, onExtensionRemoved, onExtensionStatus }: Props = $props();
   const extensions = $derived.by(() => {
     const resolved = resolveChatExtensions($apps, pointName);
     return single ? [...resolved].sort(compareExtensionIdentity).slice(0, 1) : resolved;
@@ -45,7 +50,17 @@
   let failures = $state<Record<string, string>>({});
   let frames = $state<Record<string, ExtensionFrameHandle | undefined>>({});
   let hidden = $state<Record<string, boolean>>({});
+  let summaries = $state<Record<string, string>>({});
   let previousExtensionKeys = new Set<string>();
+  const uid = $props.id();
+
+  const MAX_SUMMARY = 24;
+  /// Written by the app, so it is bounded plain text below the app's installed name.
+  function summaryOf(payload: JsonObject): string {
+    const text = payload.surface_summary;
+    if (typeof text !== "string") return "";
+    return [...text.replace(/[\p{C}\s]+/gu, " ").trim()].slice(0, MAX_SUMMARY).join("");
+  }
 
   /// Route a slot-contract message to one contributing extension's frame.
   /// Returns whether a live frame was there to receive it: an extension that
@@ -67,6 +82,7 @@
     // A single presentation surface replaces the native rendering, so it must
     // stay visible: hiding its frame would leave the message blank.
     hidden = { ...hidden, [key]: !single && payload.surface_visible === false };
+    summaries = { ...summaries, [key]: summaryOf(payload) };
     onExtensionState?.(key, appId, appName, payload);
   }
 
@@ -146,10 +162,28 @@
   });
 </script>
 
-{#each extensions as extension (`${extension.app.manifest.app_id}/${extension.surface.name}`)}
+{#each extensions as extension, index (`${extension.app.manifest.app_id}/${extension.surface.name}`)}
   {@const key = `${extension.app.manifest.app_id}/${extension.surface.name}`}
   {#if bundles[key]}
-    <div class="extension-slot" class:compact={single} class:hidden={hidden[key] === true}>
+    {#if openCards && !hidden[key]}
+      <button
+        type="button"
+        class="card-toggle"
+        aria-expanded={openCards[key] === true}
+        aria-controls={`${uid}-${index}`}
+        onclick={() => onToggleCard?.(key)}
+      >
+        <span class="card-app">{extension.app.manifest.display_name}</span>
+        <span class="card-summary">{summaries[key] || extension.surface.title}</span>
+      </button>
+    {/if}
+    <div
+      id={`${uid}-${index}`}
+      class="extension-slot"
+      class:compact={single}
+      class:closed={openCards !== undefined && openCards[key] !== true}
+      class:hidden={hidden[key] === true}
+    >
       <AppSurfaceFrame
         bind:this={frames[key]}
         app={extension.app}
@@ -185,6 +219,58 @@
   }
   .extension-slot.compact {
     margin-top: 0;
+  }
+  /* A closed card keeps its frame running. Errors, notices and the host's own
+     confirmation are not part of it and stay visible. */
+  .extension-slot.closed :global(.surface-frame > :is(iframe, .identity, .loading)) {
+    display: none;
+  }
+  .extension-slot.closed:not(:has(:global(:is(.app-notice, .surface-error)))) {
+    position: absolute;
+  }
+  .card-toggle {
+    min-width: 0;
+    padding: 0;
+    display: grid;
+    gap: 0.15rem;
+    border: none;
+    background: none;
+    color: var(--color-text);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+  .card-app,
+  .card-summary {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .card-app {
+    color: var(--color-text-faint);
+    font-size: 0.72rem;
+    font-weight: 600;
+  }
+  .card-summary {
+    min-height: 2rem;
+    padding: 0.3rem 0.6rem;
+    border: 1px solid var(--color-border-hover);
+    border-radius: 12px;
+    background: var(--color-surface-raised);
+    font-size: 0.84rem;
+    line-height: 1.3rem;
+  }
+  .card-summary::after {
+    content: " \25BE";
+    color: var(--color-text-faint);
+  }
+  .card-toggle:hover .card-summary,
+  .card-toggle[aria-expanded="true"] .card-summary {
+    background: var(--color-surface-hover);
+  }
+  .card-toggle[aria-expanded="true"] .card-summary::after {
+    content: " \25B4";
   }
   :global(.extension-slot .surface-frame) {
     margin-top: 0;

@@ -72,6 +72,8 @@ pub fn is_shareable(kernel: &Kernel, provider: &AppId, capability: &CapabilityNa
         });
     !host_input
         && !crate::memory_contract::enabled(schema)
+        // Only the app's own open page can hand a file over.
+        && !crate::surface_files::enabled(schema)
         && !schema.contains_key(MANAGED_DATA_EXPORT_ANNOTATION)
         && !schema.contains_key(MANAGED_DATA_PROPOSAL_ANNOTATION)
 }

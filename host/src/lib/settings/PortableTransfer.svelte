@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { credentialName, serverStartSteps } from "$lib/settings/profileCommands";
+  import { hasErrorCode } from "$lib/commandError";
+  import { credentialName, serverStartSteps, shortNameProblem } from "$lib/settings/profileCommands";
   import { apps } from "$lib/stores/apps";
   import { isRemoteTransport } from "$lib/hostTransport";
   import {
@@ -14,6 +15,7 @@
     type PortableImportResult,
     type PortableRecoveryStatus,
   } from "$lib/api";
+  import { counted } from "$lib/plural";
 
   let activeProfile = $state<KestralProfileView | null>(null);
   let exportPath = $state("");
@@ -25,6 +27,7 @@
   let target = $state<"fresh" | "overwrite-current">("fresh");
   let displayName = $state("Imported workspace");
   let slug = $state("imported-workspace");
+  let slugError = $state<string | null>(null);
   let confirmation = $state("");
   let busy = $state(false);
   let error = $state<string | null>(null);
@@ -82,7 +85,7 @@
       exportResult = await exportPortableProfile(exportPath, replaceExisting);
     } catch (failure) {
       error = failure instanceof Error ? failure.message : String(failure);
-      occupied = error.includes("a file already exists");
+      occupied = hasErrorCode(failure, "export_file_exists");
     } finally {
       busy = false;
     }
@@ -105,6 +108,8 @@
 
   async function runImport() {
     if (!preview) return;
+    slugError = target === "fresh" ? shortNameProblem(slug.trim()) : null;
+    if (slugError) return;
     busy = true;
     error = null;
     try {
@@ -168,8 +173,8 @@
       <div class="success" role="status">
         <strong>Portable workspace created</strong>
         <span>Saved to <code>{exportResult.path}</code></span>
-        <span>{exportResult.files} files · SHA-256 <code>{exportResult.sha256}</code></span>
-        <span>{exportResult.excluded_secrets} credentials excluded · {exportResult.reinstall_apps} apps require reinstallation</span>
+        <span>{counted(exportResult.files, "file")} · SHA-256 <code>{exportResult.sha256}</code></span>
+        <span>{counted(exportResult.excluded_secrets, "credential")} excluded · {counted(exportResult.reinstall_apps, "app")} to install again</span>
       </div>
     {/if}
   </section>
@@ -206,7 +211,17 @@
       {#if target === "fresh"}
         <div class="fields">
           <label>Profile name <input bind:value={displayName} required /></label>
-          <label>Short name <input bind:value={slug} pattern={"[a-z0-9]([a-z0-9\\-]*[a-z0-9])?"} required /></label>
+          <label>
+            Short name
+            <input
+              bind:value={slug}
+              oninput={() => { slugError = null; }}
+              aria-invalid={slugError ? "true" : undefined}
+              aria-describedby={slugError ? "import-slug-error" : undefined}
+              required
+            />
+            {#if slugError}<span id="import-slug-error" class="error" role="alert">{slugError}</span>{/if}
+          </label>
         </div>
       {:else}
         <div class="danger-review">
@@ -256,7 +271,7 @@
   code { overflow-wrap: anywhere; }
   fieldset { display: grid; gap: 0.5rem; margin: 0; border: 1px solid var(--color-border); border-radius: 0.8rem; padding: 0.75rem; }
   .choice { display: flex; align-items: center; gap: 0.5rem; }
-  .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: 0.7rem; }
+  .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); align-items: start; gap: 0.7rem; }
   dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: 0.6rem; margin: 0; }
   dl div { display: grid; gap: 0.15rem; }
   dt { color: var(--color-text-muted); font-size: 0.8rem; }

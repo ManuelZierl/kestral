@@ -175,7 +175,7 @@ const lightTheme: ThemeColors = {
   text: "#202020",
   textMuted: "#62676d",
   textSoft: "#696d72",
-  textFaint: "#6d7176",
+  textFaint: "#6a6e73",
 
   accent: "#526f91",
   accentStrong: "#3d5877",

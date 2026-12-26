@@ -104,6 +104,10 @@ export async function startFakeHindsight() {
         const items = [...(banks.get(bankId)?.memories.values() ?? [])].filter((memory) => (!q || memory.text.toLowerCase().includes(q.toLowerCase())) && (!state || memory.state === state));
         return reply(response, 200, { items: items.slice(offset, offset + limit), total: items.length, limit, offset });
       }
+      case "GET /memories/:memory": {
+        const memory = banks.get(bankId)?.memories.get(rest.split("/").pop());
+        return memory ? reply(response, 200, memory) : reply(response, 404, { detail: "memory not found" });
+      }
       case "PATCH /memories/:memory": {
         const id = rest.split("/").pop();
         const memory = banks.get(bankId)?.memories.get(id);

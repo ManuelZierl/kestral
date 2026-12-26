@@ -24,7 +24,9 @@ createInterface({ input: process.stdin }).on("line", line => {
   const secrets = params._meta["kestral/app-secrets"];
   const key = secrets.api_key ?? "";
   if (params.arguments.fail) return send(id, { isError: true, content: [{ type: "text", text: `401 for key ${key}` }] });
+  const file = params.arguments._kestral?.file;
   const result = {
+    file: file ? Buffer.from(file.content_base64, "base64").toString() : null,
     names: Object.keys(secrets),
     digest: createHash("sha256").update(key).digest("hex"),
     ambient: key !== "" && JSON.stringify([process.env, process.argv, params.arguments]).includes(key),
@@ -50,6 +52,17 @@ fn write_package(path: &std::path::Path) {
                 "description": "Report delivered secrets.",
                 "input_schema": {"type": "object"},
                 "effect": "read-only"
+            }, {
+                "name": "probe-file",
+                "description": "Report delivered secrets and a page's file.",
+                "input_schema": {
+                    "type": "object",
+                    "x-kestral-file-input-v1": true,
+                    "properties": {"file": {"type": "string"}, "fail": {"type": "boolean"}},
+                    "required": ["file"],
+                    "additionalProperties": false
+                },
+                "effect": "read-only"
             }],
             "connectors": [{
                 "name": "Service",
@@ -62,7 +75,7 @@ fn write_package(path: &std::path::Path) {
                 "json_schema": {"type": "object"}
             }],
             "grant_requests": [{
-                "scope": {"kind": "exact-capability", "provider": APP, "capability": "probe"},
+                "scope": {"kind": "all-provider-capabilities", "provider": APP},
                 "data_scope": {"kind": "none"},
                 "condition": "silent",
                 "reason": "Probe the fixture.",
@@ -85,6 +98,10 @@ fn write_package(path: &std::path::Path) {
 }
 
 fn probe(host: &Arc<Host>, input: serde_json::Value) -> InvocationResult {
+    invoke(host, "probe", input)
+}
+
+fn invoke(host: &Arc<Host>, capability: &str, input: serde_json::Value) -> InvocationResult {
     let mut kernel = host.kernel.lock().unwrap();
     let run = kernel
         .start_run(
@@ -100,7 +117,7 @@ fn probe(host: &Arc<Host>, input: serde_json::Value) -> InvocationResult {
             &run,
             &CapabilityRef {
                 provider: AppId::new(APP),
-                capability: CapabilityName::new("probe"),
+                capability: CapabilityName::new(capability),
             },
             InvocationRequest {
                 input: input.as_object().unwrap().clone(),
@@ -205,6 +222,33 @@ fn a_packaged_backend_receives_only_its_own_stored_secrets_and_cannot_echo_them(
     assert_eq!(received["ambient"], false, "only `_meta` carries the value");
     assert_eq!(received["echo"], "header was [redacted]");
     let InvocationResult::Failed { error } = probe(&host, serde_json::json!({"fail": true})) else {
+        panic!("the backend reported an error")
+    };
+    assert!(error.contains("401 for key [redacted]"), "{error}");
+
+    // A file its page handed over travels beside the same config and secrets.
+    let page = app_host_kernel::services::surfaces::SurfaceBinding {
+        app_id: AppId::new(APP),
+        surface: app_host_kernel::ids::SurfaceName::new("page"),
+        instance_id: app_host_kernel::ids::SurfaceInstanceId::new("page-1"),
+    };
+    let file = host
+        .surface_files
+        .hold(&page, b"file content".to_vec())
+        .unwrap();
+    let InvocationResult::Completed { result, .. } =
+        invoke(&host, "probe-file", serde_json::json!({"file": file}))
+    else {
+        panic!("the backend received the file")
+    };
+    assert_eq!(result["file"], "file content");
+    assert_eq!(result["digest"], expected);
+    assert_eq!(result["echo"], "header was [redacted]");
+    let InvocationResult::Failed { error } = invoke(
+        &host,
+        "probe-file",
+        serde_json::json!({"file": file, "fail": true}),
+    ) else {
         panic!("the backend reported an error")
     };
     assert!(error.contains("401 for key [redacted]"), "{error}");

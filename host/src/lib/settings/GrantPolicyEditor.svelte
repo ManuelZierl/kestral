@@ -32,10 +32,13 @@
   import { parseExpiry, secondsToExpiry, type ExpiryUnit } from "$lib/settings/grantExpiry";
   import { permissionTarget } from "$lib/stores/navigation";
   import { scrollTargetIntoView } from "$lib/a11y/scroll";
-  import { EMPTY_DIRECTORY, namedResource } from "$lib/chrome/approvalSubjects";
+  import { appDataName, EMPTY_DIRECTORY, hostActionTitle, namedResource } from "$lib/chrome/approvalSubjects";
+  import { humanName } from "$lib/apps/humanName";
+  import { scopeLabel } from "$lib/system/scopeLabel";
   import ActionIcon from "$lib/settings/ActionIcon.svelte";
   import ResourcePicker from "$lib/settings/ResourcePicker.svelte";
-  import { artifacts } from "$lib/stores/artifacts";
+  import StoredEntries from "$lib/chrome/StoredEntries.svelte";
+  import { artifacts, artifactsLoaded } from "$lib/stores/artifacts";
   import { fileResources, fileResourcesLoaded, refreshFileResources } from "$lib/stores/fileResources";
   import { hostConfig } from "$lib/stores/config";
 
@@ -57,6 +60,9 @@
     apps: $apps,
     files: $fileResourcesLoaded ? $fileResources.map((entry) => entry.resource_id) : null,
     providers: $hostConfig ? Object.keys($hostConfig.connectors) : null,
+    artifacts: $artifactsLoaded
+      ? $artifacts.filter((entry) => !entry.purge).map((entry) => entry.artifact_id)
+      : null,
   });
   const groups = $derived(
     groupPermissions($grants, $apps, packageRequests)
@@ -194,8 +200,8 @@
 
   function actionTitle(scope: GrantScope): string {
     return scope.kind === "exact-capability"
-      ? `${providerName(scope)}: ${scope.capability}`
-      : `All ${providerName(scope)} capabilities`;
+      ? `${providerName(scope)}: ${hostActionTitle(scope) ?? humanName(scope.capability)}`
+      : `${providerName(scope)}: all current and future actions`;
   }
 
   function permissionActionTitle(entry: PermissionEntry): string {
@@ -210,7 +216,7 @@
       if (scope.kind !== "resources") return dataScopeLabel(scope);
       const directory = { ...EMPTY_DIRECTORY, resources: $fileResources, artifacts: $artifacts };
       return scope.resource_ids
-        .map((id) => namedResource(id, directory)?.name ?? dataScopeLabel({ kind: "resources", resource_ids: [id] }))
+        .map((id) => appDataName(id, appName) ?? namedResource(id, directory)?.name ?? dataScopeLabel({ kind: "resources", resource_ids: [id] }))
         .join(", ");
     }
     if (scope.kind === "none") return "No artifact access";
@@ -448,11 +454,14 @@
       label: `Model provider “${id.replace(/^llm-provider\//, "")}”`,
     })),
   ]);
+  const artifactOptions = $derived(
+    $artifacts.filter((entry) => !entry.purge).map((entry) => ({ id: entry.artifact_id, label: entry.title })),
+  );
   const resourceOptions = $derived(
     customProvider === "llm-provider"
       ? modelOptions
       : customProvider === ARTIFACTS_APP_ID
-        ? $artifacts.map((entry) => ({ id: entry.artifact_id, label: entry.title }))
+        ? artifactOptions
         : $fileResources.map((entry) => ({
             id: entry.resource_id,
             label: `${entry.kind === "file" ? "File" : "Folder"} “${entry.display_name}”`,
@@ -468,7 +477,10 @@
           ? { kind: "expires-after", seconds: parsed.seconds }
           : null;
     const ids = scopedMemory
-      ? customNamespaceIds.split(",").map((id) => id.trim()).filter(Boolean)
+      ? [...new Set([
+          ...customNamespaceIds.split(",").map((id) => id.trim()).filter(Boolean),
+          ...customResourceIds,
+        ])]
       : [...customResourceIds];
     customError = "";
     customSaved = "";
@@ -476,11 +488,13 @@
     expiryError = duration ? "" : "Enter a whole number, or leave empty for no expiry.";
     if (scopedMemory) {
       const own = `memory-ns:${customHolder}`;
-      const stranger = ids.find((id) => id.startsWith("memory-ns:") && id !== own);
-      if (stranger || !ids.includes(own)) {
+      const shared = "memory-ns:shared.";
+      const names = ids.filter((id) => id.startsWith("memory-ns:"));
+      const stranger = names.find((id) => id !== own && !(id.startsWith(shared) && id !== shared));
+      if (stranger || names.length === 0) {
         resourceError = stranger
-          ? `“${stranger}” is not this app's memory. Use ${own}.`
-          : `Include the app's own memory, ${own}.`;
+          ? `“${stranger}” is not this app's memory. Use ${own}, or a shared one such as ${shared}budget.`
+          : `Include the app's own memory, ${own}, or a shared one.`;
       }
     } else if (scopedProvider && !customAllArtifacts && !ids.length) {
       resourceError = customProvider === ARTIFACTS_APP_ID
@@ -533,7 +547,7 @@
   {/if}
   {#each groups as group (group.appId)}
     {@const activeCount = group.entries.filter((entry) => entry.current.status === "active").length}
-    {@const totalCount = group.entries.length + group.neverGranted.length}
+    {@const inactiveCount = group.entries.length - activeCount}
     <details
       class="app-group"
       class:highlighted={highlightedAppId === group.appId}
@@ -544,7 +558,7 @@
       <summary class="chevron">
         <span class="summary-main">
           <span class="app-name">{group.displayName}</span>
-          <span class="app-count">{activeCount} active{totalCount !== activeCount ? ` · ${totalCount - activeCount} inactive` : ""}</span>
+          <span class="app-count">{activeCount} active{inactiveCount > 0 ? ` · ${inactiveCount} inactive` : ""}{group.neverGranted.length > 0 ? ` · ${group.neverGranted.length} requested` : ""}</span>
         </span>
       </summary>
       <ul class="entries">
@@ -560,7 +574,7 @@
           >
             <div class="entry-row">
               <div class="what">
-                <strong>{actionTitle(entry.scope)}</strong>
+                <strong title={scopeLabel(entry.scope)}>{actionTitle(entry.scope)}</strong>
                 <span class="muted">{dataAccessLabel(entry.scope.provider, entry.current.data_scope)}</span>
               </div>
               <div class="how">
@@ -627,6 +641,9 @@
               </div>
             </div>
 
+            {#if entry.current.data_scope.kind === "resources"}
+              <StoredEntries ids={entry.current.data_scope.resource_ids} {appName} />
+            {/if}
             {#if editingKey === key}
               <form
                 class="inline-editor"
@@ -734,10 +751,11 @@
 
         {#each group.neverGranted as request (scopeKey(request.scope, request.data_scope))}
           {@const key = `${group.appId}::declared::${scopeKey(request.scope, request.data_scope)}`}
+          {@const gone = unavailable({ scope: request.scope, dataScope: request.data_scope }, world)}
           <li class="entry inactive">
             <div class="entry-row">
               <div class="what">
-                <strong>{actionTitle(request.scope)}</strong>
+                <strong title={scopeLabel(request.scope)}>{actionTitle(request.scope)}</strong>
                 <span class="muted">{request.reason}</span>
                 {#if packageRequest(group.appId, request)}
                   <span class="muted">Asked for by {appName(packageRequest(group.appId, request)!.app_id)}</span>
@@ -749,12 +767,16 @@
                 <span class="muted">{dataAccessLabel(request.scope.provider, request.data_scope)}</span>
               </div>
               <div class="entry-actions">
-                <button
-                  type="button"
-                  disabled={busyKeys.has(key)}
-                  onclick={() => void grantDeclared(group.appId, request)}
-                  aria-label={`Grant ${actionTitle(request.scope)} for ${group.displayName}`}
-                >Grant</button>
+                {#if gone}
+                  <span class="muted">{gone.reason}</span>
+                {:else}
+                  <button
+                    type="button"
+                    disabled={busyKeys.has(key)}
+                    onclick={() => void grantDeclared(group.appId, request)}
+                    aria-label={`Grant ${actionTitle(request.scope)} for ${group.displayName}`}
+                  >Grant</button>
+                {/if}
               </div>
             </div>
             {#if rowError?.key === key}
@@ -790,27 +812,34 @@
           </select>
         </label>
         {#if !customAllProvider}
-          <label>Capability
+          <label>Action
             <select bind:value={customCapability} disabled={customBusy}>
-              {#each customCapabilities as item}<option value={item.name}>{item.name}</option>{/each}
+              {#each customCapabilities as item}<option value={item.name}>{hostActionTitle({ provider: customProvider, capability: item.name }) ?? humanName(item.name)} ({item.name})</option>{/each}
             </select>
           </label>
         {:else}
           <div class="scope-summary">
-            <span>Capability scope</span>
-            <strong>All current and future capabilities</strong>
+            <span>Action</span>
+            <strong>All current and future actions</strong>
           </div>
         {/if}
         {#if scopedMemory}
-          <label>Memory and artifact ids (comma-separated)
+          <label>Memory name
             <input
               bind:value={customNamespaceIds}
               disabled={customBusy}
               aria-invalid={resourceError ? "true" : undefined}
             />
-            <span class="muted">The app's own memory is filled in. For memory.put, add each approved artifact id; the provider may then copy its contents.</span>
+            <span class="muted">The app's own memory is filled in.</span>
             {#if resourceError}<span class="error" role="alert">{resourceError}</span>{/if}
           </label>
+          <ResourcePicker
+            legend="Artifacts it may put into this memory (their content is copied)"
+            options={artifactOptions}
+            bind:selected={customResourceIds}
+            empty="There are no artifacts yet."
+            disabled={customBusy}
+          />
         {:else if scopedProvider && !customAllArtifacts}
           <ResourcePicker
             legend={customProvider === "llm-provider"
@@ -882,8 +911,8 @@
       <label class="advanced">
         <input bind:checked={customAllProvider} type="checkbox" disabled={customBusy} />
         <span>
-          <strong>Advanced: all provider capabilities</strong><br />
-          This grants access to every current and future capability from the selected provider.
+          <strong>Advanced: every action of this app</strong><br />
+          This also covers actions the app gains in later versions.
         </span>
       </label>
       {#if customError}<p class="error" role="alert">{customError}</p>{/if}
@@ -896,7 +925,7 @@
             (customProvider.startsWith("mcp-") &&
               customCondition !== "requires-approval" &&
               !customMcpAcknowledged)}
-        >Issue grant</button>
+        >Add permission</button>
       </div>
     </form>
   </details>

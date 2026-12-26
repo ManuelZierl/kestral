@@ -1,5 +1,12 @@
 import { Channel, invoke as tauriInvoke } from "@tauri-apps/api/core";
-import { CommandError, HostUnreachableError, decodeCommandError, isKernelBusy } from "./commandError";
+import {
+  CommandError,
+  HostUnreachableError,
+  PairingCodeUsedError,
+  decodeCommandError,
+  hasErrorCode,
+  isKernelBusy,
+} from "./commandError";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import type { HostCall, HostEventName, HostProgressArgs } from "./hostCall";
 import type { HostStateScope } from "./hostContract";
@@ -48,7 +55,9 @@ export const remoteConnectionAuthenticated = writable(false);
 export const hostUnreachable = writable(false);
 /** A signed-in session ended without the owner signing out. */
 export const remoteSessionEnded = writable(false);
-export const HOST_UNREACHABLE_MESSAGE = "Can't reach your Kestral host. Retrying…";
+const HOST_UNREACHABLE = "Can't reach your Kestral host.";
+/** For the connection, which is retried. A command that failed is not. */
+export const HOST_UNREACHABLE_MESSAGE = `${HOST_UNREACHABLE} Retrying…`;
 const RECONNECT_MS = 2_000;
 const BUSY_RETRY_MS = [100, 200, 400, 800, 1_600, 3_200];
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -129,7 +138,7 @@ async function remoteFetch(path: string, init?: RequestInit): Promise<Response> 
   } catch (error) {
     requireCurrentConnection(generation);
     markUnreachable();
-    throw new HostUnreachableError(HOST_UNREACHABLE_MESSAGE, { cause: error });
+    throw new HostUnreachableError(HOST_UNREACHABLE, { cause: error });
   }
   requireCurrentConnection(generation);
   if (response.status === 401) endSession();
@@ -145,7 +154,7 @@ async function answer<T>(response: Response): Promise<T> {
   } catch (error) {
     if (!(error instanceof HostUnreachableError)) throw error;
     markUnreachable();
-    throw new HostUnreachableError(HOST_UNREACHABLE_MESSAGE, { cause: error });
+    throw new HostUnreachableError(HOST_UNREACHABLE, { cause: error });
   }
 }
 
@@ -158,18 +167,30 @@ async function authFetch(baseUrl: string, path: string, init?: RequestInit): Pro
       ...init?.headers,
     },
   }).catch((error: unknown) => {
+    // The owner stopped it, so nothing is wrong with the host.
+    if (isCancelled(error)) throw error;
     const message = error instanceof Error ? error.message : String(error);
     throw new CommandError("host_unreachable", message, false);
   });
+}
+
+function isCancelled(error: unknown): boolean {
+  return (error as { name?: unknown } | null)?.name === "AbortError";
 }
 
 async function responseValue<T>(response: Response): Promise<T> {
   let body: T | { error?: string };
   try {
     body = (await response.json()) as T | { error?: string };
-  } catch {
+  } catch (error) {
+    if (isCancelled(error)) throw error;
     // An unproxied static file server often returns HTML for /api/ requests.
     // A JSON parsing error would hide the real connection problem.
+    if ([502, 503, 504].includes(response.status)) {
+      throw new HostUnreachableError(
+        `The Kestral backend did not answer (HTTP ${response.status}). Check that it is running, then try again.`,
+      );
+    }
     throw new HostUnreachableError(
       `Host URL did not return a Kestral API JSON response (HTTP ${response.status}). ` +
       "If the browser client is served separately, enter the backend address; " +
@@ -644,83 +665,109 @@ export async function restoreRemoteConnection(): Promise<boolean> {
   const baseUrl = normalizedUrl(remoteUrlDefault());
   // Tab storage names the host only after this tab was signed in to it.
   const wasSignedIn = sessionStorage.getItem(REMOTE_URL_KEY) !== null;
-  const generation = invalidateConnection();
+  return askForSession(baseUrl, wasSignedIn, invalidateConnection());
+}
+
+async function askForSession(baseUrl: string, wasSignedIn: boolean, generation: number): Promise<boolean> {
   try {
     const status = await responseValue<{ authenticated: boolean; draft_scope?: string }>(
       await authFetch(baseUrl, "/api/auth/status"),
     );
     if (generation !== eventGeneration) return false;
+    markReachable();
     bindDraftSession(status.authenticated ? status.draft_scope : null);
     if (status.authenticated) sessionStorage.setItem(REMOTE_URL_KEY, baseUrl);
     setRemoteAuthenticated(status.authenticated);
     remoteSessionEnded.set(wasSignedIn && !status.authenticated);
     if (remoteAuthenticated && listeners.size > 0) startEventStream();
     return status.authenticated;
-  } catch {
-    if (generation === eventGeneration) setRemoteAuthenticated(false);
+  } catch (error) {
+    if (generation !== eventGeneration) return false;
+    setRemoteAuthenticated(false);
+    // The session may well be alive: pick it up once the host answers again.
+    if (wasSignedIn && (error instanceof HostUnreachableError || hasErrorCode(error, "host_unreachable"))) {
+      hostUnreachable.set(true);
+      reconnectTimer = setTimeout(() => void askForSession(baseUrl, wasSignedIn, generation), RECONNECT_MS);
+    }
     return false;
   }
 }
 
+/** The pairing or sign-in under way. */
+let attempt: AbortController | null = null;
+
+/** Stop a pairing or sign-in under way, whichever step it waits for. */
+export function cancelRemoteConnection(): void {
+  attempt?.abort();
+}
+
 export async function pairRemoteConnection(url: string, pairingCode: string): Promise<void> {
-  const nextUrl = normalizedUrl(url);
-  if (!/^https?:\/\//.test(nextUrl)) throw new Error("Host URL must start with http:// or https://");
   if (!pairingCode.trim()) throw new Error("Enter the pairing code shown by the host");
-  const generation = invalidateConnection();
-  sessionStorage.setItem(REMOTE_URL_KEY, nextUrl);
-  try {
-    const start = await responseValue<{ ceremony_id: string; options: unknown }>(
-      await authFetch(nextUrl, "/api/auth/register/start", {
-        method: "POST",
-        body: JSON.stringify({ pairing_code: pairingCode.trim() }),
-      }),
-    );
-    requireCurrentConnection(generation);
-    const credential = await createPasskey(start.options);
-    requireCurrentConnection(generation);
-    const registration = await responseValue<{ draft_scope?: string }>(
-      await authFetch(nextUrl, "/api/auth/register/finish", {
-        method: "POST",
-        body: JSON.stringify({ ceremony_id: start.ceremony_id, credential }),
-      }),
-    );
-    requireCurrentConnection(generation);
-    bindDraftSession(registration.draft_scope);
-    remoteSessionEnded.set(false);
-    setRemoteAuthenticated(true);
-    if (listeners.size > 0) startEventStream();
-  } catch (error) {
-    if (generation === eventGeneration) clearRemoteConnection();
-    throw error;
-  }
+  await connectWithPasskey(url, "register", { pairing_code: pairingCode.trim() }, createPasskey);
 }
 
 export async function signInRemoteConnection(url: string): Promise<void> {
+  await connectWithPasskey(url, "login", {}, getPasskey);
+}
+
+/** Stop waiting on Cancel. `undo` runs if the answer still arrives. */
+function untilCancelled<T>(answer: Promise<T>, signal: AbortSignal, undo: () => Promise<void>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const cancel = () => {
+      reject(signal.reason);
+      answer.then(undo).catch(() => {});
+    };
+    if (signal.aborted) return cancel();
+    signal.addEventListener("abort", cancel, { once: true });
+    answer.then(resolve, reject).finally(() => signal.removeEventListener("abort", cancel));
+  });
+}
+
+async function connectWithPasskey(
+  url: string,
+  action: "register" | "login",
+  request: Record<string, unknown>,
+  usePasskey: (challenge: unknown, signal: AbortSignal) => Promise<unknown>,
+): Promise<void> {
   const nextUrl = normalizedUrl(url);
   if (!/^https?:\/\//.test(nextUrl)) throw new Error("Host URL must start with http:// or https://");
   const generation = invalidateConnection();
+  cancelRemoteConnection();
+  const { signal } = (attempt = new AbortController());
   sessionStorage.setItem(REMOTE_URL_KEY, nextUrl);
+  let codeUsed = false;
   try {
     const start = await responseValue<{ ceremony_id: string; options: unknown }>(
-      await authFetch(nextUrl, "/api/auth/login/start", { method: "POST", body: "{}" }),
-    );
-    requireCurrentConnection(generation);
-    const credential = await getPasskey(start.options);
-    requireCurrentConnection(generation);
-    const login = await responseValue<{ draft_scope?: string }>(
-      await authFetch(nextUrl, "/api/auth/login/finish", {
+      await authFetch(nextUrl, `/api/auth/${action}/start`, {
         method: "POST",
-        body: JSON.stringify({ ceremony_id: start.ceremony_id, credential }),
+        body: JSON.stringify(request),
+        signal,
+      }),
+    );
+    codeUsed = action === "register";
+    requireCurrentConnection(generation);
+    const credential = await usePasskey(start.options, signal);
+    requireCurrentConnection(generation);
+    const finish = authFetch(nextUrl, `/api/auth/${action}/finish`, {
+      method: "POST",
+      body: JSON.stringify({ ceremony_id: start.ceremony_id, credential }),
+    });
+    const session = await responseValue<{ draft_scope?: string }>(
+      await untilCancelled(finish, signal, async () => {
+        // The host may have signed this browser in although the owner cancelled.
+        if (attempt?.signal !== signal) return;
+        await authFetch(nextUrl, "/api/auth/logout", { method: "POST", body: "{}" });
       }),
     );
     requireCurrentConnection(generation);
-    bindDraftSession(login.draft_scope);
+    bindDraftSession(session.draft_scope);
     remoteSessionEnded.set(false);
     setRemoteAuthenticated(true);
     if (listeners.size > 0) startEventStream();
   } catch (error) {
-    if (generation === eventGeneration) clearRemoteConnection();
-    throw error;
+    if (generation !== eventGeneration) throw error;
+    clearRemoteConnection();
+    throw codeUsed ? new PairingCodeUsedError(error) : error;
   }
 }
 

@@ -359,10 +359,10 @@ test("owners can inspect, correct, forget, and delete sources", async (t) => {
   const pixel = listed.memories[0];
   assert.equal(pixel.provenance.origin, "imported-memory");
 
-  await h.call("correct_memory", { namespace: "personal", memory_id: pixel.id, text: "Has a dog named Pixel, a border collie" });
+  await h.call("correct_memory", { namespace: "personal", memory_id: pixel.id, current_text: pixel.text, text: "Has a dog named Pixel, a border collie" });
   assert.match((await h.call("list_memories", { namespace: "personal", filter: "border collie" })).memories[0].text, /border collie/);
 
-  await h.call("forget_memory", { namespace: "personal", memory_id: pixel.id });
+  await h.call("forget_memory", { namespace: "personal", memory_id: pixel.id, text: "Has a dog named Pixel, a border collie" });
   assert.equal((await h.call("search", { namespace: "personal", query: "Pixel dog" })).memories.length, 0);
   const withForgotten = await h.call("list_memories", { namespace: "personal", filter: "Pixel", include_forgotten: true });
   assert.equal(withForgotten.memories[0].state, "invalidated");
@@ -381,6 +381,35 @@ test("owners can inspect, correct, forget, and delete sources", async (t) => {
   await assert.rejects(h.call("delete_namespace", { namespace: "personal", delete_bank: true }), /default namespace/);
   await h.call("delete_namespace", { namespace: "archive", delete_bank: true });
   assert.equal(h.fake.banks.has("kestral-archive"), false);
+});
+
+test("a memory changes only when the caller states its stored text", async (t) => {
+  const h = await harness(t);
+  await setUp(h);
+  const long = `Trip notes: ${"packed the blue tent, ".repeat(1500)}é`;
+  h.fake.plantMemory("kestral-personal", { id: "mem-901", text: "Likes tea", metadata: { kestral_namespace: "personal" } });
+  h.fake.plantMemory("kestral-personal", { id: "mem-902", text: long, metadata: { kestral_namespace: "personal" } });
+  const memories = h.fake.banks.get("kestral-personal").memories;
+  const writes = () => h.fake.requests.filter((entry) => entry.method === "PATCH" && entry.path.includes("/memories/")).length;
+
+  // Every wrong text is refused before a write, and without quoting the
+  // stored text to a caller who may not read memories.
+  for (const text of ["Likes coffee", "likes tea", "Likes tea ", "Likes", ""]) {
+    for (const [name, input] of [["forget_memory", { text }], ["correct_memory", { current_text: text, text: "Likes water" }]]) {
+      await assert.rejects(h.call(name, { namespace: "personal", memory_id: "mem-901", ...input }), (error) => /nothing was changed/.test(error.message) && !error.message.includes("Likes tea"));
+    }
+  }
+  await assert.rejects(h.call("forget_memory", { namespace: "personal", memory_id: "mem-902", text: long.slice(0, 4096) }), /nothing was changed/);
+  await assert.rejects(h.call("forget_memory", { namespace: "personal", memory_id: "mem-999", text: "Likes tea" }), /memory not found/);
+  assert.equal(writes(), 0);
+
+  await h.call("forget_memory", { namespace: "personal", memory_id: "mem-902", text: long });
+  assert.deepEqual([memories.get("mem-901").state, memories.get("mem-902").state], ["valid", "invalidated"]);
+
+  // An approval given before someone else corrected the memory no longer fits.
+  await h.call("correct_memory", { namespace: "personal", memory_id: "mem-901", current_text: "Likes tea", text: "Likes green tea" });
+  await assert.rejects(h.call("forget_memory", { namespace: "personal", memory_id: "mem-901", text: "Likes tea" }), /nothing was changed/);
+  assert.equal(memories.get("mem-901").state, "valid");
 });
 
 test("automatic capture respects opt-in switches, exclusion, and recall context", async (t) => {
@@ -700,4 +729,18 @@ test("the migration command speaks the Kestral protocol", async (t) => {
   });
   assert.deepEqual((await run({ protocol_version: 1, from_format_version: 1, to_format_version: 1 })).result, { protocol_version: 1, format_version: 1 });
   assert.match((await run({ protocol_version: 1, from_format_version: 1, to_format_version: 2 })).error.message, /no migration/);
+});
+
+test("a server error is a plain sentence without request paths", async () => {
+  const answer = async (body, init) => {
+    const client = createHindsightClient("http://127.0.0.1:1", { fetchImpl: async () => new Response(body, init) });
+    return client.recall("bank", {}).then(() => assert.fail("the request must fail"), (error) => error.message);
+  };
+  assert.equal(await answer('{"detail":"The database is locked"}', { status: 500 }),
+    "The Hindsight server had a problem (HTTP 500). Check its log, then try again. Details: The database is locked");
+  assert.equal(await answer("<html>Bad gateway</html>", { status: 502 }),
+    "The Hindsight server had a problem (HTTP 502). Check its log, then try again.");
+  assert.match(await answer('{"detail":[{"msg":"query is too long"}]}', { status: 422 }), /^The Hindsight server refused the request \(HTTP 422\)\..*query is too long/);
+  assert.equal(await answer("<html>Router</html>", { status: 200 }),
+    "The server at http://127.0.0.1:1 did not answer like a Hindsight server. Check its address in the app.");
 });

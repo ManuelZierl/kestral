@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "$lib/api";
 import McpExportSettings from "./McpExportSettings.svelte";
@@ -71,5 +71,35 @@ describe("McpExportSettings", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Copy" }));
     expect(writeText).toHaveBeenCalledWith("mcp_secret");
     expect(screen.getByText(/tool call failed · tools__search · unknown tool · \(laptop\)/)).toBeTruthy();
+  });
+
+  it("never lets a new profile replace one that has the same ID", async () => {
+    render(McpExportSettings);
+    await screen.findByText("Laptop");
+    await fireEvent.click(screen.getByRole("button", { name: "Create export profile" }));
+    await fireEvent.input(screen.getByLabelText("Profile ID"), { target: { value: "laptop" } });
+    await fireEvent.input(screen.getByLabelText("Display name"), { target: { value: "Phone" } });
+    await fireEvent.click(screen.getByRole("checkbox", { name: /Tools: create/ }));
+    await fireEvent.click(screen.getByRole("button", { name: "Save (starts disabled)" }));
+
+    expect(screen.getByRole("alert").textContent).toContain("already exists");
+    expect(api.upsertMcpExportProfile).not.toHaveBeenCalled();
+  });
+
+  it("keeps a new credential on screen while another profile's is revoked", async () => {
+    vi.mocked(api.hasMcpExportToken).mockImplementation(async (id) => id === "phone");
+    vi.mocked(api.listMcpExportProfiles).mockResolvedValue([
+      structuredClone(saved), { ...structuredClone(saved), id: "phone", display_name: "Phone" },
+    ]);
+    render(McpExportSettings);
+    await fireEvent.click(await screen.findByRole("button", { name: "Generate credential" }));
+    await screen.findByText("mcp_secret");
+
+    const phone = screen.getByText("Phone").closest("section")!;
+    await fireEvent.click(within(phone).getByRole("button", { name: "Revoke credential" }));
+    await fireEvent.click(within(phone).getByRole("button", { name: "Revoke" }));
+
+    expect(await within(phone).findByText("No credential")).toBeTruthy();
+    expect(screen.getByText("mcp_secret")).toBeTruthy();
   });
 });

@@ -720,14 +720,27 @@ instead of being rounded. Model exact larger identifiers as strings.
 For a config schema string that needs line breaks, set
 `"x-kestral-input": "multiline"` on the property. The host renders that field
 as a multiline text area; unannotated strings remain single-line inputs.
+
+When a setting is needed only for some choices of another one, name them with
+`"x-kestral-required-when": { "backend": ["searxng"] }` on that property. If every
+named string setting has one of the listed values and this one is empty, **Save**
+is refused with a sentence built from the two titles, such as "SearXNG address is
+required when Search service is searxng". Saves from the app's own screen are held
+to the same rule. Settings that are already stored stay valid, so a later version
+can add the rule; hosts that do not know it ignore it, so the backend must still
+check. Standard conditional keywords (`if`, `allOf`, `dependentRequired`) remove
+the form instead.
+
 Array, object, and union-valued properties are not reduced to raw text inputs.
 If an app declares them, provide a standalone dashboard that edits the same
 host-stored config through the surface bridge.
 
 Top-level `consumer_grant_requests` asks the host to grant another installed app
 access to capabilities provided by this package. This is useful when installing
-a provider should make a tool available to Chat or another known consumer. Each request still goes
-through trusted chrome and may be denied independently. Denial leaves the
+a provider should make a tool available to Chat or another known consumer. Kestral asks for
+these requests in the same trusted-chrome checklist as the app's own
+permissions, where each can be denied independently, and grants them in the same
+step as the installation; a cancelled or failed installation grants none. Denial leaves the
 provider active but that integration unavailable. Ordinary denied requests also
 do not have to abort installation; the app activates with the approved subset
 and must degrade honestly when optional authority is absent.
@@ -778,8 +791,20 @@ contributed surface kinds are treated as inline-only unless the app declares a
 separate, non-contributed standalone surface.
 
 Chat's `thread-actions` v1 extension point is for small actions on the visible
-conversation. Chat shows them beside the message box, in one row with the
-agent engine and dictation controls. Its context is `{ thread_id, resource_id, revision }`. The host
+conversation. In the message box, in one row with the agent engine and
+dictation controls, Chat shows a button with the app's name and a short text.
+The button opens the card below the row. `thread-principal-actions` and
+`composer-context` cards work the same
+way. A closed card stays loaded and keeps running. Without a text from the app,
+the button shows the surface's `title`. To show a state there, such as **On**,
+publish it, and publish it again with every later state:
+
+```js
+window.appHost.publishExtensionState({ surface_summary: "On" });
+```
+
+Chat shows at most 24 characters of it as plain text. Earlier Kestral versions
+ignore it. The `thread-actions` context is `{ thread_id, resource_id, revision }`. The host
 remounts contributed surfaces when the active resource or observed revision
 changes, so the init context cannot silently refer to a previous conversation
 snapshot. A thread resource ID identifies the scope to request; it does not
@@ -1640,6 +1665,51 @@ incompatible package or downgrade refuses without rewriting or deleting the
 store. A compatible contract change writes one preserved pre-change snapshot
 before its first mutation. There is not yet an export/restore UI or general
 change-notification subscription.
+
+### Files for your backend
+
+A surface message is limited to 1 MiB, so a page cannot pass a larger file to its
+own backend as input. Instead, Kestral can hold one file of up to 8 MiB for an
+open surface and hand it to one action. This keeps one click one action, and the
+confirmation covers the whole file. Three calls are available:
+
+- `window.appHost.files.resources()` lists the registered files and folders the
+  owner granted your app through the File Broker. Each entry has `resource_id`,
+  `display_name`, `kind` (`file` or `directory`), `status` and `operations`. The
+  list holds nothing about other files and is empty without a grant.
+- `window.appHost.files.read({ resourceId, relativePath, maxBytes }, goal)` reads
+  one registered file completely. It is an ordinary File Broker `file.read`
+  action, so declare that intent on the surface. The owner sees the file and its
+  size. It returns the same outcome as `invoke`; a completed `result` holds
+  `total_bytes`, `truncated` and `sha256`, never the content. A file larger than
+  `maxBytes` is reported as `truncated` and not held.
+- `window.appHost.files.put(blob, onProgress)` hands over a file the person chose
+  in the page. It resolves with `{ received_bytes, total_bytes, sha256 }`, asks
+  nothing, and has no effect outside Kestral's memory.
+
+A capability opts in at the root of its input schema and takes the hash as an
+ordinary required string:
+
+```json
+{
+  "type": "object",
+  "x-kestral-file-input-v1": true,
+  "properties": { "file": { "type": "string", "pattern": "^[0-9a-f]{64}$" } },
+  "required": ["file"],
+  "additionalProperties": false
+}
+```
+
+Invoke it with that `sha256` as `file`. Your backend receives the content as
+`_kestral.file` in the tool arguments, with `sha256`, `size_bytes` and
+`content_base64`. An action that names a file Kestral no longer holds fails and
+says to choose it again. A new file replaces the surface's previous one; closing
+the surface or ten minutes without use removes it, and Kestral holds at most four
+such files at a time. The input schema of such a capability is checked at install.
+Its effect must be `read-only` or `local-write`, because Kestral's confirmation
+names the file and its size for these two only. It works only from your own
+surface: another app cannot name your file or send you one, and it cannot be
+shared under **Share actions over MCP**.
 
 ### Private surface state
 

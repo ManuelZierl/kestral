@@ -93,7 +93,7 @@ export function managedAppOperationLabel(operation: ManagedAppOperation): string
     case "reinstall":
       return "Reinstall app";
     case "version-conflict":
-      return "Resolve version conflict";
+      return "Replace installed files";
     case "downgrade":
       return "Downgrade app";
     case "revert":

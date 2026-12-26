@@ -261,7 +261,7 @@ fn export_refuses_a_relative_or_occupied_path_before_writing() {
     let existing = paths.default_root().join("kept.zip");
     fs::write(&existing, b"keep me").unwrap();
     let error = export(&paths, &existing, false).unwrap_err();
-    assert!(error.starts_with("a file already exists"));
+    assert_eq!(serde_json::json!(error)["code"], "export_file_exists");
     assert_eq!(fs::read(&existing).unwrap(), b"keep me");
 
     export(&paths, &existing, true).unwrap();

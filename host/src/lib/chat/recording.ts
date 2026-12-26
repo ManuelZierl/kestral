@@ -27,7 +27,7 @@ export interface Clip {
 
 export async function record(
   signal: AbortSignal,
-  started: (stop: () => void) => void,
+  started: (stop: () => void, stream: MediaStream) => void,
   requestAccess?: () => Promise<void>,
 ): Promise<Clip> {
   if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
@@ -77,7 +77,7 @@ export async function record(
       signal.addEventListener("abort", stop, { once: true });
       capture.start(1000);
       timer = setTimeout(stop, MAX_MS);
-      started(finish);
+      started(finish, stream);
     });
     signal.throwIfAborted();
     if (!blob.size) throw new Error("The microphone returned an empty recording.");

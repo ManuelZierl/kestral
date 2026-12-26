@@ -5,6 +5,7 @@ use super::{
     PreparedActivation, Weak,
 };
 use crate::agent_worker::{self, PackageWorkerAgentEngine, WorkerIsolation};
+use crate::surface_files::SurfaceFiles;
 use app_host_kernel::errors::KernelError;
 use app_host_kernel::ids::{ArtifactTypeName, SecretName};
 use app_host_kernel::invocation::{CapabilityOutcome, HandlerFailure, InvocationContext};
@@ -103,8 +104,13 @@ impl ActivationPreparation {
                 };
                 let secrets = deliverable_secrets(backend, &document.manifest.connectors);
                 let call = provider_tool_call(&client, config, secrets);
-                let handlers =
-                    handlers_for_capabilities(&document.manifest.capabilities, artifact_type, call);
+                let handlers = handlers_for_capabilities(
+                    &AppId::new(self.id.as_str()),
+                    &document.manifest.capabilities,
+                    artifact_type,
+                    call,
+                    &self.surface_files,
+                );
                 (handlers, Some(client))
             }
         };
@@ -423,18 +429,23 @@ fn redact_value(value: Value, secrets: &[&str]) -> Value {
 /// capability name. Authored packages declare their capabilities statically,
 /// so this needs no live discovery.
 fn handlers_for_capabilities(
+    app_id: &AppId,
     declarations: &[app_host_kernel::primitives::capability::CapabilityDeclaration],
     artifact_type: Option<ArtifactTypeName>,
     call: McpToolCall,
+    files: &Arc<SurfaceFiles>,
 ) -> BTreeMap<CapabilityName, CapabilityHandler> {
     declarations
         .iter()
         .map(|declaration| {
             let name = &declaration.name;
             let memory = crate::memory_contract::enabled(&declaration.input_schema);
+            let files =
+                crate::surface_files::enabled(&declaration.input_schema).then(|| files.clone());
             let tool = name.to_string();
             let call = call.clone();
             let artifact_type = artifact_type.clone();
+            let app_id = app_id.clone();
             let handler: CapabilityHandler = Box::new(move |input, context| {
                 if context.cancellation.is_cancelled() {
                     return Err(HandlerFailure("backend call cancelled".into()));
@@ -442,6 +453,9 @@ fn handlers_for_capabilities(
                 let bound;
                 let arguments = if memory {
                     bound = crate::memory_contract::bind(&tool, input, context)?;
+                    &bound
+                } else if let Some(files) = &files {
+                    bound = files.bind(&app_id, input, context)?;
                     &bound
                 } else {
                     input

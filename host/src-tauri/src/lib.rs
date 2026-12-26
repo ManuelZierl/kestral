@@ -70,6 +70,7 @@ mod remote_auth;
 mod routines;
 mod startup_grants;
 mod surface_actions;
+mod surface_files;
 mod surface_state;
 pub mod surface_ui;
 mod system_reset;
@@ -183,6 +184,8 @@ pub(crate) struct Host {
     /// Bounded app-private state for sandboxed surfaces. This is presentation
     /// state, not a capability path; open bindings still scope every access.
     surface_state: Arc<Mutex<surface_state::SurfaceStateStore>>,
+    /// Files that open surfaces are handing to their own backends.
+    surface_files: Arc<surface_files::SurfaceFiles>,
     /// Bounded app-owned domain data for backend-free packages. Access is
     /// scoped either by a live surface binding or a generated read capability.
     managed_data: Arc<Mutex<managed_data::ManagedDataStore>>,
@@ -593,7 +596,7 @@ async fn export_portable_profile(
     host: HostState<'_>,
     destination: String,
     replace_existing: Option<bool>,
-) -> Result<portable::PortableExportResult, String> {
+) -> Result<portable::PortableExportResult, CommandError> {
     let paths = host.paths.clone();
     let replace = replace_existing.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
@@ -881,20 +884,14 @@ async fn put_secret(
 }
 
 /// A plain explanation when keys cannot be stored here, so it can be shown
-/// before anyone types one. The platform error goes to the log only.
+/// before anyone types one.
 #[tauri::command]
 fn check_credential_store(host: HostState<'_>) -> Result<Option<String>, String> {
     let config = host
         .config
         .lock()
         .map_err(|_| "config lock poisoned".to_string())?;
-    Ok(config.probe_secret_storage().err().map(|error| {
-        eprintln!("credential store unavailable: {error}");
-        "This computer has no usable credential store, so Kestral cannot keep a key. On Linux, \
-         install and unlock a Secret Service provider such as GNOME Keyring or KWallet, then \
-         restart Kestral."
-            .to_string()
-    }))
+    Ok(config.require_credential_store().err())
 }
 
 #[tauri::command]
@@ -1067,9 +1064,7 @@ async fn discover_connector_models_draft(
     default_model: Option<String>,
     api_key_secret_name: Option<String>,
 ) -> Result<ModelListResult, String> {
-    if base_url.trim().is_empty() {
-        return Err("base URL is required for model discovery".into());
-    }
+    config::validate_base_url(&base_url)?;
     let probe = host
         .config
         .lock()
@@ -1622,8 +1617,10 @@ async fn open_surface(
 /// already-closed or unknown binding is a no-op, so teardown never fails.
 #[tauri::command]
 async fn close_surface(host: HostState<'_>, binding: SurfaceBinding) -> Result<(), String> {
+    let files = host.surface_files.clone();
     with_kernel_blocking(host.kernel.clone(), move |kernel| {
         kernel.close_surface(&binding);
+        files.release(&binding);
         Ok(())
     })
     .await
@@ -2028,6 +2025,76 @@ async fn put_surface_state(
         )
 }
 
+/// The registered files and folders the app behind an open surface may use.
+#[tauri::command]
+fn list_surface_file_resources(
+    host: HostState<'_>,
+    binding: SurfaceBinding,
+) -> Result<Vec<file_resources::SurfaceFileResource>, CommandError> {
+    let registry = host
+        .file_resources
+        .lock()
+        .map_err(|_| "file resource registry lock poisoned".to_string())?;
+    with_kernel_now(&host.kernel, |kernel| {
+        kernel
+            .require_open_surface(&binding)
+            .map_err(|error| error.to_string())?;
+        Ok(surface_files::resources_for(
+            kernel,
+            &registry,
+            &binding.app_id,
+        ))
+    })
+}
+
+/// Collect one part of a file for a later action of the same surface.
+#[tauri::command]
+async fn put_surface_file_part(
+    host: HostState<'_>,
+    binding: SurfaceBinding,
+    part: surface_files::SurfaceFilePart,
+) -> Result<surface_files::SurfaceFileStatus, String> {
+    let open = binding.clone();
+    with_kernel_blocking(host.kernel.clone(), move |kernel| {
+        kernel
+            .require_open_surface(&open)
+            .map_err(|error| error.to_string())
+    })
+    .await?;
+    let host = host.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let status = host.surface_files.append(&binding, &part)?;
+        surface_files::release_if_closed(&host.surface_files, &host.kernel, &binding)?;
+        Ok(status)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// Read one registered file completely, as one File Broker action of the
+/// surface, and hold it for a later action. The surface gets its size and
+/// SHA-256, never its content.
+#[tauri::command]
+async fn read_surface_file(
+    host: HostState<'_>,
+    binding: SurfaceBinding,
+    request: surface_files::SurfaceFileRequest,
+) -> Result<SurfaceActionOutcome, String> {
+    let host = host.inner().clone();
+    let outcome = submit_action_inner(
+        host.clone(),
+        binding.clone(),
+        surface_files::read_intent(&request),
+        app_host_kernel::ProgressReporter::default(),
+    )
+    .await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        surface_files::keep_read(&host.surface_files, &host.kernel, &binding, outcome)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 #[tauri::command]
 async fn managed_data_request(
     host: HostState<'_>,
@@ -2124,6 +2191,35 @@ fn resolve_approval(
 #[tauri::command]
 fn list_timed_out_requests(host: HostState<'_>) -> Vec<chrome::ChromeRequest> {
     host.pending.timed_out()
+}
+
+/// The complete input of an action awaiting approval, for a dialog whose
+/// preview had to be cut. `None` once the request was answered or expired.
+#[tauri::command]
+fn get_approval_input(host: HostState<'_>, request_id: u64) -> Option<String> {
+    host.pending
+        .input(request_id)
+        .map(|input| approval_facts::pretty(&input))
+}
+
+/// What an app's stored entry contains now, for a dialog that decides about
+/// access to it. For the owner only: no app command, Run or event carries it.
+#[tauri::command]
+async fn get_app_data_entry(
+    host: HostState<'_>,
+    resource_id: String,
+) -> Result<managed_data::StoredEntry, String> {
+    let store = host.managed_data.clone();
+    tokio::task::spawn_blocking(move || {
+        // An approval must not wait for an app's own data operation.
+        store
+            .try_lock()
+            .map_or(managed_data::StoredEntry::Unavailable, |store| {
+                store.describe_entry(&resource_id)
+            })
+    })
+    .await
+    .map_err(|error| format!("app data worker failed: {error}"))
 }
 
 #[tauri::command]
@@ -2312,6 +2408,7 @@ fn build_host_with_lock(
     let kernel = Arc::new(Mutex::new(kernel));
     let config = Arc::new(Mutex::new(config));
     app_manager.set_app_config_source(&config);
+    let surface_files = app_manager.surface_files();
     let kernel_invoker =
         agent_worker::KernelInvokerClient::spawn(kernel.clone(), Some(config.clone()));
     kernel_invoker.use_file_resources(file_resources.clone());
@@ -2342,6 +2439,8 @@ fn build_host_with_lock(
         permission_memory: permission_memory.clone(),
         managed_app_transition: managed_app_transition.clone(),
     });
+    let approval_sources = approval_facts::ApprovalSources::default();
+    approval_sources.attach(file_resources.clone());
     let routines = Arc::new(routines::RoutineHost {
         store: Mutex::new(routines::Store::open(paths.root())?),
         chrome,
@@ -2350,6 +2449,7 @@ fn build_host_with_lock(
         config: config.clone(),
         identities: identity_store.clone(),
         permission_memory: permission_memory.clone(),
+        approval_sources,
     });
     Ok(Arc::new(Host {
         chat: Arc::new(chat_runtime::ChatHost {
@@ -2398,6 +2498,7 @@ fn build_host_with_lock(
         mcp_audit: Arc::new(AuditLog::new(Some(paths.mcp_audit_path().to_path_buf()))),
         surface_ui,
         surface_server: Mutex::new(None),
+        surface_files,
         surface_state: Arc::new(Mutex::new(surface_state::SurfaceStateStore::new(
             surface_state::data_root(paths.app_records_root()),
         ))),
@@ -2643,6 +2744,9 @@ pub fn run() {
             put_secret,
             put_mcp_http_auth_secret,
             put_surface_state,
+            list_surface_file_resources,
+            put_surface_file_part,
+            read_surface_file,
             request_app_grants,
             request_manifest_grant,
             list_package_permission_requests,
@@ -2658,6 +2762,8 @@ pub fn run() {
             replace_grant,
             resolve_approval,
             list_timed_out_requests,
+            get_approval_input,
+            get_app_data_entry,
             dismiss_timed_out_request,
             resolve_install_approval,
             resolve_llm_oauth_prompt,

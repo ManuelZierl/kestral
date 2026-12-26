@@ -19,7 +19,7 @@ Model requests include this app's working state and recent transcript. Depending
 
 ## Install
 
-Goal Chat 0.1.2 requires a Kestral version newer than `0.1.0-alpha.1`; that release needs Goal Chat 0.1.1. Configure an LLM provider in Kestral before using the app.
+Goal Chat 0.1.3 requires a Kestral version newer than `0.1.0-alpha.1`; that release needs Goal Chat 0.1.1. Configure an LLM provider in Kestral before using the app.
 
 In Kestral, open **Apps → Install an app → Public Git URL** and enter:
 
