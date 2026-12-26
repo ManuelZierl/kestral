@@ -113,7 +113,8 @@ export const test = base.extend<{ chat: Page }, { kestral: Kestral }>({
       await command(page, "upsert_connector_config", {
         connector: {
           id: "llm-provider/scripted",
-          kind: "ollama",
+          // A local server without a key, the setup a new owner tries first.
+          kind: "open-ai-compatible",
           base_url: model.url,
           default_model: "scripted",
           default_variant: null,

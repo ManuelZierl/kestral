@@ -3,6 +3,7 @@ import type { AddressInfo, Socket } from "node:net";
 import { readFile } from "node:fs/promises";
 import { once } from "node:events";
 import { extname, join, normalize } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const types: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -14,10 +15,19 @@ const types: Record<string, string> = {
   ".webmanifest": "application/manifest+json",
 };
 
+/** The policy the guide tells operators to send with the client's files. */
+async function documentedPolicy(): Promise<string> {
+  const guide = await readFile(fileURLToPath(new URL("../../docs/deployment-modes.md", import.meta.url)), "utf8");
+  const policies = [...guide.matchAll(/^ *Content-Security-Policy "([^"]+)"$/gm)];
+  if (policies.length !== 1) throw new Error(`expected one Content-Security-Policy in the guide, found ${policies.length}`);
+  return policies[0][1];
+}
+
 // One browser origin, as a deployment has: the built client plus a proxy for
 // `/api/`. `cut` drops every connection and refuses new ones, which is what a
 // page sees when a phone changes networks or is suspended.
 export async function startGateway(staticRoot: string, port: number) {
+  const policy = await documentedPolicy();
   let backend: string | undefined;
   let down = false;
   const sockets = new Set<Socket>();
@@ -60,7 +70,10 @@ export async function startGateway(staticRoot: string, port: number) {
     const file = extname(path) ? path : "/index.html";
     try {
       const body = await readFile(join(staticRoot, file));
-      response.writeHead(200, { "content-type": types[extname(file)] ?? "application/octet-stream" });
+      response.writeHead(200, {
+        "content-type": types[extname(file)] ?? "application/octet-stream",
+        "content-security-policy": policy,
+      });
       response.end(body);
     } catch {
       response.writeHead(404).end();

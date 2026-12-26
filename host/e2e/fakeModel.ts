@@ -11,6 +11,7 @@ interface OpenReply {
 // stays open until `finish` when the prompt asks for "slow" work.
 export async function startFakeModel(replies: Record<string, string>) {
   const prompts: string[] = [];
+  const systemPrompts: string[] = [];
   const open = new Set<OpenReply>();
   const server = createServer(async (request, response) => {
     if (request.url !== "/v1/chat/completions") {
@@ -20,9 +21,10 @@ export async function startFakeModel(replies: Record<string, string>) {
     }
     let body = "";
     for await (const chunk of request) body += chunk;
-    const prompt = (JSON.parse(body).messages as { role: string; content: string }[])
-      .findLast((message) => message.role === "user")!.content;
+    const messages = JSON.parse(body).messages as { role: string; content: string }[];
+    const prompt = messages.findLast((message) => message.role === "user")!.content;
     prompts.push(prompt);
+    systemPrompts.push(messages.filter((message) => message.role === "system").map((message) => message.content).join("\n"));
     const write = (delta: object, finish: string | null = null) =>
       response.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
     const answer: OpenReply = {
@@ -46,6 +48,8 @@ export async function startFakeModel(replies: Record<string, string>) {
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
     // Every request the model received, to prove that work ran once.
     prompts,
+    /** The instructions sent with each of them. */
+    systemPrompts,
     say(text: string) {
       for (const reply of open) reply.write(text);
     },
