@@ -111,13 +111,12 @@ async function send(text) {
   await type(text);
   await phone.press("send message");
 }
-/** A simulated iPhone forgets an enrolled face while it is still starting. */
+/** Its passkey service only notices a change, and not always the first one. */
 async function enrollFace() {
-  await until("Face ID", async () => {
-    await phone.mobile("enrollBiometric", { isEnabled: true });
-    await sleep(2_000);
-    return phone.mobile("isBiometricEnrolled");
-  });
+  for (const isEnabled of [false, true]) {
+    await phone.mobile("enrollBiometric", { isEnabled });
+    await sleep(3_000);
+  }
 }
 const threadListOpen = () => phone.web(() =>
   [...document.querySelectorAll('[aria-label="delete chat"]')].some((button) => button.checkVisibility()));
@@ -154,18 +153,23 @@ async function pair() {
   // A new Chrome sometimes starts in its overview of open tabs.
   if (!ios) await phone.tap("Kestral, tab", 3_000).catch(() => {});
   await layout("sign in");
-  const code = backend.pairingCode();
-  await phone.web((code) => {
-    const field = document.querySelector("input.code");
-    field.value = code;
-    field.dispatchEvent(new Event("input", { bubbles: true }));
-    field.scrollIntoView({ block: "center" });
-  }, code);
   // A new Safari points at its menu with a tip that lies over the page.
   if (ios) await phone.tap("Close", 5_000).catch(() => console.log("Safari showed no tip"));
-  if (ios) await enrollFace();
-  await phone.press("Pair this browser");
-  await passkey("create");
+  for (let attempt = 1; ; attempt += 1) {
+    if (ios) await enrollFace();
+    await phone.web((code) => {
+      const field = document.querySelector("input.code");
+      field.value = code;
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+      field.scrollIntoView({ block: "center" });
+    }, backend.pairingCode());
+    await phone.press("Pair this browser");
+    await passkey("create");
+    const refused = await phone.web(() => document.body.innerText.includes("No passkey was created."));
+    if (!refused) break;
+    if (!ios || attempt === 5) throw new Error("the phone created no passkey");
+    console.log("the simulator did not know its Face ID yet");
+  }
   await phone.sees("Grant selected");
 }
 
@@ -223,8 +227,7 @@ try {
   });
   console.log(JSON.stringify(phone.capabilities));
   // Passkeys need a phone with a screen lock.
-  if (ios) await enrollFace();
-  else console.log(adb("shell", "locksettings", "set-pin", PIN));
+  if (!ios) console.log(adb("shell", "locksettings", "set-pin", PIN));
 
   await check("pair with a passkey", pair);
   if (!checks[0].passed) throw new Error("Nothing else can be checked without pairing");

@@ -80,6 +80,13 @@ Set `KESTRAL_E2E_HOST_SERVER` to test another binary,
 and `KESTRAL_E2E_SCREENSHOTS` to an existing directory to keep a picture of
 every view.
 
+The **Qualify Chat on phone browsers** workflow repeats the main paths in
+Safari on a simulated iPhone and in Chrome on emulated Android phones, through
+[Appium](https://appium.io). It runs when the browser client's shell, Chat or
+sign-in changes, or when you start it by hand. The iPhone needs a macOS runner
+and can wait for one. Each run keeps screenshots, logs and one evidence file
+per phone. To add a check, edit `scripts/qualification/mobile/journey.mjs`.
+
 ### Change a host command or wire type
 
 `host/src/lib/hostContract.ts` lists every host command, its arguments and

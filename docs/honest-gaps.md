@@ -201,9 +201,9 @@ These limits apply to the optional Documents app (`apps/documents`).
   feed. Under sustained event pressure the browser detects a sequence gap and
   refreshes authoritative state, but evicted transient progress cannot be
   reconstructed.
-- The browser client is tested in desktop Chromium with phone viewports.
-  Safari's engine is untested, iOS keyboard behavior is only simulated, and no
-  physical iOS or Android device has been qualified. The checklist is in
+- The browser client is tested in desktop Chromium, in Safari on a simulated
+  iPhone and in Chrome on emulated Android phones. No physical iOS or Android
+  device has been qualified. The checklist is in
   [Deployment modes]({{ internal_link_prefix }}{% link deployment-modes.md %}#what-has-been-checked).
 - The host keeps the text streamed so far only while a send runs. A backend
   restart ends that send without a reply and marks the message as interrupted.
