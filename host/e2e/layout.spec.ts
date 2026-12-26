@@ -141,6 +141,7 @@ test("the composer stays usable above a keyboard that covers the page", async ({
     const seen = Object.assign(new EventTarget(), {
       width: innerWidth, height: innerHeight, offsetTop: 0, offsetLeft: 0, scale: 1,
     });
+    Object.defineProperty(seen, "pageTop", { get: () => seen.offsetTop + scrollY });
     Object.defineProperty(window, "visualViewport", { value: seen });
   });
   await page.setViewportSize({ width: 390, height: 844 });

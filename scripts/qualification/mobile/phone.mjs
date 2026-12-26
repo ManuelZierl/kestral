@@ -6,7 +6,8 @@ import { writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 
-export async function until(description, probe, timeoutMs = 60_000) {
+// A simulated iPhone sometimes stands still for a minute on a small runner.
+export async function until(description, probe, timeoutMs = process.platform === "darwin" ? 240_000 : 60_000) {
   const deadline = Date.now() + timeoutMs;
   let failure;
   do {
@@ -46,6 +47,7 @@ const platforms = {
       browserName: "Safari",
       "appium:automationName": "XCUITest",
       "appium:connectHardwareKeyboard": false,
+      "appium:reduceMotion": true,
       "appium:wdaLaunchTimeout": 600_000,
       "appium:simulatorStartupTimeout": 600_000,
       "appium:webviewConnectTimeout": 60_000,

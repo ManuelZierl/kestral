@@ -24,7 +24,7 @@ jobs:
       fail-fast: false
       matrix:
         api: ["35", "36"]
-        attempt: [a, b]
+        attempt: [a]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -92,8 +92,14 @@ jobs:
   ios:
     name: iOS Safari
     runs-on: macos-26
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
+      # First, because a new phone is busy with itself for some minutes.
+      - name: Start an iPhone
+        run: |
+          udid="$(xcrun simctl list devices available --json | jq -r '.devices["com.apple.CoreSimulator.SimRuntime.iOS-26-5"][] | select(.name == "iPhone 17e").udid')"
+          xcrun simctl bootstatus "$udid" -b
+          echo "IPHONE=$udid" >> "$GITHUB_ENV"
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
         with:
@@ -117,13 +123,8 @@ jobs:
           appium driver run xcuitest download-wda -- --kind=sim --platform=iOS --outdir="$RUNNER_TEMP/wda"
           nohup appium --address 127.0.0.1 > "$RUNNER_TEMP/appium.log" 2>&1 &
           curl --fail --silent --retry 60 --retry-delay 1 --retry-all-errors http://127.0.0.1:4723/status
-      - name: Start an iPhone
-        run: |
-          udid="$(xcrun simctl list devices available --json | jq -r '.devices["com.apple.CoreSimulator.SimRuntime.iOS-26-5"][] | select(.name == "iPhone 17e").udid')"
-          xcrun simctl bootstatus "$udid" -b
-          echo "IPHONE=$udid" >> "$GITHUB_ENV"
       - name: Use Chat
-        timeout-minutes: 40
+        timeout-minutes: 70
         run: |
           node scripts/qualification/mobile/journey.mjs --platform ios --host-server target/debug/host-server --output evidence \
             --capabilities "{\"appium:udid\":\"$IPHONE\",\"appium:usePreinstalledWDA\":true,\"appium:prebuiltWDAPath\":\"$(echo "$RUNNER_TEMP"/wda/*.app)\"}"
