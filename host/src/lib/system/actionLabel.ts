@@ -38,5 +38,10 @@ export function grantUseLabel(
   notice: { app_id: string; capability: CapabilityRef },
   names: Names,
 ): string {
-  return `${holderLabel(notice.app_id, names)} used: ${actionLabel(notice.capability, names)}`;
+  const { app_id, capability } = notice;
+  // An app may call itself like one of Kestral's; its id tells them apart.
+  const action = capability.provider === app_id || isBundledApp(capability.provider)
+    ? actionLabel(capability, names)
+    : `${humanName(capability.capability)} · ${holderLabel(capability.provider, names)}`;
+  return `${holderLabel(app_id, names)} used: ${action}`;
 }

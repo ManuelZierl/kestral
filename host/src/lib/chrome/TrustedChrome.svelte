@@ -879,7 +879,7 @@
                       {#if grant.app_id === current.prompt.app_id}
                         For {holder.name}{holder.provenance && !directory.incomplete ? ` · ${holder.provenance}` : ""}
                       {:else}
-                        Let {holder.name} use {provider.name}{holder.provenance && !directory.incomplete ? ` · ${holder.name}: ${holder.provenance}` : ""}
+                        Let {holder.name} use {provider.name}{provider.selfNamed ? ` (${provider.id})` : ""}{holder.provenance && !directory.incomplete ? ` · ${holder.name}: ${holder.provenance}` : ""}
                       {/if}
                     </span>
                     <span class="grant-headline">

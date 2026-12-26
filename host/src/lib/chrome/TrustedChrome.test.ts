@@ -123,7 +123,7 @@ describe("TrustedChrome notices", () => {
       },
     });
 
-    await fireEvent.click(await screen.findByRole("button", { name: "View activity: chat used: Create (notes)" }));
+    await fireEvent.click(await screen.findByRole("button", { name: "View activity: chat used: Create · notes" }));
     expect(get(currentTab)).toBe("system");
     expect(get(activityTarget)).toMatchObject({ runId: "run-8", grantId: "grant-exact" });
 

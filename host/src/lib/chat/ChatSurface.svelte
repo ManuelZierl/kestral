@@ -1489,7 +1489,7 @@
                     onSendAgain={!activeThreadWorking && chatInstalled && messageIndex === lastUserMessageIndex
                       ? sendAgain
                       : undefined}
-                    permissionHolder={toolHolder()}
+                    permissionHolder={threadPrincipal()}
                     onRetryPlain={!activeThreadWorking
                       && !$activeChatThread?.identity_id
                       && messageIndex + (note === null ? 0 : 1) === ($activeChatThread?.messages.length ?? 0) - 1
