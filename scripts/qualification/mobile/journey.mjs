@@ -98,8 +98,9 @@ async function type(text) {
   await phone.press("chat message");
   await until("the on-screen keyboard", keyboardOpen);
   if (ios) {
-    const field = await phone.find("chat message");
-    await phone.call("POST", `/element/${field}/value`, { text });
+    // Not Appium's own typing: its text can miss a page that Safari had to load
+    // again after the phone was locked.
+    for (const key of text) await phone.pressKey(key);
   } else {
     // Appium's own typing would replace the keyboard that is being checked.
     adb("shell", "input", "text", text.replaceAll(" ", "%s"));

@@ -237,6 +237,14 @@ export async function connectPhone({ platform, server, capabilities, output }) {
         }] });
       });
     },
+    /** Press one letter or space on the iPhone's on-screen keyboard. */
+    pressKey: (key) => phone.native(async () => {
+      const found = await call("POST", "/element", {
+        using: "-ios predicate string",
+        value: `type == "XCUIElementTypeKey" AND name ==[c] ${quote(key === " " ? "space" : key)}`,
+      });
+      await call("POST", `/element/${Object.values(found)[0]}/click`);
+    }),
     /** Where a part of Chrome's own window is. */
     async rect(id) {
       const found = await call("POST", "/element", { using: "id", value: `com.android.chrome:id/${id}` });
