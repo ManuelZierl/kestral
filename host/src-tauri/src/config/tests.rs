@@ -44,6 +44,37 @@ impl SecretStorage for FailingClearSecretStore {
     }
 }
 
+struct UnreadableSecretStore;
+
+impl SecretStorage for UnreadableSecretStore {
+    fn read(&self, _ref_: &SecretRef) -> Result<Option<String>, String> {
+        Err("injected credential read failure".into())
+    }
+
+    fn write(&mut self, _ref_: &SecretRef, _value: String) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn check(&self, _ref_: &SecretRef) -> Result<bool, String> {
+        Ok(false)
+    }
+
+    fn clear(&mut self, _ref_: &SecretRef) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn all(&self) -> Result<Vec<(SecretRef, String)>, String> {
+        Ok(Vec::new())
+    }
+}
+
+impl HostConfigService {
+    /// From now on the system credential store refuses every read.
+    pub(crate) fn break_secret_reads(&mut self) {
+        self.secrets = Box::new(UnreadableSecretStore);
+    }
+}
+
 impl TrustedChrome for SilentChrome {
     fn confirm_grant(&self, _prompt: GrantIssuancePrompt) -> ApprovalDecision {
         ApprovalDecision::Approved

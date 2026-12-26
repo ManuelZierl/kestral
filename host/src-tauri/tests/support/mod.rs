@@ -372,25 +372,24 @@ fn activate(
     id: &str,
     prepared: PreparedActivation,
 ) -> Result<(), String> {
-    let activation = manager
+    let mut activation = manager
         .prepare_kernel_activation(kernel, id, prepared)
         .map_err(|error| error.reason)?;
-    let continuation = manager
+    let consumers = activation
+        .consumer_grant_requests
+        .drain(..)
+        .map(|consumer| (consumer.holder, consumer.request));
+    kernel
+        .add_consumer_grants(&mut activation.install, consumers)
+        .map_err(|error| error.to_string())?;
+    manager
         .commit_kernel_activation(
             kernel,
+            surface_ui,
             id,
             activation.install.await_approval(),
             activation.continuation,
         )
-        .map_err(|error| error.reason)?;
-    let grants =
-        manager.prepare_consumer_grants(kernel, continuation.consumer_grant_requests.clone())?;
-    let approvals = grants
-        .into_iter()
-        .map(|grant| grant.await_approval())
-        .collect();
-    manager
-        .finish_kernel_activation(kernel, surface_ui, id, continuation, approvals)
         .map_err(|error| error.reason)
 }
 

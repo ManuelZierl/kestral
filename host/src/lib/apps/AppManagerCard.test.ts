@@ -177,6 +177,20 @@ it("shows retained revisions and prepares a revert with explicit acknowledgement
   await fireEvent.click(within(screen.getByRole("group", { name: "Revert review" })).getByRole("button", { name: "Revert app version" }));
   await waitFor(() => expect(applyManagedAppTransition).toHaveBeenCalled());
   expect(onChanged).toHaveBeenCalled();
+  expect(await screen.findByText("Example App 1.0.0 is installed.")).toBeTruthy();
+});
+
+it("reports a failed revert beside the button that started it", async () => {
+  applyManagedAppTransition.mockRejectedValueOnce(new Error("backend did not start"));
+  render(AppManagerCard, { props: { app, onChanged: vi.fn(async (): Promise<void> => undefined) } });
+
+  await fireEvent.click(screen.getByRole("button", { name: /^Review revert to / }));
+  await fireEvent.click(screen.getByRole("checkbox", { name: /require a declared reverse migration/ }));
+  await fireEvent.click(await screen.findByRole("button", { name: "Revert app version" }));
+
+  const review = screen.getByRole("group", { name: "Revert review" });
+  expect((await within(review).findByRole("alert")).textContent).toContain("backend did not start");
+  expect(screen.getAllByRole("alert")).toHaveLength(1);
 });
 
 it("surfaces revision load failures without hiding the app card", async () => {

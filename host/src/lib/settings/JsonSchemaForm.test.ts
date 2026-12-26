@@ -33,8 +33,8 @@ describe("JsonSchemaForm", () => {
       onSubmit,
     });
 
-    const iterations = screen.getByLabelText("max_iterations") as HTMLInputElement;
-    const thinking = screen.getByRole("checkbox", { name: /^show_thinking/ }) as HTMLInputElement;
+    const iterations = screen.getByLabelText("Max iterations") as HTMLInputElement;
+    const thinking = screen.getByRole("checkbox", { name: /^Show thinking/ }) as HTMLInputElement;
     const instructions = screen.getByLabelText("Custom assistant instructions") as HTMLTextAreaElement;
     const label = screen.getByLabelText("Label");
     expect(iterations.type).toBe("number");
@@ -76,7 +76,7 @@ describe("JsonSchemaForm", () => {
       onSubmit,
     });
 
-    const checkbox = screen.getByRole("checkbox", { name: "enabled" }) as HTMLInputElement;
+    const checkbox = screen.getByRole("checkbox", { name: "Enabled" }) as HTMLInputElement;
     expect(checkbox.checked).toBe(false);
     await fireEvent.submit(screen.getByRole("button", { name: "Save" }).closest("form")!);
 
@@ -96,7 +96,7 @@ describe("JsonSchemaForm", () => {
       onSubmit,
     });
 
-    const label = screen.getByLabelText("label") as HTMLInputElement;
+    const label = screen.getByLabelText("Label") as HTMLInputElement;
     expect(label.required).toBe(false);
     await fireEvent.submit(container.querySelector("form")!);
 
