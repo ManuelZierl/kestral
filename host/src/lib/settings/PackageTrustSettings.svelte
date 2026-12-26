@@ -7,6 +7,7 @@
     type TrustRecord,
   } from "$lib/api";
   import { listenHostStateScope } from "$lib/hostTransport";
+  import { confirmAction } from "$lib/confirmAction";
 
   let records = $state<TrustRecord[]>([]);
   let loading = $state(false);
@@ -48,7 +49,7 @@
       return;
     }
     const revoked = records.some((record) => record.key_id === trimmedKeyId && record.status === "revoked");
-    if (revoked && !confirm("You revoked this key before. Trust it again?")) return;
+    if (revoked && !(await confirmAction("You revoked this key before. Trust it again?"))) return;
     busy = true;
     error = null;
     status = "Saving trusted key…";

@@ -113,6 +113,9 @@ export class Client {
   async answer(expected, button) {
     const dialog = this.page.getByRole("alertdialog");
     await dialog.waitFor();
+    // Current builds keep the exact action and resource ids folded away here.
+    const details = dialog.getByText("Ids and details", { exact: true });
+    if (await details.count()) await details.click();
     const request = (await dialog.innerText()).replace(/\s+/g, " ").trim();
     assert.match(request, expected, "unexpected approval request");
     await dialog.getByRole("button", { name: button, exact: true }).click();

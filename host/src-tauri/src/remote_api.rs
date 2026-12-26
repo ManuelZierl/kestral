@@ -41,9 +41,9 @@ use crate::approval_facts::ApprovalSources;
 #[cfg(test)]
 use crate::build_host;
 use crate::chrome::{
-    expiry, ChromeRequest, PendingApprovals, Removal, ResolvedRequest, TrustedNoticeStore,
-    CHROME_NOTICE_EVENT, CHROME_OAUTH_EVENT, CHROME_REQUEST_EVENT, CHROME_REQUEST_EXPIRED_EVENT,
-    CHROME_REQUEST_RESOLVED_EVENT,
+    expiry, ChromeRequest, OAuthPublicEvent, PendingApprovals, Removal, ResolvedRequest,
+    TrustedNoticeStore, CHROME_NOTICE_EVENT, CHROME_OAUTH_EVENT, CHROME_REQUEST_EVENT,
+    CHROME_REQUEST_EXPIRED_EVENT, CHROME_REQUEST_RESOLVED_EVENT,
 };
 use crate::remote_auth::{AuthFailure, AuthenticationFinish, RegistrationFinish, RemoteOwnerAuth};
 use crate::{host_paths::HostPaths, ChatStreamEvent, Host, HostState};
@@ -130,6 +130,14 @@ impl RemoteEventHub {
         self.revision
             .send_replace(self.next_sequence.load(Ordering::Relaxed));
         Ok(())
+    }
+
+    /// A finished sign-in must not come back when a page replays events.
+    fn publish_oauth(&self, event: &OAuthPublicEvent) -> Result<(), String> {
+        if let Some(session_id) = event.ends() {
+            self.forget_oauth_session(session_id)?;
+        }
+        self.publish(CHROME_OAUTH_EVENT, event)
     }
 
     fn forget_oauth_session(&self, session_id: &str) -> Result<(), String> {
@@ -275,6 +283,7 @@ impl TrustedChrome for RemoteChrome {
                 expires_at: expiry(),
                 prompt,
                 facts: Box::new(facts),
+                input: Arc::new(input),
             },
         )
     }
@@ -564,6 +573,11 @@ async fn dispatch(
                 .await
             )
         }
+        // The browser client's own browser decides capture; this host has no
+        // webview to answer for.
+        "arm_microphone_capture" => Err("microphone permission belongs to the browser here"
+            .to_string()
+            .into()),
         "transcribe_chat_audio" => done!(
             crate::transcribe_chat_audio(
                 state!(),
@@ -738,6 +752,13 @@ async fn dispatch(
             .await
         ),
         "list_timed_out_requests" => output(crate::list_timed_out_requests(state!())),
+        "get_approval_input" => output(crate::get_approval_input(
+            state!(),
+            argument(&arguments, "requestId")?,
+        )),
+        "get_app_data_entry" => {
+            done!(crate::get_app_data_entry(state!(), argument(&arguments, "resourceId")?).await)
+        }
         "dismiss_timed_out_request" => {
             crate::dismiss_timed_out_request(state!(), argument(&arguments, "requestId")?);
             output(())
@@ -941,6 +962,26 @@ async fn dispatch(
             )
             .await
         ),
+        "list_surface_file_resources" => done!(crate::list_surface_file_resources(
+            state!(),
+            argument(&arguments, "binding")?
+        )),
+        "put_surface_file_part" => done!(
+            crate::put_surface_file_part(
+                state!(),
+                argument(&arguments, "binding")?,
+                argument(&arguments, "part")?
+            )
+            .await
+        ),
+        "read_surface_file" => done!(
+            crate::read_surface_file(
+                state!(),
+                argument(&arguments, "binding")?,
+                argument(&arguments, "request")?
+            )
+            .await
+        ),
         "managed_data_request" => done!(
             crate::managed_data_request(
                 state!(),
@@ -1125,9 +1166,10 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         "send_chat_message" => Some(&["artifacts", "chat", "grants", "records"]),
         "cancel_chat_message" => Some(&["artifacts", "chat", "records"]),
         // An event-triggered routine installs its host subscription app.
-        "create_routine" | "update_routine" => Some(&["apps", "grants", "records"]),
-        "delete_routine" => Some(&["records"]),
-        "test_routine" | "resolve_routine_approval" => Some(&["artifacts", "records"]),
+        "create_routine" | "update_routine" => Some(&["apps", "grants", "records", "routines"]),
+        "delete_routine" => Some(&["records", "routines"]),
+        "set_routine_paused" => Some(&["routines"]),
+        "test_routine" | "resolve_routine_approval" => Some(&["artifacts", "records", "routines"]),
         "transcribe_chat_audio" | "cancel_chat_audio" => Some(&["artifacts", "records"]),
         "update_host_config"
         | "update_app_config"
@@ -1146,9 +1188,10 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "set_file_resource_watch" => Some(&["config", "grants"]),
         "grant_artifact_access" => Some(&["grants", "records"]),
         "purge_artifact" | "set_artifact_retention" => Some(&["artifacts"]),
-        "submit_action" | "submit_action_with_progress" | "cancel_surface_action" => {
-            Some(&["artifacts", "records"])
-        }
+        "submit_action"
+        | "submit_action_with_progress"
+        | "cancel_surface_action"
+        | "read_surface_file" => Some(&["artifacts", "records"]),
         "revoke_grant"
         | "request_app_grants"
         | "request_manifest_grant"
@@ -1173,6 +1216,7 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         // Reads and operations with private state or their own event channel.
         // Command parity tests require an explicit choice for each addition.
         "app_surface_events"
+        | "arm_microphone_capture"
         | "available_capabilities_for"
         | "cancel_llm_oauth"
         | "cancel_mcp_connect"
@@ -1195,7 +1239,10 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "has_mcp_export_token"
         | "has_mcp_http_auth_secret"
         | "check_credential_store"
+        | "list_surface_file_resources"
         | "list_timed_out_requests"
+        | "get_approval_input"
+        | "get_app_data_entry"
         | "dismiss_timed_out_request"
         | "has_secret"
         | "inspect_git_package"
@@ -1231,12 +1278,12 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "mcp_gateway_status"
         | "open_surface"
         | "plan_managed_app_transition"
+        | "put_surface_file_part"
         | "put_surface_state"
         | "get_system_reset_status"
         | "resolve_approval"
         | "resolve_install_approval"
         | "resolve_llm_oauth_prompt"
-        | "set_routine_paused"
         | "start_llm_oauth"
         | "test_connector_config"
         | "validate_extension_context" => None,
@@ -1543,7 +1590,7 @@ async fn route_request(
                     .and_then(|mut auth| {
                         let token = auth.finish_registration(input)?;
                         let cookie = auth.session_cookie(&token);
-                        Ok((auth.draft_scope(Some(&cookie)), cookie))
+                        Ok((auth.draft_scope(Some(&cookie)).map(str::to_owned), cookie))
                     });
                 match result {
                     Ok((draft_scope, cookie)) => {
@@ -1593,7 +1640,7 @@ async fn route_request(
                     .and_then(|mut auth| {
                         let token = auth.finish_authentication(input)?;
                         let cookie = auth.session_cookie(&token);
-                        Ok((auth.draft_scope(Some(&cookie)), cookie))
+                        Ok((auth.draft_scope(Some(&cookie)).map(str::to_owned), cookie))
                     });
                 match result {
                     Ok((draft_scope, cookie)) => {
@@ -1857,13 +1904,8 @@ pub fn run_from_env() -> Result<(), String> {
     host.completed_reset.record(reset_applied);
     sources.attach(host.file_resources.clone());
     let oauth_events = events.clone();
-    host.oauth.set_publisher(Arc::new(move |event| {
-        // A finished sign-in must not come back when a page replays events.
-        if let Some(session_id) = event.ends() {
-            oauth_events.forget_oauth_session(session_id)?;
-        }
-        oauth_events.publish(CHROME_OAUTH_EVENT, event)
-    }))?;
+    host.oauth
+        .set_publisher(Arc::new(move |event| oauth_events.publish_oauth(event)))?;
     let state = Arc::new(ServerState {
         host,
         events,

@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { isRemoteTransport } from "$lib/hostTransport";
 import { refreshSystemReset, systemReset } from "$lib/stores/systemReset";
 import SystemPage from "./SystemPage.svelte";
 
@@ -80,6 +81,15 @@ describe("SystemPage", () => {
 
     expect(await screen.findByText("Error: storage unavailable")).toBeTruthy();
     expect(screen.queryByText("Loading storage paths...")).toBeNull();
+  });
+
+  it("says that a browser must pair again after a reset", async () => {
+    vi.mocked(isRemoteTransport).mockReturnValue(true);
+    renderStorage();
+    await userEvent.click(await screen.findByRole("button", { name: "Review system reset" }));
+
+    expect(screen.getByText(/Every passkey is removed too/).textContent).toContain("host-server owner pair");
+    vi.mocked(isRemoteTransport).mockReturnValue(false);
   });
 
   it("requires the exact profile phrase before requesting a reset", async () => {

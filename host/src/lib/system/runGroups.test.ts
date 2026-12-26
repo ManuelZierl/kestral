@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { groupRuns, runStateLabel } from "$lib/system/runGroups";
+import { groupRuns, runStateLabel, runTitle } from "$lib/system/runGroups";
 import type { LedgerRecord } from "$lib/api";
 
 function record(sequence: number, event: LedgerRecord["event"]): LedgerRecord {
@@ -32,6 +32,14 @@ describe("groupRuns", () => {
     ]);
 
     expect(runStateLabel(runs[0])).toBe("running");
+  });
+
+  it("titles a run by what it did, not by internal names", () => {
+    const names = { apps: [{ manifest: { app_id: "com.example.review", display_name: "Daily Review" } }] as never, identities: [] };
+    const title = (goal: string) => runTitle({ goal } as never, names);
+    expect(title("Invoke com.ma-zierl.host.file-broker/file.list")).toBe("List the files in a folder");
+    expect(title("Invoke com.example.review/task.create")).toBe("Task create (Daily Review)");
+    expect(title("Tidy the notes")).toBe("Tidy the notes");
   });
 
   it("tolerates events arriving out of sequence order", () => {

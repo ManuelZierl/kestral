@@ -1,4 +1,5 @@
 import type { JsonObject, JsonValue } from "$lib/api";
+import { humanName } from "$lib/apps/humanName";
 
 export interface JsonSchemaField {
   name: string;
@@ -13,10 +14,12 @@ export interface JsonSchemaField {
   maxLength?: number;
   minimum?: number;
   maximum?: number;
+  /** Must not stay empty once every named setting has one of these values. */
+  requiredWhen?: Record<string, string[]>;
 }
 
 interface PropertySchema {
-  type?: string;
+  type?: string | string[];
   title?: string;
   description?: string;
   minLength?: number;
@@ -25,6 +28,7 @@ interface PropertySchema {
   maximum?: number;
   enum?: unknown;
   "x-kestral-input"?: string;
+  "x-kestral-required-when"?: Record<string, string[]>;
 }
 
 const supportedFieldTypes = new Set(["string", "integer", "number", "boolean"]);
@@ -77,7 +81,17 @@ function isStringMenu(property: PropertySchema): boolean {
     && property.enum.every((option) => typeof option === "string" && option !== "");
 }
 
-export function supportsJsonSchemaForm(schema: JsonObject): boolean {
+/** The one scalar type of a property that may also be `null`, else null. */
+function nullableScalar(type: PropertySchema["type"]): string | null {
+  if (!Array.isArray(type) || type.length !== 2 || !type.includes("null")) return null;
+  return type.find((entry) => entry !== "null") ?? null;
+}
+
+/**
+ * `omitNull` also accepts optional properties that may be `null`: the form
+ * leaves an empty one out. Only for a form that offers JSON for the rest.
+ */
+export function supportsJsonSchemaForm(schema: JsonObject, { omitNull = false } = {}): boolean {
   if (schema.type !== "object"
     || usesSchemaComposition(schema)
     || usesUnsupportedObjectFormKeyword(schema)) return false;
@@ -95,14 +109,18 @@ export function supportsJsonSchemaForm(schema: JsonObject): boolean {
     && schema.required.some((name) => typeof name !== "string" || !propertyNames.has(name))) {
     return false;
   }
-  return Object.values(properties).every((property) => {
+  const required = new Set(Array.isArray(schema.required) ? schema.required : []);
+  return Object.entries(properties).every(([name, property]) => {
     if (typeof property !== "object" || property === null || Array.isArray(property)) return false;
     const propertySchema = property as PropertySchema & Record<string, unknown>;
+    const type = omitNull && !required.has(name)
+      ? nullableScalar(propertySchema.type) ?? propertySchema.type
+      : propertySchema.type;
     return !usesSchemaComposition(propertySchema)
       && !usesUnsupportedPropertyFormKeyword(propertySchema)
       && (!("enum" in propertySchema) || isStringMenu(propertySchema))
-      && typeof propertySchema.type === "string"
-      && supportedFieldTypes.has(propertySchema.type);
+      && typeof type === "string"
+      && supportedFieldTypes.has(type);
   });
 }
 
@@ -142,13 +160,17 @@ export function parseJsonObjectInput(source: string): JsonObject {
   return object;
 }
 
+/**
+ * The fields of a form: required ones first, then by title. The host does not
+ * keep the order in which a schema lists its properties.
+ */
 export function schemaFields(schema: JsonObject): JsonSchemaField[] {
   const properties = (schema.properties ?? {}) as Record<string, PropertySchema>;
   const required = new Set(((schema.required ?? []) as JsonValue[]).map(String));
-  return Object.entries(properties).map(([name, property]) => ({
+  const fields: JsonSchemaField[] = Object.entries(properties).map(([name, property]) => ({
     name,
-    title: property.title ?? name,
-    type: property.type ?? "string",
+    title: property.title && property.title !== name ? property.title : humanName(name),
+    type: nullableScalar(property.type) ?? (property.type as string | undefined) ?? "string",
     input: property["x-kestral-input"] === "multiline" ? "multiline" : "single-line",
     description: property.description ?? "",
     required: required.has(name),
@@ -156,8 +178,10 @@ export function schemaFields(schema: JsonObject): JsonSchemaField[] {
     maxLength: property.maxLength,
     minimum: property.minimum,
     maximum: property.maximum,
+    requiredWhen: property["x-kestral-required-when"],
     ...(isStringMenu(property) ? { options: property.enum as string[] } : {}),
   }));
+  return fields.sort((a, b) => Number(b.required) - Number(a.required) || a.title.localeCompare(b.title));
 }
 
 export function toInputValue(value: JsonValue | undefined): string {
@@ -172,14 +196,15 @@ export function coerceFieldValue(type: string, rawValue: string): JsonValue {
   const value = rawValue.trim();
   if (type === "integer") {
     const parsed = Number(value);
-    if (!Number.isSafeInteger(parsed)) throw new Error("must be a safe integer");
+    if (!Number.isInteger(parsed)) throw new Error("must be a whole number");
+    if (!Number.isSafeInteger(parsed)) throw new Error("is too large");
     return parsed;
   }
   if (type === "number") {
     const parsed = Number(value);
-    if (!Number.isFinite(parsed)) throw new Error("must be a finite number");
+    if (!Number.isFinite(parsed)) throw new Error("must be a number");
     if (Number.isInteger(parsed) && !Number.isSafeInteger(parsed)) {
-      throw new Error("must be within JavaScript's safe integer range");
+      throw new Error("is too large");
     }
     return parsed;
   }
@@ -192,15 +217,32 @@ export function coerceFieldValue(type: string, rawValue: string): JsonValue {
   return rawValue;
 }
 
+/** Whether the values shown now make this field necessary, and which do. */
+export function neededFor(
+  field: JsonSchemaField,
+  fields: JsonSchemaField[],
+  values: Record<string, string>,
+): string | null {
+  const conditions = Object.entries(field.requiredWhen ?? {});
+  if (conditions.length === 0) return null;
+  if (!conditions.every(([name, choices]) => choices.includes(values[name] ?? ""))) return null;
+  return conditions
+    .map(([name]) => `${fields.find((other) => other.name === name)?.title ?? name} is ${values[name]}`)
+    .join(" and ");
+}
+
 export function collectJsonObject(
   schema: JsonObject,
   values: Record<string, string>,
 ): JsonObject {
   const collected: JsonObject = {};
-  for (const field of schemaFields(schema)) {
+  const fields = schemaFields(schema);
+  for (const field of fields) {
     const present = Object.prototype.hasOwnProperty.call(values, field.name);
     const raw = values[field.name] ?? "";
     const blank = raw.trim() === "";
+    const reason = blank ? neededFor(field, fields, values) : null;
+    if (reason) throw new Error(`${field.title} is required when ${reason}`);
     if (!present) {
       if (field.required) throw new Error(`${field.title} is required`);
       continue;

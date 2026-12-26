@@ -5,6 +5,7 @@
   import { records, recordsLoaded, shellError } from "$lib/stores/hostState";
   import { activityTarget } from "$lib/stores/navigation";
   import { apps } from "$lib/stores/apps";
+  import { identities } from "$lib/stores/identities";
   import { dayLabel, groupRuns, runStateLabel, runTitle, type RunGroup } from "$lib/system/runGroups";
   import { ledgerEventSummary, ledgerEventDetail } from "$lib/system/LedgerEventSummary";
   import LoadingIndicator from "$lib/shell/LoadingIndicator.svelte";
@@ -24,7 +25,7 @@
         (!appFilter || whoLabel(run) === appFilter)
         && (!stateFilter || runStateLabel(run) === stateFilter)
         && (!search.trim()
-          || `${runTitle(run)} ${whoLabel(run)}`.toLowerCase().includes(search.trim().toLowerCase())),
+          || `${titleOf(run)} ${run.goal ?? ""} ${whoLabel(run)}`.toLowerCase().includes(search.trim().toLowerCase())),
     ),
   );
   const shown = $derived(matching.slice(0, limit));
@@ -36,6 +37,10 @@
   function appName(appId: string): string {
     const app = $apps.find((candidate) => candidate.manifest.app_id === appId);
     return app?.manifest.display_name ?? appId;
+  }
+
+  function titleOf(run: RunGroup): string {
+    return runTitle(run, { apps: $apps, identities: $identities });
   }
 
   function whoLabel(run: RunGroup): string {
@@ -132,7 +137,7 @@
         <div class="run-head">
           <div class="who-what">
             <strong>{whoLabel(run)}</strong>
-            {#if run.goal}<span class="goal">{runTitle(run)}</span>{/if}
+            {#if run.goal}<span class="goal" title={run.goal}>{titleOf(run)}</span>{/if}
           </div>
           <div class="meta">
             <span class={`state ${stateClass(run)}`}>{runStateLabel(run)}</span>

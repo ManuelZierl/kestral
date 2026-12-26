@@ -2,6 +2,7 @@
   import type { JsonObject } from "$lib/api";
   import {
     collectJsonObject,
+    neededFor,
     schemaFields,
     toInputValue,
   } from "$lib/settings/jsonSchemaFormModel";
@@ -20,6 +21,7 @@
   let saving = $state(false);
   let saved = $state(false);
   let loadedValue = "";
+  let fields = $derived(schemaFields(schema));
 
   $effect(() => {
     const nextValue = JSON.stringify([schema, initialValue]);
@@ -67,7 +69,7 @@
 </script>
 
 <form onsubmit={submit}>
-  {#each schemaFields(schema) as field}
+  {#each fields as field}
     <label class:boolean={field.type === "boolean"}>
       {#if field.type === "boolean"}
         <input
@@ -99,6 +101,7 @@
             value={values[field.name]}
             oninput={(event) => updateValue(field.name, event.currentTarget.value)}
             required={field.required && field.type !== "string"}
+            aria-required={neededFor(field, fields, values) !== null || undefined}
           ></textarea>
         {:else}
           <input
@@ -111,6 +114,7 @@
             value={values[field.name]}
             oninput={(event) => updateValue(field.name, event.currentTarget.value)}
             required={field.required && field.type !== "string"}
+            aria-required={neededFor(field, fields, values) !== null || undefined}
           />
         {/if}
       {/if}

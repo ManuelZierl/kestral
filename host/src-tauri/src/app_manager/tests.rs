@@ -380,29 +380,24 @@ fn activate_prepared(
     app_id: &str,
     prepared: PreparedActivation,
 ) {
-    let prepared = manager
+    let mut prepared = manager
         .prepare_kernel_activation(kernel, app_id, prepared)
         .map_err(|failure| failure.reason)
         .unwrap();
-    let continuation = manager
-        .commit_kernel_activation(
-            kernel,
-            app_id,
-            prepared.install.await_approval(),
-            prepared.continuation,
-        )
-        .map_err(|failure| failure.reason)
-        .unwrap();
-    let approvals = manager
-        .prepare_consumer_grants(kernel, continuation.consumer_grant_requests.clone())
+    let consumers = prepared
+        .consumer_grant_requests
+        .drain(..)
+        .map(|consumer| (consumer.holder, consumer.request));
+    kernel
+        .add_consumer_grants(&mut prepared.install, consumers)
         .unwrap();
     manager
-        .finish_kernel_activation(
+        .commit_kernel_activation(
             kernel,
             surface_ui,
             app_id,
-            continuation,
-            PreparedGrant::await_grouped_approvals(approvals).unwrap(),
+            prepared.install.await_approval(),
+            prepared.continuation,
         )
         .map_err(|failure| failure.reason)
         .unwrap();

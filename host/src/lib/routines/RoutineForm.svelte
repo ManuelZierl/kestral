@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { appDataName } from "$lib/chrome/approvalSubjects";
+  import { appDataName, hostActionTitle } from "$lib/chrome/approvalSubjects";
   import { onMount, untrack } from "svelte";
   import { listConnectorConfigs, listFileResources, type ConnectorConfigView, type DataScope, type FileResourceView, type JsonObject } from "$lib/api";
   import { humanName } from "$lib/apps/humanName";
@@ -28,6 +28,7 @@
   } from "$lib/routinesApi";
   import type { AppDataChangeKind } from "$lib/api";
   import { FILE_BROKER_APP_ID, TIME_UNITS } from "./constants";
+  import { decodeText, encodeText } from "./fileText";
   import { dailyClock, dailyCron, localTime, splitSeconds } from "./schedule";
 
   interface Props {
@@ -117,7 +118,7 @@
   const takesMessages = $derived(properties.includes("messages"));
   const takesProfile = $derived(takesMessages && properties.includes("profile"));
   const fields = $derived(
-    declaration && !takesMessages && supportsJsonSchemaForm(declaration.input_schema)
+    declaration && !takesMessages && supportsJsonSchemaForm(declaration.input_schema, { omitNull: true })
       ? schemaFields(declaration.input_schema)
       : null,
   );
@@ -286,7 +287,7 @@
       <select bind:value={action} disabled={!target} onchange={() => { values = {}; json = "{}"; }}>
         <option value="" disabled>Choose an action</option>
         {#each target?.manifest.capabilities ?? [] as capability (capability.name)}
-          <option value={capability.name}>{humanName(capability.name)}</option>
+          <option value={capability.name}>{hostActionTitle({ provider, capability: capability.name }) ?? humanName(capability.name)}</option>
         {/each}
       </select>
     </label>
@@ -310,7 +311,10 @@
       {/if}
     {:else}
       {#each fields ?? [] as field (field.name)}
-        {@const label = field.title === field.name ? humanName(field.name) : field.title}
+        {@const text = field.name === "content_base64" && provider === FILE_BROKER_APP_ID ? decodeText(values[field.name] ?? "") : null}
+        {@const label = text !== null ? "Text to write"
+          : field.name === "resource_id" && provider === FILE_BROKER_APP_ID ? "File or folder"
+          : field.title === field.name ? humanName(field.name) : field.title}
         <label class:check={field.type === "boolean"}>
           <span>{label}{field.required ? " *" : ""}</span>
           {#if field.type === "boolean"}
@@ -328,6 +332,13 @@
               {#each $artifacts as artifact (artifact.artifact_id)}
                 <option value={artifact.artifact_id}>{artifact.title}</option>
               {/each}
+            </select>
+          {:else if text !== null}
+            <textarea value={text} rows="4" oninput={(changed) => (values[field.name] = encodeText(changed.currentTarget.value))}></textarea>
+          {:else if field.options}
+            <select bind:value={values[field.name]}>
+              <option value="">Choose one</option>
+              {#each field.options as option (option)}<option value={option}>{option}</option>{/each}
             </select>
           {:else if field.type === "string" && field.input === "multiline"}
             <textarea bind:value={values[field.name]}></textarea>

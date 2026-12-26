@@ -18,6 +18,7 @@
   import { openAppPermissions, openAppSettings } from "$lib/stores/navigation";
   import { managedAppOperationLabel } from "$lib/apps/managedAppLifecycle";
   import { standaloneSurfaces } from "$lib/apps/standaloneSurfaces";
+  import { confirmAction } from "$lib/confirmAction";
 
   interface Props {
     app: AppStatusView;
@@ -30,6 +31,8 @@
 
   let busy = $state(false);
   let error = $state<string | null>(null);
+  // Shown inside the revert section, which can be collapsed.
+  let revertError = $state<string | null>(null);
   let revisionError = $state<string | null>(null);
   let revisionBusy = $state(false);
   let revisions = $state<ManagedAppRevisionView[]>([]);
@@ -37,6 +40,7 @@
   let appliedRevisionKey = "";
   let acknowledgeRevertDataCaveat = $state(false);
   let revertPlan = $state<ManagedAppTransitionPlan | null>(null);
+  let revertedTo = $state<string | null>(null);
   let confirmingUninstall = $state(false);
   // Both destructive extras default OFF: a plain uninstall stays reversible
   // (reinstall keeps your saved keys), and deleting secrets/data is an
@@ -55,16 +59,16 @@
       failed: "Failed to start",
     }[app.status] ?? app.status,
   );
-  const signatureLabel = $derived(
-    {
-      bundled: "Bundled",
-      unsigned: "Unsigned",
-      "valid-unknown-key": "Valid unknown key",
-      trusted: "Trusted",
-      invalid: "Invalid",
-      revoked: "Revoked",
-    }[app.signature] ?? app.signature,
-  );
+  const SIGNATURES: Record<string, string> = {
+    bundled: "Bundled",
+    unsigned: "Unsigned",
+    "valid-unknown-key": "Valid unknown key",
+    trusted: "Trusted",
+    invalid: "Invalid",
+    revoked: "Revoked",
+  };
+  const signatureName = (verdict: string) => SIGNATURES[verdict] ?? verdict;
+  const signatureLabel = $derived(signatureName(app.signature));
 
   function integrationStatus(contribution: AppStatusView["extension_contributions"][number]): string {
     switch (contribution.compatibility) {
@@ -113,6 +117,7 @@
     selectedRevisionId = revisionId;
     acknowledgeRevertDataCaveat = false;
     revertPlan = null;
+    revertedTo = null;
   }
 
   async function buildRevertPlan() {
@@ -121,7 +126,7 @@
       return;
     }
     busy = true;
-    error = null;
+    revertError = null;
     try {
       revertPlan = await planManagedAppTransition({
         operation: "revert",
@@ -133,7 +138,7 @@
         acknowledge_revert_data_caveat: true,
       });
     } catch (failure) {
-      error = String(failure);
+      revertError = String(failure);
       revertPlan = null;
     } finally {
       busy = false;
@@ -142,16 +147,18 @@
 
   async function confirmRevert() {
     if (!revertPlan) return;
+    const version = revertPlan.target_version;
     busy = true;
-    error = null;
+    revertError = null;
     try {
       await onChanged(await applyManagedAppTransition(revertPlan));
+      revertedTo = version;
       selectedRevisionId = null;
       acknowledgeRevertDataCaveat = false;
       revertPlan = null;
       await loadRevisions();
     } catch (failure) {
-      error = String(failure);
+      revertError = String(failure);
     } finally {
       busy = false;
     }
@@ -161,7 +168,7 @@
   async function confirmEngineOff(): Promise<boolean> {
     const using = (await listIdentities()).filter((identity) => identity.agent_app_id === app.id);
     if (using.length === 0) return true;
-    return confirm(
+    return confirmAction(
       `Turn off ${app.display_name}? These identities cannot run while it is off: `
       + `${using.map((identity) => identity.display_name).join(", ")}. `
       + "Kestral asks for their permissions again when you turn it on.",
@@ -265,9 +272,10 @@
   <p class="desc">{app.description}</p>
   {#if !app.bundled}
     <p class="meta">
-      {app.backend_kind}{app.publisher ? ` · ${app.publisher}` : ""}{app.installed_at
-        ? ` · installed ${new Date(app.installed_at).toLocaleDateString()}`
-        : ""}
+      {[
+        app.publisher,
+        app.installed_at && `Installed ${new Date(app.installed_at).toLocaleDateString()}`,
+      ].filter(Boolean).join(" · ")}
     </p>
   {/if}
 
@@ -330,7 +338,7 @@
               </div>
               <span class="tag">{new Date(revision.installed_at).toLocaleDateString()}</span>
             </div>
-            <p class="revision-meta">{revision.backend_kind}{revision.publisher ? ` · ${revision.publisher}` : ""} · {revision.signature_verdict}</p>
+            <p class="revision-meta">{revision.publisher ? `${revision.publisher} · ` : ""}{signatureName(revision.signature_verdict)}</p>
             <p class="revision-desc">{revision.description}</p>
             <div class="actions">
               {#if revision.revision_id === app.active_revision_id}
@@ -365,10 +373,18 @@
               Revert app version
             </button>
           </div>
-        {:else if acknowledgeRevertDataCaveat}
-          <p class="notice warn" role="status">Review loaded. Revert is ready to commit after you inspect the diff.</p>
+        {/if}
+        {#if revertError}
+          <p class="notice danger" role="alert">{revertError}</p>
         {/if}
       </div>
+    {:else if revertedTo}
+      <!-- The long review above closes with it, which can leave another card in view. -->
+      <p
+        class="muted"
+        role="status"
+        {@attach (result) => result.scrollIntoView?.({ block: "nearest" })}
+      >{app.display_name} {revertedTo} is installed.</p>
     {/if}
   </details>
   {/if}

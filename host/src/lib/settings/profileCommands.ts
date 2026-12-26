@@ -19,3 +19,11 @@ export function credentialName(secret: PortableSecretRecovery, apps: InstalledAp
   const owner = apps.find((app) => app.manifest.app_id === secret.owner)?.manifest.display_name;
   return `${owner ?? secret.owner}: ${secret.name.replace(/[_:]+/g, " ")}`;
 }
+
+/** What is wrong with a short name for a new profile, if anything is. */
+export function shortNameProblem(slug: string, taken: string[] = []): string | null {
+  if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(slug)) {
+    return "Use lowercase letters, digits and hyphens, not starting or ending with a hyphen.";
+  }
+  return taken.includes(slug) ? "Another profile already has this short name." : null;
+}

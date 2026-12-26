@@ -62,23 +62,25 @@ async function launch(file, host) {
     createElement: (tag) => new Element(tag),
   };
   let init = null;
+  const published = [];
   const appHost = {
     appId: APP,
     ...host,
     onInit(callback) { init = callback; },
     ready() {},
+    publishExtensionState: (payload) => published.push(payload.surface_summary),
   };
   const context = vm.createContext({ document, window: { appHost }, crypto: { randomUUID }, console, JSON, Math, Number, String, Object, Array, Promise, Error, Date, Map, Set });
   vm.runInContext(script, context);
-  return { elements, radios, init: () => init?.({ extensionContext: host.extensionContext ?? {} }), $: (selector) => elements.get(selector) };
+  return { elements, radios, published, init: () => init?.({ extensionContext: host.extensionContext ?? {} }), $: (selector) => elements.get(selector) };
 }
 
-function chatHost({ config, messages, syncResult, state = new Map(), calls = [], pageSize = 2, putState, status }) {
+function chatHost({ config, messages, syncResult, state = new Map(), calls = [], pageSize = 2, putState, status, principal = "chat" }) {
   const completed = (outcome) => ({ run_id: "run", result: { kind: "completed", result: outcome, artifacts: [] } });
   return {
     calls,
     state,
-    extensionContext: { thread_id: "thread-1", resource_id: "chat-thread-1", revision: 3 },
+    extensionContext: { thread_id: "thread-1", resource_id: "chat-thread-1", revision: 3, principal },
     getConfig: async () => config,
     getState: async (key) => state.get(key) ?? { revision: 0, value: null },
     putState: putState ?? (async (key, expected, value) => {
@@ -125,6 +127,7 @@ test("the conversation card stays idle while automatic memory is off", async () 
   await flush();
   assert.deepEqual(host.calls, [], "no Run is created while both switches are off");
   assert.match(ui.$("#summary").textContent, /Automatic memory is off/);
+  assert.equal(ui.published.at(-1), "Off");
 });
 
 test("the card syncs completed messages, injects recall, and does not loop on its own context update", async () => {
@@ -141,6 +144,7 @@ test("the card syncs completed messages, injects recall, and does not loop on it
   const inject = host.calls.find((call) => call.capability === "chat.inject_user_context");
   assert.deepEqual(inject.input.operations, [{ kind: "upsert", item_id: "hindsight-memory-recall", revision: 4, content: "Long-term memory: vegetarian" }]);
   assert.match(ui.$("#summary").textContent, /2 related memories/);
+  assert.equal(ui.published.at(-1), "On");
 
   // Injection bumps the thread revision and remounts the card.
   const remountCalls = [];
@@ -150,18 +154,80 @@ test("the card syncs completed messages, injects recall, and does not loop on it
   assert.deepEqual(remountCalls.map((call) => call.capability), ["chat.read_thread", "chat.read_thread"], "only the transcript is re-read");
 });
 
-test("the namespace picker offers only Chat's own namespaces that are available to Chat", async () => {
+test("a failed capture still needs attention after the card is remounted", async () => {
+  const config = { auto_capture: true, auto_recall: true };
+  const messages = [message(0, "user", "Pack for Yosemite"), message(1, "assistant", "Layers")];
+  const state = new Map();
+  const syncResult = () => ({ thread_id: "thread-1", namespace: "personal", excluded: false, capture: { status: "failed", error: "server full" }, recall: { status: "ok", revision: 4, result_count: 1, context: "ctx" } });
+  const first = await launch("../dist/ui/conversation.html", chatHost({ config, messages, syncResult, state }));
+  await first.init();
+  await flush();
+  const remount = await launch("../dist/ui/conversation.html", chatHost({ config, messages, syncResult: () => assert.fail("must not sync again"), state }));
+  await remount.init();
+  await flush();
+  assert.equal(remount.published.at(-1), "Needs attention");
+  assert.match(remount.$("#summary").textContent, /not stored \(server full\)/);
+});
+
+test("the namespace picker offers only available namespaces of the conversation's own principal", async () => {
+  const identity = "identity.6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b";
   const namespaces = [
     { namespace: "personal", title: "Personal", chat_access: true, principal: "chat" },
-    { namespace: "finance", title: "Finance", chat_access: true, principal: "identity.6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b" },
+    { namespace: "finance", title: "Finance", chat_access: true, principal: identity },
     { namespace: "archive", title: "Archive", chat_access: false, principal: "chat" },
   ];
-  const host = chatHost({ config: { auto_capture: false, auto_recall: false }, messages: [], syncResult: () => assert.fail("no sync"), status: { namespaces } });
-  const ui = await launch("../dist/ui/conversation.html", host);
-  await ui.init();
+  const open = async (principal) => {
+    const host = chatHost({ config: { auto_capture: false, auto_recall: false }, messages: [], syncResult: () => assert.fail("no sync"), status: { namespaces }, principal });
+    const ui = await launch("../dist/ui/conversation.html", host);
+    await ui.init();
+    await flush();
+    await ui.$("#namespace").fire("click");
+    return { host, ui, options: ui.$("#namespace-select").children.map((option) => option.value) };
+  };
+  assert.deepEqual((await open("chat")).options, ["", "personal"]);
+  const { host, ui, options } = await open(identity);
+  assert.deepEqual(options, ["", "finance"], "an identity never sees Chat's namespaces");
+  const select = ui.$("#namespace-select");
+  select.value = "";
+  await select.fire("change");
+  assert.ok(!host.calls.some((call) => call.capability === "set_thread_policy"), "the placeholder changes nothing");
+  select.value = "finance";
+  await select.fire("change");
+  assert.deepEqual(host.calls.at(-1), { capability: "set_thread_policy", input: { thread_id: "thread-1", principal: identity, namespace: "finance" } });
+  const none = await open("identity.0a1b2c3d-4e5f-4a6b-8c7d-8e9f0a1b2c3d");
+  assert.deepEqual(none.options, []);
+  assert.match(none.ui.$("#summary").textContent, /no available memory namespace/);
+});
+
+test("an identity's conversation is skipped without its own namespace and says what an earlier version stored", async () => {
+  const identity = "identity.6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b";
+  const messages = [message(0, "user", "Project Larch"), message(1, "assistant", "Noted")];
+  const config = { auto_capture: true, auto_recall: true };
+  const state = new Map();
+  // An earlier version synced this conversation as Chat's and injected context.
+  const first = await launch("../dist/ui/conversation.html", chatHost({ config, messages, state, syncResult: () => ({ thread_id: "thread-1", namespace: "personal", excluded: false, capture: { status: "retained" }, recall: { status: "ok", revision: 4, result_count: 1, context: "ctx" } }) }));
+  await first.init();
   await flush();
-  await ui.$("#namespace").fire("click");
-  assert.deepEqual(ui.$("#namespace-select").children.map((option) => option.value), ["personal"], "automatic memory never offers an identity's namespace");
+
+  const run = async (syncResult) => {
+    const host = chatHost({ config, messages, state, principal: identity, syncResult });
+    const ui = await launch("../dist/ui/conversation.html", host);
+    await ui.init();
+    await flush();
+    return { ui, host, inject: host.calls.find((call) => call.capability === "chat.inject_user_context") };
+  };
+  const skip = (input) => {
+    assert.equal(input.principal, identity);
+    return { thread_id: "thread-1", namespace: null, excluded: false, available_namespaces: 0, foreign_captures: [{ namespace: "personal", namespace_title: "Personal", document_id: "kestral-chat:thread-1" }], capture: { status: "no-namespace" }, recall: { status: "no-namespace", retract_revision: 5 } };
+  };
+  const skipped = await run(skip);
+  assert.deepEqual(skipped.inject.input.operations, [{ kind: "remove", item_id: "hindsight-memory-recall", revision: 5 }], "Chat's memories leave the identity's conversation");
+  assert.match(skipped.ui.$("#summary").textContent, /skipped: this conversation's identity has no memory namespace.*earlier copy.*Personal/);
+  assert.equal((await run(skip)).inject, undefined, "the remount after a withdrawal does not loop");
+
+  // A namespace created later is used without waiting for another message.
+  const used = await run(() => ({ thread_id: "thread-1", namespace: "work", excluded: false, foreign_captures: [], capture: { status: "retained" }, recall: { status: "ok", revision: 6, result_count: 0, context: null } }));
+  assert.match(used.ui.$("#summary").textContent, /Memory \(work\): conversation stored/);
 });
 
 test("turning memory off removes injected context and stops reading the conversation", async () => {
@@ -291,6 +357,32 @@ test("the dashboard previews an export and imports it in bounded batches only af
   ui.$("#server-url").value = "http://127.0.0.1:8888/";
   await ui.$("#server-url").fire("input");
   assert.equal(ui.$("#acknowledged").checked, true, "returning to the confirmed address restores its saved decision");
+});
+
+test("correcting and forgetting a memory state the text that is stored now", async () => {
+  const calls = [];
+  const memory = { id: "mem-1", text: "Has a dog named Pixel", derivation: "extracted-fact", state: "valid", document_id: null, provenance: { origin: "imported-memory", basis: "stated-by-user", source: "chatgpt", title: null, source_time: null } };
+  const ui = await launch("../dist/ui/dashboard.html", {
+    invoke: async ({ capability }, rawInput) => {
+      const input = plain(rawInput);
+      calls.push([capability, input]);
+      const result = capability === "list_memories" ? { memories: [memory], total: 1 } : { updated: capability === "correct_memory" ? { text: "Has a cat named Pixel." } : {} };
+      return { run_id: "r", result: { kind: "completed", artifacts: [], result } };
+    },
+  });
+  ui.$("#mem-namespace").value = "personal";
+  await ui.$("#mem-list").fire("click");
+  const all = (node) => [node, ...node.children.filter((child) => typeof child !== "string").flatMap(all)];
+  const nodes = all(ui.$("#memories"));
+  const button = (label) => nodes.find((node) => node.textContent === label);
+
+  nodes.find((node) => node.maxLength === 4000).value = " Has a cat named Pixel ";
+  await button("Save correction").fire("click");
+  await button("Forget").fire("click");
+  assert.deepEqual(calls.slice(1), [
+    ["correct_memory", { namespace: "personal", memory_id: "mem-1", current_text: "Has a dog named Pixel", text: "Has a cat named Pixel" }],
+    ["forget_memory", { namespace: "personal", memory_id: "mem-1", text: "Has a cat named Pixel." }],
+  ]);
 });
 
 test("the dashboard never keeps an earlier file ready to send", async () => {

@@ -133,6 +133,11 @@ pub(crate) fn start_oauth_login(
             "LLM profile '{connector_id}' has no OAuth secret reference"
         ));
     }
+    // Say so now, not after the whole sign-in at the provider.
+    host.config
+        .lock()
+        .map_err(|_| "config lock poisoned".to_string())?
+        .require_credential_store()?;
 
     let session_id = uuid::Uuid::new_v4().to_string();
     let (sender, controls) = std::sync::mpsc::channel();

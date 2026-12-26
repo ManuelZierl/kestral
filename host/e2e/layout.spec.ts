@@ -64,7 +64,7 @@ for (const colorScheme of ["light", "dark"] as const) {
         expect(await code.evaluate((block) => block.scrollWidth > block.clientWidth)).toBe(true);
 
         await chat.getByRole("button", { name: "Tools" }).click();
-        await expect(chat.getByText("permissions.list_active", { exact: true })).toBeVisible();
+        await expect(chat.getByText("List the permissions that are in force", { exact: true })).toBeVisible();
         await look("tools");
         await chat.getByRole("button", { name: "Tools" }).click();
         await chat.getByRole("button", { name: "Model context" }).click();
@@ -102,6 +102,26 @@ for (const colorScheme of ["light", "dark"] as const) {
   });
 }
 
+test("forms and filters fit between phone and desktop widths", async ({ chat, kestral }) => {
+  // The identity form needs an app that provides an agent; only the page is told so.
+  await chat.route("**/api/invoke/list_apps", async (route) => {
+    const response = await route.fetch();
+    const apps = await response.json();
+    if (response.ok()) apps[0].manifest.capabilities.push({ ...apps[0].manifest.capabilities[0], name: "agent.run" });
+    await route.fulfill({ response, json: apps });
+  });
+  await chat.setViewportSize({ width: 820, height: 900 });
+  await chat.goto(`${kestral.origin}/#/settings/identities`);
+  await chat.reload();
+  await expect(chat.getByRole("heading", { name: "Create identity" })).toBeVisible();
+  await expectSoundLayout(chat, "identity form at 820px");
+
+  await chat.setViewportSize({ width: 680, height: 900 });
+  await chat.goto(`${kestral.origin}/#/artifacts`);
+  await expect(chat.getByLabel("Made by")).toBeVisible();
+  await expectSoundLayout(chat, "artifact filters at 680px");
+});
+
 test("the composer stays usable above a keyboard that resizes the page", async ({ chat }) => {
   await chat.setViewportSize({ width: 360, height: 740 });
   await composer(chat).tap();
@@ -119,6 +139,21 @@ test("the composer stays usable above a keyboard that resizes the page", async (
   await expect(chat.getByRole("button", { name: "New chat" })).toBeVisible();
 });
 
+test("the composer stays usable in landscape above a keyboard", async ({ chat }) => {
+  // What Android Chrome leaves of a Pixel 7 on its side.
+  await chat.setViewportSize({ width: 863, height: 310 });
+  await composer(chat).tap();
+  await chat.setViewportSize({ width: 863, height: 66 });
+  for (const text of ["one line", "one line\nand another\nand a third"]) {
+    await composer(chat).fill(text);
+    await expectReachable(chat, "chat message");
+    await expectReachable(chat, "send message");
+  }
+  // The hidden thread list leaves its room to the message.
+  expect((await composer(chat).boundingBox())!.width).toBeGreaterThan(400);
+  await shot(chat, "keyboard-landscape");
+});
+
 test("the composer stays usable above a keyboard that covers the page", async ({ page, context, kestral }) => {
   // iOS keeps the layout viewport and only shrinks and moves the visual one.
   // Chromium cannot do that, so the page sees a stand-in that a test controls.
@@ -126,6 +161,7 @@ test("the composer stays usable above a keyboard that covers the page", async ({
     const seen = Object.assign(new EventTarget(), {
       width: innerWidth, height: innerHeight, offsetTop: 0, offsetLeft: 0, scale: 1,
     });
+    Object.defineProperty(seen, "pageTop", { get: () => seen.offsetTop + scrollY });
     Object.defineProperty(window, "visualViewport", { value: seen });
   });
   await page.setViewportSize({ width: 390, height: 844 });
@@ -145,6 +181,26 @@ test("the composer stays usable above a keyboard that covers the page", async ({
   // Browser toolbars also change the visual height, but not the layout.
   await keyboard(790, 0);
   await expect(page.locator(".shell")).toHaveCSS("height", "844px");
+});
+
+test("a tap on send above an iPhone keyboard sends the message", async ({ chat }) => {
+  // Safari does not focus a button that is tapped. Its nearest focusable parent
+  // gets the focus, before the click is sent to whatever is then at that place.
+  await chat.evaluate(() => document.addEventListener("mousedown", (event) => {
+    const button = (event.target as Element).closest("button");
+    if (!button) return;
+    event.preventDefault();
+    const parent = button.parentElement?.closest<HTMLElement>("[tabindex]");
+    if (parent) parent.focus();
+    else (document.activeElement as HTMLElement).blur();
+  }));
+  await chat.setViewportSize({ width: 390, height: 699 });
+  await composer(chat).tap();
+  await chat.setViewportSize({ width: 390, height: 389 });
+  await composer(chat).fill("Sent above the keyboard");
+  const { x, y, width, height } = (await chat.getByRole("button", { name: "send message" }).boundingBox())!;
+  await chat.touchscreen.tap(x + width / 2, y + height / 2);
+  await expect(chat.getByText("Answer to: Sent above the keyboard.", { exact: true })).toBeVisible();
 });
 
 test("everything needed to chat works from a keyboard", async ({ chat }) => {

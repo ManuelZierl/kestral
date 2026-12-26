@@ -3,7 +3,7 @@
 
 import type { JsonObject, JsonValue } from "./api";
 
-export type HostStateScope = "apps" | "artifacts" | "chat" | "config" | "grants" | "mcp-export" | "profiles" | "publisher-trust" | "records" | "system-reset";
+export type HostStateScope = "apps" | "artifacts" | "chat" | "config" | "grants" | "mcp-export" | "profiles" | "publisher-trust" | "records" | "routines" | "system-reset";
 
 export interface HostCommands {
   app_surface_events: {
@@ -14,6 +14,10 @@ export interface HostCommands {
     args: { transitionId: string };
     result: AppStatusView[];
     refreshes: ["apps", "artifacts", "chat", "config", "grants", "records"];
+  };
+  arm_microphone_capture: {
+    args: {};
+    result: void;
   };
   artifact_retention: {
     args: {};
@@ -112,7 +116,7 @@ export interface HostCommands {
   create_routine: {
     args: { request: RoutineSpec };
     result: void;
-    refreshes: ["apps", "grants", "records"];
+    refreshes: ["apps", "grants", "records", "routines"];
   };
   delete_chat_thread: {
     args: { threadId: string };
@@ -147,7 +151,7 @@ export interface HostCommands {
   delete_routine: {
     args: { id: string };
     result: void;
-    refreshes: ["records"];
+    refreshes: ["records", "routines"];
   };
   disconnect_mcp_server: {
     args: { serverId: string };
@@ -186,6 +190,14 @@ export interface HostCommands {
   get_app_config: {
     args: { appId: string };
     result: JsonObject;
+  };
+  get_app_data_entry: {
+    args: { resourceId: string };
+    result: StoredEntry;
+  };
+  get_approval_input: {
+    args: { requestId: number };
+    result: string | null;
   };
   get_chat_prompt_preview: {
     args: { candidateConfig?: JsonObject | null; threadId?: string | null };
@@ -360,6 +372,10 @@ export interface HostCommands {
     args: {};
     result: Routine[];
   };
+  list_surface_file_resources: {
+    args: { binding: SurfaceBinding };
+    result: SurfaceFileResource[];
+  };
   list_timed_out_requests: {
     args: {};
     result: ChromeRequest[];
@@ -411,9 +427,18 @@ export interface HostCommands {
     result: void;
     refreshes: ["config"];
   };
+  put_surface_file_part: {
+    args: { binding: SurfaceBinding; part: SurfaceFilePart };
+    result: SurfaceFileStatus;
+  };
   put_surface_state: {
     args: { binding: SurfaceBinding; key: string; expectedRevision: number; value?: JsonObject | null };
     result: SurfaceStateEntry;
+  };
+  read_surface_file: {
+    args: { binding: SurfaceBinding; request: SurfaceFileRequest };
+    result: SurfaceActionOutcome;
+    refreshes: ["artifacts", "records"];
   };
   register_file_resource: {
     args: { path: string };
@@ -475,7 +500,7 @@ export interface HostCommands {
   resolve_routine_approval: {
     args: { runId: string; approved: boolean };
     result: void;
-    refreshes: ["artifacts", "records"];
+    refreshes: ["artifacts", "records", "routines"];
   };
   revoke_grant: {
     args: { grantId: string };
@@ -541,6 +566,7 @@ export interface HostCommands {
   set_routine_paused: {
     args: { id: string; paused: boolean };
     result: void;
+    refreshes: ["routines"];
   };
   start_llm_oauth: {
     args: { connectorId: string };
@@ -579,7 +605,7 @@ export interface HostCommands {
   test_routine: {
     args: { id: string };
     result: void;
-    refreshes: ["artifacts", "records"];
+    refreshes: ["artifacts", "records", "routines"];
   };
   transcribe_chat_audio: {
     args: { provider: string; requestId: string; recording: Recording };
@@ -614,7 +640,7 @@ export interface HostCommands {
   update_routine: {
     args: { id: string; request: RoutineSpec };
     result: void;
-    refreshes: ["apps", "grants", "records"];
+    refreshes: ["apps", "grants", "records", "routines"];
   };
   upsert_connector_config: {
     args: { connector: ConnectorConfigView; acknowledgeDataEgress: boolean };
@@ -799,7 +825,9 @@ export interface AppThemeColor {
 
 export interface ApprovalFacts {
   file_write?: FileWriteFacts;
+  file_read?: FileReadFacts;
   binary?: BinaryFacts[];
+  outline?: InputOutline;
   model_request?: ModelRequestFacts;
 }
 
@@ -1268,6 +1296,7 @@ export interface CommandError {
 
 export type CommandErrorCode =
   | "command_failed"
+  | "export_file_exists"
   | "kernel_busy"
   | "mcp_authentication_failed"
   | "mcp_isolated_start_failed"
@@ -1397,6 +1426,13 @@ export interface ExtensionPointDeclaration {
   context_schema: JsonObject;
 }
 
+export interface FileReadFacts {
+  resource_name: string;
+  relative_path: string;
+  total_bytes: number | null;
+  limit_bytes: number;
+}
+
 export type FileResourceGrantOperation =
   | "list"
   | "read"
@@ -1423,7 +1459,7 @@ export interface FileResourceView {
 }
 
 export interface FileWriteFacts {
-  resource_name: string;
+  resource_name: string | null;
   relative_path: string;
   replaces_existing: boolean | null;
   bytes: number;
@@ -1557,6 +1593,11 @@ export type Initiator =
   | { kind: "app"; app_id: string; reason: string }
   | { kind: "run"; app_id: string; parent_run_id: string }
   | { kind: "delegated-run"; app_id: string; parent_run_id: string; delegated_by: string };
+
+export interface InputOutline {
+  text: string;
+  truncated: boolean;
+}
 
 export interface InstallApprovalPrompt {
   app_id: string;
@@ -1900,6 +1941,7 @@ export interface ModelRequestFacts {
   message_truncated: boolean;
   earlier_messages: number;
   instruction_chars: number;
+  other_fields: string[];
 }
 
 export type ModelVariant =
@@ -1989,6 +2031,7 @@ export interface Pending {
   data_scope: DataScope;
   expires_at: string;
   origin: Origin;
+  facts: ApprovalFacts;
 }
 
 export type PermissionProposalSubmission =
@@ -2165,6 +2208,17 @@ export interface SkillDeclaration {
   instructions: string;
 }
 
+export type StoredEntry =
+  | { state: "found"; fields: StoredField[]; omitted: number; content_bytes: number | null }
+  | { state: "missing" }
+  | { state: "unavailable" };
+
+export interface StoredField {
+  name: string;
+  value: string;
+  truncated: boolean;
+}
+
 export interface StreamedReply {
   text: string;
   reasoning: string;
@@ -2187,6 +2241,33 @@ export interface SurfaceDeclaration {
   title: string;
   description: string;
   intents: CapabilityRef[];
+}
+
+export interface SurfaceFilePart {
+  offsetBytes: number;
+  totalBytes: number;
+  contentBase64: string;
+}
+
+export interface SurfaceFileRequest {
+  resourceId: string;
+  relativePath?: string | null;
+  maxBytes: number;
+  goal: string;
+}
+
+export interface SurfaceFileResource {
+  resource_id: string;
+  display_name: string;
+  kind: FileResourceKind;
+  status: FileResourceStatus;
+  operations: FileResourceGrantOperation[];
+}
+
+export interface SurfaceFileStatus {
+  received_bytes: number;
+  total_bytes: number;
+  sha256: string | null;
 }
 
 export type SurfaceKind =

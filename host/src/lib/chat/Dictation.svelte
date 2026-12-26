@@ -1,8 +1,10 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
   import { cancelChatAudio, transcribeChatAudio, type CapabilityUseView } from "$lib/api";
+  import { armMicrophoneCapture } from "$lib/hostTransport";
   import { workspaceSession } from "$lib/stores/workspace";
   import { record, type Clip } from "./recording";
+  import RecordingLevel from "./RecordingLevel.svelte";
 
   let { providers, insert }: {
     providers: CapabilityUseView[];
@@ -11,12 +13,13 @@
   let selected = $state("");
   const provider = $derived(providers.find(item => item.provider_app_id === selected) ?? providers[0]);
   let language = $state("auto");
-  let phase = $state<"idle" | "permission" | "recording" | "ready" | "transcribing">("idle");
+  let phase = $state<"idle" | "permission" | "recording" | "finishing" | "ready" | "transcribing">("idle");
   let failure = $state("");
   let failureDetail = $state("");
   let seconds = $state(0);
   let session: AbortController | undefined;
   let stop: (() => void) | undefined;
+  let microphone = $state.raw<MediaStream>();
   let clip: Clip | undefined;
   let requestId: string | undefined;
 
@@ -25,6 +28,7 @@
     session = undefined;
     clip = undefined;
     stop = undefined;
+    microphone = undefined;
     phase = "idle";
     failure = "";
     failureDetail = "";
@@ -34,6 +38,20 @@
     }
   }
   onDestroy(cancel);
+
+  function recordingFailure(error: unknown): string {
+    const name = error instanceof DOMException || error instanceof Error ? error.name : "";
+    if (name === "NotAllowedError") {
+      return "Microphone permission denied. Check your browser or system settings.";
+    }
+    // WebKitGTK reports a missing device as an unsatisfiable constraint.
+    if (name === "NotFoundError" || name === "OverconstrainedError") {
+      return "No microphone was found. Connect one and try again.";
+    }
+    // Kestral's own sentences are plain errors; everything else is the browser's.
+    if (name === "Error" || name === "") return String(error).replace(/^Error: /, "");
+    return "The microphone could not be used. Close other programs that use it, then try again.";
+  }
 
   $effect(() => {
     if (phase !== "recording") return;
@@ -48,20 +66,26 @@
     session = current;
     phase = "permission";
     try {
-      const result = await record(current.signal, finish => {
+      const result = await record(current.signal, (finish, stream) => {
         stop = finish;
+        microphone = stream;
         phase = "recording";
-      });
+      }, armMicrophoneCapture);
       if (current.signal.aborted) return;
       clip = result;
+      microphone = undefined;
       phase = "ready";
     } catch (error) {
       if (current.signal.aborted) return;
       cancel();
-      failure = error instanceof DOMException && error.name === "NotAllowedError"
-        ? "Microphone permission denied. Check your browser settings."
-        : String(error);
+      failure = recordingFailure(error);
+      if (error instanceof DOMException) failureDetail = String(error);
     }
+  }
+
+  function finish() {
+    phase = "finishing";
+    stop?.();
   }
 
   async function transcribe() {
@@ -98,7 +122,9 @@
   {:else if phase === "recording"}
     <span role="status">Recording</span>
     <span>{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")} · up to 2 minutes / 720 KB</span>
-    <button type="button" onclick={() => stop?.()}>Stop</button>
+    <button type="button" onclick={finish}>Stop</button>
+  {:else if phase === "finishing"}
+    <span role="status">Finishing recording…</span>
   {:else if phase === "ready"}
     <span role="status">Recording ready</span>
     <button type="button" onclick={transcribe}>Transcribe</button>
@@ -108,6 +134,8 @@
   {#if phase !== "idle"}
     <button type="button" onclick={cancel}>Cancel</button>
   {/if}
+  <!-- After the buttons, so they stay in place when its words change. -->
+  {#if phase === "recording" && microphone}<RecordingLevel stream={microphone} />{/if}
   {#if phase === "idle" || phase === "ready"}
     <select aria-label="Speech provider" value={provider?.provider_app_id}
       onchange={(event) => (selected = event.currentTarget.value)}>

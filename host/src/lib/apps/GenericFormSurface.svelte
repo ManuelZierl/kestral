@@ -23,7 +23,6 @@
     schemaFields,
     supportsJsonSchemaForm,
   } from "$lib/settings/jsonSchemaFormModel";
-  import { humanName } from "$lib/apps/humanName";
   import { readableResult } from "$lib/apps/toolResult";
   import { isRemoteTransport } from "$lib/hostTransport";
   import { grantsRevision } from "$lib/stores/grants";
@@ -41,10 +40,7 @@
   let { appId, surface, capability, actionLabel = "Run", onOutcome }: Props = $props();
 
   const scalarFormSupported = $derived(supportsJsonSchemaForm(capability.input_schema));
-  // Required fields first, otherwise in the schema's order.
-  const fields = $derived(scalarFormSupported
-    ? schemaFields(capability.input_schema).sort((a, b) => Number(b.required) - Number(a.required))
-    : []);
+  const fields = $derived(scalarFormSupported ? schemaFields(capability.input_schema) : []);
   const inputSchema = $derived(JSON.stringify(capability.input_schema, null, 2));
   const inputSchemaFingerprint = $derived(JSON.stringify(capability.input_schema));
   const formIdentity = $derived(
@@ -265,23 +261,34 @@
   </div>
   {#if scalarFormSupported}
     {#each fields as field}
-      {@const label = field.title === field.name ? humanName(field.name) : field.title}
       <label class:boolean={field.type === "boolean"}>
         {#if field.type === "boolean"}
           <input
             type="checkbox"
             checked={values[field.name] === "true"}
             disabled={!access.available || submitting}
-            aria-label={label}
+            aria-label={field.title}
             onchange={(event) => (values[field.name] = event.currentTarget.checked ? "true" : "false")}
           />
         {/if}
-        <span>{label}{#if field.required}<span class="required" aria-hidden="true"> *</span>{/if}</span>
-        {#if field.type === "string" && field.input === "multiline"}
+        <span>{field.title}{#if field.required}<span class="required" aria-hidden="true"> *</span>{/if}</span>
+        {#if field.options}
+          <select
+            bind:value={values[field.name]}
+            disabled={!access.available || submitting}
+            aria-label={field.title}
+            aria-required={field.required}
+          >
+            <option value={undefined}>{field.required ? "Choose…" : "Not set"}</option>
+            {#each field.options as option (option)}
+              <option value={option}>{option}</option>
+            {/each}
+          </select>
+        {:else if field.type === "string" && field.input === "multiline"}
           <textarea
             bind:value={values[field.name]}
             disabled={!access.available || submitting}
-            aria-label={label}
+            aria-label={field.title}
             aria-required={field.required}
           ></textarea>
         {:else if field.type !== "boolean"}
@@ -289,7 +296,7 @@
             bind:value={values[field.name]}
             inputmode={field.type === "integer" ? "numeric" : field.type === "number" ? "decimal" : undefined}
             disabled={!access.available || submitting}
-            aria-label={label}
+            aria-label={field.title}
             aria-required={field.required}
           />
         {/if}
@@ -481,7 +488,8 @@
   .required {
     color: var(--color-danger-text);
   }
-  input:not([type="checkbox"]) {
+  input:not([type="checkbox"]),
+  select {
     width: 100%;
     background: var(--color-surface);
     color: var(--color-text);

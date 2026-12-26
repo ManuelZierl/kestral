@@ -10,6 +10,7 @@ export async function startFakeHindsight() {
   const requests = [];
   let nextId = 1;
   let down = false;
+  let apiKey = null;
 
   const bank = (id) => {
     if (!banks.has(id)) banks.set(id, { profile: {}, config: {}, documents: new Map(), memories: new Map() });
@@ -59,12 +60,13 @@ export async function startFakeHindsight() {
   const server = createServer(async (request, response) => {
     const url = new URL(request.url, "http://fake");
     const payload = await body(request);
-    requests.push({ method: request.method, path: url.pathname, body: payload });
+    requests.push({ method: request.method, path: url.pathname, body: payload, authorization: request.headers.authorization ?? null });
     if (down) return reply(response, 503, { detail: "database unavailable" });
     if (url.pathname === "/health") return reply(response, 200, { status: "healthy" });
     if (url.pathname === "/version") return reply(response, 200, { api_version: "1.3.2", features: { observations: true } });
     const match = url.pathname.match(/^\/v1\/default\/banks\/([^/]+)(\/.*)?$/);
     if (!match) return reply(response, 404, { detail: "not found" });
+    if (apiKey !== null && request.headers.authorization !== `Bearer ${apiKey}`) return reply(response, 401, { detail: "Authentication failed: Invalid API key" });
     const bankId = decodeURIComponent(match[1]);
     const rest = match[2] ?? "";
     const key = `${request.method} ${rest.replace(/\/(mem-\d+)/, "/:memory").replace(/\/documents\/[^/]+/, "/documents/:doc")}`;
@@ -102,6 +104,10 @@ export async function startFakeHindsight() {
         const items = [...(banks.get(bankId)?.memories.values() ?? [])].filter((memory) => (!q || memory.text.toLowerCase().includes(q.toLowerCase())) && (!state || memory.state === state));
         return reply(response, 200, { items: items.slice(offset, offset + limit), total: items.length, limit, offset });
       }
+      case "GET /memories/:memory": {
+        const memory = banks.get(bankId)?.memories.get(rest.split("/").pop());
+        return memory ? reply(response, 200, memory) : reply(response, 404, { detail: "memory not found" });
+      }
       case "PATCH /memories/:memory": {
         const id = rest.split("/").pop();
         const memory = banks.get(bankId)?.memories.get(id);
@@ -135,6 +141,9 @@ export async function startFakeHindsight() {
     retainCalls: () => requests.filter((entry) => entry.method === "POST" && entry.path.endsWith("/memories")),
     setDown(value) {
       down = value;
+    },
+    requireKey(value) {
+      apiKey = value;
     },
     plantMemory(bankId, memory) {
       bank(bankId).memories.set(memory.id, { fact_type: "world", state: "valid", tags: [], date: null, ...memory });

@@ -27,6 +27,10 @@
         {
           "name": "thread-actions",
           "contract_version": 1
+        },
+        {
+          "name": "thread-principal-actions",
+          "contract_version": 1
         }
       ]
     }

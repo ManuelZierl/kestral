@@ -21,6 +21,9 @@ const mocks = vi.hoisted(() => ({
   resolveApproval: vi.fn(),
   resolveInstallApproval: vi.fn(),
   listTimedOut: vi.fn(),
+  getApprovalInput: vi.fn(),
+  getAppDataEntry: vi.fn(),
+  listInstalledApps: vi.fn(),
   remote: { value: false },
   dismissTimedOut: vi.fn(),
   listRoutineApprovals: vi.fn(),
@@ -41,6 +44,12 @@ vi.mock("$lib/api", async (importOriginal) => {
   return {
     ...actual,
     resolveApproval: mocks.resolveApproval,
+    getApprovalInput: mocks.getApprovalInput,
+    getAppDataEntry: mocks.getAppDataEntry,
+    listInstalledApps: mocks.listInstalledApps,
+    listArtifacts: async () => [],
+    listTrustedFileResources: async () => [],
+    listIdentities: async () => [],
     listTimedOutRequests: mocks.listTimedOut,
     dismissTimedOutRequest: mocks.dismissTimedOut,
     resolveInstallApproval: mocks.resolveInstallApproval,
@@ -67,6 +76,7 @@ beforeEach(() => {
   mocks.resolveApproval.mockResolvedValue(undefined);
   mocks.resolveInstallApproval.mockResolvedValue(undefined);
   mocks.listTimedOut.mockResolvedValue([]);
+  mocks.listInstalledApps.mockRejectedValue(new Error("kernel busy"));
   mocks.listRoutineApprovals.mockResolvedValue([]);
   mocks.resolveRoutineApproval.mockResolvedValue(undefined);
   mocks.remote.value = false;
@@ -113,7 +123,7 @@ describe("TrustedChrome notices", () => {
       },
     });
 
-    await fireEvent.click(await screen.findByRole("button", { name: /View activity: chat used notes\/create/ }));
+    await fireEvent.click(await screen.findByRole("button", { name: "View activity: chat used: Create · notes" }));
     expect(get(currentTab)).toBe("system");
     expect(get(activityTarget)).toMatchObject({ runId: "run-8", grantId: "grant-exact" });
 
@@ -196,6 +206,32 @@ describe("TrustedChrome install checklist", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Grant selected" }));
 
     expect(mocks.resolveInstallApproval).toHaveBeenCalledWith(7, null, [true, false]);
+  });
+
+  it("names what another app may do with the app being installed", async () => {
+    render(TrustedChrome, { onReady: vi.fn() });
+    await waitFor(() => expect(mocks.handlers.has("trusted-chrome:request")).toBe(true));
+    mocks.handlers.get("trusted-chrome:request")?.({
+      kind: "install-approval",
+      request_id: 9,
+      prompt: {
+        app_id: "reader",
+        app_display_name: "Reader",
+        event: null,
+        grants: [grant("read"), {
+          ...grant("summarize"),
+          app_id: "chat",
+          app_display_name: "Chat",
+          scope: { kind: "exact-capability" as const, provider: "reader", capability: "summarize" },
+        }],
+      },
+    });
+
+    expect(await screen.findByText("For Reader")).toBeTruthy();
+    expect(screen.getByText("Let Chat use Reader")).toBeTruthy();
+    await fireEvent.click(screen.getAllByRole("checkbox")[1]);
+    await fireEvent.click(screen.getByRole("button", { name: "Grant selected" }));
+    expect(mocks.resolveInstallApproval).toHaveBeenCalledWith(9, null, [true, false]);
   });
 
   it("denies the whole app request with one action", async () => {
@@ -576,14 +612,177 @@ describe("TrustedChrome model requests", () => {
           message_truncated: false,
           earlier_messages: 2,
           instruction_chars: 4200,
+          other_fields: ["profile", "tools"],
         },
       },
     });
 
     expect(await screen.findByText("What is due today?")).toBeTruthy();
     expect(screen.getByText(/2 earlier messages/).textContent).toContain("4,200 characters");
-    expect(screen.getByText("Exact input as JSON (first 4 KB only)").closest("details")?.open).toBe(false);
+    expect(screen.getByText("The input also contains: profile, tools.")).toBeTruthy();
+    expect(screen.getByText("Exact input as JSON (first 4 KB)").closest("details")?.open).toBe(false);
     expect(screen.queryByText(/The app says:/)).toBeNull();
+  });
+});
+
+describe("TrustedChrome action input", () => {
+  const importRequest = {
+    kind: "capability-approval",
+    request_id: 31,
+    expires_at: "2099-01-01T00:00:00Z",
+    prompt: {
+      app_id: "chat",
+      app_display_name: "Chat",
+      capability: { provider: "documents", capability: "document.import" },
+      capability_description: "Import a document",
+      effect: "local-write",
+      input_summary: '{"data_base64": "AAAA',
+      input_summary_truncated: true,
+      data_scope: { kind: "none" },
+      grant_id: "grant-1",
+      run_id: "run-1",
+      goal: "Invoke documents/document.import",
+    },
+    facts: {
+      binary: [{ field: "data_base64", media_type: "application/pdf", bytes: 9000 }],
+      outline: { text: '{"data_base64": "(9000 bytes of binary data)", "name": "salaries.pdf"}', truncated: false },
+    },
+  };
+
+  async function open(request: unknown) {
+    render(TrustedChrome, { onReady: vi.fn() });
+    await waitFor(() => expect(mocks.handlers.has("trusted-chrome:request")).toBe(true));
+    mocks.handlers.get("trusted-chrome:request")?.(request);
+    return screen.findByRole("alertdialog");
+  }
+
+  it("keeps the other fields in sight and shows the complete input on request", async () => {
+    mocks.getApprovalInput.mockResolvedValue('{"data_base64": "AAAA", "name": "salaries.pdf", "last": 1}');
+    await open(importRequest);
+
+    expect(screen.getByRole("region", { name: "Input without the binary data" }).textContent).toContain("salaries.pdf");
+    await fireEvent.click(screen.getByText("Show complete input"));
+
+    expect(mocks.getApprovalInput).toHaveBeenCalledWith(31);
+    expect(await screen.findByText(/"last": 1/)).toBeTruthy();
+    expect(screen.queryByText(/first 4 KB/)).toBeNull();
+    expect(mocks.resolveApproval).not.toHaveBeenCalled();
+  });
+
+  it("says that a file may be replaced when its target could not be looked up", async () => {
+    const dialog = await open({
+      ...importRequest,
+      facts: {
+        file_write: {
+          resource_name: null, relative_path: "plan.md", replaces_existing: null,
+          bytes: 4, text: "plan", text_truncated: false,
+        },
+      },
+    });
+
+    expect(dialog.textContent).toContain("It may be replaced");
+    expect(dialog.textContent).toContain("not known to Kestral just now");
+  });
+
+  it("does not call an app uninstalled, or count artifacts, before the lists were read", async () => {
+    mocks.listInstalledApps.mockRejectedValueOnce(new Error("kernel busy")).mockResolvedValue([
+      { id: "chat", display_name: "Chat", bundled: true, signature: "bundled", publisher: null },
+    ]);
+    const dialog = await open({
+      kind: "grant-issuance",
+      request_id: 32,
+      expires_at: "2099-01-01T00:00:00Z",
+      prompt: {
+        app_id: "chat",
+        app_display_name: "Chat",
+        scope: { kind: "exact-capability", provider: "com.ma-zierl.kestral-artifacts", capability: "artifacts.read" },
+        data_scope: { kind: "all-resources" },
+        condition: "requires-approval",
+        duration: { kind: "non-expiring" },
+        reason: "read",
+      },
+    });
+
+    await waitFor(() => expect(mocks.listInstalledApps).toHaveBeenCalled());
+    expect(dialog.textContent).not.toContain("Not installed yet");
+    expect(dialog.textContent).toContain("All current and future artifacts");
+    expect(dialog.textContent).not.toContain("0 now");
+    // The read that failed is tried again while the question is open.
+    await waitFor(() => expect(dialog.textContent).toContain("Chat: Part of Kestral"), { timeout: 3000 });
+  });
+
+  it("does not offer to uncheck permissions when an app only asks for events", async () => {
+    const dialog = await open({
+      kind: "install-approval",
+      request_id: 33,
+      expires_at: "2099-01-01T00:00:00Z",
+      prompt: {
+        app_id: "reader",
+        app_display_name: "Reader",
+        event: { app_id: "reader", app_display_name: "Reader", topics: ["run-ended"] },
+        grants: [],
+      },
+    });
+
+    expect(dialog.textContent).not.toContain("Uncheck");
+    await fireEvent.click(screen.getByRole("button", { name: "Allow subscription" }));
+    expect(mocks.resolveInstallApproval).toHaveBeenCalledWith(33, true, []);
+  });
+});
+
+describe("TrustedChrome stored app data", () => {
+  const id = "app-data:com.example.review:tasks:record:5f0c3a52";
+  const data_scope = { kind: "resources", resource_ids: [id] };
+  const scope = { kind: "exact-capability", provider: "com.example.review", capability: "propose_task_title" };
+  const grant = {
+    app_id: "chat", app_display_name: "Chat", scope, data_scope,
+    condition: "requires-approval", duration: { kind: "non-expiring" }, reason: "Rename it",
+  };
+
+  beforeEach(() => mocks.getAppDataEntry.mockImplementation(async (asked: string) => ({
+    state: "found",
+    fields: [{ name: "title", value: asked === id ? "Buy milk" : "Another entry", truncated: false }],
+    omitted: 0,
+    content_bytes: null,
+  })));
+
+  it.each([
+    ["a use", {
+      kind: "capability-approval",
+      facts: {},
+      prompt: {
+        app_id: "chat", app_display_name: "Chat",
+        capability: { provider: scope.provider, capability: scope.capability },
+        capability_description: "Propose a title", effect: "local-write",
+        input_summary: "{}", input_summary_truncated: false, data_scope,
+        grant_id: "grant-1", run_id: "run-1", goal: "Rename",
+      },
+    }],
+    ["a permission", { kind: "grant-issuance", prompt: grant }],
+    ["a checklist", {
+      kind: "install-approval",
+      prompt: { app_id: "chat", app_display_name: "Chat", event: null, grants: [grant] },
+    }],
+  ])("quotes the one entry that %s is about, with its id under details", async (_, request) => {
+    render(TrustedChrome, { onReady: vi.fn() });
+    await waitFor(() => expect(mocks.handlers.has("trusted-chrome:request")).toBe(true));
+    mocks.handlers.get("trusted-chrome:request")?.({
+      request_id: 51, expires_at: "2099-01-01T00:00:00Z", ...request,
+    });
+
+    expect(await screen.findByText("Buy milk")).toBeTruthy();
+    expect(screen.getByText(id).closest("details")?.open).toBe(false);
+  });
+
+  it("quotes the entry that a routine step is about", async () => {
+    mocks.listRoutineApprovals.mockResolvedValue([{
+      run_id: "run-1", routine_name: "Morning", capability: { provider: scope.provider, capability: scope.capability },
+      input: {}, data_scope, expires_at: "2099-01-01T00:00:00Z", holder: "routines", effect: "local-write",
+      description: "Propose a title", origin: "routine",
+    }]);
+    render(TrustedChrome, { onReady: vi.fn() });
+    await fireEvent.click(await screen.findByRole("button", { name: "Review pending approvals" }));
+    expect(await screen.findByText("Buy milk")).toBeTruthy();
   });
 });
 
@@ -595,13 +794,14 @@ describe("TrustedChrome routine approvals", () => {
       capability: { provider: "p", capability: "c" },
       input: {},
       data_scope: { kind: "none" },
-      expires_at: "2099-01-01T00:00:00Z",
+      expires_at: new Date(Date.now() + 252_000).toISOString(),
       holder: "routines",
       effect: "read-only",
       description: "Reads things",
     }]);
     render(TrustedChrome, { onReady: vi.fn() });
     const review = await screen.findByRole("button", { name: "Review pending approvals" });
+    expect(screen.getByText(/The next request expires in 4:1/)).toBeTruthy();
     expect(screen.queryByRole("alertdialog")).toBeNull();
     await fireEvent.click(review);
     expect(await screen.findByRole("button", { name: "Allow once" })).toBeTruthy();
@@ -638,6 +838,21 @@ describe("TrustedChrome routine approval inbox", () => {
 
     expect(mocks.resolveRoutineApproval).toHaveBeenCalledExactlyOnceWith("run-step", true);
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  });
+
+  it("states a file write in words, like any other approval", async () => {
+    const dialog = await openInbox({
+      ...pending,
+      facts: {
+        file_write: {
+          resource_name: "Journal", relative_path: "today.md", replaces_existing: true,
+          bytes: 8, text: "new text", text_truncated: false,
+        },
+      },
+    });
+    expect(dialog.textContent).toContain("Replaces an existing file");
+    expect(dialog.textContent).toContain("new text");
+    expect(screen.getByText("Exact input as JSON").closest("details")?.open).toBe(false);
   });
 
   it("denies the request", async () => {

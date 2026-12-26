@@ -17,8 +17,11 @@
     getSurfaceState,
     listAppArtifacts,
     listGrants,
+    listSurfaceFileResources,
     openSurface,
+    putSurfaceFilePart,
     putSurfaceState,
+    readSurfaceFile,
     requestManagedData,
     submitAction,
     cancelSurfaceAction,
@@ -30,6 +33,7 @@
     type SurfaceActionOutcome,
     type SurfaceBinding,
     type SurfaceDeclaration,
+    type SurfaceFileResource,
     type SurfaceUiBundle,
   } from "$lib/api";
   import { createSurfaceBridge, trustedSourceGuard } from "$lib/surfaces/hostSurfaceBridge";
@@ -42,6 +46,7 @@
     type HostToAppMessage,
     type SurfaceInitMessage,
   } from "$lib/surfaces/surfaceBridgeProtocol";
+  import { heldFileLine, heldFromPage, heldFromRead, type HeldFile } from "$lib/surfaces/heldFile";
   import { needsHostGestureAttestation } from "$lib/surfaces/surfaceActionAttestation";
   import { loadSurfaceHostContext } from "$lib/surfaces/modelProfileEditorContext";
   import { resolvedAppearance, surfaceThemeVariables } from "$lib/stores/theme";
@@ -89,6 +94,9 @@
   let documentUrl = $state<string>("");
   let iframeEl = $state<HTMLIFrameElement | null>(null);
   let pendingAttestation = $state<ActionIntent | null>(null);
+  // What the host last held for this surface, named in the confirmation.
+  let heldFile: HeldFile | null = null;
+  let fileResources: SurfaceFileResource[] = [];
   let attestationCancelButton = $state<HTMLButtonElement | null>(null);
   // Content height the frame reports over the bridge, so the iframe fits its
   // content instead of stranding a small control in a large fixed box. Clamped
@@ -150,6 +158,9 @@
     pendingAttestation
       ? app.manifest.capabilities.find((capability) => capability.name === pendingAttestation?.capability.capability) ?? null
       : null,
+  );
+  const pendingFile = $derived(
+    pendingAttestation ? heldFileLine(heldFile, pendingAttestation.input, pendingDeclaration?.input_schema) : null,
   );
   // Host storage supports a single config section per app; expose its schema
   // for the frame to render a settings form.
@@ -356,6 +367,31 @@
         putState: (key, expectedRevision, value) =>
           putSurfaceState(openedBinding, key, expectedRevision, value),
         managedData: (request) => retryKernelBusy(openedBinding, () => requestManagedData(openedBinding, request)),
+        listFileResources: async () => {
+          fileResources = await retryKernelBusy(openedBinding, () => listSurfaceFileResources(openedBinding));
+          return fileResources;
+        },
+        putFilePart: async (part) => {
+          const status = await putSurfaceFilePart(openedBinding, part);
+          heldFile = heldFromPage(status);
+          return status;
+        },
+        // A File Broker action: its permission decides whether trusted chrome
+        // asks, exactly as when the surface invokes the capability itself.
+        readFile: async (request) => {
+          const outcome = await readSurfaceFile(openedBinding, request);
+          // The confirmation names the file even if the page never listed it.
+          if (!fileResources.some((entry) => entry.resource_id === request.resourceId)) {
+            fileResources = await retryKernelBusy(openedBinding, () => listSurfaceFileResources(openedBinding))
+              .catch(() => fileResources);
+          }
+          heldFile = heldFromRead(outcome, request, fileResources);
+          if (lifecycle.current(openedBinding)) {
+            noteOutcome({ provider: "com.ma-zierl.host.file-broker", capability: "file.read" }, outcome);
+            onOutcome?.(outcome);
+          }
+          return outcome;
+        },
         listArtifacts: () => listAppArtifacts(openedBinding.app_id),
         listEvents: () => appSurfaceEvents(openedBinding.app_id),
         inboxStatus: () => retryKernelBusy(openedBinding, () => eventInboxStatus(openedBinding)),
@@ -467,6 +503,12 @@
       </p>
       {#if pendingDeclaration}
         <p class="attestation-description">{pendingDeclaration.description}</p>
+      {/if}
+      {#if pendingFile}
+        <div class="attestation-goal">
+          <span>Sends to this app's backend</span>
+          <strong>{pendingFile}</strong>
+        </div>
       {/if}
       {#if pendingAttestation.goal}
         <div class="attestation-goal">
@@ -607,6 +649,9 @@
     border: 1px solid var(--color-chrome-panel-border);
     border-radius: 8px;
     background: var(--color-chrome-panel-bg);
+  }
+  .attestation-goal strong {
+    overflow-wrap: anywhere;
   }
   .attestation-goal span {
     color: var(--color-chrome-text-muted);

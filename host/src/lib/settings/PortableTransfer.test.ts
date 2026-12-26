@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/svelte";
 import { beforeEach, expect, it, vi } from "vitest";
 
+const host = vi.hoisted(() => ({ remote: false }));
 const { open, save, importPortableProfile, exportPortableProfile } = vi.hoisted(() => ({
   open: vi.fn(),
   save: vi.fn(),
@@ -11,7 +12,7 @@ const { open, save, importPortableProfile, exportPortableProfile } = vi.hoisted(
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open, save }));
 vi.mock("$lib/hostTransport", async (importOriginal) => ({
   ...(await importOriginal<typeof import("$lib/hostTransport")>()),
-  isRemoteTransport: () => false,
+  isRemoteTransport: () => host.remote,
 }));
 vi.mock("$lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("$lib/api")>()),
@@ -26,10 +27,12 @@ vi.mock("$lib/api", async (importOriginal) => ({
   exportPortableProfile,
 }));
 
+import { CommandError } from "$lib/commandError";
 import PortableTransfer from "./PortableTransfer.svelte";
 
 beforeEach(() => {
   vi.clearAllMocks();
+  host.remote = false;
   importPortableProfile.mockResolvedValue({
     target: "preview", restart_required: false, restart_instructions: "",
     apps: [{ id: "com.example.app", display_name: "Example", version: "1.0.0", package_digest: "abc" }],
@@ -61,4 +64,31 @@ it("requires the exact overwrite confirmation", async () => {
   expect(submit.disabled).toBe(true);
   await fireEvent.input(screen.getByLabelText(/Type RESTORE work to confirm/), { target: { value: "RESTORE work" } });
   expect(submit.disabled).toBe(false);
+});
+
+it("asks before an export replaces a file on the host", async () => {
+  host.remote = true;
+  exportPortableProfile
+    .mockRejectedValueOnce(new CommandError("export_file_exists", "reworded", false))
+    .mockResolvedValueOnce({ path: "/srv/w.zip", sha256: "a", size: 1, files: 1, excluded_secrets: 0, reinstall_apps: 0 });
+  render(PortableTransfer);
+  await fireEvent.input(screen.getByLabelText("Host save path"), { target: { value: "/srv/w.zip" } });
+  await fireEvent.click(screen.getByRole("button", { name: "Export workspace" }));
+  expect(exportPortableProfile).toHaveBeenLastCalledWith("/srv/w.zip", false);
+
+  await fireEvent.click(await screen.findByRole("button", { name: "Replace that file" }));
+  expect(exportPortableProfile).toHaveBeenLastCalledWith("/srv/w.zip", true);
+  expect(await screen.findByText("Portable workspace created")).toBeTruthy();
+});
+
+it("explains an unusable short name for the imported profile at its field", async () => {
+  open.mockResolvedValue("/tmp/workspace.kestral-portable.zip");
+  render(PortableTransfer);
+  await fireEvent.click(screen.getByRole("button", { name: "Choose archive" }));
+  await screen.findByText("Archive verified");
+  await fireEvent.input(screen.getByLabelText(/Short name/), { target: { value: "Bad Name" } });
+  await fireEvent.click(screen.getByRole("button", { name: "Import as new profile" }));
+
+  expect(screen.getByRole("alert").textContent).toContain("Use lowercase letters");
+  expect(importPortableProfile).toHaveBeenCalledTimes(1); // The preview only.
 });

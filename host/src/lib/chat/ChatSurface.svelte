@@ -17,6 +17,7 @@
     type ThreadIdentity,
   } from "$lib/api";
   import { mostInteractiveCondition } from "$lib/apps/capabilityAccess";
+  import { actionTitle } from "$lib/chrome/approvalSubjects";
   import ChatMessage from "$lib/chat/ChatMessage.svelte";
   import Dictation from "$lib/chat/Dictation.svelte";
   import { newChatEngine, setNewChatEngine } from "$lib/stores/newChatEngine";
@@ -42,7 +43,7 @@
   import { pendingChromeRequests } from "$lib/stores/chromeState";
   import { apps } from "$lib/stores/apps";
   import { appConfigEntry, hostConfig } from "$lib/stores/config";
-  import { openAppSettings } from "$lib/stores/navigation";
+  import { openAppPermissions, openAppSettings } from "$lib/stores/navigation";
   import { grantsRevision } from "$lib/stores/grants";
   import ModelAccessBadge from "$lib/identities/ModelAccessBadge.svelte";
   import { modelAccessCopy } from "$lib/identities/modelAccess";
@@ -58,6 +59,7 @@
     cancelAndDeleteChatThread,
     chatSendStartedAt,
     deleteExistingChatThread,
+    followOpenReply,
     renameExistingChatThread,
     removeChatContributionFromThread,
     selectChatAgentEngine,
@@ -75,12 +77,17 @@
   let optionsOpen = $state(false);
   let log = $state<HTMLElement | null>(null);
   let composer = $state<HTMLTextAreaElement | null>(null);
+  /** App cards opened from the message box, kept while a thread's revisions remount them. */
+  let openCards = $state<Record<string, boolean>>({});
+  const toggleCard = (key: string) => { openCards = { ...openCards, [key]: !openCards[key] }; };
   let renamingThreadId = $state<string | null>(null);
   let renameDraft = $state("");
   let renameInput = $state<HTMLInputElement | null>(null);
   let deleteConfirmThreadId = $state<string | null>(null);
   let threadActionError = $state<string | null>(null);
   let sendError = $state<string | null>(null);
+  /** The identity whose permissions may explain `sendError`. */
+  let sendErrorIdentity = $state<string | null>(null);
   let availableTools = $state<CapabilityUseView[]>([]);
   let speechProviders = $state<CapabilityUseView[]>([]);
   let toolsError = $state<string | null>(null);
@@ -216,7 +223,7 @@
       {
         id: string;
         name: string;
-        tools: { capability: string; description: string; grantCondition: GrantCondition }[];
+        tools: { capability: string; title: string; description: string; grantCondition: GrantCondition }[];
       }
     >();
     for (const tool of activeTools) {
@@ -227,12 +234,14 @@
         name: tool.provider_display_name,
         tools: [] as {
           capability: string;
+          title: string;
           description: string;
           grantCondition: GrantCondition;
         }[],
       };
       group.tools.push({
         capability: tool.capability,
+        title: actionTitle({ provider: tool.provider_app_id, capability: tool.capability }),
         description: tool.description,
         grantCondition: mostInteractiveCondition(tool),
       });
@@ -241,7 +250,7 @@
     return Array.from(groups.values())
       .map((group) => ({
         ...group,
-        tools: [...group.tools].sort((left, right) => left.capability.localeCompare(right.capability)),
+        tools: [...group.tools].sort((left, right) => left.title.localeCompare(right.title)),
       }))
       .sort((left, right) => left.name.localeCompare(right.name));
   });
@@ -533,12 +542,13 @@
     return $apps.find((app) => app.manifest.app_id === appId)?.manifest.display_name ?? appId;
   }
 
-  function toolHolder() {
+  /// The principal this thread acts as: its named identity, or ordinary Chat.
+  function threadPrincipal() {
     return $activeChatThread?.identity_id ?? "chat";
   }
 
   async function readTools(current: () => boolean) {
-    const holder = toolHolder();
+    const holder = threadPrincipal();
     try {
       const result = identityDeleted
         ? []
@@ -547,7 +557,7 @@
       // thread bound to an identity.
       const chatTools =
         holder === "chat" ? result : await retryKernelBusy(() => availableCapabilitiesFor("chat"), current);
-      if (!current() || holder !== toolHolder()) return;
+      if (!current() || holder !== threadPrincipal()) return;
       speechProviders = chatTools.filter(tool => tool.capability === "speech.transcribe" &&
         tool.authorizations.some(grant => grant.data_scope.kind === "none"));
       availableTools = result.filter(tool => tool.capability !== "speech.transcribe");
@@ -663,6 +673,7 @@
     if (submittedDraft.text.trim() === "" && submittedDraft.contributions.length === 0) return;
     forceScrollToBottom = true;
     sendError = null;
+    sendErrorIdentity = null;
     // Clear before the await: the user may already be typing the next
     // message while the assistant works, and that text must survive.
     clearChatDraft(threadId);
@@ -680,10 +691,7 @@
       forceScrollToBottom = false;
       // Its thread shows what became of the message.
       if (!(error instanceof ChatSendOutcomeError)) {
-        sendError = describeChatActionError("send", error);
-        if ($activeChatThread?.id === threadId && $activeChatThread.identity_id) {
-          sendError += " If it keeps failing, check this identity's permissions in Settings.";
-        }
+        showSendError(threadId, error);
       }
       console.error(error);
     } finally {
@@ -691,11 +699,19 @@
     }
   }
 
+  function showSendError(threadId: string, error: unknown) {
+    sendError = describeChatActionError("send", error);
+    if ($activeChatThread?.id !== threadId || !$activeChatThread.identity_id) return;
+    sendErrorIdentity = $activeChatThread.identity_id;
+    sendError += " If it keeps failing, check this identity's permissions.";
+  }
+
   async function sendAgain(text: string) {
     const threadId = $activeChatThread?.id;
     if (!threadId || $sendingChatThreadIds.has(threadId) || !chatInstalled) return;
     forceScrollToBottom = true;
     sendError = null;
+    sendErrorIdentity = null;
     const session = workspaceSession();
     try {
       await sendMessageAgain(text);
@@ -705,7 +721,7 @@
         const draft = $chatDrafts.get(threadId)?.text;
         setChatDraftText(threadId, [text, draft].filter(Boolean).join("\n\n"));
       } else {
-        sendError = describeChatActionError("send", error);
+        showSendError(threadId, error);
       }
       console.error(error);
     } finally {
@@ -801,8 +817,12 @@
   function insertTranscript(text: string) {
     if (!composer) return;
     const cursor = composer.selectionStart;
-    const value = activeDraft.text;
-    updateDraftText(value.slice(0, cursor) + text + value.slice(cursor));
+    const before = activeDraft.text.slice(0, cursor);
+    const after = activeDraft.text.slice(cursor);
+    // Providers return trimmed text; keep it from joining its neighbours.
+    if (/\S$/.test(before) && /^\S/.test(text)) text = ` ${text}`;
+    if (/^[\p{L}\p{N}]/u.test(after) && /\S$/.test(text)) text += " ";
+    updateDraftText(before + text + after);
     const target = composer;
     void tick().then(() => {
       if (target !== composer) return;
@@ -985,6 +1005,7 @@
   function requestDelete(threadId: string) {
     renamingThreadId = null;
     deleteConfirmThreadId = threadId;
+    void followOpenReply(threadId);
   }
 
   function cancelDelete() {
@@ -1005,6 +1026,7 @@
       threadActionError = null;
     } catch (error) {
       threadActionError = describeChatActionError("delete", error);
+      void followOpenReply(threadId);
       return;
     } finally {
       deletingThreadId = null;
@@ -1339,7 +1361,7 @@
               <ul class="tool-rows">
                 {#each group.tools as tool (tool.capability)}
                   <li class="tool-row">
-                    <strong>{tool.capability}</strong>
+                    <strong>{tool.title}</strong>
                     <span
                       class="tool-state"
                       class:approval={tool.grantCondition === "requires-approval"}
@@ -1408,7 +1430,7 @@
               <div class="inline-layer">
                 <strong>{group.name}</strong>
                 {#each group.tools as tool}
-                  <span>{tool.capability}: {firstSentence(tool.description)} ({grantConditionLabel(tool.grantCondition)})</span>
+                  <span>{tool.title}: {firstSentence(tool.description)} ({grantConditionLabel(tool.grantCondition)})</span>
                 {/each}
               </div>
             {:else}
@@ -1467,6 +1489,7 @@
                     onSendAgain={!activeThreadWorking && chatInstalled && messageIndex === lastUserMessageIndex
                       ? sendAgain
                       : undefined}
+                    permissionHolder={threadPrincipal()}
                     onRetryPlain={!activeThreadWorking
                       && !$activeChatThread?.identity_id
                       && messageIndex + (note === null ? 0 : 1) === ($activeChatThread?.messages.length ?? 0) - 1
@@ -1573,7 +1596,9 @@
       {/if}
     </div>
 
-    <form class="composer" onsubmit={send}>
+    <!-- Safari does not focus a button that is tapped. The form takes the focus
+         instead, so the layout for typing stays until the click arrives. -->
+    <form class="composer" tabindex="-1" onsubmit={send}>
       {#if $hostConfig && !modelProviderConfigured}
         <div class="provider-setup" role="status">
           <span>No model provider is configured. Chat will return setup guidance until you choose one.</span>
@@ -1589,7 +1614,13 @@
         <p class="send-error" role="status">{$chatSendNotices.get($activeChatThread.id)}</p>
       {/if}
       {#if sendError}
-        <p class="send-error" role="alert">{sendError}</p>
+        <p class="send-error" role="alert">
+          {sendError}
+          {#if sendErrorIdentity !== null && sendErrorIdentity === $activeChatThread?.identity_id}
+            {@const identity = sendErrorIdentity}
+            <button type="button" class="mini-btn" onclick={() => openAppPermissions(identity)}>Open Permissions</button>
+          {/if}
+        </p>
       {/if}
       {#if activeDraft.contributions.length > 0}
         <div class="draft-contexts" aria-label="Attached contributions">
@@ -1622,7 +1653,7 @@
         type="button"
         class="mini-btn options-toggle"
         aria-expanded={optionsOpen}
-        aria-controls="composer-options"
+        aria-controls="composer-options composer-tools"
         onclick={() => (optionsOpen = !optionsOpen)}
       >
         Options
@@ -1707,27 +1738,31 @@
             </div>
           </section>
         {/if}
-        <div class="composer-tools">
+      </div>
+      <div class="composer-box">
+        <div id="composer-tools" class="composer-tools" class:open={optionsOpen}>
           {#if !$activeChatThread?.identity_id && (usableAgentEngines.length > 0 || $activeChatThread?.chat_agent_engine_ref)}
-            <label class="engine-select">
-              <span>Agent engine</span>
-              <select value={unavailableEngine ? "plain-llm" : (threadEngine ?? "plain-llm")} onchange={handleAgentEngineChange}>
-                <option value="plain-llm">Plain LLM</option>
-                {#each usableAgentEngines as engine}
-                  <option value={engine.app_id}>{engine.display_name} / {engine.version}</option>
-                {/each}
-              </select>
-            </label>
-            {#if !unavailableEngine && (threadEngine !== null || defaultEngine !== null)}
-              <label class="engine-default">
-                <input
-                  type="checkbox"
-                  checked={threadEngine === defaultEngine}
-                  onchange={handleDefaultEngineChange}
-                />
-                Use for new chats
+            <div class="engine-choice">
+              <label class="engine-select">
+                <span>Agent engine</span>
+                <select value={unavailableEngine ? "plain-llm" : (threadEngine ?? "plain-llm")} onchange={handleAgentEngineChange}>
+                  <option value="plain-llm">Plain LLM</option>
+                  {#each usableAgentEngines as engine}
+                    <option value={engine.app_id}>{engine.display_name} / {engine.version}</option>
+                  {/each}
+                </select>
               </label>
-            {/if}
+              {#if !unavailableEngine && (threadEngine !== null || defaultEngine !== null)}
+                <label class="engine-default">
+                  <input
+                    type="checkbox"
+                    checked={threadEngine === defaultEngine}
+                    onchange={handleDefaultEngineChange}
+                  />
+                  Use for new chats
+                </label>
+              {/if}
+            </div>
           {/if}
           {#if $activeChatThread && speechProviders.length}
             {#key JSON.stringify([$activeChatThread.id, speechProviders.map(item => item.provider_app_id)])}
@@ -1735,56 +1770,57 @@
             {/key}
           {/if}
           {#if $activeChatThread}
-            {#key `${$activeChatThread.resource_id}:${$activeChatThread.revision}`}
-              <!-- Extension contexts are init-only, as for the other chat slots. -->
+            {#key `${$activeChatThread.resource_id}:${$activeChatThread.revision}:${threadPrincipal()}`}
+              <!-- Extension contexts are init-only, so an identity change remounts too. -->
               <div class="composer-context">
-                <ChatExtensionSlot pointName="thread-actions" context={{ thread_id: $activeChatThread.id, resource_id: $activeChatThread.resource_id, revision: $activeChatThread.revision }} />
-                <ChatExtensionSlot pointName="composer-context" context={{ thread_id: $activeChatThread.id, selection: "", request_id: `${$activeChatThread.id}:${$activeChatThread.revision}`.slice(0, 128) }} />
+                <ChatExtensionSlot pointName="thread-actions" {openCards} onToggleCard={toggleCard} context={{ thread_id: $activeChatThread.id, resource_id: $activeChatThread.resource_id, revision: $activeChatThread.revision }} />
+                <ChatExtensionSlot pointName="thread-principal-actions" {openCards} onToggleCard={toggleCard} context={{ thread_id: $activeChatThread.id, resource_id: $activeChatThread.resource_id, revision: $activeChatThread.revision, principal: threadPrincipal() }} />
+                <ChatExtensionSlot pointName="composer-context" {openCards} onToggleCard={toggleCard} context={{ thread_id: $activeChatThread.id, selection: "", request_id: `${$activeChatThread.id}:${$activeChatThread.revision}`.slice(0, 128) }} />
               </div>
             {/key}
           {/if}
         </div>
-      </div>
-      {#if unavailableEngine}
-        <p class="engine-notice" role="status">
-          {#if $activeChatThread?.identity_id}
-            This chat's identity uses {unavailableEngine.name}, which is not available. {unavailableEngine.reason}
-          {:else}
-            <strong>Using Plain LLM.</strong> {unavailableEngine.name} is not available. {unavailableEngine.reason}
-          {/if}
-          <button type="button" class="mini-btn ghost" onclick={() => currentTab.set("apps")}>Open Apps</button>
-        </p>
-      {:else if $activeChatThread?.chat_agent_engine_state?.status}
-        <p class="engine-notice" role="status">
-          <strong>{$activeChatThread.chat_agent_engine_state.status === "fallback" ? "Using Plain LLM." : $activeChatThread.chat_agent_engine_state.status}</strong>
-          {#if $activeChatThread.chat_agent_engine_state.fallback_reason}
-            {$activeChatThread.chat_agent_engine_state.fallback_reason}
-          {/if}
-        </p>
-      {/if}
-      <div class="composer-box">
-        <textarea
-          bind:this={composer}
-          value={activeDraft.text}
-          placeholder="Message Chat…"
-          aria-label="chat message"
-          onkeydown={handleComposerKeydown}
-          oninput={(event) => {
-            updateDraftText(event.currentTarget.value);
-            resizeComposer();
-          }}
-          rows="1"
-        ></textarea>
-        <button
-          type="submit"
-          class="send-btn"
-          disabled={activeThreadWorking || !chatInstalled || identityDeleted || !composerThreadId || (activeDraft.text.trim() === "" && activeDraft.contributions.length === 0) || activeDraft.contributions.some((contribution) => contribution.completeness === "unavailable" || (contribution.kind === "resource-ref" && contribution.lifecycle !== "accepted"))}
-          aria-label="send message"
-        >
-          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-            <path d="M12 19V5M5 12l7-7 7 7" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
-        </button>
+        {#if unavailableEngine}
+          <p class="engine-notice" role="status">
+            {#if $activeChatThread?.identity_id}
+              This chat's identity uses {unavailableEngine.name}, which is not available. {unavailableEngine.reason}
+            {:else}
+              <strong>Using Plain LLM.</strong> {unavailableEngine.name} is not available. {unavailableEngine.reason}
+            {/if}
+            <button type="button" class="mini-btn ghost" onclick={() => currentTab.set("apps")}>Open Apps</button>
+          </p>
+        {:else if $activeChatThread?.chat_agent_engine_state?.status}
+          <p class="engine-notice" role="status">
+            <strong>{$activeChatThread.chat_agent_engine_state.status === "fallback" ? "Using Plain LLM." : $activeChatThread.chat_agent_engine_state.status}</strong>
+            {#if $activeChatThread.chat_agent_engine_state.fallback_reason}
+              {$activeChatThread.chat_agent_engine_state.fallback_reason}
+            {/if}
+          </p>
+        {/if}
+        <div class="composer-entry">
+          <textarea
+            bind:this={composer}
+            value={activeDraft.text}
+            placeholder="Message Chat…"
+            aria-label="chat message"
+            onkeydown={handleComposerKeydown}
+            oninput={(event) => {
+              updateDraftText(event.currentTarget.value);
+              resizeComposer();
+            }}
+            rows="1"
+          ></textarea>
+          <button
+            type="submit"
+            class="send-btn"
+            disabled={activeThreadWorking || !chatInstalled || identityDeleted || !composerThreadId || (activeDraft.text.trim() === "" && activeDraft.contributions.length === 0) || activeDraft.contributions.some((contribution) => contribution.completeness === "unavailable" || (contribution.kind === "resource-ref" && contribution.lifecycle !== "accepted"))}
+            aria-label="send message"
+          >
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+              <path d="M12 19V5M5 12l7-7 7 7" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+        </div>
       </div>
       {#if activeDraft.contributions.some((contribution) => contribution.completeness === "unavailable" || (contribution.kind === "resource-ref" && contribution.lifecycle !== "accepted"))}
         <p class="send-error" role="alert">Resolve unavailable resource references before sending.</p>
@@ -2427,6 +2463,7 @@
   }
 
   .composer {
+    outline: none;
     border-top: 1px solid var(--color-border-subtle);
     padding: 0.85rem 1.25rem 1rem;
     background: var(--color-surface-raised);
@@ -2437,14 +2474,19 @@
   .composer-box {
     width: 100%;
     max-width: 46rem;
-    display: flex;
-    align-items: flex-end;
-    gap: 0.5rem;
+    display: grid;
+    gap: 0.4rem;
     border: 1px solid var(--color-border-hover);
     border-radius: 26px;
     padding: 0.5rem 0.5rem 0.5rem 1.1rem;
     background: var(--color-surface-raised);
     transition: border-color 120ms ease, box-shadow 120ms ease;
+  }
+  .composer-entry {
+    min-width: 0;
+    display: flex;
+    align-items: flex-end;
+    gap: 0.5rem;
   }
   .provider-setup {
     width: 100%;
@@ -2526,65 +2568,98 @@
   }
   /* In a small window these controls would leave no room for the messages. */
   @media (max-width: 40em), (max-height: 34em) {
-    .composer:has(.composer-options :global(:is(select, button, iframe))) .options-toggle {
+    .composer:has(:is(.composer-options, .composer-tools) :global(:is(select, button, iframe))) .options-toggle {
       display: inline-flex;
       align-items: center;
       justify-self: start;
     }
-    .composer:has(.composer-options :global(:is(select, button, iframe))) .composer-options:not(.open) {
+    .composer:has(:is(.composer-options, .composer-tools) :global(:is(select, button, iframe))) :is(.composer-options, .composer-tools):not(.open) {
       display: none;
     }
-    .composer-options.open {
+    :is(.composer-options, .composer-tools).open {
       max-height: 40vh;
       overflow-y: auto;
     }
   }
+  /* One row for whatever is available: engine, dictation and a button for each
+     app card. They shrink before they wrap; an open card takes the full width. */
   .composer-tools {
-    width: min(100%, 46rem);
+    --label-height: 1rem;
+    min-width: 0;
+    padding-inline-end: 0.6rem;
     display: flex;
     flex-wrap: wrap;
-    align-items: center;
-    gap: 0.4rem 0.75rem;
+    align-items: flex-start;
+    gap: 0.4rem 0.6rem;
+    line-height: var(--label-height);
   }
-  .composer-tools:empty {
+  .composer-tools:not(:has(:global(:is(select, button, iframe, p)))) {
     display: none;
+  }
+  .engine-choice {
+    flex: 1 1 6.5rem;
+    min-width: 0;
+    max-width: 10rem;
+    display: grid;
+    gap: 0.25rem;
   }
   .engine-select,
   .engine-default {
-    display: flex;
-    align-items: center;
-    gap: 0.4rem;
     min-width: 0;
     color: var(--color-text-faint);
     font-size: 0.72rem;
     font-weight: 600;
+  }
+  .engine-select {
+    display: grid;
+    gap: 0.15rem;
+  }
+  .engine-default {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    min-height: 1.5rem;
   }
   .engine-default input {
     width: auto;
     margin: 0;
   }
   .engine-select select {
+    width: 100%;
     min-width: 0;
-    max-width: 14rem;
+    min-height: 2rem;
     border: 1px solid var(--color-border-hover);
     border-radius: 12px;
     background: var(--color-surface-raised);
     color: var(--color-text);
     padding: 0.3rem 0.5rem;
   }
-  /* App cards get their own row, side by side where the width allows it. */
+  .composer-tools > :global(.dictation) {
+    flex: 1 1 13rem;
+    min-width: 0;
+    max-width: max-content;
+    margin: 0;
+  }
+  /* Its controls have no label above them; line them up with those that do. */
+  .composer-tools:has(:global(:is(.engine-choice, .card-toggle))) > :global(.dictation) {
+    margin-top: calc(var(--label-height) + 0.15rem);
+  }
+  .composer-tools > :global(.dictation > select) {
+    flex: 1 1 4rem;
+    min-width: 0;
+  }
   .composer-context {
+    display: contents;
+  }
+  .composer-context > :global(.card-toggle) {
+    flex: 1 1 6rem;
+    max-width: max-content;
+  }
+  .composer-context > :global(.extension-slot),
+  .composer-context > :global(.extension-error) {
+    order: 1;
     flex: 1 1 100%;
     min-width: 0;
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
-    align-items: start;
-    gap: 0.4rem 0.75rem;
-  }
-  .composer-context:empty {
-    display: none;
-  }
-  .composer-context :global(.extension-slot) {
     margin-top: 0;
   }
   .model-profile-choice {
@@ -2808,8 +2883,10 @@
       justify-content: flex-start;
     }
     .composer-box {
-      flex-wrap: wrap;
       border-radius: 1rem;
+    }
+    .composer-entry {
+      flex-wrap: wrap;
     }
     .composer-box textarea {
       order: 1;
@@ -2827,7 +2904,7 @@
     @container shell (max-height: 30em) {
       .chat:has(.composer:focus-within) {
         min-height: 0;
-        grid-template-rows: minmax(0, 1fr);
+        grid-template: minmax(0, 1fr) / minmax(0, 1fr);
       }
       .chat:has(.composer:focus-within) :is(.threads, .conversation-header, .identity-binding, .draft-recovery, .composer-hint) {
         display: none;
@@ -2836,9 +2913,19 @@
         padding-block: 0.4rem;
       }
       .composer:focus-within textarea {
-        max-height: 5rem;
+        max-height: min(5rem, 100cqh - 1rem);
         /* The inline value was chosen for the taller limit above. */
         overflow-y: auto !important;
+      }
+    }
+    /* A phone on its side keeps little more than one line above its keyboard. */
+    @container shell (max-height: 10em) {
+      .chat .composer:focus-within .options-toggle {
+        display: none;
+      }
+      .composer:focus-within,
+      .composer:focus-within .composer-box {
+        padding-block: 0.1rem;
       }
     }
   }

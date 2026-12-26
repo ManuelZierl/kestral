@@ -57,6 +57,7 @@ impl DataMigrationPreparation {
             kernel_invoker: None,
             data_dir_override: Some(candidate_dir),
             app_config: None,
+            surface_files: Default::default(),
         }
         .prepare()?;
         if let Some(client) = prepared.client() {

@@ -165,6 +165,29 @@ describe("surface client runtime", () => {
     expect(host.invokeHost).toBeUndefined();
   });
 
+  it("hands a file over in parts and resolves with the host's hash", async () => {
+    const host = initialize("i-files");
+    const bytes = new Uint8Array(524288 + 3).fill(65);
+    // jsdom has no Blob.arrayBuffer.
+    const file = {
+      size: bytes.length,
+      slice: (start: number, end: number) => ({ arrayBuffer: async () => bytes.slice(start, end).buffer }),
+    };
+    const seen: unknown[] = [];
+    const pending = host.files.put(file, (status: unknown) => seen.push(status));
+    for (const [offset, length] of [[0, 524288], [524288, 3]]) {
+      const { requestId, op } = await nextFrameRequest();
+      expect(op.kind).toBe("put-file-part");
+      expect([op.part.offsetBytes, op.part.totalBytes, atob(op.part.contentBase64).length])
+        .toEqual([offset, bytes.length, length]);
+      const received = offset + length;
+      const result = { received_bytes: received, total_bytes: bytes.length, sha256: received === bytes.length ? "hash" : null };
+      fromHost({ protocol: SURFACE_BRIDGE_PROTOCOL, v: SURFACE_BRIDGE_VERSION, type: "response", requestId, ok: true, result });
+    }
+    await expect(pending).resolves.toMatchObject({ sha256: "hash" });
+    expect(seen).toHaveLength(2);
+  });
+
   it("relays extension events and publishes extension state", async () => {
     const host = initialize("i-extension");
     const received: unknown[] = [];

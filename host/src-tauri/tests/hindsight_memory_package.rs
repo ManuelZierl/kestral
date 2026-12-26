@@ -19,4 +19,6 @@ fn hindsight_memory_reference_package_passes_host_inspection() {
     let inspection =
         result.expect("Hindsight Memory must satisfy Kestral's authoritative package contract");
     assert_eq!(inspection.id, "com.ma-zierl.hindsight-memory");
+    let secrets: Vec<_> = inspection.secrets.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(secrets, ["hindsight_api_key"]);
 }

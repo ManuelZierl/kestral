@@ -34,6 +34,11 @@
       "../provider-worker/runtime/node*": "provider-worker/runtime/",
       "../provider-worker/runtime/LICENSE": "provider-worker/runtime/LICENSE"
     },
+    "linux": {
+      "deb": {
+        "recommends": ["gstreamer1.0-plugins-bad"]
+      }
+    },
     "windows": {
       "nsis": {
         "installMode": "currentUser"

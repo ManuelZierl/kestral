@@ -47,10 +47,10 @@ the 0.1 series.
 5. If a valid signature uses an unknown key, compare the shown key ID with the
    publisher's through a trusted channel before choosing **Trust key**. Trust is scoped to that app identity.
 6. Choose **Install app** to continue. A fresh install does not repeat the same
-   declarations in a second diff. Trusted chrome shows the app's own permissions
-   as one checklist before the kernel commits the app. What other apps such as
-   Chat may do with it follows as one checklist per app; the review lists those
-   as **Let Chat use …**. The outcome appears below the buttons, with technical
+   declarations in a second diff. Trusted chrome shows one checklist before the
+   app is installed: the app's own permissions, and as **Let Chat use …** what
+   other apps such as Chat may do with it. You choose each one separately. If the
+   installation fails, none of them is granted. The outcome appears below the buttons, with technical
    details of a failure under **Details**.
 
 Reviewing exactly the installed files says **This version is already
@@ -70,8 +70,10 @@ The install record retains app/version identity, package and manifest digests,
 install time, host-version floor, active state, and verified code revisions. It
 does not persist the approved permission subset separately. Declared secret
 names appear during review, but values are entered later through the app's
-host-owned settings and secret UI; secret values are never part of a package or
-install record.
+host-owned settings under **Settings → Apps**; secret values are never part of a
+package or install record. Uninstalling keeps them unless you choose **Also
+delete stored secrets**. A kept secret is available again to an app you install
+later under the same ID.
 
 For `data.kind = "host-managed"`, review explains direct owning-screen access,
 delegated grants and Runs, retention, reinstall, and explicit purge behavior.
@@ -116,8 +118,9 @@ Kestral shows capability, permission, surface, backend, and version changes
 before applying it. The review also shows any app-data format change and marks a
 publisher-declared destructive migration. Higher versions are updates. Lower
 versions require explicit acknowledgement and are refused when current data
-would require an undeclared reverse migration. A same-version package with
-different bytes is rejected as a version conflict.
+would require an undeclared reverse migration. A package with the installed
+version number but different files is refused: a changed app needs a new version
+number. Uninstall the app first to install such files anyway.
 
 Prior code revisions are retained for an explicit revert. The card lists them
 under **Versions kept**, marks the installed one and offers **Review revert to**
@@ -153,7 +156,7 @@ still shown again. Removed capabilities lose their grants.
 |---|---|
 | **Active** | The app is running. Permissions you have not granted are counted on the card; actions that need them are refused. **Review permissions** opens them. |
 | **Disabled** | You switched the app off. |
-| **Failed to start** | The app is installed but its backend did not start. The card gives the reason and **Retry**, which starts the same inspected version again and asks only for permissions that are still missing. |
+| **Failed to start** | The app is installed but its backend did not start. The card gives the reason and **Retry**, which starts the same inspected version again. Granted permissions stay, and it does not ask again for one you refused or revoked. |
 
 An **Unsandboxed** badge stays on an app whose native code runs with the full
 access of your user account, including a tool server you connected without

@@ -94,6 +94,9 @@ test("authority defaults are explicit and conservative", async () => {
     assert.equal(properties._kestral, undefined, `${capability.name} never declares the host binding as user input`);
     if (properties.thread_id) assert.equal(properties.thread_id["x-kestral-host-input"], "current-chat-thread-id", `${capability.name} honours the live conversation's memory switch`);
   }
+  // Only this point tells a contributor which identity a conversation has.
+  assert.deepEqual(manifest.manifest.extension_contributions, [{ target_app: "chat", extension_point: "thread-principal-actions", contract_version: 1, surface: "conversation-memory" }]);
+  assert.deepEqual(manifest.manifest.connectors.flatMap((connector) => connector.secret_names), ["hindsight_api_key"]);
   assert.equal(manifest.backend.authority_mode, "unsandboxed", "the package does not claim a sandbox the host cannot prove");
   assert.deepEqual(manifest.manifest.surfaces.flatMap((surface) => surface.ui.connect_src), [], "surfaces have no network access");
 });

@@ -395,10 +395,10 @@ impl StdioTransport {
     ) -> Result<(), McpError> {
         let mut bytes = serde_json::to_vec(&message)
             .map_err(|error| McpError::Protocol(format!("serialize JSON-RPC message: {error}")))?;
-        if bytes.len() > crate::transport::MAX_MESSAGE_BYTES {
+        if bytes.len() > crate::transport::MAX_OUTBOUND_BYTES {
             return Err(McpError::Protocol(format!(
                 "outbound JSON-RPC message exceeded {} bytes",
-                crate::transport::MAX_MESSAGE_BYTES
+                crate::transport::MAX_OUTBOUND_BYTES
             )));
         }
         bytes.push(b'\n');

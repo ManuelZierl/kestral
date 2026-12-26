@@ -6,12 +6,17 @@ const NAMESPACE = { type: "string", pattern: "^[a-z0-9][a-z0-9-]{0,47}$" };
 // Ordinary Chat threads act as `chat`; a named identity acts as its own
 // `identity.<uuid>` kernel principal.
 export const PRINCIPAL_PATTERN = "^(chat|identity\\.[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$";
+// `sync_thread` and `set_thread_policy` take the principal Kestral states in
+// Chat's `thread-principal-actions` context; the card passes it on unchanged.
 const PRINCIPAL = { type: "string", pattern: PRINCIPAL_PATTERN };
 const BANK_ID = { type: "string", pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$" };
 const THREAD_ID = { type: "string", minLength: 1, maxLength: 256 };
 const CHAT_THREAD_ID = { ...THREAD_ID, "x-kestral-host-input": "current-chat-thread-id" };
 const DOCUMENT_ID = { type: "string", minLength: 1, maxLength: 256 };
 const MEMORY_ID = { type: "string", minLength: 1, maxLength: 128 };
+// Hindsight sets no limit, and a memory whose text did not fit could never be
+// forgotten, so only the host's own input limit applies.
+const STORED_TEXT = { type: "string" };
 const ARTIFACT_ID = { type: "string", minLength: 1, maxLength: 128 };
 const QUERY = { type: "string", minLength: 1, maxLength: 2000 };
 const SCALAR = { type: ["string", "number", "integer", "boolean"] };
@@ -133,18 +138,18 @@ export const TOOLS = [
   },
   {
     name: "correct_memory",
-    description: "Replace the text of one stored memory with a correction.",
+    description: "Replace the text of one stored memory with a correction. State its exact stored text in current_text, so that the owner sees which memory changes; any other text is refused.",
     effect: "external-write",
     input_schema: strict(
-      { namespace: NAMESPACE, memory_id: MEMORY_ID, text: { type: "string", minLength: 1, maxLength: 4000 }, reason: { type: "string", maxLength: 500 } },
-      ["namespace", "memory_id", "text"],
+      { namespace: NAMESPACE, memory_id: MEMORY_ID, current_text: STORED_TEXT, text: { type: "string", minLength: 1, maxLength: 4000 }, reason: { type: "string", maxLength: 500 } },
+      ["namespace", "memory_id", "current_text", "text"],
     ),
   },
   {
     name: "forget_memory",
-    description: "Retire one stored memory so it is no longer recalled. Hindsight keeps an archived audit copy; forget its source to erase it.",
+    description: "Retire one stored memory so it is no longer recalled. Hindsight keeps an archived audit copy; forget its source to erase it. State the memory's exact stored text, so that the owner sees which memory is retired; any other text is refused.",
     effect: "destructive",
-    input_schema: strict({ namespace: NAMESPACE, memory_id: MEMORY_ID, reason: { type: "string", maxLength: 500 } }, ["namespace", "memory_id"]),
+    input_schema: strict({ namespace: NAMESPACE, memory_id: MEMORY_ID, text: STORED_TEXT, reason: { type: "string", maxLength: 500 } }, ["namespace", "memory_id", "text"]),
   },
   {
     name: "forget_source",
@@ -181,25 +186,26 @@ export const TOOLS = [
   },
   {
     name: "sync_thread",
-    description: "Store the current Chat conversation (capture) and return recalled context for its next turn (recall), unless memory is off for that conversation. With retract_context, return a newer context revision for withdrawing earlier recalled context when recall does not run.",
+    description: "Store the current Chat conversation in a namespace of its own principal (capture) and return recalled context for its next turn (recall), unless memory is off for that conversation or its identity has no namespace. With retract_context, return a newer context revision for withdrawing earlier recalled context when recall does not run.",
     effect: "external-write",
     input_schema: strict(
       {
         thread_id: THREAD_ID,
+        principal: PRINCIPAL,
         title: { type: "string", maxLength: 200 },
         capture: { type: "boolean" },
         recall: { type: "boolean" },
         messages: { type: "array", maxItems: 500, items: CHAT_MESSAGE },
         retract_context: { type: "boolean" },
       },
-      ["thread_id", "title", "capture", "recall", "messages"],
+      ["thread_id", "principal", "title", "capture", "recall", "messages"],
     ),
   },
   {
     name: "set_thread_policy",
-    description: "Turn memory off or on for one Chat conversation, or bind it to a namespace.",
+    description: "Turn memory off or on for one Chat conversation, or bind it to a namespace of its own principal.",
     effect: "local-write",
-    input_schema: strict({ thread_id: THREAD_ID, excluded: { type: "boolean" }, namespace: { anyOf: [NAMESPACE, { type: "null" }] } }, ["thread_id"]),
+    input_schema: strict({ thread_id: THREAD_ID, principal: PRINCIPAL, excluded: { type: "boolean" }, namespace: { anyOf: [NAMESPACE, { type: "null" }] } }, ["thread_id", "principal"]),
   },
   {
     name: "memory.query",

@@ -509,3 +509,62 @@ fn an_impossible_edit_keeps_the_pinned_model_grant() {
     drop(host);
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+fn an_engine_turned_on_after_a_restart_asks_again_except_for_refused_permissions() {
+    let (path, host) = host_with_models("identity-engine-restart");
+    let identity = block_on(create(
+        host.identities.clone(),
+        misleading("Finance", LOCAL),
+    ))
+    .unwrap();
+    let holder = identity_app_id(&identity.id);
+    let engine = agent_worker::test_agent_app_id();
+    let model = llm_provider::llm_provider_app_id();
+    {
+        let mut kernel = host.kernel.lock().unwrap();
+        let pinned = kernel
+            .grants_for(&holder)
+            .iter()
+            .find(|grant| grant.scope.provider() == &model)
+            .unwrap()
+            .grant_id
+            .clone();
+        host.permission_memory.revoke(&mut kernel, &pinned).unwrap();
+        // Turning an app off removes it from the kernel, with every permission to use it.
+        kernel.uninstall(&engine).unwrap();
+    }
+    drop(host);
+
+    let reopened = build_test_host(path.clone()).unwrap();
+    let holds = |provider: &AppId| {
+        reopened
+            .kernel
+            .lock()
+            .unwrap()
+            .grants_for(&holder)
+            .iter()
+            .any(|grant| grant.scope.provider() == provider)
+    };
+    block_on(rebind(reopened.identities.clone())).unwrap();
+    {
+        let mut kernel = reopened.kernel.lock().unwrap();
+        let stub: CapabilityHandler = Box::new(|_, _| panic!("no engine run is expected"));
+        let token = kernel
+            .prepare_install(
+                agent_worker::test_agent_sealed_manifest(),
+                BTreeMap::from([(CapabilityName::new("agent.run"), stub)]),
+            )
+            .unwrap();
+        kernel.commit_install(token.await_approval()).unwrap();
+    }
+    assert!(!holds(&engine));
+    block_on(restore_for_engine(&reopened.identities, engine.as_str())).unwrap();
+    assert!(holds(&engine));
+    assert!(
+        !holds(&model),
+        "a revoked permission is not asked for again"
+    );
+    drop(reopened);
+    std::fs::remove_dir_all(path).unwrap();
+}

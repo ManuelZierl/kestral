@@ -90,11 +90,20 @@ test("a draft kept for this tab survives a discarded page", async ({ chat }) => 
 test("a backend restart is reported and never repeats the work", async ({ chat, context, kestral }) => {
   await send(chat, "slow answer across a restart");
   await expect(answer(chat, "slow answer across a restart")).toBeVisible();
+  await composer(chat).fill("half a thought");
   await kestral.restartBackend();
   // Sessions end with the host process, so the owner signs in again.
   await expect(chat.getByRole("heading", { name: "Connect to your host" })).toBeVisible({ timeout: 30_000 });
   await kestral.signIn(chat);
   kestral.cookies = await context.cookies(`${kestral.origin}/api`);
   await expect(chat.getByRole("button", { name: "Send again" })).toBeVisible();
+  // The same passkey gets its unsent text back.
+  await expect(composer(chat)).toHaveValue("half a thought");
+  await expect(chat.locator(".entry.user").getByText("slow answer across a restart", { exact: true })).toBeVisible();
+  expect(runs(kestral.model.prompts, "slow answer across a restart")).toBe(1);
+
+  // The interrupted message does not block the chat.
+  await send(chat, "after the restart");
+  await expect(answer(chat, "after the restart")).toBeVisible();
   expect(runs(kestral.model.prompts, "slow answer across a restart")).toBe(1);
 });

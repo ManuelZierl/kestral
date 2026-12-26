@@ -59,6 +59,24 @@
       dispatchOp(op, resolve, reject, onProgress);
     });
   }
+  function base64(buffer) {
+    var bytes = new Uint8Array(buffer), binary = "";
+    for (var i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 32768));
+    return btoa(binary);
+  }
+  // Sends a file to the host in parts and resolves once the host holds all of it.
+  function putFile(file, onProgress) {
+    var PART = 524288;
+    function next(offset) {
+      return file.slice(offset, offset + PART).arrayBuffer().then(function (buffer) {
+        return requestOp({ kind: "put-file-part", part: { offsetBytes: offset, totalBytes: file.size, contentBase64: base64(buffer) } });
+      }).then(function (status) {
+        if (typeof onProgress === "function") { try { onProgress(status); } catch (_) {} }
+        return status.sha256 ? status : next(status.received_bytes);
+      });
+    }
+    return next(0);
+  }
   function applyTheme(theme, variables) {
     if (theme !== "light" && theme !== "dark") return;
     ctx.theme = theme;
@@ -169,6 +187,11 @@
         commitBatch: function (request) { return requestOp({ kind: "data-v2", request: { kind: "commit-batch", mutationId: String(request.mutationId), batchId: String(request.batchId) } }); },
         abortBatch: function (request) { return requestOp({ kind: "data-v2", request: { kind: "abort-batch", mutationId: String(request.mutationId), batchId: String(request.batchId) } }); }
       }
+    },
+    files: {
+      resources: function () { return requestOp({ kind: "list-file-resources" }); },
+      put: putFile,
+      read: function (request, goal) { return requestOp({ kind: "read-file", request: { resourceId: String(request.resourceId), relativePath: request.relativePath ? String(request.relativePath) : null, maxBytes: request.maxBytes, goal: goal || "" } }); }
     },
     listArtifacts: function () { return requestOp({ kind: "list-artifacts" }); },
     listEvents: function () { return requestOp({ kind: "list-events" }); },

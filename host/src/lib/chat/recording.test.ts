@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { record } from "./recording";
 
 class Recorder {
-  static isTypeSupported(type: string) { return type === "audio/webm"; }
+  static isTypeSupported(type: string): boolean { return type === "audio/webm"; }
   state = "inactive";
   onstop?: () => void;
   ondataavailable?: (event: {data: Blob}) => void;
@@ -58,4 +58,65 @@ it("ends active capture and discards buffered data on cancellation", async () =>
   const controller = new AbortController();
   await expect(record(controller.signal, () => controller.abort())).rejects.toMatchObject({ name: "AbortError" });
   expect(stop).toHaveBeenCalledOnce();
+});
+
+it("records WebKitGTK MP4 with Opus and a complete last fragment", async () => {
+  const requested: string[] = [];
+  class WebKitRecorder extends Recorder {
+    static isTypeSupported(type: string): boolean { return type.startsWith("audio/mp4"); }
+    constructor(_stream: unknown, options: { mimeType: string }) {
+      super();
+      requested.push(options.mimeType);
+    }
+  }
+  vi.stubGlobal("MediaRecorder", WebKitRecorder);
+  vi.stubGlobal("navigator", { mediaDevices: {
+    getUserMedia: async () => ({ getTracks: () => [{ stop: vi.fn() }] }),
+  } });
+  vi.useFakeTimers();
+  try {
+    const stopped = vi.spyOn(WebKitRecorder.prototype, "stop");
+    const result = record(new AbortController().signal, finish => finish());
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(stopped, "the last fragment is not complete yet").not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(500);
+    const clip = await result;
+    expect(requested).toEqual(["audio/mp4;codecs=opus"]);
+    expect(clip.mime_type).toBe("audio/mp4");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("hands WebKitGTK recordings to providers as Ogg", async () => {
+  const box = (type: string, ...body: number[]) => [0, 0, 0, 8 + body.length, ...new TextEncoder().encode(type), ...body];
+  const mp4 = [
+    ...box("moof", ...box("traf", ...box("tfhd", 0, 0, 0, 0x10, 0, 0, 0, 1, 0, 0, 0, 2), ...box("trun", 0, 0, 0, 0, 0, 0, 0, 1))),
+    ...box("mdat", 0xfc, 7),
+  ];
+  class WebKitRecorder extends Recorder {
+    static isTypeSupported(type: string): boolean { return type.startsWith("audio/mp4"); }
+    override stop() {
+      this.state = "inactive";
+      this.ondataavailable?.({ data: new Blob([Uint8Array.from(mp4)]) });
+      this.onstop?.();
+    }
+  }
+  vi.stubGlobal("MediaRecorder", WebKitRecorder);
+  vi.stubGlobal("navigator", { mediaDevices: {
+    getUserMedia: async () => ({ getTracks: () => [{ stop: vi.fn() }] }),
+  } });
+  const clip = await record(new AbortController().signal, finish => finish());
+  expect(clip.mime_type).toBe("audio/ogg");
+  expect(atob(clip.audio_base64)).toMatch(/^OggS[^]*OpusHead[^]*OpusTags/);
+});
+
+it("asks the shell for access after the format check and before opening the microphone", async () => {
+  const order: string[] = [];
+  vi.stubGlobal("MediaRecorder", Recorder);
+  vi.stubGlobal("navigator", { mediaDevices: {
+    getUserMedia: async () => { order.push("microphone"); return { getTracks: () => [{ stop: vi.fn() }] }; },
+  } });
+  await record(new AbortController().signal, stop => stop(), async () => { order.push("access"); });
+  expect(order).toEqual(["access", "microphone"]);
 });

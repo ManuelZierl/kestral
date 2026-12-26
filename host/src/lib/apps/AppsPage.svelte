@@ -17,6 +17,7 @@
   import SurfaceRenderer from "$lib/apps/SurfaceRenderer.svelte";
   import { missingRequestedCapabilities } from "$lib/apps/appMetadata";
   import { hasUsableFocusedApp } from "$lib/apps/appReadiness";
+  import { openAppPermissions } from "$lib/stores/navigation";
   import { standaloneSurfaces } from "$lib/apps/standaloneSurfaces";
   import { grants } from "$lib/stores/grants";
   import { activeAppId, currentTab, hostInitialized } from "$lib/stores/hostState";
@@ -38,7 +39,8 @@
   const ownApps = $derived(managedApps.filter((app) => !app.bundled));
   const bundledApps = $derived(managedApps.filter((app) => app.bundled));
   const failedApps = $derived(managedApps.filter((app) => !app.bundled && app.status === "failed"));
-  const needsFocusedApp = $derived(!hasUsableFocusedApp(managedApps));
+  // The first-app card brings the page's buttons itself.
+  const showFirstApp = $derived(loaded && !showInstaller && !hasUsableFocusedApp(managedApps));
 
   function scheduleBusyRetry() {
     if (!mounted || retryTimer !== null) return;
@@ -161,8 +163,9 @@
       <p class="load-error" role="alert">Could not load apps: {error}</p>
     {/if}
     {#if missing.length > 0 && refusalNotices === 0}
-      <p class="permissions-warning" role="status">
-        {missing.length} permission{missing.length === 1 ? "" : "s"} needed — review this app under Apps.
+      <p class="permissions-note" role="status">
+        {missing.length} permission{missing.length === 1 ? "" : "s"} not granted. The app is running; actions that need {missing.length === 1 ? "it" : "them"} are refused.
+        <button type="button" onclick={() => openAppPermissions(activeApp.manifest.app_id)}>Review permissions</button>
       </p>
     {/if}
     {#if $activeAppId === "routines"}
@@ -187,12 +190,14 @@
         <h2>Apps</h2>
         <p class="intro">Install focused AI apps for the work you actually do. Each app keeps its own interface and only gets the permissions you approve.</p>
       </div>
-      <div class="header-actions">
-        <button type="button" onclick={() => { showInstaller = !showInstaller; }} aria-expanded={showInstaller}>
-          {showInstaller ? "Close installer" : "Add app"}
-        </button>
-        <button class="secondary" type="button" onclick={() => void openExternal(developerGuideUrl)}>Build your own</button>
-      </div>
+      {#if !showFirstApp}
+        <div class="header-actions">
+          <button type="button" onclick={() => { showInstaller = !showInstaller; }} aria-expanded={showInstaller}>
+            {showInstaller ? "Close installer" : "Install an app"}
+          </button>
+          <button class="secondary" type="button" onclick={() => void openExternal(developerGuideUrl)}>Build your own</button>
+        </div>
+      {/if}
     </header>
 
     {#if showInstaller}
@@ -220,7 +225,7 @@
       </section>
     {/if}
 
-    {#if loaded && needsFocusedApp}
+    {#if showFirstApp}
       <section class="first-app" aria-labelledby="first-app-title">
         <div>
           <p class="eyebrow">Start here</p>
@@ -231,7 +236,7 @@
         </div>
         <div class="first-app-actions">
           <button class="primary" type="button" onclick={() => { showInstaller = true; }}>Install an app</button>
-          <button type="button" onclick={() => void openExternal(developerGuideUrl)}>Create a focused app</button>
+          <button type="button" onclick={() => void openExternal(developerGuideUrl)}>Build your own</button>
         </div>
         <p class="trust-note">Before installation, Kestral inspects the package without running it and shows the permissions it requests.</p>
       </section>
@@ -293,7 +298,7 @@
   .status { margin: 0; }
   .load-error { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; margin: 0; color: var(--color-danger-text); }
   .app-screen { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
-  .permissions-warning { margin: 0.75rem 1rem; padding: 0.5rem 0.65rem; border: 1px solid var(--color-warning-border); border-radius: 10px; background: var(--color-warning-soft); color: var(--color-warning-text); font-size: 0.85rem; }
+  .permissions-note { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; margin: 0.75rem 1rem; color: var(--color-text-muted); font-size: 0.85rem; }
 
   @media (max-width: 40em) {
     .header-actions, .first-app-actions { width: 100%; }

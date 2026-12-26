@@ -57,7 +57,8 @@ authority. A sandboxed app surface does not sandbox its backend.
 - **Informed per-use approval:** trusted chrome receives a preparation-time
   snapshot of the provider's capability description and declared effect, the
   exact requested data scope, and up to the first 4 KB of the validated JSON
-  input. A larger input is visibly marked as truncated. The input preview is
+  input. A larger input is visibly marked as truncated, and the owner can load
+  the complete input from the pending approval while it waits. The input is
   carried only by the pending approval and is not copied into the ledger. In
   remote mode the replay feed stores only a wake-up ID; the full prompt comes
   from the authoritative current-pending endpoint.
@@ -72,6 +73,17 @@ authority. A sandboxed app surface does not sandbox its backend.
   size. These statements are derived by the host from the validated input and
   are not copied into the ledger or the stored approval. Whether a file exists
   is read when the question is asked and can change before the write.
+- **One stored entry of an app:** when a request is about a single record or
+  document that Kestral stores for an app, the dialog and
+  **Settings → Permissions** quote its fields from the host's store. The host
+  does not know which field is a title. It shows up to eight readable fields,
+  each on one line of at most 200 characters, as plain text that the app
+  stored, and says what it leaves out: shortened values, further or nested
+  fields, and a document's content. The text is app data, not a statement by
+  Kestral. Only the owner's window can ask for it. It is not written to the
+  ledger, the event feed or notices. A missing entry, or one that cannot be
+  read at that moment, is named as such and does not delay the decision. The
+  entry can change before the action runs.
 - **Conservative custom-surface confirmation:** an iframe message alone cannot
   prove a human gesture. The host frame requires a physical confirmation in
   host-owned UI before forwarding every own-provider `read-only`/`local-write`
@@ -79,6 +91,20 @@ authority. A sandboxed app surface does not sandbox its backend.
   synthesize that confirmation. It is a frontend guard rather than a single-use
   attestation consumed by the kernel, and it does not verify provider-declared
   effects. A separate trusted approval can therefore follow this confirmation.
+- **Files on an app's page:** a surface can list only the registered files and
+  folders its app holds an active File Broker grant for, without host paths. It
+  can have one of them read, which is an ordinary File Broker action with its own
+  grant check and approval, and gets the size and SHA-256 but not the content.
+  The host keeps the content in memory for that open surface and hands it only to
+  a capability of the same app that opted in, when an action names that hash. The
+  host confirmation of that action says that a file is sent, with its size, and
+  with its name if it came from the File Broker; the name of a file chosen in the
+  page is only the page's word. A file the page did not just hand over is called
+  that. A capability that writes outside or deletes cannot take a file this way.
+  Both actions are separate Runs, and the recorded input identifies the content
+  by its hash. A file is dropped when its page closes, its app is turned off, or
+  after ten minutes without use. Revoking the read permission does not take back
+  a file that was already read.
 - **Scoped audit:** invocation and approval records identify the exact requested
   data scope, not only the broader grant that covered it.
 - **Broad resource grants stay explicit:** an `all-resources` grant covers every
@@ -124,6 +150,17 @@ authority. A sandboxed app surface does not sandbox its backend.
   names, and broker-filtered snapshots expose values only to the authorized
   invocation boundary. Clearing a secret applies to later invocations; it does
   not revoke a value already copied into an in-flight invocation snapshot.
+- **Packaged backend secrets:** a packaged stdio backend receives the values
+  the owner stored for the secret names its own manifest declares. They come
+  from the broker snapshot of the invocation being served and travel over that
+  process's private pipe with the call, never in its environment, arguments,
+  capability input, Run records, or a surface. Packaged HTTP endpoints receive
+  none. The host removes verbatim copies from results and errors before they
+  become Run output or artifacts. This is protection against accidents: a
+  backend that holds a secret can encode it, write it to disk or its error
+  stream, or send it anywhere its operating-system authority allows. Entering
+  a secret therefore trusts that app, and every later update you accept for the
+  same app ID, with the value.
 - **MCP client credentials:** static HTTP header values are host-adapter state
   in the OS credential vault. They are resolved only for an explicit connect,
   marked sensitive in the HTTP client, applied to every request, and never
@@ -140,6 +177,17 @@ authority. A sandboxed app surface does not sandbox its backend.
   on replacement, disable, or uninstall. The iframe remains opaque-origin and
   communicates only through the source-, instance-, schema-, and binding-checked
   surface bridge.
+- **Microphone access:** only the Kestral shell can open the microphone, for
+  Chat dictation. In the desktop app the host answers the webview's permission
+  request itself on Windows and Linux: it allows one audio-only request from
+  the shell document within ten seconds of a **Dictate** press, refuses every
+  other microphone request, and stores no permission. No second dialog appears,
+  so the press is the consent; the shell is trusted to report it. A macOS build,
+  which Kestral does not ship, has no such check. WebKitGTK remembers an allowed
+  request until the page reloads, so on Linux the shell document could record
+  again before then without another press. App frames have an opaque origin and
+  an empty `allow` attribute, and the webviews refused them even while the
+  shell's permission was armed. In a browser, the browser owns the permission.
 - **Chat message presenters:** a `message-presentation` surface renders
   app-authored content *in place of* the assistant answer. Kestral does not
   check that this content faithfully represents the answer: a presenter can
@@ -248,11 +296,15 @@ Backend-only mode uses SSH-created one-time pairing codes to register WebAuthn
 passkeys. A successful passkey assertion creates an opaque, short-lived,
 server-side owner session represented by an `HttpOnly`, `SameSite=Strict`
 cookie. Pairing codes are stored only as digests, consumed before registration,
-and expire after ten minutes; ceremony state never goes to the client. The
-session still confers complete owner authority over the remote command surface
-and is suitable only for a paired trusted owner console. Apps and integrations
-use grants and capability-scoped MCP exports; owner authentication is never an
-app authority mechanism.
+and expire after ten minutes; ceremony state never goes to the client. Without
+sign-in, the backend reveals only whether a passkey is registered and which
+address it accepts; a page of another origin is refused without details. A
+signed-in browser also learns a stable public identifier of its passkey. It uses
+it to give kept unsent text back only to the passkey that wrote it, and it
+authenticates nothing. The session still confers complete owner authority over
+the remote command surface and is suitable only for a paired trusted owner
+console. Apps and integrations use grants and capability-scoped MCP exports;
+owner authentication is never an app authority mechanism.
 
 Serving the frontend, HMR, and `/api` through one development origin changes
 only the transport topology. Vite proxies API requests to the loopback backend;

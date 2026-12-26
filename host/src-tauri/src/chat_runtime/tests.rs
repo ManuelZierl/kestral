@@ -54,6 +54,21 @@ fn each_provider_failure_cause_has_its_own_sentence() {
 }
 
 #[test]
+fn provider_wording_is_never_read_as_a_cancel_or_a_timeout() {
+    for wording in [
+        "Your subscription was cancelled",
+        "quota deadline exceeded, timed out",
+        "kernel busy",
+    ] {
+        let error = format!("LLM call failed: provider_auth: {wording}");
+        assert!(!was_cancelled(&error));
+        assert!(user_facing_chat_error(&error, false).contains("refused the API key"));
+    }
+    assert!(was_cancelled("chat request cancelled"));
+    assert!(was_cancelled("LLM call failed: LLM request cancelled"));
+}
+
+#[test]
 fn the_tool_call_remark_appears_only_when_tools_ran() {
     let error = "LLM call failed: provider_server: unavailable";
     assert!(user_facing_chat_error(error, true).ends_with("remain in the run history."));

@@ -20,7 +20,7 @@ import type { Artifact, ChatMessageView, GrantView, LedgerRecord } from "$lib/ap
 import { artifacts, artifactsLoaded } from "$lib/stores/artifacts";
 import { grants, grantsLoaded } from "$lib/stores/grants";
 import { currentTab, records, recordsLoaded } from "$lib/stores/hostState";
-import { artifactTarget } from "$lib/stores/navigation";
+import { artifactTarget, permissionTarget } from "$lib/stores/navigation";
 import { TEXT_ANNOTATION_CONTRACT, TEXT_MARKS_KIND } from "./messageAnnotations";
 import type { ReadingOpportunityReport } from "./chatReadingOpportunity";
 import { splitMessageParts } from "./messageParts";
@@ -123,6 +123,28 @@ describe("ChatMessage", () => {
     expect(screen.getByText("hi there")).toBeTruthy();
     expect(screen.queryByText("Thinking")).toBeNull();
     expect(screen.queryByText("Failed")).toBeNull();
+  });
+
+  it("opens the permissions of the identity whose run was refused, not Chat's", async () => {
+    records.set([{
+      sequence: 1,
+      recorded_at: "",
+      event: {
+        kind: "invocation-refused",
+        run_id: "run-1",
+        capability: { provider: "engine", capability: "agent.run" },
+        reason: "revoked",
+        data_scope: { kind: "none" },
+      },
+    }]);
+    recordsLoaded.set(true);
+    render(ChatMessage, {
+      message: message({ status: "failed", run_id: "run-1" }),
+      permissionHolder: "identity-1",
+    });
+
+    await fireEvent.click(screen.getByRole("button", { name: "Open Permissions" }));
+    expect(get(permissionTarget)).toMatchObject({ kind: "app", appId: "identity-1" });
   });
 
   it("keeps provider reasoning collapsed until requested", () => {

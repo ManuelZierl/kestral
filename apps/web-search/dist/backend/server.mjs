@@ -8,7 +8,10 @@ import { pathToFileURL } from "node:url";
 
 // The host sends the owner's saved settings with every call under this key.
 export const CONFIG_META_KEY = "kestral/app-config";
-const BACKENDS = ["wikipedia", "stackoverflow", "searxng"];
+// The host sends this app's own stored secrets with every call under this key.
+export const SECRETS_META_KEY = "kestral/app-secrets";
+export const BRAVE_KEY = "brave_api_key";
+const BACKENDS = ["wikipedia", "stackoverflow", "searxng", "brave"];
 const LOOPBACK = ["localhost", "127.0.0.1"];
 
 export const defaults = Object.freeze({
@@ -31,8 +34,9 @@ export const settingsSchema = {
   type: "object", additionalProperties: false, required: Object.keys(defaults),
   properties: {
     backend: { type: "string", title: "Search service", enum: [...BACKENDS],
-      description: "Where searches are sent. searxng also needs the address below. Chat and the model cannot change it." },
+      description: "Where searches are sent. searxng also needs the address below, brave the API key saved in these settings. Chat and the model cannot change it." },
     searxng_url: { type: "string", title: "SearXNG address", maxLength: 2048,
+      "x-kestral-required-when": { backend: ["searxng"] },
       description: "Your SearXNG instance with JSON output enabled, used by the searxng service. Use https://, or http:// only for localhost." },
     max_results: { type: "integer", title: "Results per search", ...range("max_results") },
     timeout_seconds: { type: "integer", title: "Time limit in seconds", ...range("timeout_seconds") },
@@ -62,9 +66,9 @@ export const tools = [{
 
 /** Validate the owner's settings. A host that sends none gets the defaults. */
 export function settings(raw = defaults) {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Web Search settings are invalid");
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Web Search settings are invalid. Open them and save them again");
   const unknown = Object.keys(raw).find(key => !Object.hasOwn(defaults, key));
-  if (unknown) throw new Error(`Unknown Web Search setting: ${unknown}`);
+  if (unknown) throw new Error(`Unknown Web Search setting: ${unknown}. Open Web Search settings and save them again`);
   const config = { ...defaults, ...raw };
   if (!BACKENDS.includes(config.backend)) throw new Error(`Search service must be one of ${BACKENDS.join(", ")}`);
   for (const [key, [min, max]] of Object.entries(limits)) {
@@ -75,6 +79,14 @@ export function settings(raw = defaults) {
   if (typeof config.searxng_url !== "string") throw new Error("SearXNG address must be text");
   if (config.backend === "searxng") searxngBase(config.searxng_url);
   return config;
+}
+
+/** The owner's Brave key, or an error that never quotes it. */
+function braveKey(secrets) {
+  const key = typeof secrets?.[BRAVE_KEY] === "string" ? secrets[BRAVE_KEY].trim() : "";
+  if (!key) throw new Error("Save a Brave Search API key in Web Search settings");
+  if (!/^[\x21-\x7e]{8,512}$/.test(key)) throw new Error("The saved Brave Search API key is not valid");
+  return key;
 }
 
 function searxngBase(value) {
@@ -103,25 +115,28 @@ export function publicIPv4(ip) {
     && !(a === 203 && b === 0 && c === 113);
 }
 
+const NOT_PUBLIC = "Destination is not a public address, so nothing was sent. Choose another result, or check this computer's network settings";
+
 /**
- * One GET that never follows redirects. `ownerDestination` skips the public
- * address check, and is set only for the SearXNG address the owner configured.
+ * One GET that never follows redirects, so `headers` reach no other host.
+ * `ownerDestination` skips the public address check, and is set only for the
+ * SearXNG address the owner configured.
  */
-export function get(url, { signal, maxBytes, truncate = false, ownerDestination = false }) {
+export function get(url, { signal, maxBytes, truncate = false, ownerDestination = false, headers = {} }) {
   return new Promise((resolve, reject) => {
     // An address literal never reaches `lookup`, so check it here.
     const literal = url.hostname.replace(/^\[|\]$/g, "");
     if (!ownerDestination && isIP(literal) && !(isIP(literal) === 4 && publicIPv4(literal))) {
-      return reject(new Error("Destination is not a public address"));
+      return reject(new Error(NOT_PUBLIC));
     }
     const send = url.protocol === "https:" ? httpsRequest : httpRequest;
     const req = send(url, {
       signal, family: 4, agent: false,
-      headers: { "User-Agent": "KestralSearch/0.2 (https://github.com/ManuelZierl/kestral)", "Accept-Encoding": "identity" },
+      headers: { "User-Agent": "KestralSearch/0.3 (https://github.com/ManuelZierl/kestral)", "Accept-Encoding": "identity", ...headers },
       lookup(host, _, done) {
         lookup(host, 4, (error, ip) => {
           if (error) return done(error);
-          if (!ownerDestination && !publicIPv4(ip)) return done(new Error("Destination is not a public address"));
+          if (!ownerDestination && !publicIPv4(ip)) return done(new Error(NOT_PUBLIC));
           done(null, ip, 4);
         });
       },
@@ -149,8 +164,13 @@ export async function readBody(stream, maxBytes, truncate = false) {
   return Buffer.concat(chunks).subarray(0, maxBytes);
 }
 
+/** An answer that does not have the promised form. */
+class Unreadable extends Error {
+  constructor(what) { super(`${what}. The search service may have changed or have a problem. Try again later, or choose another one in Web Search settings`); }
+}
+
 function plain(value, limit) {
-  if (typeof value !== "string") throw new Error("Missing source text");
+  if (typeof value !== "string") throw new Unreadable("Missing source text");
   return value.slice(0, 8192).replace(/<[^>]{0,512}>/g, " ").replace(/\s+/g, " ").trim().slice(0, limit);
 }
 
@@ -177,6 +197,11 @@ function resultUrl(value) {
 }
 
 function searchRequest(config, query, limit) {
+  if (config.backend === "brave") {
+    const url = new URL("https://api.search.brave.com/res/v1/web/search");
+    url.search = new URLSearchParams({ q: query, count: limit, result_filter: "web", text_decorations: "false" });
+    return url;
+  }
   if (config.backend === "searxng") {
     const url = new URL("search", searxngBase(config.searxng_url));
     url.search = new URLSearchParams({ q: query, format: "json" });
@@ -192,23 +217,27 @@ function searchRequest(config, query, limit) {
 }
 
 function searchSources(backend, data, limit) {
-  if (data.error || data.error_id) throw new Error("The search provider declined this query");
-  if (backend === "searxng") {
-    if (!Array.isArray(data.results)) throw new Error("Invalid search result list");
-    return data.results.flatMap(result => {
+  if (!data || typeof data !== "object") throw new Unreadable("Invalid search result list");
+  if (data.error || data.error_id) throw new Error("The search provider declined this query. Reword it, or choose another search service in Web Search settings");
+  if (backend === "searxng" || backend === "brave") {
+    // Brave echoes the query but leaves `web` out when nothing matched.
+    const results = backend === "searxng" ? data.results : data.web ? data.web.results : data.query && [];
+    if (!Array.isArray(results)) throw new Unreadable("Invalid search result list");
+    return results.flatMap(result => {
       const url = result && typeof result === "object" ? resultUrl(result.url) : null;
       if (!url) return [];
+      const content = backend === "searxng" ? result.content : result.description;
       const title = typeof result.title === "string" ? plain(result.title, 240) : "";
-      const excerpt = typeof result.content === "string" ? plain(result.content, 900) : "";
+      const excerpt = typeof content === "string" ? plain(content, 900) : "";
       return [source(url.href, title || url.hostname, excerpt, url.hostname.slice(0, 100))];
     }).slice(0, limit);
   }
   const wiki = backend === "wikipedia";
   const pages = wiki ? data.query?.pages ?? (data.batchcomplete ? [] : null) : data.items;
-  if (!Array.isArray(pages)) throw new Error("Invalid search result list");
+  if (!Array.isArray(pages)) throw new Unreadable("Invalid search result list");
   return pages.slice(0, limit).map(page => {
     const key = wiki ? page.pageid : page.question_id;
-    if (!Number.isSafeInteger(key) || key < 1) throw new Error("Invalid source identifier");
+    if (!Number.isSafeInteger(key) || key < 1) throw new Unreadable("Invalid source identifier");
     const url = wiki ? `https://en.wikipedia.org/?curid=${key}` : `https://stackoverflow.com/questions/${key}`;
     return source(url, plain(page.title, 240), plain(wiki ? page.extract : page.body, 900),
       wiki ? "Wikipedia contributors" : plain(page.owner?.display_name ?? "Stack Overflow contributor", 100));
@@ -221,7 +250,13 @@ function parseJson(body) {
 }
 
 /** Say what the owner can do about a search the service did not answer. */
-function refusedSearch(backend, { status }) {
+function refusedSearch(backend, { status, body }) {
+  if (backend === "brave") {
+    // Brave answers an unknown key with 422 and this code, not with 401.
+    const badKey = status === 422 && body.includes("SUBSCRIPTION_TOKEN_INVALID");
+    if (badKey || status === 401 || status === 403) return "Brave Search refused the saved API key. Save a valid key in Web Search settings";
+    if (status === 429) return "The Brave Search rate limit or quota is used up. Try again later, or check your plan";
+  }
   if (backend === "searxng") {
     if (status === 403) return "SearXNG refused the request (HTTP 403). Add json under search: formats in its settings.yml, then restart it";
     if (status === 404) return "SearXNG has no search page at this address (HTTP 404). Check the SearXNG address in Web Search settings";
@@ -232,30 +267,45 @@ function refusedSearch(backend, { status }) {
   return `Search returned HTTP ${status}; redirects are disabled. Choose another search service in Web Search settings`;
 }
 
+const REACHING = ["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ECONNRESET", "ENETUNREACH", "EHOSTUNREACH", "ETIMEDOUT"];
+const CERTIFICATE = /CERT|SELF_SIGNED|UNABLE_TO_VERIFY/;
+
 /** Network and time limit failures with the step that fixes them. */
-function explain(error, config, signal) {
+export function explain(error, { config, signal, tool }) {
   if (signal.reason?.name === "TimeoutError") {
     return `No answer within ${config.timeout_seconds} seconds. Try again, or raise the time limit in Web Search settings`;
   }
-  if (["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ECONNRESET", "ENETUNREACH", "EHOSTUNREACH", "ETIMEDOUT"].includes(error.code)) {
-    const where = config.backend === "searxng" ? "Check that SearXNG runs and check its address in Web Search settings" : "Check this computer's network connection";
-    return `Could not connect (${error.code}). ${where}`;
+  const own = tool === "web.search" && config.backend === "searxng";
+  // Node gives every connection failure a text code; errors of this app have none.
+  if (typeof error.code === "string" && error.code !== "ABORT_ERR") {
+    const page = tool === "web.fetch" ? ", or choose another result" : "";
+    if (CERTIFICATE.test(error.code)) {
+      return `The security certificate was not accepted (${error.code}). ${own
+        ? "Give SearXNG a certificate this computer trusts, or use http:// if it runs on this computer"
+        : `Check this computer's date and time, and whether a proxy or antivirus checks its connections${page}`}`;
+    }
+    const failed = REACHING.includes(error.code) ? "Could not connect" : "The connection failed";
+    return `${failed} (${error.code}). ${own
+      ? "Check that SearXNG runs and check its address in Web Search settings, including http:// or https://"
+      : `Check this computer's network connection${page}`}`;
   }
   if (/^Response exceeded/.test(error.message)) return `${error.message}. Raise the response size limit in Web Search settings`;
   return error.message;
 }
 
-export async function search(input, { signal, config = settings(), fetch = get, seen = new Set() }) {
+export async function search(input, { signal, config = settings(), secrets, fetch = get, seen = new Set() }) {
   const { query, limit = config.max_results } = input;
   if (typeof query !== "string" || !query.trim() || Array.from(query).length > 240 ||
       !Number.isInteger(limit) || limit < 1 || limit > 5) {
-    throw new Error("Invalid public search query or limit");
+    throw new Error("Invalid public search query or limit. Use 1 to 240 characters and at most 5 results");
   }
   const count = Math.min(limit, config.max_results);
   const url = searchRequest(config, query, count);
+  const headers = config.backend === "brave"
+    ? { Accept: "application/json", "X-Subscription-Token": braveKey(secrets) } : undefined;
   signal.throwIfAborted();
   const response = await fetch(url, { signal, maxBytes: config.max_response_kib * 1024,
-    ownerDestination: config.backend === "searxng" });
+    ownerDestination: config.backend === "searxng", headers });
   signal.throwIfAborted();
   if (response.status !== 200) throw new Error(refusedSearch(config.backend, response));
   const sources = searchSources(config.backend, parseJson(response.body), count);
@@ -263,6 +313,7 @@ export async function search(input, { signal, config = settings(), fetch = get, 
   return { backend: config.backend, sources };
 }
 
+const ELSEWHERE = "Open it in your browser, or choose another result";
 const REDIRECTS = [301, 302, 303, 307, 308];
 const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'", nbsp: " " };
 
@@ -272,18 +323,87 @@ function entity(match, name) {
   return Number.isInteger(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : match;
 }
 
+// Landmarks that hold a site's own menus and notices rather than the page.
+const CHROME_TAGS = new Set(["nav", "aside", "footer", "header"]);
+const CHROME_ROLES = new Set(["navigation", "complementary", "contentinfo", "banner", "search"]);
+
+function landmark(name, tag) {
+  const role = /\srole\s*=\s*["']?([a-z]+)/i.exec(tag)?.[1].toLowerCase();
+  if (name === "main" || role === "main") return "main";
+  if (name === "article" || role === "article") return "article";
+  if (CHROME_ROLES.has(role) || (!role && CHROME_TAGS.has(name))) return "chrome";
+  return null;
+}
+
+/** Follow one open landmark by counting nested elements of the same name. */
+function step(region, name, closing) {
+  if (region?.name !== name) return region;
+  region.depth += closing ? -1 : 1;
+  return region.depth > 0 ? region : null;
+}
+
+/** The text between tags, marked with the landmarks that contain it. */
+function markedText(html) {
+  const parts = [];
+  let main = null;
+  let article = null;
+  let chrome = null;
+  // A landmark that is never closed must not hide the rest of the page.
+  const reveal = () => {
+    if (chrome) for (let i = chrome.start; i < parts.length; i += 1) parts[i].chrome = false;
+    chrome = null;
+  };
+  const add = text => {
+    if (text.trim()) parts.push({ text, main: Boolean(main), article: Boolean(article), chrome: Boolean(chrome) });
+  };
+  let end = 0;
+  for (const match of html.matchAll(/<(?:(\/?)([a-z][a-z0-9-]*)|[/!?])[^>]*(?:>|$)/gi)) {
+    add(html.slice(end, match.index));
+    end = match.index + match[0].length;
+    if (!match[2]) continue;
+    const [tag, slash, rawName] = match;
+    const name = rawName.toLowerCase();
+    const closing = slash === "/";
+    const wasMain = main;
+    chrome = step(chrome, name, closing);
+    main = step(main, name, closing);
+    article = step(article, name, closing);
+    if (wasMain && !main) reveal();
+    if (closing) continue;
+    const kind = landmark(name, tag);
+    if (kind === "main" && !main) {
+      reveal();
+      main = { name, depth: 1 };
+    } else if (kind === "article" && !article && !chrome) {
+      article = { name, depth: 1 };
+    } else if (kind === "chrome" && !chrome && !(name === "header" && (main || article))) {
+      chrome = { name, depth: 1, start: parts.length };
+    }
+  }
+  add(html.slice(end));
+  reveal();
+  return parts;
+}
+
 /**
- * Visible text of an HTML document; markup, scripts and styles are dropped.
- * Unclosed constructs run to the end of the text, which is right for a cut
- * page and keeps the scan linear for a hostile one.
+ * Readable text of an HTML document. Markup, scripts and styles are dropped,
+ * and the page's main content is preferred over its navigation when the page
+ * marks it. Unclosed constructs run to the end of the text, which is right
+ * for a cut page and keeps the scan linear for a hostile one.
  */
 export function pageText(html) {
-  return html
-    .replace(/<!--[^]*?(?:-->|$)|<(title|script|style|noscript|template|svg)\b[^]*?(?:<\/\1\s*>|$)/gi, " ")
-    .replace(/<[/!?a-z][^>]*(?:>|$)/gi, " ")
-    .replace(/&(#x[0-9a-f]{1,6}|#[0-9]{1,7}|[a-z]{2,6});/gi, entity)
-    .replace(/\s+/g, " ")
-    .trim();
+  const parts = markedText(html
+    .replace(/<!--[^]*?(?:-->|$)|<(title|script|style|noscript|template|svg)\b[^]*?(?:<\/\1\s*>|$)/gi, " "));
+  const read = keep => parts.filter(keep).map(part => part.text).join(" ")
+    .replace(/&(#x[0-9a-f]{1,6}|#[0-9]{1,7}|[a-z]{2,6});/gi, entity).replace(/\s+/g, " ").trim();
+  const all = read(() => true);
+  // An empty or token landmark is common on script-built pages; skip it.
+  const enough = Math.min(200, all.length / 4);
+  for (const keep of [part => part.main && !part.chrome, part => part.article && !part.chrome, part => !part.chrome]) {
+    const text = read(keep);
+    if (text && text.length >= enough) return text;
+  }
+  return all;
 }
 
 /** Read one page an earlier search returned, following same-site redirects only. */
@@ -299,7 +419,7 @@ export async function fetchPage(input, { signal, config = settings(), fetch = ge
     response = await fetch(url, { signal, maxBytes: config.max_response_kib * 1024, truncate: true });
     if (!REDIRECTS.includes(response.status)) break;
     if (hop === 3 || typeof response.location !== "string" || !URL.canParse(response.location, url)) {
-      throw new Error("Page redirected too often or without a valid location");
+      throw new Error(`Page redirected too often or without a valid location. ${ELSEWHERE}`);
     }
     const next = new URL(response.location, url);
     if (next.origin !== start.origin || next.username || next.password) {
@@ -308,12 +428,12 @@ export async function fetchPage(input, { signal, config = settings(), fetch = ge
     url = next;
   }
   signal.throwIfAborted();
-  if (response.status !== 200) throw new Error(`Page returned HTTP ${response.status}`);
+  if (response.status !== 200) throw new Error(`Page returned HTTP ${response.status}. ${ELSEWHERE}`);
   const type = response.type.split(";")[0].trim().toLowerCase();
-  if (type !== "text/html" && type !== "text/plain") throw new Error("Page is not HTML or plain text");
+  if (type !== "text/html" && type !== "text/plain") throw new Error(`Page is not HTML or plain text. ${ELSEWHERE}`);
   const raw = new TextDecoder().decode(response.body, { stream: true });
   const text = (type === "text/html" ? pageText(raw) : raw.replace(/\s+/g, " ").trim()).slice(0, config.max_page_characters);
-  if (!text) throw new Error("Page has no readable text");
+  if (!text) throw new Error(`Page has no readable text. ${ELSEWHERE}`);
   const heading = type === "text/html" ? /<title\b[^>]{0,512}>([^<]{0,2048})<\/title>/i.exec(raw.slice(0, 262144))?.[1] : undefined;
   const title = (heading ? pageText(heading) : "").slice(0, 240) || url.hostname;
   return { backend: "page", sources: [source(url.href, title, text.slice(0, 900), url.hostname.slice(0, 100), text)] };
@@ -333,7 +453,7 @@ export function serve(input = process.stdin, output = process.stdout) {
     const { id, method, params } = message;
     if (method === "notifications/cancelled") calls.get(params?.requestId)?.abort();
     if (id == null) return;
-    if (method === "initialize") return send(id, { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "web-search", version: "0.2.1" } });
+    if (method === "initialize") return send(id, { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "web-search", version: "0.3.1" } });
     if (method === "tools/list") return send(id, { tools });
     if (method === "ping") return send(id, {});
     const controller = new AbortController();
@@ -342,14 +462,15 @@ export function serve(input = process.stdin, output = process.stdout) {
     try {
       const handler = method === "tools/call" ? handlers[params?.name] : undefined;
       if (!handler) throw new Error("Unknown search tool");
-      if (calls.size) throw new Error("A search is already in progress");
+      if (calls.size) throw new Error("A search is already in progress. Wait for it, then try again");
       calls.set(id, controller);
       config = settings(params._meta?.[CONFIG_META_KEY]);
       signal = AbortSignal.any([controller.signal, AbortSignal.timeout(config.timeout_seconds * 1000)]);
-      const result = await handler(params.arguments ?? {}, { signal, config, seen });
+      const secrets = params._meta?.[SECRETS_META_KEY];
+      const result = await handler(params.arguments ?? {}, { signal, config, secrets, seen });
       send(id, { structuredContent: result, content: [{ type: "text", text: JSON.stringify(result) }] });
     } catch (error) {
-      send(id, { isError: true, content: [{ type: "text", text: `${action} failed: ${signal ? explain(error, config, signal) : error.message}` }] });
+      send(id, { isError: true, content: [{ type: "text", text: `${action} failed: ${signal ? explain(error, { config, signal, tool: params.name }) : error.message}` }] });
     } finally {
       if (calls.get(id) === controller) calls.delete(id);
     }
