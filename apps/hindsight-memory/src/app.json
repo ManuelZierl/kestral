@@ -1,7 +1,7 @@
 {
   "format_version": 1,
   "id": "com.ma-zierl.hindsight-memory",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "display_name": "Hindsight Memory",
   "description": "Durable, provider-independent memory backed by your own Hindsight server. Import ChatGPT, Claude, and Gemini history, optionally capture Kestral chats, and recall relevant context in any conversation.",
   "icon": {
