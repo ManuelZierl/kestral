@@ -9,6 +9,7 @@ import { hasErrorCode } from "$lib/commandError";
 import {
   armMicrophoneCapture,
   clearRemoteConnection,
+  cancelRemoteConnection,
   hostUnreachable,
   remoteSessionEnded,
   invokeHost,
@@ -26,7 +27,7 @@ import {
   signInRemoteConnection,
   signOutRemoteConnection,
 } from "$lib/hostTransport";
-import { HostUnreachableError } from "$lib/commandError";
+import { HostUnreachableError, PairingCodeUsedError } from "$lib/commandError";
 import { get } from "svelte/store";
 
 class FakeEventSource {
@@ -273,6 +274,7 @@ describe("remote owner session", () => {
     expect(fetch).toHaveBeenNthCalledWith(1, "https://kestral.example/api/auth/login/start", {
       method: "POST",
       body: "{}",
+      signal: expect.any(AbortSignal),
       credentials: "include",
       headers: { "Content-Type": "application/json" },
     });
@@ -792,9 +794,31 @@ describe("remote owner session", () => {
     expect(fetch).toHaveBeenNthCalledWith(1, "https://kestral.example/api/auth/register/start", {
       method: "POST",
       body: JSON.stringify({ pairing_code: "one-time-code" }),
+      signal: expect.any(AbortSignal),
       credentials: "include",
       headers: { "Content-Type": "application/json" },
     });
+  });
+
+  it("can be cancelled while the host is not answering", async () => {
+    vi.stubGlobal("fetch", vi.fn((_url: string, init: RequestInit) => new Promise((_, reject) => {
+      init.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+    })));
+    const pending = signInRemoteConnection("https://kestral.example");
+
+    cancelRemoteConnection();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it("tells a used pairing code from one the host never took", async () => {
+    const refused = Response.json({ error: "pairing code is invalid or expired" }, { status: 401 });
+    const started = Response.json({ ceremony_id: "c", options: {} });
+    const failed = Response.json({ error: "passkey registration failed" }, { status: 401 });
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(refused).mockResolvedValueOnce(started).mockResolvedValueOnce(failed));
+
+    await expect(pairRemoteConnection("https://kestral.example", "a")).rejects.not.toBeInstanceOf(PairingCodeUsedError);
+    await expect(pairRemoteConnection("https://kestral.example", "b")).rejects.toBeInstanceOf(PairingCodeUsedError);
   });
 
   it("revokes the server session when signing out", async () => {
@@ -881,5 +905,41 @@ describe("a host that stops answering", () => {
       .mockResolvedValueOnce(Response.json(["app"]));
 
     await expect(invokeHost("list_apps")).resolves.toEqual(["app"]);
+  });
+
+  it("repeats an action only while the busy host has not started it", async () => {
+    const fetch = vi.fn();
+    await signedIn(fetch);
+    fetch
+      .mockResolvedValueOnce(Response.json({ code: "kernel_busy", message: "busy", retryable: true }, { status: 409 }))
+      .mockResolvedValueOnce(Response.json({ code: "command_failed", message: "busy", retryable: false }, { status: 409 }));
+
+    await expect(invokeHost<unknown>("drain_event_inbox", { bindingId: "b", limit: 1 })).rejects.toThrow("busy");
+    expect(fetch).toHaveBeenCalledTimes(3); // The session check, the refusal and the one real attempt.
+  });
+
+  it("picks the session up again when the page was reloaded while the host was down", async () => {
+    vi.useFakeTimers();
+    sessionStorage.setItem("host.remote.url", "https://host.example");
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(new Response("<html>Bad Gateway</html>", { status: 502 }))
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockResolvedValueOnce(Response.json({ authenticated: true, draft_scope: "s" })));
+
+    expect(await restoreRemoteConnection()).toBe(false);
+    expect(get(hostUnreachable)).toBe(true);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(get(hostUnreachable)).toBe(true);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(get(hostUnreachable)).toBe(false);
+    expect(get(remoteConnectionAuthenticated)).toBe(true);
+  });
+
+  it("says that the backend did not answer when a proxy reports it during sign-in", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("<html>Bad Gateway</html>", { status: 502 })));
+
+    await expect(signInRemoteConnection("https://host.example")).rejects.toThrow(
+      "The Kestral backend did not answer (HTTP 502)",
+    );
   });
 });

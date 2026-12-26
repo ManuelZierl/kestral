@@ -38,6 +38,10 @@ impl SecretStorage for FailingClearSecretStore {
     fn all(&self) -> Result<Vec<(SecretRef, String)>, String> {
         self.inner.all()
     }
+
+    fn probe(&self) -> Result<(), String> {
+        Err("org.freedesktop.DBus.Error.ServiceUnknown".into())
+    }
 }
 
 impl TrustedChrome for SilentChrome {
@@ -1864,4 +1868,24 @@ fn saving_a_profile_refuses_an_address_no_request_could_use() {
         assert!(error.contains("full web address"), "{address}: {error}");
     }
     assert!(config.list_connector_configs().is_empty());
+}
+
+#[test]
+fn trying_a_stored_unusable_address_explains_it_instead_of_the_client_error() {
+    let config = HostConfigService::default();
+    let probe = config.draft_probe(ConnectorKind::OpenAiCompatible, "not a url", None);
+    let error = run_connector_test(&probe).unwrap_err();
+    assert!(error.contains("full web address"), "{error}");
+}
+
+#[test]
+fn a_missing_credential_store_is_explained_without_the_platform_error() {
+    let mut config = HostConfigService::default();
+    assert!(config.require_credential_store().is_ok());
+    config.secrets = Box::new(FailingClearSecretStore {
+        inner: InMemorySecretStore::new(),
+    });
+    let error = config.require_credential_store().unwrap_err();
+    assert!(error.contains("no usable credential store"), "{error}");
+    assert!(!error.contains("DBus"), "{error}");
 }

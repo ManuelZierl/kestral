@@ -1272,6 +1272,7 @@ export interface CommandError {
 
 export type CommandErrorCode =
   | "command_failed"
+  | "export_file_exists"
   | "kernel_busy"
   | "mcp_authentication_failed"
   | "mcp_isolated_start_failed"

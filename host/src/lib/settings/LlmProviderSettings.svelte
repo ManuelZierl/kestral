@@ -279,6 +279,8 @@
     const connector = card.persistedConnector;
     return !!connector
       && connector.id !== defaultConnectorId
+      // The selector above is already asking about it.
+      && connector.id !== pendingDefaultLlmConnectorId
       && connectorIsCloud(connector)
       && !($hostConfig?.host.cloud_llm_egress_accepted_profiles.includes(connector.id) ?? false);
   }

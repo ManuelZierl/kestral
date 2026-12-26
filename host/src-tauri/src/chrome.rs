@@ -217,19 +217,18 @@ impl PendingOAuthSessions {
             .map_err(|_| "OAuth session has already ended".to_string())
     }
 
+    /// Cancelling a session that has already ended, or that a restarted host
+    /// never knew, succeeds: a dialog for it must always close.
     pub fn cancel(&self, session_id: &str) -> Result<(), String> {
         let mut entries = self
             .entries
             .lock()
             .map_err(|_| "OAuth sessions lock poisoned".to_string())?;
-        let session = entries
-            .get_mut(session_id)
-            .ok_or_else(|| format!("no active OAuth session '{session_id}'"))?;
-        session.cancelled = true;
-        session
-            .sender
-            .send(OAuthControl::Cancel)
-            .map_err(|_| "OAuth session has already ended".to_string())
+        if let Some(session) = entries.get_mut(session_id) {
+            session.cancelled = true;
+            let _ = session.sender.send(OAuthControl::Cancel);
+        }
+        Ok(())
     }
 
     pub(crate) fn was_cancelled(&self, session_id: &str) -> bool {

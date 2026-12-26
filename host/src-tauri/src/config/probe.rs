@@ -5,7 +5,7 @@ use serde::Serialize;
 
 use app_host_kernel::ids::{AppId, SecretName, SecretRef};
 
-use super::{ConnectorKind, HostConfigService, ModelVariant, TextVerbosity};
+use super::{validate_base_url, ConnectorKind, HostConfigService, ModelVariant, TextVerbosity};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -126,6 +126,7 @@ fn send_probe(
         .url
         .as_ref()
         .ok_or_else(|| unsupported_direct_probe(probe.kind))?;
+    validate_base_url(url)?;
     let client = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(15))
