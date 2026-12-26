@@ -163,6 +163,26 @@ test("the composer stays usable above a keyboard that covers the page", async ({
   await expect(page.locator(".shell")).toHaveCSS("height", "844px");
 });
 
+test("a tap on send above an iPhone keyboard sends the message", async ({ chat }) => {
+  // Safari does not focus a button that is tapped. Its nearest focusable parent
+  // gets the focus, before the click is sent to whatever is then at that place.
+  await chat.evaluate(() => document.addEventListener("mousedown", (event) => {
+    const button = (event.target as Element).closest("button");
+    if (!button) return;
+    event.preventDefault();
+    const parent = button.parentElement?.closest<HTMLElement>("[tabindex]");
+    if (parent) parent.focus();
+    else (document.activeElement as HTMLElement).blur();
+  }));
+  await chat.setViewportSize({ width: 390, height: 699 });
+  await composer(chat).tap();
+  await chat.setViewportSize({ width: 390, height: 389 });
+  await composer(chat).fill("Sent above the keyboard");
+  const { x, y, width, height } = (await chat.getByRole("button", { name: "send message" }).boundingBox())!;
+  await chat.touchscreen.tap(x + width / 2, y + height / 2);
+  await expect(chat.getByText("Answer to: Sent above the keyboard.", { exact: true })).toBeVisible();
+});
+
 test("everything needed to chat works from a keyboard", async ({ chat }) => {
   await chat.setViewportSize({ width: 320, height: 568 });
   const focused = () => chat.evaluate(() => {

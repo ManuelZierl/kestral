@@ -25,6 +25,9 @@ export async function startGateway(staticRoot: string, port: number) {
     if (request.url!.startsWith("/api/")) return proxy(request, response);
     void serve(request, response);
   });
+  // As long as nginx keeps an idle connection. Node's own 5 seconds are so short
+  // that a browser often reuses one that is just closing and loses the request.
+  server.keepAliveTimeout = 75_000;
   server.on("connection", (socket) => {
     if (down) return socket.destroy();
     sockets.add(socket);

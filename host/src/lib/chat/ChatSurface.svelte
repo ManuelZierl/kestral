@@ -1578,7 +1578,9 @@
       {/if}
     </div>
 
-    <form class="composer" onsubmit={send}>
+    <!-- Safari does not focus a button that is tapped. The form takes the focus
+         instead, so the layout for typing stays until the click arrives. -->
+    <form class="composer" tabindex="-1" onsubmit={send}>
       {#if $hostConfig && !modelProviderConfigured}
         <div class="provider-setup" role="status">
           <span>No model provider is configured. Chat will return setup guidance until you choose one.</span>
@@ -2433,6 +2435,7 @@
   }
 
   .composer {
+    outline: none;
     border-top: 1px solid var(--color-border-subtle);
     padding: 0.85rem 1.25rem 1rem;
     background: var(--color-surface-raised);

@@ -1,15 +1,37 @@
 name: Qualify Chat on phone browsers
 
+# Uses Kestral Chat in the browsers that ship with the phones' systems: Safari
+# on simulated iPhones and Chrome on emulated Android phones. Taps, typing,
+# passkeys, the lock screen and the home screen are the systems' own. The model
+# is scripted. These are not physical phones, and the evidence says so.
+
 on:
-  push:
-    branches: [claude/issue-51-mobile-qualification]
+  pull_request:
+    paths:
+      - .github/workflows/qualify-mobile.yml
+      - host/e2e/content.ts
+      - host/e2e/fakeModel.ts
+      - host/e2e/gateway.ts
+      - host/e2e/hostServer.ts
+      - host/e2e/layout.ts
+      - host/src/app.html
+      - host/src/lib/chat/ChatSurface.svelte
+      - host/src/lib/chrome/TrustedChrome.svelte
+      - host/src/lib/hostTransport.ts
+      - host/src/lib/remotePasskeys.ts
+      - host/src/lib/shell/HostShell.svelte
+      - host/src/lib/shell/RemoteConnection.svelte
+      - host/src/lib/stores/chatThreads.ts
+      - host/src-tauri/src/remote_auth.rs
+      - host/static/manifest.webmanifest
+      - scripts/qualification/mobile/**
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -19,12 +41,11 @@ env:
 
 jobs:
   android:
-    name: Android Chrome ${{ matrix.api }} ${{ matrix.attempt }}
+    name: Android ${{ matrix.api == '35' && '15' || '16' }} Chrome
     strategy:
       fail-fast: false
       matrix:
         api: ["35", "36"]
-        attempt: [a]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -40,8 +61,6 @@ jobs:
           cache-dependency-path: host/package-lock.json
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
       - name: Install host build dependencies
         run: |
           sudo apt-get update
@@ -74,7 +93,6 @@ jobs:
             sleep 10
           done
           "$ANDROID_HOME/platform-tools/adb" shell uptime
-          nohup sh -c 'while true; do "$ANDROID_HOME/platform-tools/adb" logcat -b main,system,crash,events; sleep 1; done' > "$RUNNER_TEMP/logcat.log" 2>&1 &
           "$ANDROID_HOME/platform-tools/adb" shell dumpsys package com.android.chrome | grep -m1 versionName
       - name: Start Appium
         run: |
@@ -87,17 +105,16 @@ jobs:
         run: node scripts/qualification/mobile/journey.mjs --platform android --host-server target/debug/host-server --output evidence
       - if: always()
         run: |
-          adb devices
-          adb shell uptime || true
+          adb logcat -d > "$RUNNER_TEMP/logcat.log" || true
           cp "$RUNNER_TEMP"/*.log evidence/
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: android-${{ matrix.api }}${{ matrix.attempt }}
+          name: android-${{ matrix.api }}
           path: evidence
 
   ios:
-    name: iOS Safari ${{ matrix.ios }}
+    name: iOS ${{ matrix.ios }} Safari
     strategy:
       fail-fast: false
       matrix:
@@ -125,8 +142,6 @@ jobs:
           cache-dependency-path: host/package-lock.json
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
       - name: Build the client and host-server
         run: |
           npm ci --prefix host

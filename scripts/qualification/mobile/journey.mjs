@@ -54,10 +54,6 @@ async function check(name, run) {
     checks.push({ name, passed: false, error: String(error.message) });
     console.log(`not ok - ${name}: ${error.stack}`);
     await phone.describe(`failed-${checks.length}`);
-    console.log("trace", JSON.stringify(await phone.web(() => window.trace && ({
-      now: Math.round(performance.now()), taps: window.trace.taps, open: [...window.trace.open.values()],
-      first: window.trace.sent.slice(0, 40), last: window.trace.sent.slice(-10),
-    })).catch(String)));
   }
 }
 
@@ -129,22 +125,6 @@ async function newChat() {
   await phone.open(origin);
   await until("the page to load again", () => phone.web(() =>
     !window.leaving && document.body.innerText.includes("Host connected")));
-  await phone.web(() => {
-    // Taps and unfinished requests, for the log of a failed check.
-    window.trace = { taps: [], open: new Map(), sent: [] };
-    for (const kind of ["touchstart", "touchend", "touchcancel", "click"]) {
-      document.addEventListener(kind, (event) => window.trace.taps.push(
-        `${Math.round(performance.now())} ${kind} ${event.target.getAttribute?.("aria-label") ?? event.target.innerText?.slice(0, 20)}`), true);
-    }
-    const original = window.fetch;
-    window.fetch = (...args) => {
-      const key = {};
-      const path = `${Math.round(performance.now())} ${String(args[0]).split("/api/")[1]}`;
-      window.trace.open.set(key, path);
-      return original(...args).then((response) => { if (/chat/.test(path)) window.trace.sent.push(`${path} ${response.status}`); return response; },
-        (error) => { window.trace.sent.push(`${path} ${error}`); throw error; }).finally(() => window.trace.open.delete(key));
-    };
-  });
   await phone.press("New chat");
   await phone.sees("Ask anything");
 }
@@ -161,7 +141,7 @@ async function pair() {
   await layout("sign in");
   for (let attempt = 1; ; attempt += 1) {
     // A new Safari points at its menu with a tip that lies over the page.
-    if (ios) await phone.tap("Close", 10_000).catch(() => console.log("Safari showed no tip"));
+    if (ios) await phone.tap("Close", 10_000).catch(() => {});
     if (ios) await enrollFace();
     await phone.web((code) => {
       const field = document.querySelector("input.code");
@@ -182,8 +162,8 @@ async function pair() {
       return shown.includes("No passkey was created.") ? "refused" : !shown.includes("Connect to your host") && "paired";
     }));
     if (outcome === "paired") break;
+    // The simulator did not know its Face ID yet.
     if (!ios || attempt === 5) throw new Error("the phone created no passkey");
-    console.log("the simulator did not know its Face ID yet");
   }
   await phone.sees("Grant selected");
 }
@@ -214,7 +194,7 @@ const adb = (...args) => execFileSync("adb", args, { encoding: "utf8" });
 async function passkey(purpose) {
   // Nothing in Safari tells when the iOS sheet has arrived.
   await sleep(ios ? 15_000 : 4_000);
-  await phone.describe(`passkey-${purpose}-1`);
+  await phone.capture(`passkey-${purpose}`);
   if (ios) {
     // The sheet belongs to another process, so it is looked up at its place.
     const { width, height } = await phone.native(() => phone.call("GET", "/window/rect"));
@@ -229,8 +209,6 @@ async function passkey(purpose) {
     adb("shell", "input", "text", PIN);
     adb("shell", "input", "keyevent", "66");
   }
-  await sleep(3_000);
-  await phone.describe(`passkey-${purpose}-3`);
 }
 
 let failure;
@@ -240,9 +218,8 @@ try {
   phone = await connectPhone({
     platform, output, server: options.appium, capabilities: JSON.parse(options.capabilities),
   });
-  console.log(JSON.stringify(phone.capabilities));
   // Passkeys need a phone with a screen lock.
-  if (!ios) console.log(adb("shell", "locksettings", "set-pin", PIN));
+  if (!ios) adb("shell", "locksettings", "set-pin", PIN);
 
   await check("pair with a passkey", pair);
   if (!checks[0].passed) throw new Error("Nothing else can be checked without pairing");
@@ -342,11 +319,14 @@ try {
     await newChat();
     await type("Typed in a tunnel");
     gateway.cut();
-    // The warning moves the button, so wait for it like a person would.
-    await phone.sees("Can't reach your Kestral host.");
-    await phone.press("send message");
-    await sleep(2_000);
-    gateway.restore();
+    try {
+      // The warning moves the button, so wait for it like a person would.
+      await phone.sees("Can't reach your Kestral host.");
+      await phone.press("send message");
+      await sleep(2_000);
+    } finally {
+      gateway.restore();
+    }
     await phone.sees("Kestral did not receive your last message.");
     assert.equal(await draft(), "Typed in a tunnel");
     assert.equal(runs("Typed in a tunnel"), 0);
@@ -360,13 +340,9 @@ try {
     try {
       await sleep(2_000);
       await type("Typed sideways");
-      const size = { ...await viewport(), pageTop: await phone.web(() => visualViewport.pageTop), scrollY: await phone.web(() => scrollY) };
-      const boxes = await phone.web(() => Object.fromEntries([".frame", ".shell", ".composer", ".composer textarea", ".send-btn"]
-        .map((selector) => [selector, document.querySelector(selector)?.getBoundingClientRect().toJSON()])));
-      console.log("landscape", JSON.stringify({ size, boxes }));
       await layout("landscape keyboard");
       await until("both controls", async () => await reachable("chat message") && await reachable("send message"));
-      return size;
+      return viewport();
     } finally {
       await hideKeyboard();
       await phone.native(() => phone.call("POST", "/orientation", { orientation: "PORTRAIT" }));
@@ -375,13 +351,11 @@ try {
   });
   await check("install to the home screen", async () => {
     if (ios) {
-      await phone.describe("safari");
-      await phone.tap("More").catch(console.error);
+      await phone.tap("More");
       await sleep(2_000);
-      await phone.describe("safari-more");
       await phone.tap("Share");
       await sleep(3_000);
-      await phone.describe("safari-share");
+      await phone.capture("share");
       // iOS 26.2 calls this entry "More", like the one that lists more apps.
       await phone.tap("View More", 10_000).catch(() => phone.native(async () => {
         const [entry] = Object.values(await phone.call("POST", "/element", {
@@ -390,25 +364,20 @@ try {
         await phone.call("POST", `/element/${entry}/click`);
       }));
       await sleep(2_000);
-      await phone.describe("safari-view-more");
       await phone.tap("Add to Home Screen");
       await sleep(3_000);
-      await phone.describe("safari-add");
       await phone.tap("Add");
     } else {
-      await phone.describe("chrome");
       await phone.tap("Customize and control Google Chrome");
       await sleep(2_000);
-      await phone.describe("chrome-menu");
       // Chrome renamed this entry.
       await phone.tap("Install app", 10_000).catch(() => phone.tap("Add to Home screen"));
       await sleep(3_000);
-      await phone.describe("chrome-add");
+      await phone.capture("install");
       await phone.tap("Install");
       await phone.tap("Add to home screen");
       await sleep(10_000);
     }
-    await phone.describe("installed");
   });
   const openInstalled = async (name) => {
     if (ios) {
@@ -429,7 +398,6 @@ try {
     await phone.tap("Kestral");
     await sleep(5_000);
     await phone.enterInstalledApp();
-    await phone.describe(`${name}-opened`);
   };
   await check("open Kestral from the home screen", async () => {
     await openInstalled("app");
@@ -452,7 +420,7 @@ try {
     await layout("app reply");
   });
   await check("the closed app opens signed in", async () => {
-    if (ios) console.log("closed:", await phone.mobile("terminateApp", { bundleId: "com.apple.webapp" }));
+    if (ios) await phone.mobile("terminateApp", { bundleId: "com.apple.webapp" });
     else adb("shell", "am", "force-stop", "com.android.chrome");
     await openInstalled("app-again");
     await phone.sees("All chats");
@@ -466,7 +434,6 @@ try {
     await phone.sees("Connect to your host");
     await phone.misses("Hello from the home screen");
   });
-  await phone.describe("end");
 } catch (error) {
   failure = error;
   await phone?.describe("stopped").catch(console.error);

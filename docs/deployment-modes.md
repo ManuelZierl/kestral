@@ -484,8 +484,8 @@ Automated tests run the client in desktop Chromium with phone viewports from
 for the on-screen keyboard and cut connections.
 
 A second test uses Chat in the browsers that ship with the phones' systems:
-Safari on a simulated iPhone 17e with iOS 26.5, and Chrome 124 and 133 on
-emulated Pixel 7 phones with Android 15 and 16. It goes through the systems'
+Safari on simulated iPhones (16e with iOS 26.2, 17e with iOS 26.5), and Chrome
+124 and 133 on emulated Pixel 7 phones with Android 15 and 16. It goes through the systems'
 own passkey dialogs, keyboards, lock screen and home screen. It checks:
 
 - pairing, permission requests, new and existing chats, a long reply and
