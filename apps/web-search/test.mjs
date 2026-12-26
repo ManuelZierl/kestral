@@ -7,7 +7,7 @@ import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import {
-  BRAVE_KEY, CONFIG_META_KEY, SECRETS_META_KEY, defaults, fetchPage, get, pageText, publicIPv4, readBody, search, settings,
+  BRAVE_KEY, CONFIG_META_KEY, SECRETS_META_KEY, defaults, explain, fetchPage, get, pageText, publicIPv4, readBody, search, settings,
 } from "./dist/backend/server.mjs";
 
 const signal = new AbortController().signal;
@@ -333,5 +333,32 @@ test("a refused search names the next step", async () => {
   const config = settings({ backend: "searxng", searxng_url: "http://localhost:8888" });
   for (const [status, expected] of [[403, /json under search: formats/], [429, /Wait a minute/], [302, /final address/], [502, /Try again later/]]) {
     await assert.rejects(search({ query }, { signal, config, fetch: () => ({ status, body: Buffer.alloc(0) }) }), expected);
+  }
+});
+
+test("connection failures say what to do and never show a bare system message", () => {
+  const failure = code => Object.assign(new Error("raw system text"), { code });
+  const say = (code, tool, settingsFor = {}) => explain(failure(code), { config: settings(settingsFor), signal, tool });
+  const own = { backend: "searxng", searxng_url: "https://search.example" };
+  for (const [code, tool, config, expected] of [
+    ["SELF_SIGNED_CERT_IN_CHAIN", "web.search", {}, /certificate was not accepted.*date and time/],
+    ["CERT_HAS_EXPIRED", "web.search", own, /Give SearXNG a certificate/],
+    ["ERR_TLS_CERT_ALTNAME_INVALID", "web.fetch", own, /date and time.*another result/],
+    ["ECONNREFUSED", "web.search", own, /Could not connect.*Check that SearXNG runs/],
+    ["EPROTO", "web.search", own, /The connection failed.*http:\/\/ or https:\/\//],
+    ["HPE_INVALID_CONSTANT", "web.search", {}, /The connection failed.*network connection$/],
+    ["ENOTFOUND", "web.fetch", own, /network connection, or choose another result/],
+  ]) {
+    const message = say(code, tool, config);
+    assert.match(message, expected);
+    assert.ok(message.includes(code) && !message.includes("raw system text"), message);
+    // The way out is never to stop checking who answers.
+    assert.doesNotMatch(message, /ignore|disable|skip/i);
+  }
+});
+
+test("an answer of the wrong form says what to do", async () => {
+  for (const body of [null, 7, { batchcomplete: false }, { query: { pages: [{ pageid: 0 }] } }, { query: { pages: [{ pageid: 1 }] } }]) {
+    await assert.rejects(search({ query }, { signal, config: settings(), fetch: () => ok(body) }), /Try again later, or choose another one/);
   }
 });

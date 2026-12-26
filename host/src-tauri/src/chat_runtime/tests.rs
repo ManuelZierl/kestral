@@ -28,6 +28,15 @@ fn unavailable_execution_path_does_not_point_to_a_nonexistent_run() {
 }
 
 #[test]
+fn a_refused_model_request_says_who_refused_it() {
+    let message =
+        |reason: &str| user_facing_chat_error(&format!("LLM call refused: {reason}"), false);
+    assert!(message("ApprovalDenied").starts_with("You did not allow"));
+    assert!(message("ApprovalExpired").contains("waited too long"));
+    assert!(message("GrantRevoked").contains("Settings -> Permissions"));
+}
+
+#[test]
 fn each_provider_failure_cause_has_its_own_sentence() {
     let codes = [
         "provider_auth",
@@ -51,6 +60,21 @@ fn each_provider_failure_cause_has_its_own_sentence() {
     assert!(sentences
         .iter()
         .all(|sentence| !sentence.contains("tool calls") && !sentence.contains("upstream words")));
+}
+
+#[test]
+fn provider_wording_is_never_read_as_a_cancel_or_a_timeout() {
+    for wording in [
+        "Your subscription was cancelled",
+        "quota deadline exceeded, timed out",
+        "kernel busy",
+    ] {
+        let error = format!("LLM call failed: provider_auth: {wording}");
+        assert!(!was_cancelled(&error));
+        assert!(user_facing_chat_error(&error, false).contains("refused the API key"));
+    }
+    assert!(was_cancelled("chat request cancelled"));
+    assert!(was_cancelled("LLM call failed: LLM request cancelled"));
 }
 
 #[test]

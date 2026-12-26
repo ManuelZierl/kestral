@@ -351,11 +351,12 @@ The minimum acceptance result is:
 3. **Sign out** revokes the server session and returns to the connection screen.
 
 The connection screen leads with **Sign in with passkey**, or with pairing when
-no passkey is registered yet. **Cancel** closes a waiting passkey prompt. A
-pairing code is used up as soon as pairing starts, so a cancelled pairing needs
-a new code. **Check connection** also names the address the backend accepts; to
-make that possible `/api/auth/status` reports `HOST_REMOTE_ORIGIN` without
-sign-in. **Sign out** asks first.
+no passkey is registered yet. **Cancel** stops a sign-in or pairing at any step.
+A pairing code is used up as soon as the backend accepts it, so a pairing that
+is cancelled or fails after that needs a new code; the page says so. The page
+warns at once when the backend accepts another address, and **Check connection**
+names it; to make that possible `/api/auth/status` reports `HOST_REMOTE_ORIGIN`
+without sign-in. **Sign out** asks first.
 
 Starting another connection closes the previous event stream. A late response
 from an earlier pairing, sign-in or sign-out attempt cannot change the active
@@ -363,9 +364,11 @@ connection in the client.
 Signing out stops workspace polling and clears in-memory workspace data,
 including unsent drafts. Signing back in loads the active profile again.
 When a session ends on its own, for example because the backend restarted, the
-sign-in page says so and unsent text stays in the tab until you sign in again.
+sign-in page says so and unsent text stays in the tab until you sign in again
+with the same passkey. Signing in with, or pairing, another passkey erases it.
 While the backend does not answer, Kestral shows **Can't reach your Kestral
-host** and keeps trying; a busy backend is retried silently.
+host** and keeps trying, also after a reload. A busy backend is retried silently:
+it refuses a command before starting it, so nothing runs twice.
 Chat selection and pending retry IDs are scoped to that host and profile.
 4. Reconnecting and restarting `host-server` preserves the test profile.
 5. Install a compatible test app package from its own checkout or release,
@@ -470,8 +473,7 @@ it already has.
 By default, unsent text stays in memory. In browser Chat, **Keep unsent text
 in this tab across reloads** saves current and future unsent text in the
 tab's `sessionStorage` as plaintext. Only enable it on a trusted device.
-Recovery requires the same host, profile and thread, after the same login or
-after a session that ended without **Sign out**. It never sends recovered text
+Recovery requires the same passkey, host, profile and thread. It never sends recovered text
 automatically. A submitted message is kept until its outcome is known, then
 cleared; disabling the option or signing out clears this tab's saved drafts.
 Browser tab duplication and session restoration can copy or retain storage.
@@ -481,10 +483,33 @@ Closing a tab or storage eviction can lose drafts.
 
 Automated tests run the client in desktop Chromium with phone viewports from
 320 to 412 CSS pixels wide, touch input, both color schemes, a reduced height
-for the on-screen keyboard and cut connections. Safari's engine is not tested,
-and iOS keyboard behavior is only simulated. **No physical iPhone or Android
-phone has been qualified yet.** To check one, use iOS Safari and Android
-Chrome over your HTTPS address:
+for the on-screen keyboard and cut connections.
+
+A second test uses Chat in the browsers that ship with the phones' systems:
+Safari on simulated iPhones (16e with iOS 26.2, 17e with iOS 26.5), and Chrome
+124 and 133 on emulated Pixel 7 phones with Android 15 and 16. It goes through the systems'
+own passkey dialogs, keyboards, lock screen and home screen. It checks:
+
+- pairing, permission requests, new and existing chats, a long reply and
+  **Cancel**;
+- the message field and send button above the keyboard, upright and in
+  landscape;
+- a reply that continues while the phone is locked for a minute, and while the
+  owner uses another app and the connection is lost;
+- unsent text after a lost connection;
+- adding Kestral to the home screen, signing in there, closing and opening it
+  again, and signing out.
+
+**These are simulated phones. No physical iPhone or Android phone has been
+qualified yet**, and neither has a change from Wi-Fi to mobile data. An
+installed iPhone app keeps its own login, so it asks you to sign in once more.
+An installed Android app shares Chrome's login. While an Android phone is
+offline, Chrome may open its own saved copy of the page, marked **Offline** in
+the address bar. That copy does not update itself. Reload it once you are
+connected.
+
+To check a physical phone, use iOS Safari and Android Chrome over your HTTPS
+address:
 
 1. Pair or sign in with the phone's passkey.
 2. Add Kestral to the home screen, open it from there and sign in if asked.

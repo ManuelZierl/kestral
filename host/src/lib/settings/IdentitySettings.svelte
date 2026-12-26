@@ -20,8 +20,10 @@
   import ModelAccessBadge from "$lib/identities/ModelAccessBadge.svelte";
   import { connectorModelAccess, modelAccessCopy, modelZoneMoved } from "$lib/identities/modelAccess";
   import { identities, refreshIdentities } from "$lib/stores/identities";
+  import { confirmAction } from "$lib/confirmAction";
 
   let profiles = $state<ConnectorConfigView[]>([]);
+  let profilesKnown = $state(false);
   let loading = $state(true);
   let error = $state<string | null>(null);
   let formError = $state<string | null>(null);
@@ -60,7 +62,10 @@
     try {
       await Promise.all([
         refreshIdentities(),
-        listConnectorConfigs().then((next) => (profiles = next)),
+        listConnectorConfigs().then((next) => {
+          profiles = next;
+          profilesKnown = true;
+        }),
       ]);
     } catch (failure) {
       error = String(failure);
@@ -102,10 +107,10 @@
     if (
       target
       && (target.agent_app_id !== draft.agent_app_id || target.profile_id !== draft.profile_id)
-      && !confirm(
+      && !(await confirmAction(
         `Change the agent app or model of ${target.display_name}? This removes every permission it has `
         + "and asks for the new ones. Grant files and tools again afterwards.",
-      )
+      ))
     ) return;
     saving = true;
     formError = null;
@@ -145,7 +150,7 @@
   async function remove(identity: Identity) {
     error = null;
     try {
-      if (!confirm(`Delete ${identity.display_name}?\n${await deletionEffects(identity)}`)) return;
+      if (!(await confirmAction(`Delete ${identity.display_name}?\n${await deletionEffects(identity)}`))) return;
       await deleteIdentity(identity.id);
       if (editing?.id === identity.id) stopEditing();
       await refreshPrincipals();
@@ -288,6 +293,10 @@
           {/if}
           {#if !agentApps.some((app) => app.manifest.app_id === identity.agent_app_id)}
             <p class="error" role="status">Cannot run: its agent app is turned off or not installed.</p>
+          {:else if profilesKnown && !profiles.some((profile) => profile.id === identity.profile_id)}
+            <p class="error" role="status">
+              Cannot run: its model connector {identity.profile_id} was deleted. Edit the identity and choose another one.
+            </p>
           {:else if missingRequests(identity).length > 0}
             <div class="actions" role="status">
               <p class="error">Cannot run: permission missing.</p>

@@ -9,7 +9,17 @@ import {
   isRemoteTransport,
   resolveHostResourceUrl,
 } from "$lib/hostTransport";
-import type { GrantEditorRequest, ManagedAppTransitionRequest, ManagedDataCommand, ManagedDataV2Request } from "./hostContract";
+import type {
+  FileReadFacts,
+  GrantEditorRequest,
+  ManagedAppTransitionRequest,
+  ManagedDataCommand,
+  ManagedDataV2Request,
+  SurfaceFilePart,
+  SurfaceFileRequest,
+  SurfaceFileResource,
+  SurfaceFileStatus,
+} from "./hostContract";
 
 // Bundled app adapters may use the same typed host transport without
 // duplicating the invoke boundary.
@@ -18,6 +28,7 @@ export { invoke };
 // The compiler compares the types below with `hostContract.ts`, which is
 // generated from Rust. New types need no copy here; re-export them like these.
 export type {
+  FileReadFacts,
   GrantEditorRequest,
   ManagedAppTransitionRequest,
   ManagedDataCommand,
@@ -27,6 +38,10 @@ export type {
   ManagedDataV2DocumentOperation as ManagedDocumentOperation,
   ManagedDataV2Read,
   ManagedDataV2Request,
+  SurfaceFilePart,
+  SurfaceFileRequest,
+  SurfaceFileResource,
+  SurfaceFileStatus,
 } from "./hostContract";
 
 export type JsonValue =
@@ -851,19 +866,25 @@ export interface InstallApprovalPrompt {
 
 export interface ApprovalFacts {
   file_write?: {
-    resource_name: string;
+    /** `null` when the host could not look it up. */
+    resource_name: string | null;
     relative_path: string;
     replaces_existing: boolean | null;
     bytes: number;
     text: string | null;
     text_truncated: boolean;
   };
+  file_read?: FileReadFacts;
   binary?: Array<{ field: string; media_type: string | null; bytes: number }>;
+  /** The input with binary data replaced by its size. */
+  outline?: { text: string; truncated: boolean };
   model_request?: {
     message: string | null;
     message_truncated: boolean;
     earlier_messages: number;
     instruction_chars: number;
+    /** Names of input fields the summary does not describe. */
+    other_fields: string[];
   };
 }
 
@@ -1766,6 +1787,13 @@ export const putSurfaceState = (
   expectedRevision,
   value,
 });
+/** The registered files and folders the app behind this surface may use. */
+export const listSurfaceFileResources = (binding: SurfaceBinding) =>
+  invoke<SurfaceFileResource[]>("list_surface_file_resources", { binding });
+export const putSurfaceFilePart = (binding: SurfaceBinding, part: SurfaceFilePart) =>
+  invoke<SurfaceFileStatus>("put_surface_file_part", { binding, part });
+export const readSurfaceFile = (binding: SurfaceBinding, request: SurfaceFileRequest) =>
+  invoke<SurfaceActionOutcome>("read_surface_file", { binding, request });
 export const requestManagedData = (binding: SurfaceBinding, request: ManagedDataCommand) =>
   invoke<JsonValue>("managed_data_request", { binding, request });
 export const requestManagedDataV2 = (binding: SurfaceBinding, request: ManagedDataV2Request) =>
@@ -1818,6 +1846,21 @@ export const listTrustedNotices = () => invoke<TrustedNoticeRecord[]>("list_trus
 export type ApprovalResolution = "recorded" | "already-allowed" | "already-refused" | "expired";
 export const resolveApproval = (requestId: number, approved: boolean) =>
   invoke<ApprovalResolution>("resolve_approval", { requestId, approved });
+/** The complete input of an action awaiting approval; `null` once it is settled. */
+export const getApprovalInput = (requestId: number) =>
+  invoke<string | null>("get_approval_input", { requestId });
+/** What an app's stored entry contains now, read by the host for the owner. */
+export type StoredEntry =
+  | {
+      state: "found";
+      fields: { name: string; value: string; truncated: boolean }[];
+      omitted: number;
+      content_bytes: number | null;
+    }
+  | { state: "missing" }
+  | { state: "unavailable" };
+export const getAppDataEntry = (resourceId: string) =>
+  invoke<StoredEntry>("get_app_data_entry", { resourceId });
 /** Permission requests denied because nobody answered in time. */
 export const listTimedOutRequests = () => invoke<ChromeRequest[]>("list_timed_out_requests");
 export const dismissTimedOutRequest = (requestId: number) =>

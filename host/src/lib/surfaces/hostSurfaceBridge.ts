@@ -27,6 +27,10 @@ import type {
   SurfaceStateEntry,
   SurfaceActionOutcome,
   SurfaceBinding,
+  SurfaceFilePart,
+  SurfaceFileRequest,
+  SurfaceFileResource,
+  SurfaceFileStatus,
 } from "$lib/api";
 import {
   errorResponse,
@@ -58,6 +62,12 @@ export interface SurfaceBridgeActions {
     value: JsonObject | null,
   ): Promise<SurfaceStateEntry>;
   managedData(request: ManagedDataCommand): Promise<JsonValue>;
+  /// Only resources the app already holds a File Broker grant for.
+  listFileResources(): Promise<SurfaceFileResource[]>;
+  /// Collects a file for a later action; it is not an action itself.
+  putFilePart(part: SurfaceFilePart): Promise<SurfaceFileStatus>;
+  /// One File Broker action; the content stays with the host.
+  readFile(request: SurfaceFileRequest): Promise<SurfaceActionOutcome>;
   listArtifacts(): Promise<Artifact[]>;
   listEvents(): Promise<AppEventView[]>;
   inboxStatus(): Promise<EventInboxStatus>;
@@ -167,6 +177,12 @@ export function createSurfaceBridge(options: CreateSurfaceBridgeOptions): Surfac
         return actions.managedData(op.request);
       case "data-v2":
         return actions.managedData({ contractVersion: 2, request: op.request });
+      case "list-file-resources":
+        return (await actions.listFileResources()) as unknown as JsonValue;
+      case "put-file-part":
+        return { ...await actions.putFilePart(op.part) };
+      case "read-file":
+        return (await actions.readFile(op.request)) as unknown as JsonValue;
       case "list-artifacts":
         return (await actions.listArtifacts()) as unknown as JsonValue;
       case "list-events":

@@ -8,6 +8,12 @@ describe("renderMarkdown formatting", () => {
     );
   });
 
+  it("keeps the nesting when blank lines separate the items", () => {
+    expect(renderMarkdown("1. one\n\n    - inner\n\n    - second\n\n2. two")).toBe(
+      '<ol><li>one<ul><li>inner</li><li>second</li></ul></li></ol><ol start="2"><li>two</li></ol>',
+    );
+  });
+
   it("turns an image into a link without a stray exclamation mark", () => {
     expect(renderMarkdown("![a cat](https://example.com/cat.png)")).toBe(
       '<p><a href="https://example.com/cat.png" target="_blank" rel="noreferrer noopener">a cat</a></p>',

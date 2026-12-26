@@ -140,7 +140,7 @@
     reviewOperation = operation;
     if (operation === "version-conflict") {
       plan = null;
-      status = "Version conflict: this package uses the same version as the installed app but a different digest.";
+      status = `Version ${currentInspection.version} is already installed, but these files are different from the installed ones. A changed app needs a new version number from its publisher. To use these files anyway, uninstall the app first.`;
       return;
     }
     if (operation === "downgrade" && !downgradeAcknowledged) {
@@ -272,7 +272,7 @@
         {#if plan.operation !== "install"}
           <ManagedAppDiffView {plan} currentVersion={installedVersion} />
         {/if}
-        <p class="review-note">Trusted chrome still reviews permissions before the kernel commits.</p>
+        <p class="review-note">Kestral asks for the permissions in its own dialog before anything is installed.</p>
         <div class="actions">
           <button class="primary" onclick={confirmTransition} disabled={busy}>
             {reviewLabel}
@@ -291,9 +291,11 @@
 
     {#if !plan && inspection.installable}
       <div class="actions">
-        <button class="primary" onclick={() => void prepareReview()} disabled={busy || !inspection || !inspection.installable || reviewOperation === "version-conflict" || (reviewOperation === "downgrade" && !downgradeAcknowledged)}>
-          {reviewLabel}
-        </button>
+        {#if reviewOperation !== "version-conflict"}
+          <button class="primary" onclick={() => void prepareReview()} disabled={busy || (reviewOperation === "downgrade" && !downgradeAcknowledged)}>
+            {reviewLabel}
+          </button>
+        {/if}
         <button onclick={() => { inspection = null; resetReview(); status = null; error = null; }} disabled={busy}>Clear review</button>
       </div>
     {/if}

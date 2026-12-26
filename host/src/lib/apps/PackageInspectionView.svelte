@@ -7,6 +7,7 @@
     signatureTrustNote,
   } from "$lib/apps/managedAppLifecycle";
   import { apps } from "$lib/stores/apps";
+  import { counted } from "$lib/plural";
 
   interface Props {
     inspection: PackageInspection;
@@ -137,10 +138,8 @@
           {/each}
         </ul>
         <p class="muted small">
-          Nothing is allowed yet. After you choose install, Kestral asks you in its own dialog:
-          first for this app's permissions{inspection.grant_requests.some((grant) => grant.holder)
-            ? ", then in one list for what other apps may do with it"
-            : ""}.
+          Nothing is allowed yet. After you choose install, Kestral's own dialog lists all of them
+          once, and you choose which to allow before the app is installed.
         </p>
       {/if}
     </section>
@@ -240,8 +239,8 @@
               <strong>{collection.name}</strong>
               <span class="muted">{collection.operations.join(", ")}</span>
               <div class="muted small">
-                Up to {collection.records} records, {collection.record_bytes} bytes each,
-                {collection.query_results} results per query
+                Up to {counted(collection.records, "record")}, {counted(collection.record_bytes, "byte")} each,
+                {counted(collection.query_results, "result")} per query
                 {#if collection.indexes.length > 0} · indexes: {collection.indexes.join(", ")}{/if}
                 {#if collection.unique_indexes.length > 0}
                   · unique: {collection.unique_indexes.join(", ")}
@@ -264,8 +263,8 @@
                 <strong>{collection.name}</strong>
                 <span class="muted">{collection.operations.join(", ")}</span>
                 <div class="muted small">
-                  Up to {collection.documents} documents, {collection.metadata_bytes} bytes metadata,
-                  {collection.content_bytes} bytes content
+                  Up to {counted(collection.documents, "document")}, {counted(collection.metadata_bytes, "byte")} metadata,
+                  {counted(collection.content_bytes, "byte")} content
                 </div>
                 <details class="schema">
                   <summary>Document metadata schema</summary>

@@ -169,7 +169,7 @@ pub(crate) async fn send_chat_message_with_progress(
             Ok(SendChatMessageResult { thread })
         }
         Err(error) => {
-            let status = if error.contains("cancelled") {
+            let status = if was_cancelled(&error) {
                 ChatMessageStatus::Cancelled
             } else {
                 ChatMessageStatus::Failed
@@ -998,14 +998,22 @@ fn descendant_run_ids(records: &[LedgerRecord], root_run_id: &str) -> BTreeSet<S
     run_ids
 }
 
+fn provider_failure_code(error: &str) -> Option<&str> {
+    let (_, failure) = error.split_once("LLM call failed: ")?;
+    let (code, _) = failure.split_once(": ")?;
+    code.starts_with("provider_").then_some(code)
+}
+
+/// Text after a provider code is the provider's own wording and decides
+/// nothing: "your subscription was cancelled" is not the owner's Cancel.
+fn was_cancelled(error: &str) -> bool {
+    provider_failure_code(error).is_none() && error.contains("cancelled")
+}
+
 /// One sentence per cause the provider worker can name. The code is the
 /// worker's own, never read from the provider's wording.
 fn provider_failure_sentence(error: &str) -> &'static str {
-    let code = error
-        .split_once("LLM call failed: ")
-        .and_then(|(_, failure)| failure.split_once(": "))
-        .map_or("", |(code, _)| code);
-    match code {
+    match provider_failure_code(error).unwrap_or_default() {
         "provider_auth" => "The model provider refused the API key or sign-in. Check it in Settings -> Model providers.",
         "provider_rate_limit" => "The model provider is limiting requests (rate limit or quota). Wait before sending again, or check your plan with the provider.",
         "provider_server" => "The model provider had an internal error. Try again later.",
@@ -1030,7 +1038,10 @@ fn user_facing_chat_error(error: &str, tools_ran: bool) -> String {
     if error.contains("may have executed, but recording failed") {
         return "A model or tool call may have run, but Kestral could not record it. Restart Kestral and check System before retrying.".into();
     }
-    if error.contains("cancelled") {
+    if provider_failure_code(error).is_some() {
+        return format!("{}{history}", provider_failure_sentence(error));
+    }
+    if was_cancelled(error) {
         return "You cancelled this request. Work that completed before cancellation remains in the run history.".into();
     }
     if error.contains(crate::llm_provider::NO_PROVIDER_CONFIGURED_ERROR) {
@@ -1050,6 +1061,12 @@ fn user_facing_chat_error(error: &str, tools_ran: bool) -> String {
     }
     if error.contains("kernel busy") {
         return "The host is waiting on another trusted decision. Finish that prompt and try again.".into();
+    }
+    if error.contains("LLM call refused: ApprovalDenied") {
+        return format!("You did not allow the model request, so there is no reply.{history}");
+    }
+    if error.contains("LLM call refused: ApprovalExpired") {
+        return format!("The model request waited too long for your approval. Send the message again to decide.{history}");
     }
     if error.contains("LLM call refused:") {
         return "Chat's model permission is no longer available. Open Settings -> Permissions to review it, then try again.".into();

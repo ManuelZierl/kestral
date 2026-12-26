@@ -10,7 +10,7 @@
     type KestralProfileView,
   } from "$lib/api";
   import { isRemoteTransport } from "$lib/hostTransport";
-  import { serverStartSteps } from "$lib/settings/profileCommands";
+  import { serverStartSteps, shortNameProblem } from "$lib/settings/profileCommands";
   import ActionIcon from "$lib/settings/ActionIcon.svelte";
 
   let profiles = $state<KestralProfileView[]>([]);
@@ -64,17 +64,8 @@
     createOpen = false;
   }
 
-  function slugProblem(value: string): string | null {
-    if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(value)) {
-      return "Use lowercase letters, digits and hyphens, not starting or ending with a hyphen.";
-    }
-    return profiles.some((profile) => profile.slug === value)
-      ? "Another profile already has this short name."
-      : null;
-  }
-
   async function saveCreate() {
-    slugError = slugProblem(slug.trim());
+    slugError = shortNameProblem(slug.trim(), profiles.map((profile) => profile.slug));
     if (slugError) return;
     busy = true;
     try {

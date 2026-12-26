@@ -168,7 +168,12 @@ export function renderMarkdown(source: string): string {
 
     if (line.trim() === "") {
       flushParagraph();
-      closeList();
+      // A blank line ends a list, unless an item nested in it follows.
+      const next = lines.slice(index).find((candidate) => candidate.trim() !== "") ?? "";
+      const nested = lists.length > 0
+        && next.length - next.trimStart().length >= lists[0].indent + 2
+        && matchListItem(next.trimStart()) !== null;
+      if (!nested) closeList();
       index += 1;
       continue;
     }

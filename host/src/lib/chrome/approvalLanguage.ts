@@ -17,16 +17,22 @@ import type {
 } from "$lib/api";
 import { dataScopeLabel } from "$lib/system/dataScopeLabel";
 
+/** The one name each grant condition has everywhere in Kestral. */
+export const CONDITION_NAMES: Record<GrantCondition, string> = {
+  silent: "Don’t ask",
+  notify: "Tell me",
+  "requires-approval": "Ask me every time",
+};
+
+const CONDITION_MEANINGS: Record<GrantCondition, string> = {
+  silent: "it runs without asking or telling you",
+  notify: "it runs, and you get a notice",
+  "requires-approval": "you approve each use",
+};
+
 /** A result sentence describing what a grant condition means for the user. */
 export function conditionSummary(condition: GrantCondition): string {
-  switch (condition) {
-    case "silent":
-      return "Don’t ask: it runs without asking or telling you";
-    case "notify":
-      return "Tell me: it runs, and you get a notice";
-    case "requires-approval":
-      return "Ask me every time: you approve each use";
-  }
+  return `${CONDITION_NAMES[condition]}: ${CONDITION_MEANINGS[condition]}`;
 }
 
 /** A result sentence describing how long an approved grant would last. */

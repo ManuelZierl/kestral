@@ -149,15 +149,17 @@ These limits apply to the optional Documents app (`apps/documents`).
   other files or the network. macOS does not enforce a memory limit: the parser
   checks its own use twenty times a second and stops above 768 MiB, which a
   taken-over parser could disable.
-- Files are limited to the configured budget and an 8 MiB ceiling. Each
-  512 KiB part of a file resource needs one read approval and one confirmed
-  action under the custom-surface guard above; a file chosen on the device
-  needs only the latter. In browser-host mode that file is on the browser's
-  machine. Staged parts expire five minutes after the last one.
-- Ranged File Broker reads recognize a changed file by its identity, size and
-  timestamps, and refuse a file modified within the last two seconds. A program
+- Files are limited to the configured budget and an 8 MiB ceiling. A registered
+  file needs two separate answers, one for reading it from the File Broker and
+  one for sending it to the Documents backend; a file chosen on the device needs
+  only the latter. In browser-host mode that file is on the browser's machine.
+- Preview and indexing ask only in the custom-surface guard above, which the
+  kernel does not consume. Set them to per-use approval in **Settings →
+  Permissions** to add the kernel's own question.
+- Large File Broker reads recognize a changed file by its identity, size and
+  timestamps; ranged reads also refuse a file modified within the last two seconds. A program
   that rewrites a file and restores all of these can go unnoticed. On Windows a
-  file that another program holds open for writing is refused.
+  ranged read refuses a file that another program holds open for writing.
 - Retrieval is keyword FTS5 search with English OCR. There is no semantic
   search, visual reasoning, or language detection. Documents reports image
   regions on PDF text pages, OCR-only pages and images, embedded DOCX images
@@ -165,7 +167,7 @@ These limits apply to the optional Documents app (`apps/documents`).
   search results. Vector drawings and PDF table layout are not detected, and
   Chat's **Document excerpts** panel does not display those regions.
 - The packaged MCP backend cannot stream progress to the surface, so
-  Documents shows per-part and per-stage status. A parser that has started
+  Documents shows only which step is running. A parser that has started
   cannot be cancelled; it finishes within its limits and its result is not
   indexed.
 - Documents does not yet use the app settings that Kestral sends with each
@@ -201,9 +203,9 @@ These limits apply to the optional Documents app (`apps/documents`).
   feed. Under sustained event pressure the browser detects a sequence gap and
   refreshes authoritative state, but evicted transient progress cannot be
   reconstructed.
-- The browser client is tested in desktop Chromium with phone viewports.
-  Safari's engine is untested, iOS keyboard behavior is only simulated, and no
-  physical iOS or Android device has been qualified. The checklist is in
+- The browser client is tested in desktop Chromium, in Safari on simulated
+  iPhones and in Chrome on emulated Android phones. No physical iOS or Android
+  device has been qualified. The checklist is in
   [Deployment modes]({{ internal_link_prefix }}{% link deployment-modes.md %}#what-has-been-checked).
 - The host keeps the text streamed so far only while a send runs. A backend
   restart ends that send without a reply and marks the message as interrupted.

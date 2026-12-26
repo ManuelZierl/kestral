@@ -1,7 +1,7 @@
 {
   "format_version": 1,
   "id": "com.ma-zierl.hindsight-memory",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "display_name": "Hindsight Memory",
   "description": "Durable, provider-independent memory backed by your own Hindsight server. Import ChatGPT, Claude, and Gemini history, optionally capture Kestral chats, and recall relevant context in any conversation.",
   "icon": {
@@ -276,8 +276,46 @@
       },
       {
         "name": "correct_memory",
-        "description": "Replace the text of one stored memory with a correction.",
+        "description": "Replace the text of one stored memory with a correction. State its exact stored text in current_text, so that the owner sees which memory changes; any other text is refused.",
         "effect": "external-write",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "namespace",
+            "memory_id",
+            "current_text",
+            "text"
+          ],
+          "properties": {
+            "namespace": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"
+            },
+            "memory_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "current_text": {
+              "type": "string"
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "reason": {
+              "type": "string",
+              "maxLength": 500
+            }
+          }
+        }
+      },
+      {
+        "name": "forget_memory",
+        "description": "Retire one stored memory so it is no longer recalled. Hindsight keeps an archived audit copy; forget its source to erase it. State the memory's exact stored text, so that the owner sees which memory is retired; any other text is refused.",
+        "effect": "destructive",
         "input_schema": {
           "type": "object",
           "additionalProperties": false,
@@ -297,37 +335,7 @@
               "maxLength": 128
             },
             "text": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 4000
-            },
-            "reason": {
-              "type": "string",
-              "maxLength": 500
-            }
-          }
-        }
-      },
-      {
-        "name": "forget_memory",
-        "description": "Retire one stored memory so it is no longer recalled. Hindsight keeps an archived audit copy; forget its source to erase it.",
-        "effect": "destructive",
-        "input_schema": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "namespace",
-            "memory_id"
-          ],
-          "properties": {
-            "namespace": {
-              "type": "string",
-              "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"
-            },
-            "memory_id": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
+              "type": "string"
             },
             "reason": {
               "type": "string",
@@ -1191,14 +1199,14 @@
     "algorithm": "sha256",
     "assets": {
       "backend/adapters.mjs": "sha256-878776cb71056a4c64079ffbaba4dec3528360d7034cd551359b7086e47e37b3",
-      "backend/hindsight.mjs": "sha256-f9120188699c67513b71a7b3d65f90153e5040f597e080d86ced1b167cff8091",
+      "backend/hindsight.mjs": "sha256-fa6dbe51db4fb3e92c3725585371971e592d3cf8e52ae601a83c794402ea1455",
       "backend/migrate.mjs": "sha256-1499511fa40f4fc60f9144136f9175e646dfec7290743a755b83f76511d3982c",
-      "backend/server.mjs": "sha256-66a2fe06a88b5111b518f2579ab0508e9fd5f67f5f58dc09918661f20ac3ba92",
-      "backend/service.mjs": "sha256-8ab087c0b102cf5ea230ec558529f8c26bff553baf38d0d7738ff968be5dc78a",
+      "backend/server.mjs": "sha256-f34ddcde33d6394fa18e544fba63b4c3f15975f0ce196243a409665ec2d7930d",
+      "backend/service.mjs": "sha256-51f71159ffce9dbb61a243842522cbf167bae66690f532be6de0d649adfec293",
       "backend/store.mjs": "sha256-b93e6bdf106a59bd8ce5481a112297d8990e42bcb6e1c948aa7ed987c57deb69",
-      "backend/tools.mjs": "sha256-388737f7b4d38da20c3fdd83b5dc59ed765e335d3e6f8810c1322e0a883d8b97",
-      "ui/conversation.html": "sha256-5cc433237501b391a62e3ead41345d91a561759e4d348d7b7ef1acbee8cf0c0b",
-      "ui/dashboard.html": "sha256-aa947af7333993306ddcc4973f7b5483568cd495b01a4a0e9c7f04940adea7f7"
+      "backend/tools.mjs": "sha256-73b73c3b8a982d59d4a4750f5bf1a6a9f5a5760a0b486ba5fd1ca7b09080c713",
+      "ui/conversation.html": "sha256-a2e23f4d2fd9d6e4c81b31eac92f08bda760f7404a527c1897dac2a37cc1c262",
+      "ui/dashboard.html": "sha256-77db16e6c5d4a52a858e3de264ab5b93fd069ce424933f1b967eb003c7102e90"
     }
   }
 }

@@ -176,7 +176,7 @@ To give a named identity its own memory:
    `memory-ns:finance` as the resource ID. Repeat for `memory.summarize` if
    you want it.
 3. For `memory.put`, enter the namespace resource and the artifact ID,
-   separated by a comma, and keep **Requires approval**. For `memory.delete`,
+   separated by a comma, and keep **Ask me every time**. For `memory.delete`,
    enter only the namespace resource.
 
 Chat's install-time permissions cover only `memory-ns:personal`. Add the same
@@ -282,12 +282,18 @@ attachment counts.
 
 | Action | Effect |
 |---|---|
-| **Correct** | Replaces the memory text in Hindsight. |
-| **Forget** | Retires one memory so it is no longer recalled. Hindsight keeps an archived audit copy; forget its source to erase it. |
+| **Correct** | Replaces the memory text in Hindsight. The approval shows the stored text and the correction. |
+| **Forget** | Retires one memory so it is no longer recalled. The approval shows its text. Hindsight keeps an archived audit copy; forget its source to erase it. |
 | **Forget source** | Deletes the source document and every memory Hindsight extracted from it, and removes it from the app's ledger. |
 | **Reindex** | Asks Hindsight to re-extract memories from a source with its current processing settings. |
 | **Apply retention now** | Deletes sources stored longer ago than the namespace's retention period. Retention counts from when Kestral stored a source, not from the original conversation date. |
 | **Delete namespace** | Removes a non-default namespace and, if you choose, its whole Hindsight bank. |
+
+For **Correct** and **Forget**, the app compares the text in the approval with
+the memory stored in Hindsight and changes nothing if they differ. An app or
+agent therefore cannot show you one memory and change another. If someone else
+changed the memory in the meantime, list the memories again. The other actions
+in the table show the ID of the source or namespace.
 
 Retention is applied when you choose **Apply retention now**, and the
 dashboard shows how many sources are past retention. To apply it on a
@@ -296,7 +302,7 @@ schedule, create a
 for the Routines app that calls `apply_retention` from Hindsight Memory with
 input `{"namespace": "personal"}` on a UTC cron such as `0 3 * * *`. Grant the
 Routines app `apply_retention` in **Settings → Permissions**. With
-**Requires approval**, each run waits in the routine approval inbox on the Routines page. The app
+**Ask me every time**, each run waits in the routine approval inbox on the Routines page. The app
 itself has no scheduler, so retention does not run while Kestral is closed.
 
 ## Data and recovery

@@ -104,9 +104,9 @@ pub(super) fn validate_cloud_llm_activation_change(
 }
 
 /// Refuse an address no provider request could use. Applied when a profile is
-/// saved, not at load, so an already stored profile never blocks startup.
-pub(super) fn validate_base_url(connector: &ConnectorConfigView) -> Result<(), String> {
-    let usable = Url::parse(connector.base_url.trim())
+/// saved or tried, not at load, so an already stored one never blocks startup.
+pub(crate) fn validate_base_url(base_url: &str) -> Result<(), String> {
+    let usable = Url::parse(base_url.trim())
         .ok()
         .is_some_and(|url| matches!(url.scheme(), "http" | "https") && url.has_host());
     if usable {

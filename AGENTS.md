@@ -246,6 +246,7 @@ kernel/
 │   │   │   ├── atomic_json.rs   # atomic write-then-rename JSON persistence helper
 │   │   │   ├── microphone.rs    # one-shot desktop webview microphone permission for Chat dictation
 │   │   │   ├── surface_ui.rs    # sandboxed custom-surface UI bundle registry
+│   │   │   ├── surface_files.rs # one file an open surface hands to its own backend
 │   │   │   ├── package.rs       # installable app package: parse/inspect/translate, no code run
 │   │   │   ├── git_source.rs    # safe app-package acquisition from public Git repos (bare store, no hooks)
 │   │   │   ├── publisher_trust.rs  # ed25519 package-signature verification against the local trust store

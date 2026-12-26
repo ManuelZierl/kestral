@@ -745,12 +745,14 @@ fn startup_refuses_oversized_stores_before_parsing() {
 
 #[test]
 fn generated_reads_use_exact_resource_grants_and_the_kernel_action_path() {
-    for contract_version in [1, 2] {
-        generated_reads_for(contract_version);
+    // The last case is an existing profile: its records were stored before the
+    // app moved to contract version 2.
+    for (contract_version, stored_version) in [(1, 1), (2, 2), (2, 1)] {
+        generated_reads_for(contract_version, stored_version);
     }
 }
 
-fn generated_reads_for(contract_version: u32) {
+fn generated_reads_for(contract_version: u32, stored_version: u32) {
     let apps_root = temp_root();
     let root = super::data_root(&apps_root);
     let app = AppId::new("com.example.data");
@@ -795,8 +797,15 @@ fn generated_reads_for(contract_version: u32) {
         )),
     };
     let store = ManagedDataStore::new(root.clone());
-    if contract_version == 1 {
-        create(&store, &app, &data, "one", "First");
+    if stored_version == 1 {
+        let mut stored = data.clone();
+        if let AppData::HostManaged {
+            contract_version, ..
+        } = &mut stored
+        {
+            *contract_version = 1;
+        }
+        create(&store, &app, &stored, "one", "First");
     } else {
         store
             .request_v2(
@@ -1720,6 +1729,19 @@ fn v2_metadata_only_document_update_preserves_content_and_updates_snapshot_metad
             },
         )
         .unwrap();
+
+    // The owner's description of a document quotes its metadata and size only.
+    let described =
+        store.describe_entry(&super::document_resource_id(&app, "scenes", &document_id));
+    assert_eq!(
+        serde_json::to_value(described).unwrap(),
+        json!({
+            "state": "found",
+            "fields": [{"name": "title", "value": "Before", "truncated": false}],
+            "omitted": 0,
+            "content_bytes": content.len(),
+        })
+    );
 
     let before = store
         .request_v2(

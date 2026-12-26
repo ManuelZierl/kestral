@@ -282,6 +282,17 @@ export function createService({ store, connect, apiKey = null, now = () => new D
     }
   }
 
+  // Kestral's approval shows the input of an action, not what is stored. The
+  // text a caller states is therefore checked, or an approval could show one
+  // memory and change another. The refusal never quotes the stored text: a
+  // caller may hold this action without being allowed to read memories.
+  async function requireStoredText(bankId, memoryId, stated) {
+    const memory = await client().memory(bankId, memoryId);
+    if (memory?.text !== stated) {
+      throw new UserError("The stated text is not the stored text of this memory, so nothing was changed. List the memories again and repeat the text exactly.");
+    }
+  }
+
   async function health() {
     try {
       const [healthBody, version] = await Promise.all([client().health(), client().version().catch(() => null)]);
@@ -443,16 +454,18 @@ export function createService({ store, connect, apiKey = null, now = () => new D
       };
     },
 
-    async correct_memory({ namespace, memory_id, text, reason }) {
+    async correct_memory({ namespace, memory_id, current_text, text, reason }) {
       requireConsent();
       const config = namespaceConfig(namespace);
+      await requireStoredText(config.bank_id, memory_id, current_text);
       const updated = await client().updateMemory(config.bank_id, memory_id, { text, reason: reason || "Corrected by the owner in Kestral" });
       return { namespace, memory_id, updated };
     },
 
-    async forget_memory({ namespace, memory_id, reason }) {
+    async forget_memory({ namespace, memory_id, text, reason }) {
       requireConsent();
       const config = namespaceConfig(namespace);
+      await requireStoredText(config.bank_id, memory_id, text);
       const updated = await client().updateMemory(config.bank_id, memory_id, { state: "invalidated", reason: reason || "Forgotten by the owner in Kestral" });
       return { namespace, memory_id, state: "invalidated", updated };
     },

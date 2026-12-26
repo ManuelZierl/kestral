@@ -1,6 +1,7 @@
 <script lang="ts">
   import { settingsSection, type SettingsSection } from "$lib/stores/navigation";
   import { onDestroy, tick } from "svelte";
+  import { scopeTitle } from "$lib/system/actionLabel";
   import { missingRequestedCapabilities } from "$lib/apps/appMetadata";
   import { apps } from "$lib/stores/apps";
   import { grants, requestAppGrantsAndRefresh } from "$lib/stores/grants";
@@ -21,6 +22,7 @@
   import { appSettingsTarget, permissionTarget, type AppSettingsTarget } from "$lib/stores/navigation";
   import { currentTab } from "$lib/stores/hostState";
   import { scrollTargetIntoView } from "$lib/a11y/scroll";
+  import { isInternalPrincipal } from "$lib/identities/principals";
 
   const dedicatedAppSettings: Partial<Record<string, SettingsSection>> = {
     chat: "chat",
@@ -108,7 +110,9 @@
     if (window.matchMedia?.("(max-width: 30em)").matches) scrollTargetIntoView(sectionContent, "start");
   }
 
-  const otherApps = $derived($apps.filter((app) => !dedicatedAppSettings[app.manifest.app_id]));
+  const otherApps = $derived($apps
+    .filter(({ manifest }) => !dedicatedAppSettings[manifest.app_id] && !isInternalPrincipal(manifest.app_id))
+    .sort((left, right) => left.manifest.display_name.localeCompare(right.manifest.display_name)));
   const appsWithSettings = $derived(otherApps.filter((app) => app.manifest.config_declarations.length > 0));
   const appsWithoutSettings = $derived(otherApps.filter((app) => app.manifest.config_declarations.length === 0));
 
@@ -331,7 +335,9 @@
         <div class="warning">
           <strong>Chat is missing permissions.</strong>
           <p>
-            Missing: {missingChatCapabilities.map((capability) => capability.label).join(", ")}
+            Missing: {missingChatCapabilities
+              .map((capability) => scopeTitle(capability.scope, { apps: $apps, identities: [] }))
+              .join(", ")}
           </p>
           <button type="button" disabled={restoringPermissions} onclick={() => void restoreChatPermissions()}>
             Restore permissions

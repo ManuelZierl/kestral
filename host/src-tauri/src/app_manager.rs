@@ -25,9 +25,8 @@ use uuid::Uuid;
 
 use app_host_kernel::ids::{AppId, CapabilityName, SurfaceName};
 use app_host_kernel::invocation::CapabilityHandler;
-use app_host_kernel::kernel::{GrantApproval, Kernel, PreparedGrant, PreparedInstall};
+use app_host_kernel::kernel::{Kernel, PreparedInstall};
 use app_host_kernel::manifest::{AppManifest, ExtensionContribution, GrantRequest};
-use app_host_kernel::primitives::grant::GrantScope;
 use mcp_adapter::McpClient;
 
 use crate::agent_worker::KernelInvokerClient;
@@ -39,8 +38,10 @@ use crate::package::{self, Backend, BackendAuthorityMode};
 use crate::publisher_trust::{
     PackageSignatureDocument, PublisherTrustStore, SignatureState, TrustRecord, TrustScope,
 };
+use crate::surface_files::SurfaceFiles;
 use crate::surface_ui::SurfaceUiBundle;
 use crate::surface_ui::SurfaceUiRegistry;
+use app_host_kernel::services::surfaces::SurfaceBinding;
 
 mod activation;
 mod backend_policy;
@@ -306,6 +307,8 @@ pub struct AppManager {
     /// Host-stored app config delivered to packaged MCP backends with each
     /// tool call. Unset in hosts that never deliver config.
     app_config: Option<Weak<Mutex<HostConfigService>>>,
+    /// Files app surfaces handed over for their own backends.
+    surface_files: Arc<SurfaceFiles>,
 }
 
 /// Everything that can be prepared without touching kernel state. In
@@ -333,6 +336,8 @@ pub(crate) struct ActivationPreparation {
     kernel_invoker: Option<KernelInvokerClient>,
     data_dir_override: Option<PathBuf>,
     app_config: Option<Weak<Mutex<HostConfigService>>>,
+    /// Files app surfaces handed over for their own backends.
+    surface_files: Arc<SurfaceFiles>,
 }
 
 pub(crate) struct DataMigrationPreparation {
@@ -366,6 +371,7 @@ pub struct ActivationFailure {
 
 pub struct PreparedKernelActivation {
     pub install: PreparedInstall,
+    pub consumer_grant_requests: Vec<package::ConsumerGrantRequest>,
     pub continuation: KernelActivation,
 }
 
@@ -374,7 +380,6 @@ pub struct KernelActivation {
     pub revision_id: String,
     pub lifecycle_generation: u64,
     pub package_digest: String,
-    pub consumer_grant_requests: Vec<package::ConsumerGrantRequest>,
     pub ui_bundles: Vec<(SurfaceName, SurfaceUiBundle)>,
     pub client: Option<Arc<McpClient>>,
 }
@@ -508,6 +513,7 @@ impl AppManager {
             failures: BTreeMap::new(),
             clients: BTreeMap::new(),
             app_config: None,
+            surface_files: Arc::default(),
         })
     }
 
@@ -515,6 +521,22 @@ impl AppManager {
     /// Activations prepared afterwards read the current value on every call.
     pub fn set_app_config_source(&mut self, config: &Arc<Mutex<HostConfigService>>) {
         self.app_config = Some(Arc::downgrade(config));
+    }
+
+    /// The files app surfaces have handed over, shared with every backend
+    /// activated by this manager.
+    pub(crate) fn surface_files(&self) -> Arc<SurfaceFiles> {
+        self.surface_files.clone()
+    }
+
+    /// Hold a file for an open surface, as its page does over the bridge.
+    /// Returns the value of the action's `file` input.
+    pub fn hold_surface_file(
+        &self,
+        binding: &SurfaceBinding,
+        content: Vec<u8>,
+    ) -> Result<String, String> {
+        self.surface_files.hold(binding, content)
     }
 
     /// In-memory manager for tests (no persistence).
@@ -534,6 +556,7 @@ impl AppManager {
             failures: BTreeMap::new(),
             clients: BTreeMap::new(),
             app_config: None,
+            surface_files: Arc::default(),
         }
     }
 
@@ -1314,6 +1337,7 @@ impl AppManager {
             kernel_invoker,
             data_dir_override: None,
             app_config: self.app_config.clone(),
+            surface_files: self.surface_files.clone(),
         })
     }
 
@@ -1373,142 +1397,59 @@ impl AppManager {
             })?;
         Ok(PreparedKernelActivation {
             install,
+            consumer_grant_requests,
             continuation: KernelActivation {
                 app_id: translated.app_id,
                 revision_id,
                 lifecycle_generation,
                 package_digest,
-                consumer_grant_requests,
                 ui_bundles: translated.ui_bundles,
                 client,
             },
         })
     }
 
+    /// Commit the owner's answers and publish the app's screens. Nothing of the
+    /// install, including what other apps may do with it, is kept on failure.
     pub fn commit_kernel_activation(
-        &mut self,
-        kernel: &mut Kernel,
-        id: &str,
-        approval: app_host_kernel::kernel::InstallApproval,
-        continuation: KernelActivation,
-    ) -> Result<KernelActivation, ActivationFailure> {
-        let record = self.records.get(id).ok_or_else(|| ActivationFailure {
-            reason: format!("'{id}' is no longer a managed app"),
-            client: continuation.client.clone(),
-        })?;
-        if !record.enabled || record.uninstalling {
-            return Err(ActivationFailure {
-                reason: format!("app '{id}' is no longer enabled"),
-                client: continuation.client,
-            });
-        }
-        if record.lifecycle_generation != continuation.lifecycle_generation
-            || self
-                .revision(record, &continuation.revision_id)
-                .map(|revision| revision.package_digest != continuation.package_digest)
-                .unwrap_or(true)
-        {
-            return Err(ActivationFailure {
-                reason: format!("app '{id}' changed while activation was awaiting approval"),
-                client: continuation.client,
-            });
-        }
-        kernel
-            .commit_install(approval)
-            .map_err(|error| ActivationFailure {
-                reason: format!("install into kernel failed: {error}"),
-                client: continuation.client.clone(),
-            })?;
-        Ok(continuation)
-    }
-
-    pub fn prepare_consumer_grants(
-        &self,
-        kernel: &Kernel,
-        requests: Vec<package::ConsumerGrantRequest>,
-    ) -> Result<Vec<PreparedGrant>, String> {
-        requests
-            .iter()
-            .filter(|consumer| {
-                !kernel
-                    .grants_for(&consumer.holder)
-                    .into_iter()
-                    .any(|grant| {
-                        scope_covers(&grant.scope, &consumer.request.scope)
-                            && grant.data_scope.covers(&consumer.request.data_scope)
-                            && grant.condition == consumer.request.condition
-                    })
-            })
-            .map(|consumer| {
-                kernel
-                    .prepare_grant(&consumer.holder, consumer.request.clone())
-                    .map_err(|error| error.to_string())
-            })
-            .collect()
-    }
-
-    pub fn finish_kernel_activation(
         &mut self,
         kernel: &mut Kernel,
         surface_ui: &mut SurfaceUiRegistry,
         id: &str,
-        mut activation: KernelActivation,
-        approvals: Vec<GrantApproval>,
+        approval: app_host_kernel::kernel::InstallApproval,
+        activation: KernelActivation,
     ) -> Result<(), ActivationFailure> {
-        let Some(record) = self.records.get(id) else {
-            let reason = Self::rollback_activation(
-                kernel,
-                &activation.app_id,
-                format!("'{id}' is no longer a managed app"),
-            );
-            return Err(ActivationFailure {
-                reason,
-                client: activation.client,
-            });
-        };
-        if !record.enabled || record.uninstalling {
-            let reason = Self::rollback_activation(
-                kernel,
-                &activation.app_id,
-                format!("app '{id}' is no longer enabled"),
-            );
-            return Err(ActivationFailure {
-                reason,
-                client: activation.client,
-            });
-        }
-        if record.lifecycle_generation != activation.lifecycle_generation
-            || self
-                .revision(record, &activation.revision_id)
-                .map(|revision| revision.package_digest != activation.package_digest)
-                .unwrap_or(true)
-        {
-            let reason = Self::rollback_activation(
-                kernel,
-                &activation.app_id,
-                format!("app '{id}' changed while consumer grants were awaiting approval"),
-            );
-            return Err(ActivationFailure {
-                reason,
-                client: activation.client,
-            });
-        }
-        for approval in approvals {
-            if let Err(error) = kernel.commit_grant(approval) {
-                let rollback = kernel.uninstall(&activation.app_id).err();
-                let reason = match rollback {
-                    Some(rollback) => {
-                        format!("consumer grant failed: {error}; rollback failed: {rollback}")
-                    }
-                    None => format!("consumer grant failed: {error}"),
-                };
-                return Err(ActivationFailure {
-                    reason,
-                    client: activation.client.take(),
-                });
+        let refusal = match self.records.get(id) {
+            None => Some(format!("'{id}' is no longer a managed app")),
+            Some(record) if !record.enabled || record.uninstalling => {
+                Some(format!("app '{id}' is no longer enabled"))
             }
+            Some(record)
+                if record.lifecycle_generation != activation.lifecycle_generation
+                    || self
+                        .revision(record, &activation.revision_id)
+                        .map(|revision| revision.package_digest != activation.package_digest)
+                        .unwrap_or(true) =>
+            {
+                Some(format!(
+                    "app '{id}' changed while activation was awaiting approval"
+                ))
+            }
+            Some(_) => None,
+        };
+        if let Some(reason) = refusal {
+            return Err(ActivationFailure {
+                reason,
+                client: activation.client,
+            });
         }
-        if let Some(client) = activation.client.take() {
+        if let Err(error) = kernel.commit_install(approval) {
+            return Err(ActivationFailure {
+                reason: format!("install into kernel failed: {error}"),
+                client: activation.client,
+            });
+        }
+        if let Some(client) = activation.client {
             self.clients.insert(id.to_string(), client);
         }
         for (surface, bundle) in activation.ui_bundles {
@@ -1518,11 +1459,21 @@ impl AppManager {
         Ok(())
     }
 
-    fn rollback_activation(kernel: &mut Kernel, app_id: &AppId, reason: String) -> String {
-        if let Err(error) = kernel.uninstall(app_id) {
-            return format!("{reason}; activation rollback failed: {error}");
-        }
-        reason
+    /// Take back a committed activation that cannot be completed. The screens
+    /// and the backend session go first, so they never outlive a kernel error;
+    /// the kernel then drops the app with its grants in both directions. The
+    /// caller still holds the backend client and shuts it down.
+    pub(crate) fn undo_kernel_activation(
+        &mut self,
+        kernel: &mut Kernel,
+        surface_ui: &mut SurfaceUiRegistry,
+        id: &str,
+    ) -> Result<(), String> {
+        let app_id = AppId::new(id);
+        surface_ui.remove_app(&app_id);
+        self.surface_files.release_app(&app_id);
+        self.clients.remove(id);
+        kernel.uninstall(&app_id).map_err(|error| error.to_string())
     }
 
     /// Remove an app from the kernel and stop everything host-side that carried
@@ -1541,6 +1492,7 @@ impl AppManager {
                 .map_err(|error| format!("uninstall app from kernel failed: {error}"))?;
         }
         surface_ui.remove_app(&app_id);
+        self.surface_files.release_app(&app_id);
         Ok(self.clients.remove(id))
     }
 
@@ -2733,8 +2685,7 @@ fn missing_permissions(
         .iter()
         .filter(|request| {
             !active.iter().any(|grant| {
-                scope_covers(&grant.scope, &request.scope)
-                    && grant.data_scope.covers(&request.data_scope)
+                grant.scope.includes(&request.scope) && grant.data_scope.covers(&request.data_scope)
             })
         })
         .count()
@@ -2746,26 +2697,11 @@ fn missing_consumer_permissions(kernel: &Kernel, document: &package::PackageDocu
         .iter()
         .filter(|consumer| {
             !kernel.grants_for(&consumer.holder).iter().any(|grant| {
-                scope_covers(&grant.scope, &consumer.request.scope)
+                grant.scope.includes(&consumer.request.scope)
                     && grant.data_scope.covers(&consumer.request.data_scope)
             })
         })
         .count()
-}
-
-/// Whether an active grant scope satisfies a requested scope.
-fn scope_covers(active: &GrantScope, requested: &GrantScope) -> bool {
-    match (active, requested) {
-        (a, b) if a == b => true,
-        (
-            GrantScope::AllProviderCapabilities { provider },
-            GrantScope::ExactCapability {
-                provider: requested_provider,
-                ..
-            },
-        ) => provider == requested_provider,
-        _ => false,
-    }
 }
 
 fn compare_versions(current: &str, target: &str) -> ManagedAppVersionRelation {

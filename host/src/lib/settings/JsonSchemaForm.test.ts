@@ -33,8 +33,8 @@ describe("JsonSchemaForm", () => {
       onSubmit,
     });
 
-    const iterations = screen.getByLabelText("max_iterations") as HTMLInputElement;
-    const thinking = screen.getByRole("checkbox", { name: /^show_thinking/ }) as HTMLInputElement;
+    const iterations = screen.getByLabelText("Max iterations") as HTMLInputElement;
+    const thinking = screen.getByRole("checkbox", { name: /^Show thinking/ }) as HTMLInputElement;
     const instructions = screen.getByLabelText("Custom assistant instructions") as HTMLTextAreaElement;
     const label = screen.getByLabelText("Label");
     expect(iterations.type).toBe("number");
@@ -76,7 +76,7 @@ describe("JsonSchemaForm", () => {
       onSubmit,
     });
 
-    const checkbox = screen.getByRole("checkbox", { name: "enabled" }) as HTMLInputElement;
+    const checkbox = screen.getByRole("checkbox", { name: "Enabled" }) as HTMLInputElement;
     expect(checkbox.checked).toBe(false);
     await fireEvent.submit(screen.getByRole("button", { name: "Save" }).closest("form")!);
 
@@ -96,11 +96,43 @@ describe("JsonSchemaForm", () => {
       onSubmit,
     });
 
-    const label = screen.getByLabelText("label") as HTMLInputElement;
+    const label = screen.getByLabelText("Label") as HTMLInputElement;
     expect(label.required).toBe(false);
     await fireEvent.submit(container.querySelector("form")!);
 
     expect(onSubmit).toHaveBeenCalledWith({ label: "" });
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("refuses to save a choice whose own setting is empty", async () => {
+    const onSubmit = vi.fn();
+    render(JsonSchemaForm, {
+      schema: {
+        type: "object",
+        required: ["service", "address"],
+        properties: {
+          service: { type: "string", title: "Search service", enum: ["public", "own"] },
+          address: { type: "string", title: "Server address", "x-kestral-required-when": { service: ["own"] } },
+        },
+      },
+      initialValue: { service: "public", address: "" },
+      onSubmit,
+    });
+    const service = screen.getByLabelText("Search service");
+    const address = screen.getByLabelText("Server address");
+    const save = screen.getByRole("button", { name: "Save" }).closest("form")!;
+    expect(address.getAttribute("aria-required")).toBeNull();
+    await fireEvent.submit(save);
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+
+    await fireEvent.change(service, { target: { value: "own" } });
+    expect(address.getAttribute("aria-required")).toBe("true");
+    await fireEvent.submit(save);
+    expect(screen.getByRole("alert").textContent).toBe("Server address is required when Search service is own");
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+
+    await fireEvent.input(address, { target: { value: "https://search.example" } });
+    await fireEvent.submit(save);
+    expect(onSubmit).toHaveBeenLastCalledWith({ service: "own", address: "https://search.example" });
   });
 });

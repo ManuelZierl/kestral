@@ -550,9 +550,11 @@ fn a_refused_run_says_what_is_not_permitted() {
     let id = list(&host.routines).unwrap().remove(0).id;
     let _ = fire(&host.routines, &id, true);
     let history = list(&host.routines).unwrap().remove(0).history;
+    let action = action_name(&host.kernel.lock().unwrap(), &spec().capability);
+    assert!(!action.contains('/'), "{action} names the app, not its id");
     assert!(history
         .iter()
-        .any(|e| e.message.starts_with("Not allowed: no permission to use ")));
+        .any(|e| e.message == format!("Not allowed: no permission to use {action}")));
     drop(host);
     std::fs::remove_dir_all(path).unwrap();
 }
@@ -877,7 +879,7 @@ fn nested_step_survives_a_restart_and_runs_exactly_once_without_its_agent() {
 
     resolve(&host.routines, pending.run_id.clone(), true).unwrap();
     assert!(resolve(&host.routines, pending.run_id.clone(), true).is_err());
-    let step = test_capability_ref("create").qualified_name();
+    let step = action_name(&host.kernel.lock().unwrap(), &test_capability_ref("create"));
     wait_for_history(
         &host,
         &id,
@@ -1052,7 +1054,7 @@ fn scheduler_expires_a_step_left_by_a_restart_and_frees_its_slot() {
 
     // Settled before startup recovery ran: the routine must still pause.
     let (host, _) = open_with_agent(&path, &["one"]);
-    let name = test_capability_ref("create").qualified_name();
+    let name = action_name(&host.kernel.lock().unwrap(), &test_capability_ref("create"));
     tick_until(
         &host,
         &id,

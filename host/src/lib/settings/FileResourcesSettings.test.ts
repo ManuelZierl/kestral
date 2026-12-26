@@ -152,6 +152,59 @@ it("shows current access as a checked box and revokes it when unchecked", async 
   expect(api.grantFileResourceAccess).not.toHaveBeenCalled();
 });
 
+const brokerGrant = (over: object) => ({
+  grant_id: "grant-1",
+  holder: "chat",
+  status: "active",
+  scope: { kind: "exact-capability", provider: "com.ma-zierl.host.file-broker", capability: "file.read" },
+  data_scope: { kind: "resources", resource_ids: ["resource-1"] },
+  ...over,
+}) as never;
+
+it("does not say there are no files while they are still loading", async () => {
+  fileResourcesLoaded.set(false);
+  vi.mocked(api.listTrustedFileResources).mockReturnValue(new Promise(() => {}));
+  render(FileResourcesSettings);
+
+  expect(screen.getByText("Loading file resources…")).toBeTruthy();
+  expect(screen.queryByText("No file resources registered yet.")).toBeNull();
+});
+
+it("counts access that a permission for all files gives", async () => {
+  apps.set([{ manifest: { app_id: "chat", display_name: "Chat" } } as never]);
+  vi.mocked(api.listTrustedFileResources).mockResolvedValue([documents]);
+  grants.set([brokerGrant({ data_scope: { kind: "all-resources" } })]);
+  render(FileResourcesSettings);
+
+  const read = await screen.findByRole("checkbox", { name: "Read" }) as HTMLInputElement;
+  expect([read.checked, read.disabled]).toEqual([true, true]);
+  expect(screen.getByText("Chat may: Read")).toBeTruthy();
+  expect(screen.queryByText("No app has access yet.")).toBeNull();
+  expect(screen.getByRole("button", { name: "Manage permissions of Chat" })).toBeTruthy();
+});
+
+it("names the other folders before removing a permission they share", async () => {
+  apps.set([{ manifest: { app_id: "chat", display_name: "Chat" } } as never]);
+  vi.mocked(api.listTrustedFileResources).mockResolvedValue([
+    documents,
+    { ...documents, resource_id: "resource-2", display_name: "Invoices" },
+  ]);
+  const shared = brokerGrant({ data_scope: { kind: "resources", resource_ids: ["resource-1", "resource-2"] } });
+  vi.mocked(api.listGrants).mockResolvedValue([shared]);
+  grants.set([shared]);
+  const ask = vi.fn(() => false);
+  vi.stubGlobal("confirm", ask);
+  render(FileResourcesSettings);
+
+  const [read] = await screen.findAllByRole("checkbox", { name: "Read" }) as HTMLInputElement[];
+  await fireEvent.click(read);
+
+  expect(ask).toHaveBeenCalledWith(expect.stringContaining("Invoices"));
+  await waitFor(() => expect(read.checked).toBe(true));
+  expect(api.revokeGrant).not.toHaveBeenCalled();
+  vi.unstubAllGlobals();
+});
+
 it("marks a missing folder and offers no new access to it", async () => {
   apps.set([{ manifest: { app_id: "chat", display_name: "Chat" } } as never]);
   grants.set([]);

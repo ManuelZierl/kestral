@@ -31,7 +31,8 @@ must provide an object-root `inputSchema`; an advertised `outputSchema`, availab
 from newer servers, must also have an object root. Malformed servers and revisions
 outside this supported set fail the connection.
 
-One HTTP, SSE, or stdio JSON-RPC message is limited to 8 MiB, and one complete
+One HTTP, SSE, or stdio JSON-RPC message from a server is limited to 8 MiB; a
+message Kestral sends to a stdio server is limited to 12 MiB. One complete
 paginated tool discovery is limited to 16 MiB and 10,000 tools. Invalid cursors,
 incomplete JSON-RPC responses, and results without a valid MCP content array fail
 closed. Text-only results remain convenient JSON or text values; structured
@@ -62,7 +63,7 @@ before retrying: installation may already have completed.
 Disconnecting a server, or restarting Kestral, removes its app and every
 permission over it. Kestral remembers which other apps had access and offers it
 again in trusted chrome the next time you connect. Restored access asks for your
-approval on each use, even if it was silent before, and a permission with an end
+approval on each use, even if it was **Don't ask** before, and a permission with an end
 date keeps that date. Refusing clears the offer. Changing the server's command,
 arguments, address or authentication type, or deleting it, discards it.
 
@@ -136,8 +137,8 @@ does not automatically give Chat access or open a second grant prompt. Request
 only the exact documentation tools you want through the proposal and
 trusted-chrome review above.
 
-If another active permission already covers the capability with `notify` or
-`silent`, the card reports that effective policy instead of claiming that every
+If another active permission already covers the capability with **Tell me** or
+**Don't ask**, the card reports that effective policy instead of claiming that every
 call will ask. Use **Settings → Permissions** to change or revoke it.
 
 This is the deliberately plain compatibility floor: a server author does not

@@ -4,6 +4,7 @@ import { scopeLabel } from "$lib/system/scopeLabel";
 
 export interface RequestedCapabilityView {
   label: string;
+  scope: GrantScope;
   dataScopeLabel: string;
   status: GrantStatus | "missing";
 }
@@ -47,6 +48,7 @@ function requestedCapabilities(manifest: AppManifest, grants: GrantView[]): Requ
     );
     return {
       label: scopeLabel(request.scope),
+      scope: request.scope,
       dataScopeLabel: dataScopeLabel(request.data_scope),
       status: match?.status ?? "missing",
     };

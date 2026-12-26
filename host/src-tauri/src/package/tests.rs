@@ -1231,6 +1231,40 @@ fn detached_signature_transitions_through_unknown_trusted_and_revoked_states() {
     assert!(revoked.blocking_error.unwrap().contains("revoked"));
 }
 
+/// Digest and signature were made by a separate program from the description in
+/// docs/writing-apps.md, so this pins the documented format, not this code.
+#[test]
+fn a_package_signed_as_documented_verifies() {
+    let source = Scratch::new("documented-signature");
+    let app = r#"{"format_version":1,"id":"com.example.signed","version":"1.0.0","display_name":"Signed","description":"Signature vector","min_host_version":"0.0.1","icon":"ui/icon.svg","manifest":{},"backend":{"kind":"none"},"data":{"kind":"none"},"integrity":{"algorithm":"sha256","assets":{"ui/icon.svg":"sha256-cd1fafe3cc7f06f55ead3f0dce39300aca7a8911793e76fcdd327799c0709ac2"}}}"#;
+    let key_id = "ed25519:fe812c12f3ab4ce6ac5db69ac352f906cb1b11ef43fb33e252ef7ff552263889";
+    fs::create_dir_all(source.0.join("ui")).unwrap();
+    fs::write(source.0.join("app.json"), app).unwrap();
+    fs::write(source.0.join("ui/icon.svg"), "<svg/>\n").unwrap();
+    write_signature(
+        &source.0,
+        &PackageSignatureDocument {
+            algorithm: "ed25519".into(),
+            key_id: key_id.into(),
+            public_key: "6kpsY+KcUgq+9VB7Ey7F+ZVHdq6+vnuSQh7qaRRG0iw=".into(),
+            signature: "AfUcrq8OfdWt3hyUUXB6+Do1bA8+aoNQHQueckOU9G4V+NH+53LXRHz+meBxP9RZsCMqInMo+XkEUImX0Xl1Dw==".into(),
+        },
+    );
+
+    let inspection = inspect(&source.0).unwrap();
+
+    assert_eq!(
+        inspection.package_digest,
+        "sha256-95876c6f235e9ff06a0e75e5dfedc3e2944667f083d2462ef65b099c6b3802ea"
+    );
+    assert_eq!(
+        inspection.signature,
+        SignatureState::ValidUnknownKey {
+            key_id: key_id.into()
+        }
+    );
+}
+
 #[test]
 fn tampered_signed_package_is_rejected() {
     let source = Scratch::new("tampered-signed-package");
@@ -1349,4 +1383,35 @@ fn rejects_symlink_payloads() {
 
     let error = package_digest(&source.0).unwrap_err();
     assert!(error.contains("symlinks are unsupported"), "{error}");
+}
+
+#[test]
+fn a_file_input_declaration_is_checked_before_install() {
+    let fixture = Scratch::new("file-input");
+    write_package(&fixture.0, &[]);
+    let mut value: Value =
+        serde_json::from_slice(&fs::read(fixture.0.join(APP_JSON)).unwrap()).unwrap();
+    value["backend"] =
+        json!({"kind": "mcp-stdio", "command": "node", "args": [], "authority_mode": "sandboxed"});
+    let mut refused = |schema: &Value, effect: &str| {
+        value["manifest"]["capabilities"] = json!([{
+            "name": "extract",
+            "description": "Extract text",
+            "input_schema": schema,
+            "effect": effect
+        }]);
+        structural_error(&serde_json::from_value(value.clone()).unwrap())
+    };
+    let file = json!({"file": {"type": "string"}});
+    let valid = json!({"type": "object", "x-kestral-file-input-v1": true, "properties": file, "required": ["file"]});
+    assert_eq!(refused(&valid, "local-write"), None);
+    assert_eq!(refused(&valid, "read-only"), None);
+    // Kestral's confirmation names the file for these two effects only.
+    for effect in ["external-write", "destructive"] {
+        let error = refused(&valid, effect).unwrap();
+        assert!(error.contains("local-write"), "{error}");
+    }
+    let optional = json!({"type": "object", "x-kestral-file-input-v1": true, "properties": file});
+    let error = refused(&optional, "local-write").unwrap();
+    assert!(error.contains("extract"), "{error}");
 }

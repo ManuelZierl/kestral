@@ -26,6 +26,20 @@ describe("jsonSchemaFormModel", () => {
     });
   });
 
+  it("lists required fields first and names untitled ones in words", () => {
+    const fields = schemaFields({
+      type: "object",
+      properties: {
+        amount: { type: "integer" },
+        max_results: { type: "integer" },
+        zone: { type: "string", title: "Area" },
+        to_unit: { type: "string", title: "to_unit" },
+      },
+      required: ["to_unit"],
+    });
+    expect(fields.map((field) => field.title)).toEqual(["To unit", "Amount", "Area", "Max results"]);
+  });
+
   it("rejects schemas whose values cannot round-trip through scalar controls", () => {
     expect(supportsJsonSchemaForm(schema)).toBe(true);
     expect(supportsJsonSchemaForm({
@@ -100,19 +114,19 @@ describe("jsonSchemaFormModel", () => {
     };
 
     expect(() => collectJsonObject(constrained, { label: "", count: "3" }))
-      .toThrow("label must be at least 2 characters");
+      .toThrow("Label must be at least 2 characters");
     expect(() => collectJsonObject(constrained, { label: "four", count: "3" }))
-      .toThrow("label must be at most 3 characters");
+      .toThrow("Label must be at most 3 characters");
     expect(() => collectJsonObject(constrained, { label: "😀", count: "3" }))
-      .toThrow("label must be at least 2 characters");
+      .toThrow("Label must be at least 2 characters");
     expect(collectJsonObject(constrained, { label: "😀a", count: "3" })).toEqual({
       label: "😀a",
       count: 3,
     });
     expect(() => collectJsonObject(constrained, { label: "ok", count: "0" }))
-      .toThrow("count must be at least 1");
+      .toThrow("Count must be at least 1");
     expect(() => collectJsonObject(constrained, { label: "ok", count: "6" }))
-      .toThrow("count must be at most 5");
+      .toThrow("Count must be at most 5");
     expect(collectJsonObject(constrained, { label: "ok", count: "3" })).toEqual({
       label: "ok",
       count: 3,
@@ -127,7 +141,7 @@ describe("jsonSchemaFormModel", () => {
       required: ["label"],
     };
 
-    expect(() => collectJsonObject(requiredString, {})).toThrow("label is required");
+    expect(() => collectJsonObject(requiredString, {})).toThrow("Label is required");
     expect(collectJsonObject(requiredString, { label: "" })).toEqual({ label: "" });
     expect(collectJsonObject(requiredString, { label: "  keep whitespace  " })).toEqual({
       label: "  keep whitespace  ",
@@ -175,11 +189,12 @@ describe("jsonSchemaFormModel", () => {
     expect(coerceFieldValue("integer", String(Number.MAX_SAFE_INTEGER)))
       .toBe(Number.MAX_SAFE_INTEGER);
     expect(() => coerceFieldValue("integer", "9007199254740992"))
-      .toThrow("must be a safe integer");
+      .toThrow("is too large");
+    expect(() => coerceFieldValue("integer", "1.5")).toThrow("must be a whole number");
     expect(() => coerceFieldValue("number", "1e309"))
-      .toThrow("must be a finite number");
+      .toThrow("must be a number");
     expect(() => coerceFieldValue("number", "9007199254740992"))
-      .toThrow("must be within JavaScript's safe integer range");
+      .toThrow("is too large");
   });
 });
 
@@ -191,5 +206,20 @@ describe("string choices", () => {
     expect(schemaFields(schema)[0].options).toEqual(["safe", "fast"]);
     expect(collectJsonObject(schema, { mode: "fast" })).toEqual({ mode: "fast" });
     expect(() => collectJsonObject(schema, { mode: "quick" })).toThrow("must be one of safe, fast");
+  });
+});
+
+describe("optional properties that may be null", () => {
+  const schema = (required: string[]) => ({
+    type: "object",
+    properties: { path: { type: ["string", "null"] }, limit: { type: ["integer", "null"], minimum: 1 } },
+    required,
+  });
+
+  it("need a form that leaves them out", () => {
+    expect(supportsJsonSchemaForm(schema([]))).toBe(false);
+    expect(supportsJsonSchemaForm(schema([]), { omitNull: true })).toBe(true);
+    expect(supportsJsonSchemaForm(schema(["path"]), { omitNull: true })).toBe(false);
+    expect(collectJsonObject(schema([]), { path: "", limit: "5" })).toEqual({ limit: 5 });
   });
 });

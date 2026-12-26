@@ -2,6 +2,7 @@ import base64
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -23,7 +24,7 @@ backend = Path(__file__).with_name("dist").joinpath("backend").resolve()
 sys.path.insert(0, str(backend))
 sys.dont_write_bytecode = True  # The package refuses files it did not declare.
 import server
-from server import SEGMENT, Library
+from server import MAX_BYTES, Library
 
 trained = json.loads((backend / "config.json").read_text()).get("trained")
 if sys.platform != "linux":
@@ -36,15 +37,15 @@ class Documents(unittest.TestCase):
     def setUp(self):
         self.library = Library(":memory:", "identity.a", trained)
         self.addCleanup(self.library.db.close)
-        self.addCleanup(lambda: self.library.discard("staging", "pending"))
+        self.addCleanup(lambda: self.library.discard())
 
     def preview(self, fmt, data, chunk_chars=1200):
-        segment = {"resource_id": "folder", "path": "report." + fmt, "upload": "u", "total_bytes": len(data)}
-        for offset in range(0, len(data), SEGMENT):
-            segment.update(offset=offset, content_base64=base64.b64encode(data[offset:offset + SEGMENT]).decode())
-            if offset + SEGMENT < len(data):
-                self.assertEqual(self.library.call("stage", segment)["received"], offset + SEGMENT)
-        return self.library.call("preview", {**segment, "format": fmt, "pages": 5, "chunk_chars": chunk_chars})
+        # Kestral adds the content of the named file to the call.
+        given = {"sha256": hashlib.sha256(data).hexdigest(), "size_bytes": len(data),
+                 "content_base64": base64.b64encode(data).decode()}
+        return self.library.call("preview", {
+            "resource_id": "folder", "path": "report." + fmt, "file": given["sha256"], "format": fmt, "pages": 5,
+            "chunk_chars": chunk_chars, "_kestral": {"file": given}})
 
     def index(self, preview, excerpts=6):
         return self.library.call("index", {"token": preview["token"], "excerpts": excerpts})
@@ -56,6 +57,23 @@ class Documents(unittest.TestCase):
 
     def search(self, query, caller="identity.a"):
         return self.query(query, caller)["sources"]
+
+    @unittest.skipUnless(sys.platform == "linux", "only the Linux parser depends on links below /usr")
+    def test_build_refuses_a_python_the_parser_cannot_reach(self):
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            links = temp / "elsewhere" / "python"
+            env = temp / "env"
+            for folder in (links.parent, env / "bin"):
+                folder.mkdir(parents=True)
+            links.symlink_to(os.path.realpath(sys.executable))
+            (env / "pyvenv.cfg").write_text(f"home = {links.parent}\n")
+            (env / "bin" / "python").symlink_to(links)
+            built = subprocess.run([env / "bin" / "python", Path(__file__).with_name("build.py"), "chat", __file__],
+                                   capture_output=True, text=True)
+            self.assertNotEqual(built.returncode, 0)
+            self.assertIn(f"uses Python from {links}, which the document parser cannot reach", built.stderr)
+            self.assertNotIn("Traceback", built.stderr)
 
     def test_scans_and_text_pdf(self):
         image = fixtures.picture(["Budget total 742"], (850, 200))
@@ -192,9 +210,9 @@ class Documents(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "expansion|macros"):
                 self.preview("docx", data.getvalue())
 
-    def test_large_files_stream_in_segments_within_budgets(self):
+    def test_large_files_are_read_within_budgets(self):
         text = b"".join(b"Paragraph %d %s\n" % (i, b"filler " * 140) for i in range(1300)) + b"Final total 778899\n"
-        self.assertGreater(len(text), 2 * SEGMENT)
+        self.assertGreater(len(text), 1 << 20)
         preview = self.preview("md", text)
         self.assertEqual((preview["count"], preview["sha256"]), (1301, hashlib.sha256(text).hexdigest()))
         self.index(preview, excerpts=1)
@@ -204,38 +222,19 @@ class Documents(unittest.TestCase):
         long = self.preview("md", b"word " * 200, chunk_chars=200)
         self.assertEqual((long["count"], [len(c[3]) for c in long["preview"]]), (5, [199, 199]))
 
-    def test_staging_refuses_interrupted_or_mismatched_uploads(self):
-        data = b"x" * (SEGMENT + 10)
-        first = {"resource_id": "folder", "path": "big.txt", "upload": "a", "total_bytes": len(data), "offset": 0,
-                 "content_base64": base64.b64encode(data[:SEGMENT]).decode()}
-        final = {**first, "offset": SEGMENT, "content_base64": base64.b64encode(data[SEGMENT:]).decode(),
-                 "format": "txt", "pages": 1, "chunk_chars": 1200}
-        with self.assertRaisesRegex(ValueError, "interrupted"):
-            self.library.call("preview", final)
-        self.library.call("stage", first)
-        with self.assertRaisesRegex(ValueError, "interrupted"):
-            self.library.call("preview", {**final, "path": "other.txt"})
-        self.library.call("stage", first)
-        self.library.call("stage", {**first, "upload": "b"})
-        with self.assertRaisesRegex(ValueError, "interrupted"):
-            self.library.call("preview", final)
-        with self.assertRaisesRegex(ValueError, "interrupted"):
-            self.library.call("preview", final)
-        with self.assertRaisesRegex(ValueError, "final segment"):
-            self.library.call("stage", {**first, "total_bytes": SEGMENT})
-        with self.assertRaisesRegex(ValueError, "incomplete"):
-            self.library.call("preview", {**final, "offset": 0, "content_base64": first["content_base64"]})
+    def test_refuses_empty_and_oversized_files(self):
+        for data in (b"", b"x" * (MAX_BYTES + 1)):
+            with self.assertRaisesRegex(ValueError, "empty or larger than 8 MiB"):
+                self.preview("txt", data)
+        self.assertIsNone(self.library.pending)
 
-    def test_expired_uploads_and_previews_are_released(self):
+    def test_expired_previews_are_released(self):
         self.preview("md", b"abandoned")
-        self.library.call("stage", {"resource_id": "r", "path": "", "upload": "a", "total_bytes": 9, "offset": 0,
-                                    "content_base64": base64.b64encode(b"part").decode()})
-        slots = [self.library.staging, self.library.pending]
-        for slot in slots:
-            slot["deadline"] = 0
+        pending = self.library.pending
+        pending["deadline"] = 0
         self.query("anything")
-        self.assertEqual([self.library.staging, self.library.pending], [None, None])
-        self.assertTrue(all(slot["file"].closed for slot in slots))
+        self.assertIsNone(self.library.pending)
+        self.assertTrue(pending["file"].closed)
 
     def test_gaps_at_cited_locations_come_first(self):
         doc = Document()

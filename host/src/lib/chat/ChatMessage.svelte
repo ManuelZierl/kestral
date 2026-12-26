@@ -62,6 +62,8 @@
     /// Offered only for the latest turn when it was interrupted. Sending it
     /// again is the owner's explicit choice; nothing is replayed by itself.
     onSendAgain?: (text: string) => void;
+    /// Who needs the permission a refused reply lacked: Chat or its identity.
+    permissionHolder?: string;
     /// Offered on the latest reply an agent engine failed to produce.
     onRetryPlain?: () => void;
     /// Each offered only where it applies to the latest turn.
@@ -95,6 +97,7 @@
     showMetadata = false,
     showThinking = false,
     onSendAgain,
+    permissionHolder = "chat",
     onRetryPlain,
     onRetry,
     onEdit,
@@ -763,7 +766,7 @@
           Open Model providers
         </button>
       {:else if remedy === "permissions"}
-        <button type="button" class="artifact-link" onclick={() => openAppPermissions("chat")}>Open Permissions</button>
+        <button type="button" class="artifact-link" onclick={() => openAppPermissions(permissionHolder)}>Open Permissions</button>
       {:else if remedy === "engine" && onRetryPlain}
         <button type="button" class="artifact-link" onclick={onRetryPlain}>Retry with Plain LLM</button>
       {/if}

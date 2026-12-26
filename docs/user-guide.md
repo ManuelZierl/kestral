@@ -171,7 +171,7 @@ from a cancelled Run are not committed.
 While a reply runs, one bar above the conversation shows what it is waiting
 for, the elapsed time and **Cancel**. You can leave the chat and open it again
 to watch the same reply. Deleting a chat that is still replying offers **Cancel
-and delete**.
+and delete**, also when the reply was started from another browser.
 
 Chat serializes sends within each thread and records a durable request identity
 and lifecycle state before model work begins. If Kestral stops while a request
@@ -189,13 +189,14 @@ attached to it. A reply cut off at a length limit offers **Continue**.
 A cancelled or failed reply keeps the text that had already arrived, followed by
 a note that it is incomplete.
 A failed reply says what went wrong: a refused key, a rate limit, a provider
-error, a redirect, an unreachable or interrupted connection, or an address that
-does not answer like a model API. It links to **Model providers** or
-**Permissions** where one of them can fix it, and to the recorded activity. An
-agent engine's own error is shown with its name, with **Retry with Plain LLM**.
-A selected engine that cannot run is announced above the send button before you
-send. When a model calls a tool with arguments the tool does not accept, the
-model gets the error and can correct itself within the step limit.
+error, a redirect, an unreachable or interrupted connection, data Kestral could
+not read, or an address that does not answer like a model API. It links to
+**Model providers** or **Permissions** where one of them can fix it, and to the
+recorded activity. An agent engine's own error is shown with its name, with
+**Retry with Plain LLM**. A selected engine that cannot run is announced above
+the send button before you send. When a model calls a tool with arguments the
+tool does not accept, the model gets the error and can correct itself within
+the step limit.
 If a model or tool call may have run but Kestral could not record it, the
 reply says so. Restart Kestral and check **System** before sending again.
 
@@ -304,8 +305,10 @@ choice is kept in this browser or desktop window for the current profile, and
 clearing the box returns new chats to Plain LLM. Replies from an engine carry
 its name.
 
-In a small window, the model profile, agent engine, dictation and app controls
-above the message box are behind **Options**.
+The agent engine, dictation and installed apps share one row in the message box.
+An app such as Hindsight Memory shows a button there with its name and state;
+choose it to open or close the app's card. In a small window, this row and the
+model profile are behind **Options**.
 
 If the optional Agent Engine is absent or the `agent.run` grant is missing,
 Chat uses the plain grant-aware model/tool loop instead. It excludes the engine
@@ -429,7 +432,11 @@ directory under **Apps → Install an app**.
 It requires the unsafe native backend opt-in. Review its unsandboxed authority
 and grant Chat the requested approval-required transcription permission.
 
-Choose **Dictate**, allow microphone access, then **Stop**. The Linux
+Choose **Dictate**, allow microphone access, then **Stop**. While it records,
+Kestral shows the elapsed time, a bar that follows the sound, and the words
+**Microphone hears sound** or **No sound. Check your microphone.** If your system
+asks for reduced motion, only the words appear. The level is measured in the
+window and is not sent anywhere. The Linux
 desktop app then shows **Finishing recording…** for about a second more, with
 the microphone still open, so the last words are kept. Recording ends
 after two minutes and clips over 720 KB are rejected. Choose a language or
@@ -463,7 +470,7 @@ limits**, then select **Save**. Chat and the model cannot change it.
 | Setting | Meaning | Default and bounds |
 |---|---|---|
 | **Search service** | A menu of `wikipedia`, `stackoverflow`, `searxng` and `brave`. A failed search names the next step. | `wikipedia` |
-| **SearXNG address** | Your SearXNG instance, used by `searxng`. It must allow JSON output (`search.formats` includes `json`). Use `https://`, or `http://` only for `localhost` or `127.0.0.1`. | empty |
+| **SearXNG address** | Your SearXNG instance. **Save** refuses `searxng` without it. It must allow JSON output (`search.formats` includes `json`). Use `https://`, or `http://` only for `localhost` or `127.0.0.1`. | empty |
 | **Results per search** | Most sources one search returns | 3, from 1 to 5 |
 | **Time limit in seconds** | Limit for one search or page read | 10, from 1 to 30 |
 | **Response size limit in KiB** | Most data one search or page read downloads. A larger search response fails; a larger page is read up to this point. | 512, from 16 to 2048 |
@@ -532,7 +539,8 @@ On Linux, keep the environment and English OCR model at those paths after
 installation. On Windows and macOS the package contains the parser libraries,
 the OCR model and, on Windows, Python itself; on macOS keep the Python
 installation. Rebuild on a different host. The builder checks the model's
-SHA-256 digest.
+SHA-256 digest. On Linux it also refuses an environment whose Python lies
+outside `/usr`, because the parser could not start there.
 
 ```sh
 /usr/bin/python3 -m venv "$HOME/.kestral-documents"
@@ -555,25 +563,27 @@ curl.exe -fL https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416
 
 1. Use `chat` for ordinary Chat threads or replace it with a named identity's
    exact `identity.…` app ID. Install `dist` from **Apps**. Keep the
-   management permissions exclusive to Documents. Sending a file segment is
-   `silent` because nothing becomes searchable, and listing is `silent` because
-   it only reads this library's names; preview, indexing and removal keep
-   per-use approval.
+   management permissions exclusive to Documents. Preview and indexing are
+   **Tell me** and listing is **Don't ask**, because Kestral already asks you to confirm
+   every one of these clicks in its own window. To be asked in trusted chrome as
+   well, change them to **Ask me every time** in **Settings → Permissions**. Removal
+   keeps per-use approval.
 2. Choose the source. For a file on the host, register it or its folder in
-   **Settings → File resources**, allow **Documents** to **Read in parts** and
-   enter the **Resource ID**, plus the relative path for a folder. Or use **Or
-   choose a file on this device**; its copy uses resource ID `device`
-   and the file name. Entering a Resource ID or path afterwards drops the
-   chosen file. Pick the format and select **Preview**. Documents moves
-   the file in 512 KiB parts. Kestral asks you to confirm each part, and to
-   approve each read of a file resource. The
-   progress bar and status line show which part or stage is running. If a file
-   resource changes meanwhile, the preview stops and nothing is indexed; try
-   again once the file is no longer being written. Check the
-   sample, the unread regions and the target principal, then **Index preview**
-   within two minutes. **Cancel preview** stops sending parts and discards the
-   selection; an active parser can finish locally but its result won't be
-   indexed automatically.
+   **Settings → File resources** and allow **Documents** to **Read** it, for a
+   folder also **List files**. It then appears under **Registered file or
+   folder**; select **Update list** if Documents was already open. The list
+   shows only what you allowed Documents to use. For a folder, **Show files**
+   lists its files. Select **Read file**; Kestral asks once, naming the file and
+   its size, and reads it completely. Or use **Or choose a file on this
+   device**, which needs no question yet. Choosing one kind drops the other.
+   Check the format and select **Preview**. Kestral asks once more, now for
+   sending that whole file to the Documents backend, and names it again; for a
+   file from this device it can only state the size. If a file changes while it
+   is read, nothing is kept; try again once it is no longer being written. Check
+   the sample, the unread regions and the target principal, then **Index
+   preview** within two minutes. **Cancel preview** discards the preview; an
+   active parser can finish locally but its result won't be indexed
+   automatically.
 3. In **Settings → Permissions → Add permission**, grant only the chosen
    principal `memory.query` from Documents with `memory-ns:chat` or the
    matching `memory-ns:identity.…` resource. Keep per-use approval. In a
@@ -589,9 +599,10 @@ curl.exe -fL https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416
    **Remove**. A failed step shows the reason, for example a damaged file, too
    many text parts or an expired preview.
    Repeat preview and indexing to replace a copy at the same ID and path.
-   **Remove indexed copy** removes the searchable rows, not the original,
-   backups, prior answers or preview/search artifacts. To remove a device copy,
-   choose the same file again or enter resource ID `device` and its file name.
+   **Remove indexed copy** removes the searchable rows of the chosen file, not
+   the original, backups, prior answers or preview/search artifacts. The list
+   also removes copies of files from this device and of files that are no longer
+   registered.
    Revoking file access does not remove copies. Purge artifacts separately.
 
 Open **Settings → App settings → Document budgets** to lower the maximum file
@@ -601,9 +612,9 @@ to searches after the next indexing, because the search runs without the
 settings screen). Other limits are fixed: 50 PDF pages (adjustable downward),
 8 megapixels per raster, 16 MiB expanded Office data, 8,192 chunks per file and
 65,536 per library. A parser has 30 CPU seconds, 40 seconds elapsed and 768 MiB
-of memory. The
-library stages parts in an anonymous temporary file and streams parser output
-to disk, so it never holds a whole file or extraction in memory.
+of memory. Kestral
+holds the chosen file in memory until you leave Documents, choose another file
+or ten minutes pass; the library streams parser output to disk.
 
 Documents reports regions it did not read instead of guessing them. The preview
 lists them under **Not read (needs vision)**, up to 256 per file. Each search
@@ -703,15 +714,20 @@ Before approving, verify:
 - the app requesting authority;
 - the provider and exact capability;
 - any selected file or folder resource;
-- whether calls are silent, notified, or require approval;
+- whether calls run without asking, tell you, or ask every time;
 - the grant duration and stated reason.
 
 Dialogs use names and keep ids under **Ids and details**. Below the name of an
 app that does not ship with Kestral, the dialog says where it comes from and
 that the app chose the name itself. A file write shows the folder, the file
-name, whether it replaces a file and the new text; binary input is described by
-type and size. A request to a model or agent shows the message being sent, with
-the JSON under **Exact input as JSON**. **Exact input** shows what is sent.
+name, whether it replaces a file and the new text; if Kestral cannot tell, it
+says that the file may be replaced. Binary input is described by type and size,
+next to the other fields. A request to a model or agent shows the message being
+sent and names the other fields of the input. The JSON itself is under **Exact
+action input** or **Exact input as JSON**. A large one starts as a preview of
+its first 4 KB; **Show complete input** loads the rest.
+When a request is about one entry that Kestral stores for an app, such as a
+task, the dialog quotes the entry's fields as the app stored them.
 **Grant selected** stays unavailable until something is ticked.
 
 **Escape** or **Review later** sets a request aside without answering it; the
@@ -730,8 +746,8 @@ permission that expires stops showing as active without a reload.
 granted**, what an app or its package asked for and does not have, with a
 **Grant** button. A permission runs as **Ask me every time**, **Tell me** or
 **Don't ask**. Under **Add permission** you tick files, artifacts or models by
-name. A permission about something that no longer exists cannot be granted
-again.
+name. A permission about something that no longer exists, such as a purged
+artifact, cannot be granted.
 
 Kestral remembers a permission you refused, revoked or changed and does not ask
 for it again when it restarts; grant it under **Settings → Permissions** when you
@@ -754,7 +770,8 @@ Run history, trusted notices, publisher trust decisions, tool and file-resource
 registrations, remote-owner credentials, and Kestral audit and update logs. The
 desktop host restarts automatically to apply the reset before opening any store.
 In backend-only mode, stop and restart the backend after scheduling the reset;
-the remote console must pair again.
+it also removes every passkey, so each browser must pair again with
+`host-server owner pair`.
 
 While a reset is scheduled, every page shows **Reset pending** with a **Cancel
 reset** button, and **System → Storage and reset** offers **Keep my data**. Either

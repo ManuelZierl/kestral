@@ -164,14 +164,16 @@ export interface ResourceWorld {
   files: string[] | null;
   /** Ids of configured model providers; `null` while unknown. */
   providers: string[] | null;
+  /** Ids of artifacts that still have content; `null` while unknown. */
+  artifacts: string[] | null;
 }
 
 /**
- * Why an inactive permission cannot be granted again: what it was about is
+ * Why a permission that is not in force cannot be granted: what it is about is
  * gone. `remove` drops the row altogether, for a model that no longer exists.
  */
 export function unavailable(
-  entry: PermissionEntry,
+  entry: Pick<PermissionEntry, "scope" | "dataScope">,
   world: ResourceWorld,
 ): { reason: string; remove: boolean } | null {
   const scope = entry.scope;
@@ -201,6 +203,13 @@ export function unavailable(
     ids.some((id) => !world.files!.includes(id))
   ) {
     return { reason: "The file or folder is no longer registered.", remove: false };
+  }
+  if (
+    world.artifacts &&
+    scope.provider === "com.ma-zierl.kestral-artifacts" &&
+    ids.every((id) => !world.artifacts!.includes(id))
+  ) {
+    return { reason: "The artifact no longer exists or its content was purged.", remove: false };
   }
   return null;
 }

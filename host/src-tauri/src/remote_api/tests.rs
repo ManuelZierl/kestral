@@ -291,6 +291,36 @@ fn remote_create_chat_thread_does_not_nest_async_runtimes() {
 }
 
 #[test]
+fn describing_app_data_never_waits_and_leaves_no_record() {
+    let (path, host, events) = chat_host();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let describe = || {
+        let arguments = json!({"resourceId": "app-data:com.example.tasks:tasks:record:one"});
+        let arguments = arguments.as_object().unwrap().clone();
+        runtime
+            .block_on(dispatch(&host, &events, "get_app_data_entry", arguments))
+            .unwrap()
+    };
+    let records = || host.kernel.lock().unwrap().records().len();
+    let before = records();
+
+    assert_eq!(describe(), json!({"state": "missing"}));
+    {
+        // Neither the kernel nor the app's own data operations hold it up.
+        let _kernel = host.kernel.lock().unwrap();
+        let _data = host.managed_data.lock().unwrap();
+        assert_eq!(describe(), json!({"state": "unavailable"}));
+    }
+    assert_eq!(records(), before);
+    assert_eq!(state_change_scopes("get_app_data_entry"), None);
+    drop(host);
+    let _ = std::fs::remove_dir_all(path);
+}
+
+#[test]
 fn an_accepted_command_finishes_after_its_client_disconnects() {
     let (path, host, events) = chat_host();
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -323,11 +353,9 @@ fn an_accepted_command_finishes_after_its_client_disconnects() {
     let _ = std::fs::remove_dir_all(path);
 }
 
-#[test]
-fn a_response_that_leaves_the_request_body_unread_closes_the_connection_openly() {
-    use std::io::{Read, Write};
-
-    let path = std::env::temp_dir().join(format!("remote-unread-body-{}", Uuid::new_v4()));
+/// An unpaired backend for `https://kestral.example` on its own data.
+fn server_state() -> (PathBuf, Arc<ServerState>) {
+    let path = std::env::temp_dir().join(format!("remote-server-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&path).unwrap();
     let events = Arc::new(RemoteEventHub::default());
     let pending = Arc::new(PendingApprovals::default());
@@ -359,6 +387,60 @@ fn a_response_that_leaves_the_request_body_unread_closes_the_connection_openly()
         allowed_origin: "https://kestral.example".into(),
         active_commands: AtomicUsize::new(0),
     });
+    (path, state)
+}
+
+#[test]
+fn a_stranger_learns_only_whether_and_where_to_sign_in() {
+    let (path, state) = server_state();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let ask = |origin: &str| {
+        let (parts, mut body) = Request::builder()
+            .uri("/api/auth/status")
+            .header("origin", origin)
+            .body(Body::empty())
+            .unwrap()
+            .into_parts();
+        runtime.block_on(async {
+            let response = route_request(&state, parts, &mut body).await;
+            let status = response.status();
+            let shared = response
+                .headers()
+                .contains_key("access-control-allow-origin");
+            let bytes = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            let value: Value = serde_json::from_slice(&bytes).unwrap();
+            (status, shared, value)
+        })
+    };
+
+    let (status, _, value) = ask("https://kestral.example");
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        value,
+        json!({"paired": false, "authenticated": false, "origin": "https://kestral.example"})
+    );
+
+    // Another site is told nothing, and its browser may not even read that.
+    let (status, shared, value) = ask("https://elsewhere.example");
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(!shared);
+    assert_eq!(
+        value,
+        json!({"code": "origin_not_allowed", "message": "origin not allowed", "retryable": false})
+    );
+
+    drop(state);
+    drop(runtime);
+    let _ = std::fs::remove_dir_all(path);
+}
+
+#[test]
+fn a_response_that_leaves_the_request_body_unread_closes_the_connection_openly() {
+    use std::io::{Read, Write};
+
+    let (path, state) = server_state();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let listener = runtime
         .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
@@ -687,6 +769,19 @@ fn state_change_notifications_exclude_read_commands() {
             "{command}"
         );
     }
+    for command in [
+        "create_routine",
+        "update_routine",
+        "delete_routine",
+        "set_routine_paused",
+        "test_routine",
+        "resolve_routine_approval",
+    ] {
+        assert!(
+            state_change_scopes(command).unwrap().contains(&"routines"),
+            "{command}"
+        );
+    }
     assert_eq!(
         state_change_scopes("create_kestral_profile"),
         Some(&["profiles"][..])
@@ -722,9 +817,8 @@ fn commands_without_refresh_scopes_are_reads_or_deliberate_exceptions() {
         "export_portable_profile",
         "managed_data_request",
         "open_surface",
+        "put_surface_file_part",
         "put_surface_state",
-        // Changes routine state, which no scope covers yet.
-        "set_routine_paused",
         // Ends in the result of the `connect_mcp_server` it stops.
         "cancel_mcp_connect",
         // Reported on their own event channel.
@@ -838,7 +932,10 @@ fn remote_chrome_replay_retains_only_a_capability_approval_wake_up_id() {
         grant_id: GrantId::new("grant-1"),
         run_id: RunId::new("run-1"),
         goal: "Save a note".into(),
-        input: Default::default(),
+        input: json!({"secret": "do-not-replay"})
+            .as_object()
+            .unwrap()
+            .clone(),
     };
 
     let approval = std::thread::spawn(move || chrome.approve_capability(prompt));
@@ -881,26 +978,51 @@ fn remote_chrome_replay_retains_only_a_capability_approval_wake_up_id() {
         .unwrap()
         .contains("do-not-replay"));
 
+    // The complete input is there on request, and only while it is needed.
+    assert!(!serde_json::to_string(&pending.pending_requests())
+        .unwrap()
+        .contains("\"input\":"));
+    assert_eq!(
+        pending.input(request_id).unwrap()["secret"],
+        "do-not-replay"
+    );
     pending.resolve(request_id, false).unwrap();
+    assert!(pending.input(request_id).is_none());
     assert_eq!(approval.join().unwrap(), ApprovalDecision::Denied);
     let _ = std::fs::remove_file(notice_path);
 }
 
 #[test]
 fn a_finished_sign_in_is_not_replayed() {
-    let events = RemoteEventHub::default();
-    for (session, kind) in [("one", "progress"), ("two", "progress")] {
-        events
-            .publish(
-                CHROME_OAUTH_EVENT,
-                &json!({ "kind": kind, "session_id": session }),
-            )
-            .unwrap();
+    let session = |id: &str| id.to_string();
+    for end in [
+        OAuthPublicEvent::Completed {
+            session_id: session("one"),
+        },
+        OAuthPublicEvent::Cancelled {
+            session_id: session("one"),
+        },
+        OAuthPublicEvent::Failed {
+            session_id: session("one"),
+            message: "refused".into(),
+        },
+    ] {
+        let events = RemoteEventHub::default();
+        for id in ["one", "two"] {
+            events
+                .publish_oauth(&OAuthPublicEvent::Progress {
+                    session_id: session(id),
+                    message: "waiting".into(),
+                })
+                .unwrap();
+        }
+        events.publish_oauth(&end).unwrap();
+
+        // The end itself stays for a page that still shows the dialog. A page
+        // that never saw the session begin ignores it.
+        let replay = events.since(0).unwrap().events;
+        assert_eq!(replay.len(), 2);
+        assert_eq!(replay[0].payload["session_id"], "two");
+        assert_eq!(replay[1].payload, json!(end));
     }
-
-    events.forget_oauth_session("one").unwrap();
-
-    let replay = events.since(0).unwrap().events;
-    assert_eq!(replay.len(), 1);
-    assert_eq!(replay[0].payload["session_id"], "two");
 }
