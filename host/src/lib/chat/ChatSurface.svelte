@@ -17,6 +17,7 @@
     type ThreadIdentity,
   } from "$lib/api";
   import { mostInteractiveCondition } from "$lib/apps/capabilityAccess";
+  import { actionTitle } from "$lib/chrome/approvalSubjects";
   import ChatMessage from "$lib/chat/ChatMessage.svelte";
   import Dictation from "$lib/chat/Dictation.svelte";
   import { newChatEngine, setNewChatEngine } from "$lib/stores/newChatEngine";
@@ -42,7 +43,7 @@
   import { pendingChromeRequests } from "$lib/stores/chromeState";
   import { apps } from "$lib/stores/apps";
   import { appConfigEntry, hostConfig } from "$lib/stores/config";
-  import { openAppSettings } from "$lib/stores/navigation";
+  import { openAppPermissions, openAppSettings } from "$lib/stores/navigation";
   import { grantsRevision } from "$lib/stores/grants";
   import ModelAccessBadge from "$lib/identities/ModelAccessBadge.svelte";
   import { modelAccessCopy } from "$lib/identities/modelAccess";
@@ -58,6 +59,7 @@
     cancelAndDeleteChatThread,
     chatSendStartedAt,
     deleteExistingChatThread,
+    followOpenReply,
     renameExistingChatThread,
     removeChatContributionFromThread,
     selectChatAgentEngine,
@@ -81,6 +83,8 @@
   let deleteConfirmThreadId = $state<string | null>(null);
   let threadActionError = $state<string | null>(null);
   let sendError = $state<string | null>(null);
+  /** The identity whose permissions may explain `sendError`. */
+  let sendErrorIdentity = $state<string | null>(null);
   let availableTools = $state<CapabilityUseView[]>([]);
   let speechProviders = $state<CapabilityUseView[]>([]);
   let toolsError = $state<string | null>(null);
@@ -216,7 +220,7 @@
       {
         id: string;
         name: string;
-        tools: { capability: string; description: string; grantCondition: GrantCondition }[];
+        tools: { capability: string; title: string; description: string; grantCondition: GrantCondition }[];
       }
     >();
     for (const tool of activeTools) {
@@ -227,12 +231,14 @@
         name: tool.provider_display_name,
         tools: [] as {
           capability: string;
+          title: string;
           description: string;
           grantCondition: GrantCondition;
         }[],
       };
       group.tools.push({
         capability: tool.capability,
+        title: actionTitle({ provider: tool.provider_app_id, capability: tool.capability }),
         description: tool.description,
         grantCondition: mostInteractiveCondition(tool),
       });
@@ -241,7 +247,7 @@
     return Array.from(groups.values())
       .map((group) => ({
         ...group,
-        tools: [...group.tools].sort((left, right) => left.capability.localeCompare(right.capability)),
+        tools: [...group.tools].sort((left, right) => left.title.localeCompare(right.title)),
       }))
       .sort((left, right) => left.name.localeCompare(right.name));
   });
@@ -664,6 +670,7 @@
     if (submittedDraft.text.trim() === "" && submittedDraft.contributions.length === 0) return;
     forceScrollToBottom = true;
     sendError = null;
+    sendErrorIdentity = null;
     // Clear before the await: the user may already be typing the next
     // message while the assistant works, and that text must survive.
     clearChatDraft(threadId);
@@ -681,10 +688,7 @@
       forceScrollToBottom = false;
       // Its thread shows what became of the message.
       if (!(error instanceof ChatSendOutcomeError)) {
-        sendError = describeChatActionError("send", error);
-        if ($activeChatThread?.id === threadId && $activeChatThread.identity_id) {
-          sendError += " If it keeps failing, check this identity's permissions in Settings.";
-        }
+        showSendError(threadId, error);
       }
       console.error(error);
     } finally {
@@ -692,11 +696,19 @@
     }
   }
 
+  function showSendError(threadId: string, error: unknown) {
+    sendError = describeChatActionError("send", error);
+    if ($activeChatThread?.id !== threadId || !$activeChatThread.identity_id) return;
+    sendErrorIdentity = $activeChatThread.identity_id;
+    sendError += " If it keeps failing, check this identity's permissions.";
+  }
+
   async function sendAgain(text: string) {
     const threadId = $activeChatThread?.id;
     if (!threadId || $sendingChatThreadIds.has(threadId) || !chatInstalled) return;
     forceScrollToBottom = true;
     sendError = null;
+    sendErrorIdentity = null;
     const session = workspaceSession();
     try {
       await sendMessageAgain(text);
@@ -706,7 +718,7 @@
         const draft = $chatDrafts.get(threadId)?.text;
         setChatDraftText(threadId, [text, draft].filter(Boolean).join("\n\n"));
       } else {
-        sendError = describeChatActionError("send", error);
+        showSendError(threadId, error);
       }
       console.error(error);
     } finally {
@@ -990,6 +1002,7 @@
   function requestDelete(threadId: string) {
     renamingThreadId = null;
     deleteConfirmThreadId = threadId;
+    void followOpenReply(threadId);
   }
 
   function cancelDelete() {
@@ -1010,6 +1023,7 @@
       threadActionError = null;
     } catch (error) {
       threadActionError = describeChatActionError("delete", error);
+      void followOpenReply(threadId);
       return;
     } finally {
       deletingThreadId = null;
@@ -1344,7 +1358,7 @@
               <ul class="tool-rows">
                 {#each group.tools as tool (tool.capability)}
                   <li class="tool-row">
-                    <strong>{tool.capability}</strong>
+                    <strong>{tool.title}</strong>
                     <span
                       class="tool-state"
                       class:approval={tool.grantCondition === "requires-approval"}
@@ -1413,7 +1427,7 @@
               <div class="inline-layer">
                 <strong>{group.name}</strong>
                 {#each group.tools as tool}
-                  <span>{tool.capability}: {firstSentence(tool.description)} ({grantConditionLabel(tool.grantCondition)})</span>
+                  <span>{tool.title}: {firstSentence(tool.description)} ({grantConditionLabel(tool.grantCondition)})</span>
                 {/each}
               </div>
             {:else}
@@ -1472,6 +1486,7 @@
                     onSendAgain={!activeThreadWorking && chatInstalled && messageIndex === lastUserMessageIndex
                       ? sendAgain
                       : undefined}
+                    permissionHolder={toolHolder()}
                     onRetryPlain={!activeThreadWorking
                       && !$activeChatThread?.identity_id
                       && messageIndex + (note === null ? 0 : 1) === ($activeChatThread?.messages.length ?? 0) - 1
@@ -1594,7 +1609,13 @@
         <p class="send-error" role="status">{$chatSendNotices.get($activeChatThread.id)}</p>
       {/if}
       {#if sendError}
-        <p class="send-error" role="alert">{sendError}</p>
+        <p class="send-error" role="alert">
+          {sendError}
+          {#if sendErrorIdentity !== null && sendErrorIdentity === $activeChatThread?.identity_id}
+            {@const identity = sendErrorIdentity}
+            <button type="button" class="mini-btn" onclick={() => openAppPermissions(identity)}>Open Permissions</button>
+          {/if}
+        </p>
       {/if}
       {#if activeDraft.contributions.length > 0}
         <div class="draft-contexts" aria-label="Attached contributions">

@@ -134,6 +134,7 @@ import {
   cancelAndDeleteChatThread,
   createNewChatThread,
   deleteExistingChatThread,
+  followOpenReply,
   ensureChatThread,
   renameExistingChatThread,
   parsePendingSends,
@@ -773,5 +774,27 @@ describe("a chat that is still replying", () => {
     expect(cancelChatMessage).toHaveBeenCalledWith(running);
     expect(deleteChatThread).toHaveBeenCalledWith(running);
     expect(get(activeChatThreadId)).toBe("other");
+  });
+
+  it("shows a reply another page started, without opening that chat", async () => {
+    await createNewChatThread();
+    const running = get(activeChatThreadId)!;
+    backend.threads.unshift({ ...backend.threads[0], id: "other", messages: [] });
+    await selectChatThread("other");
+    backend.threads.find((candidate) => candidate.id === running)!.messages = [{
+      id: "message-1", role: "user", text: "slow", run_id: null, artifact_ids: [], status: "pending",
+      created_at: "2026-07-09T09:00:00.000Z", completed_at: null, client_request_id: "elsewhere",
+    }];
+    vi.mocked(sendChatMessage).mockClear();
+    vi.mocked(getChatRequestStatus).mockReset()
+      .mockResolvedValueOnce({ state: "running", text: "", reasoning: "" })
+      .mockResolvedValue({ state: "completed" });
+
+    const follow = followOpenReply(running);
+    await vi.waitFor(() => expect(get(sendingChatThreadIds).has(running)).toBe(true));
+    expect(get(activeChatThreadId)).toBe("other");
+    await follow;
+    expect(get(sendingChatThreadIds).has(running)).toBe(false);
+    expect(sendChatMessage).not.toHaveBeenCalled();
   });
 });

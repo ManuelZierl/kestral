@@ -96,5 +96,11 @@ test("a backend restart is reported and never repeats the work", async ({ chat, 
   await kestral.signIn(chat);
   kestral.cookies = await context.cookies(`${kestral.origin}/api`);
   await expect(chat.getByRole("button", { name: "Send again" })).toBeVisible();
+  await expect(chat.locator(".entry.user").getByText("slow answer across a restart", { exact: true })).toBeVisible();
+  expect(runs(kestral.model.prompts, "slow answer across a restart")).toBe(1);
+
+  // The interrupted message does not block the chat.
+  await send(chat, "after the restart");
+  await expect(answer(chat, "after the restart")).toBeVisible();
   expect(runs(kestral.model.prompts, "slow answer across a restart")).toBe(1);
 });

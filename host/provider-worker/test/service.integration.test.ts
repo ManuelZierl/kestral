@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { test } from "node:test";
 import { once } from "node:events";
+import { refuseRedirects } from "../src/runtime.ts";
 import { providerPayload, WorkerService } from "../src/service.ts";
 
 async function withServer(
@@ -170,4 +171,28 @@ test("applies Codex text verbosity without replacing structured output", () => {
     () => providerPayload(undefined, "high", {}, "anthropic-messages"),
     /text verbosity is unsupported/,
   );
+});
+
+test("does not call unreadable data a dropped connection", async (t) => {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  refuseRedirects();
+  for (const end of [true, false]) {
+    await withServer((_request, response) => {
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      if (end) response.end("data: {not json\n\n");
+      else response.write("data: {not json\n\n");
+    }, async (baseUrl) => {
+      const events: Record<string, unknown>[] = [];
+      await new WorkerService().handle({
+        command: "generate",
+        request_id: `unreadable-${end}`,
+        provider: { kind: "open-ai-compatible", base_url: baseUrl, api_key: "integration-secret" },
+        model: "fixture-model",
+        messages: [{ role: "user", content: "hello" }],
+        timeout_ms: 5_000,
+      }, (event) => events.push(event));
+      assert.equal(events.find((event) => event.type === "failed")?.code, "provider_invalid_response");
+    });
+  }
 });
