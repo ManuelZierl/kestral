@@ -36,7 +36,7 @@ const output = resolve(options.output);
 await mkdir(output, { recursive: true });
 
 const dataDir = await mkdtemp(join(tmpdir(), "kestral-mobile-"));
-const model = await startFakeModel({ "long code": longReply });
+const model = await startFakeModel({ "Long code": longReply });
 const gateway = await startGateway(fileURLToPath(new URL("../../../host/build", import.meta.url)), 0);
 const origin = `http://localhost:${gateway.port}`;
 const backend = hostServer(resolve(options["host-server"]), dataDir, origin);
@@ -94,6 +94,7 @@ const keyboardOpen = () => phone.web(() => {
   const height = screen.orientation.type.startsWith("landscape") ? Math.min(...sides) : Math.max(...sides);
   return visualViewport.height < 0.6 * height;
 });
+/** The text starts with a capital letter, because keyboards write one by themselves. */
 async function type(text) {
   await phone.press("chat message");
   await until("the on-screen keyboard", keyboardOpen);
@@ -174,7 +175,11 @@ async function lockPhone() {
   await until("the lock screen", () => adb("shell", "dumpsys", "window").includes("isKeyguardShowing=true"));
 }
 async function unlockPhone() {
-  if (ios) return phone.mobile("unlock");
+  if (ios) {
+    // Unlocking also leaves Safari for the home screen.
+    await phone.mobile("unlock");
+    return phone.mobile("activateApp", { bundleId: "com.apple.mobilesafari" });
+  }
   adb("shell", "input", "keyevent", "KEYCODE_WAKEUP");
   await sleep(1_000);
   adb("shell", "wm", "dismiss-keyguard");
@@ -239,7 +244,7 @@ try {
 
   await check("the message field stays above the on-screen keyboard", async () => {
     const before = await viewport();
-    await type("long code please");
+    await type("Long code please");
     const during = await viewport();
     await phone.capture("keyboard");
     assert.ok(during.visible < before.visible - 100, `no keyboard: ${JSON.stringify({ before, during })}`);
@@ -269,23 +274,23 @@ try {
     await layout("thread list");
     await phone.press("New chat");
     await phone.misses("Here is a long answer.");
-    await phone.press("long code please");
+    await phone.press("Long code please");
     await phone.sees("Here is a long answer.");
   });
   // Later checks open the page again, as an owner who comes back would.
   await check("cancel a reply", async () => {
     await newChat();
-    await send("slow answer to cancel");
-    await phone.sees("Answer to: slow answer to cancel.");
+    await send("Slow answer to cancel");
+    await phone.sees("Answer to: Slow answer to cancel.");
     await phone.press("Cancel");
     await until("Cancel to go", () => phone.web(() =>
       ![...document.querySelectorAll("button")].some((button) => button.offsetParent && button.innerText.trim() === "Cancel")));
-    assert.equal(runs("slow answer to cancel"), 1);
+    assert.equal(runs("Slow answer to cancel"), 1);
   });
   await check("a reply survives a locked phone", async () => {
     await newChat();
-    await send("slow answer behind the lock screen");
-    await phone.sees("Answer to: slow answer behind the lock screen.");
+    await send("Slow answer behind the lock screen");
+    await phone.sees("Answer to: Slow answer behind the lock screen.");
     await lockPhone();
     await sleep(5_000);
     model.say(" Written while locked.");
@@ -293,48 +298,48 @@ try {
     await unlockPhone();
     await sleep(2_000);
     await phone.capture("unlocked");
-    await phone.sees("Answer to: slow answer behind the lock screen. Written while locked.");
+    await phone.sees("Answer to: Slow answer behind the lock screen. Written while locked.");
     model.finish();
     await phone.misses("Cancel");
-    assert.equal(runs("slow answer behind the lock screen"), 1);
+    assert.equal(runs("Slow answer behind the lock screen"), 1);
   });
   await check("a reply survives switching apps and a lost connection", async () => {
     await newChat();
-    await send("slow answer across a cut");
-    await phone.sees("Answer to: slow answer across a cut.");
+    await send("Slow answer across a cut");
+    await phone.sees("Answer to: Slow answer across a cut.");
     gateway.cut();
     if (!ios) adb("shell", "cmd", "connectivity", "airplane-mode", "enable");
     model.say(" Written while offline.");
     await phone.mobile("backgroundApp", { seconds: 20 });
     gateway.restore();
     if (!ios) adb("shell", "cmd", "connectivity", "airplane-mode", "disable");
-    await phone.sees("Answer to: slow answer across a cut. Written while offline.", 60_000);
+    await phone.sees("Answer to: Slow answer across a cut. Written while offline.", 60_000);
     model.finish();
     await phone.misses("Cancel");
-    assert.equal(runs("slow answer across a cut"), 1);
+    assert.equal(runs("Slow answer across a cut"), 1);
     // While the phone looks for its network, Chrome opens a saved copy of the page.
     await until("the network", () => phone.web(() => navigator.onLine));
   });
   await check("unsent text returns after a lost connection", async () => {
     await newChat();
-    await type("typed in a tunnel");
+    await type("Typed in a tunnel");
     gateway.cut();
     await phone.press("send message");
     await sleep(2_000);
     gateway.restore();
     await phone.sees("Kestral did not receive your last message.");
-    assert.equal(await draft(), "typed in a tunnel");
-    assert.equal(runs("typed in a tunnel"), 0);
+    assert.equal(await draft(), "Typed in a tunnel");
+    assert.equal(runs("Typed in a tunnel"), 0);
     await phone.press("send message");
-    await phone.sees("Answer to: typed in a tunnel.");
-    assert.equal(runs("typed in a tunnel"), 1);
+    await phone.sees("Answer to: Typed in a tunnel.");
+    assert.equal(runs("Typed in a tunnel"), 1);
   });
   await check("the message field stays reachable in landscape", async () => {
     await newChat();
     await phone.native(() => phone.call("POST", "/orientation", { orientation: "LANDSCAPE" }));
     try {
       await sleep(2_000);
-      await type("typed sideways");
+      await type("Typed sideways");
       const size = { ...await viewport(), pageTop: await phone.web(() => visualViewport.pageTop), scrollY: await phone.web(() => scrollY) };
       const boxes = await phone.web(() => Object.fromEntries([".frame", ".shell", ".composer", ".composer textarea", ".send-btn"]
         .map((selector) => [selector, document.querySelector(selector)?.getBoundingClientRect().toJSON()])));
@@ -408,8 +413,8 @@ try {
   });
   await check("use Chat in the installed app", async () => {
     await phone.press("New chat");
-    await send("hello from the home screen");
-    await phone.sees("Answer to: hello from the home screen.");
+    await send("Hello from the home screen");
+    await phone.sees("Answer to: Hello from the home screen.");
     await layout("app reply");
   });
   await check("the closed app opens signed in", async () => {
@@ -425,7 +430,7 @@ try {
     await phone.web(() => history.back());
     await sleep(3_000);
     await phone.sees("Connect to your host");
-    await phone.misses("hello from the home screen");
+    await phone.misses("Hello from the home screen");
   });
   await phone.describe("end");
 } catch (error) {
