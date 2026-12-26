@@ -36,8 +36,10 @@
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let mounted = false;
 
-  const ownApps = $derived(managedApps.filter((app) => !app.bundled));
-  const bundledApps = $derived(managedApps.filter((app) => app.bundled));
+  // A tool server the owner connected has no package, but it is theirs.
+  const isOwn = (app: AppStatusView) => !app.bundled || app.id.startsWith("mcp-");
+  const ownApps = $derived(managedApps.filter(isOwn));
+  const bundledApps = $derived(managedApps.filter((app) => !isOwn(app)));
   const failedApps = $derived(managedApps.filter((app) => !app.bundled && app.status === "failed"));
   // The first-app card brings the page's buttons itself.
   const showFirstApp = $derived(loaded && !showInstaller && !hasUsableFocusedApp(managedApps));

@@ -8,8 +8,8 @@ import sdk from "../../../surface-runtime/surface-client.js?raw";
 import { SURFACE_BRIDGE_PROTOCOL, SURFACE_BRIDGE_VERSION } from "./surfaceBridgeProtocol";
 
 // Every custom surface of the apps in `apps/`, as their packages ship it.
-// Documents has no committed package, so its source page stands in. Excalidraw
-// is left out: it is a module script, which jsdom does not run.
+// Documents has no committed package, so its source page stands in. Module
+// scripts do not run in jsdom; `e2e/appSurfaces.spec.ts` opens those pages.
 // Read from disk because Vite refuses imports from outside the host package.
 const apps = resolve(process.cwd(), "../apps");
 const pages = readdirSync(apps).flatMap((app) => {

@@ -73,6 +73,7 @@
     sendingChatThreadIds,
     streamingChatReplies,
   } from "$lib/stores/chatThreads";
+  import { CONDITION_NAMES } from "$lib/chrome/approvalLanguage";
 
   let optionsOpen = $state(false);
   let log = $state<HTMLElement | null>(null);
@@ -1069,14 +1070,6 @@
     return `${relativeTime(thread.updated_at)} · ${countLabel}`;
   }
 
-  function grantConditionLabel(condition: GrantCondition): string {
-    return condition === "silent"
-      ? "Runs without asking"
-      : condition === "notify"
-        ? "Runs and notifies you"
-        : "Asks you first";
-  }
-
   function assistantMessageNumber(messages: ChatMessageView[], index: number): number {
     return messages.slice(0, index + 1).filter((message) => message.role === "assistant").length;
   }
@@ -1366,7 +1359,7 @@
                       class="tool-state"
                       class:approval={tool.grantCondition === "requires-approval"}
                       class:notify={tool.grantCondition === "notify"}
-                    >{grantConditionLabel(tool.grantCondition)}</span>
+                    >{CONDITION_NAMES[tool.grantCondition]}</span>
                     <p>{firstSentence(tool.description)}</p>
                     <details>
                       <summary>Details</summary>
@@ -1430,7 +1423,7 @@
               <div class="inline-layer">
                 <strong>{group.name}</strong>
                 {#each group.tools as tool}
-                  <span>{tool.title}: {firstSentence(tool.description)} ({grantConditionLabel(tool.grantCondition)})</span>
+                  <span>{tool.title}: {firstSentence(tool.description)} ({CONDITION_NAMES[tool.grantCondition]})</span>
                 {/each}
               </div>
             {:else}
@@ -2920,7 +2913,8 @@
     }
     /* A phone on its side keeps little more than one line above its keyboard. */
     @container shell (max-height: 10em) {
-      .chat .composer:focus-within .options-toggle {
+      .chat .composer:focus-within .options-toggle,
+      .chat .composer:has(textarea:focus) :is(.composer-options, .composer-tools) {
         display: none;
       }
       .composer:focus-within,

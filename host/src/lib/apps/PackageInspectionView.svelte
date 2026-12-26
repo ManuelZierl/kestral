@@ -7,6 +7,7 @@
     signatureTrustNote,
   } from "$lib/apps/managedAppLifecycle";
   import { apps } from "$lib/stores/apps";
+  import { counted } from "$lib/plural";
 
   interface Props {
     inspection: PackageInspection;
@@ -238,8 +239,8 @@
               <strong>{collection.name}</strong>
               <span class="muted">{collection.operations.join(", ")}</span>
               <div class="muted small">
-                Up to {collection.records} records, {collection.record_bytes} bytes each,
-                {collection.query_results} results per query
+                Up to {counted(collection.records, "record")}, {counted(collection.record_bytes, "byte")} each,
+                {counted(collection.query_results, "result")} per query
                 {#if collection.indexes.length > 0} · indexes: {collection.indexes.join(", ")}{/if}
                 {#if collection.unique_indexes.length > 0}
                   · unique: {collection.unique_indexes.join(", ")}
@@ -262,8 +263,8 @@
                 <strong>{collection.name}</strong>
                 <span class="muted">{collection.operations.join(", ")}</span>
                 <div class="muted small">
-                  Up to {collection.documents} documents, {collection.metadata_bytes} bytes metadata,
-                  {collection.content_bytes} bytes content
+                  Up to {counted(collection.documents, "document")}, {counted(collection.metadata_bytes, "byte")} metadata,
+                  {counted(collection.content_bytes, "byte")} content
                 </div>
                 <details class="schema">
                   <summary>Document metadata schema</summary>

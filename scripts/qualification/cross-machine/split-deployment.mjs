@@ -176,13 +176,12 @@ await evidence.check("custom-app-action", "A custom app installed on machine A c
   const { page } = client;
   await deployment.withoutProblems(async () => {
     await client.view("Apps");
-    await client.button("Add app").click();
+    await client.button(isAlpha1 ? "Add app" : "Install an app").click();
     await page.getByLabel(isAlpha1 ? "Package directory path" : "App folder on the Kestral host").fill(config.backend.app_dir);
     await client.button("Review app").click();
     await page.getByText("Install app review ready.").waitFor();
     await client.button("Install app").click();
-    await client.answer(/Review requested permissions .*Daily Review/, "Grant selected");
-    await deployment.declineChatIntegrations();
+    await deployment.approveInstall();
     await (isAlpha1 ? client.button("Add app") : page.getByText(/^Daily Review \S+ is installed\.$/)).waitFor();
     await client.view("Daily Review");
     const app = page.frameLocator("iframe");

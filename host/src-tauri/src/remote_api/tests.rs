@@ -426,7 +426,10 @@ fn a_stranger_learns_only_whether_and_where_to_sign_in() {
     let (status, shared, value) = ask("https://elsewhere.example");
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(!shared);
-    assert_eq!(value, json!({"error": "origin not allowed"}));
+    assert_eq!(
+        value,
+        json!({"code": "origin_not_allowed", "message": "origin not allowed", "retryable": false})
+    );
 
     drop(state);
     drop(runtime);

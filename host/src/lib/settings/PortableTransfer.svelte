@@ -15,6 +15,7 @@
     type PortableImportResult,
     type PortableRecoveryStatus,
   } from "$lib/api";
+  import { counted } from "$lib/plural";
 
   let activeProfile = $state<KestralProfileView | null>(null);
   let exportPath = $state("");
@@ -172,8 +173,8 @@
       <div class="success" role="status">
         <strong>Portable workspace created</strong>
         <span>Saved to <code>{exportResult.path}</code></span>
-        <span>{exportResult.files} files · SHA-256 <code>{exportResult.sha256}</code></span>
-        <span>{exportResult.excluded_secrets} credentials excluded · {exportResult.reinstall_apps} apps require reinstallation</span>
+        <span>{counted(exportResult.files, "file")} · SHA-256 <code>{exportResult.sha256}</code></span>
+        <span>{counted(exportResult.excluded_secrets, "credential")} excluded · {counted(exportResult.reinstall_apps, "app")} to install again</span>
       </div>
     {/if}
   </section>

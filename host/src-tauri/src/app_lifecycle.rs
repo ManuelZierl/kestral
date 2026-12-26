@@ -5,6 +5,7 @@
 //! manager and surface registry are locked only for short prepare and commit
 //! steps, never while a backend starts or trusted chrome waits for the owner.
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use app_host_kernel::ids::AppId;
 use app_host_kernel::kernel::Kernel;
@@ -58,6 +59,21 @@ pub(crate) fn status_views_now(
         }
         Ok(views)
     })
+}
+
+/// The app list once a change has been made. It waits for a busy kernel: the
+/// change is done, so refusing the list would report it as failed.
+async fn status_views_after_change(
+    host: &Arc<LifecycleHost>,
+) -> Result<Vec<AppStatusView>, String> {
+    loop {
+        match status_views_now(host) {
+            Err(error) if error.is_retryable() => {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            views => return views.map_err(|error| error.message),
+        }
+    }
 }
 
 pub(crate) async fn require_secret_owner(
@@ -455,13 +471,13 @@ pub(crate) async fn install_app(
                 .lock()
                 .map_err(|_| "app manager lock poisoned".to_string())?
                 .record_failure(&record.id, reason);
-            return status_views_now(host).map_err(|error| error.message);
+            return status_views_after_change(host).await;
         }
     };
 
     let record_id = record.id.clone();
     activate_managed_app(host.clone(), record_id, prepared, false).await?;
-    status_views_now(host).map_err(|error| error.message)
+    status_views_after_change(host).await
 }
 
 pub(crate) async fn set_app_enabled(
@@ -485,7 +501,7 @@ pub(crate) async fn set_app_enabled(
         })
         .await?
         {
-            return status_views_now(host).map_err(|error| error.message);
+            return status_views_after_change(host).await;
         }
         let preparation = manager
             .lock()
@@ -529,7 +545,7 @@ pub(crate) async fn set_app_enabled(
             .set_enabled_state(&app_id, false)?;
     }
 
-    status_views_now(host).map_err(|error| error.message)
+    status_views_after_change(host).await
 }
 
 /// Remove every named identity that runs on the app being uninstalled.
@@ -577,14 +593,16 @@ pub(crate) async fn uninstall_app(
     if let Some(client) = client {
         client.shutdown();
     }
-    let mut config = config
-        .lock()
-        .map_err(|_| "config lock poisoned".to_string())?;
-    manager
-        .lock()
-        .map_err(|_| "app manager lock poisoned".to_string())?
-        .finish_uninstall(&mut config, &app_id)?;
-    status_views_now(host).map_err(|error| error.message)
+    {
+        let mut config = config
+            .lock()
+            .map_err(|_| "config lock poisoned".to_string())?;
+        manager
+            .lock()
+            .map_err(|_| "app manager lock poisoned".to_string())?
+            .finish_uninstall(&mut config, &app_id)?;
+    }
+    status_views_after_change(host).await
 }
 
 pub(crate) fn plan_transition(
@@ -631,10 +649,10 @@ pub(crate) async fn apply_transition(
         .map_err(|_| "app manager lock poisoned".to_string())?
         .begin_journaled_transition(plan)?;
     let Some(journal) = journal else {
-        return status_views_now(host).map_err(|error| error.message);
+        return status_views_after_change(host).await;
     };
     continue_journaled_transition(host, journal, true).await?;
-    status_views_now(host).map_err(|error| error.message)
+    status_views_after_change(host).await
 }
 
 #[cfg(test)]

@@ -28,6 +28,15 @@ fn unavailable_execution_path_does_not_point_to_a_nonexistent_run() {
 }
 
 #[test]
+fn a_refused_model_request_says_who_refused_it() {
+    let message =
+        |reason: &str| user_facing_chat_error(&format!("LLM call refused: {reason}"), false);
+    assert!(message("ApprovalDenied").starts_with("You did not allow"));
+    assert!(message("ApprovalExpired").contains("waited too long"));
+    assert!(message("GrantRevoked").contains("Settings -> Permissions"));
+}
+
+#[test]
 fn each_provider_failure_cause_has_its_own_sentence() {
     let codes = [
         "provider_auth",
