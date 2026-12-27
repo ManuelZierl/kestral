@@ -3,35 +3,74 @@ use super::{
     truncate_chars, ChatMessage, ChatMessageRole, ChatMessageStatus, LlmChatMessage,
     MAX_HISTORY_CHARS, MAX_HISTORY_MESSAGES,
 };
+use serde::Serialize;
+
+/// The part of a thread the next message sends to the model.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ChatHistoryWindow {
+    /// The oldest message that is still sent, or `None` when nothing is.
+    pub first_sent_message_id: Option<String>,
+    /// Older messages stay in the thread but are no longer sent.
+    pub leaves_out_older: bool,
+    /// Only the beginning of the oldest message fits.
+    pub first_sent_is_shortened: bool,
+}
 
 /// Convert a persisted thread transcript into LLM conversation history.
 ///
 /// Host-generated tool provenance and failed/refused assistant turns are
 /// replayed so later questions can distinguish tool-supported answers from
 /// unsupported claims. Raw tool output remains out of cross-turn history.
-/// History is capped to the most recent [`MAX_HISTORY_MESSAGES`].
+/// History is capped to the most recent [`MAX_HISTORY_MESSAGES`] and
+/// [`MAX_HISTORY_CHARS`].
 pub fn conversation_history(transcript: &[ChatMessage]) -> Vec<LlmChatMessage> {
-    let mut history = transcript
-        .iter()
-        .enumerate()
-        .filter_map(|(index, view)| history_message(view, is_partial_reply(transcript, index)))
+    let (history, omitted) = capped_history(transcript);
+    let mut history = history
+        .into_iter()
+        .skip(omitted)
+        .map(|(_, message)| message)
         .collect::<Vec<_>>();
-    if history.len() > MAX_HISTORY_MESSAGES {
-        history.drain(..history.len() - MAX_HISTORY_MESSAGES);
-    }
-    while history.len() > 1
-        && history
-            .iter()
-            .map(|message| message.content.chars().count())
-            .sum::<usize>()
-            > MAX_HISTORY_CHARS
-    {
-        history.remove(0);
-    }
     if let Some(message) = history.first_mut() {
         message.content = truncate_chars(&message.content, MAX_HISTORY_CHARS);
     }
     history
+}
+
+/// Says which messages [`conversation_history`] leaves out, for the owner.
+pub fn history_window(transcript: &[ChatMessage]) -> ChatHistoryWindow {
+    let (history, omitted) = capped_history(transcript);
+    let first = history.get(omitted);
+    ChatHistoryWindow {
+        first_sent_message_id: first.map(|(view, _)| view.message_id.clone()),
+        leaves_out_older: omitted > 0,
+        first_sent_is_shortened: first
+            .is_some_and(|(_, message)| message.content.chars().count() > MAX_HISTORY_CHARS),
+    }
+}
+
+/// Every message the model could see, and how many of the oldest exceed the cap.
+fn capped_history(transcript: &[ChatMessage]) -> (Vec<(&ChatMessage, LlmChatMessage)>, usize) {
+    let history = transcript
+        .iter()
+        .enumerate()
+        .filter_map(|(index, view)| {
+            history_message(view, is_partial_reply(transcript, index)).map(|sent| (view, sent))
+        })
+        .collect::<Vec<_>>();
+    let mut chars = 0;
+    let kept = history
+        .iter()
+        .rev()
+        .take(MAX_HISTORY_MESSAGES)
+        .take_while(|(_, message)| {
+            chars += message.content.chars().count();
+            chars <= MAX_HISTORY_CHARS
+        })
+        .count()
+        // The latest message is always sent, shortened if necessary.
+        .max(history.len().min(1));
+    let omitted = history.len() - kept;
+    (history, omitted)
 }
 
 /// Marks text the host wrote into an assistant turn, so the model does not read

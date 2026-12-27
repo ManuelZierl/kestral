@@ -199,6 +199,10 @@ export interface HostCommands {
     args: { requestId: number };
     result: string | null;
   };
+  get_chat_history_window: {
+    args: { threadId: string };
+    result: ChatHistoryWindow;
+  };
   get_chat_prompt_preview: {
     args: { candidateConfig?: JsonObject | null; threadId?: string | null };
     result: ChatPromptPreview;
@@ -1028,6 +1032,12 @@ export type ChatContributionLifecycle =
   | "removed"
   | "stale"
   | "failed";
+
+export interface ChatHistoryWindow {
+  first_sent_message_id: string | null;
+  leaves_out_older: boolean;
+  first_sent_is_shortened: boolean;
+}
 
 export interface ChatInjectedContext {
   source_app_id: string;

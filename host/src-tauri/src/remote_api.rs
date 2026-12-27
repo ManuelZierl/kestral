@@ -458,6 +458,10 @@ async fn dispatch(
             state!(),
             argument(&arguments, "threadId")?
         )),
+        "get_chat_history_window" => done!(crate::get_chat_history_window(
+            state!(),
+            argument(&arguments, "threadId")?
+        )),
         "get_chat_request_status" => done!(crate::get_chat_request_status(
             state!(),
             argument(&arguments, "threadId")?,
@@ -1228,6 +1232,7 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "export_portable_profile"
         | "get_active_kestral_profile"
         | "get_app_config"
+        | "get_chat_history_window"
         | "get_chat_prompt_preview"
         | "get_chat_request_status"
         | "get_chat_thread"

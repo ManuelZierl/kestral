@@ -10,6 +10,7 @@ import {
   resolveHostResourceUrl,
 } from "$lib/hostTransport";
 import type {
+  ChatHistoryWindow,
   FileReadFacts,
   GrantEditorRequest,
   ManagedAppTransitionRequest,
@@ -28,6 +29,7 @@ export { invoke };
 // The compiler compares the types below with `hostContract.ts`, which is
 // generated from Rust. New types need no copy here; re-export them like these.
 export type {
+  ChatHistoryWindow,
   FileReadFacts,
   GrantEditorRequest,
   ManagedAppTransitionRequest,
@@ -1543,6 +1545,8 @@ export const updateIdentity = (id: string, request: IdentitySpec) =>
 export const deleteIdentity = (id: string) => invoke<void>("delete_identity", { id });
 export const bindThreadIdentity = (threadId: string, identityId: string) =>
   invoke<void>("bind_thread_identity", { threadId, identityId });
+export const getChatHistoryWindow = (threadId: string) =>
+  invoke<ChatHistoryWindow>("get_chat_history_window", { threadId });
 export const getChatThread = (threadId: string) => invoke<ChatThread>("get_chat_thread", { threadId });
 export const getChatPromptPreview = (candidateConfig?: JsonObject, threadId?: string) =>
   (candidateConfig

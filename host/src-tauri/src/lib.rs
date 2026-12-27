@@ -136,7 +136,7 @@ struct InstalledAppView {
     theme_colors: Vec<package::AppThemeColor>,
 }
 
-use chat_app::ChatPromptPreview;
+use chat_app::{ChatHistoryWindow, ChatPromptPreview};
 use chrome::{
     PendingApprovals, PendingOAuthSessions, ShellChrome, TrustedNoticeRecord, TrustedNoticeStore,
     CHROME_OAUTH_EVENT,
@@ -1733,6 +1733,18 @@ fn get_chat_thread(host: HostState<'_>, thread_id: String) -> Result<ChatThread,
         .read_thread(&host.chat_store, &thread_id)
 }
 
+/// Which messages of a thread the next message still sends to the model.
+#[tauri::command]
+fn get_chat_history_window(
+    host: HostState<'_>,
+    thread_id: String,
+) -> Result<ChatHistoryWindow, String> {
+    let thread = host
+        .chat_operations
+        .read_thread(&host.chat_store, &thread_id)?;
+    Ok(chat_app::history_window(&thread.messages()))
+}
+
 #[tauri::command]
 async fn create_chat_thread(
     host: HostState<'_>,
@@ -2683,6 +2695,7 @@ pub fn run() {
             discover_connector_models_draft,
             get_chat_request_status,
             get_chat_thread,
+            get_chat_history_window,
             get_chat_prompt_preview,
             list_chat_profiles,
             list_chat_model_profiles,

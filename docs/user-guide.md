@@ -200,6 +200,13 @@ the step limit.
 If a model or tool call may have run but Kestral could not record it, the
 reply says so. Restart Kestral and check **System** before sending again.
 
+Chat keeps the whole conversation, but each message sends the model only the
+most recent part: at most 40 messages and about 65,000 characters. Once a chat
+is longer, a line in the conversation marks where that part begins, and the
+composer offers **Show from where**. The model no longer sees anything above the
+line. Repeat what still matters in your next message, or start a new chat. A
+single message above the character limit is shortened, and the line says so.
+
 When configured, the selected provider profile is pinned for the duration of a send. Kestral
 rejects provider-profile and credential changes while Chat is using them, so a
 single request cannot drift between models or credentials. Secret values are

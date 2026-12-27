@@ -4,11 +4,13 @@
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import { latestRead, latestRequest } from "./latestRead";
   import {
+    getChatHistoryWindow,
     getChatPromptPreview,
     bindThreadIdentity,
     getThreadIdentity,
     availableCapabilitiesFor,
     type CapabilityUseView,
+    type ChatHistoryWindow,
     type ChatPromptPreview,
     type ChatMessageView,
     type ChatThreadSummary,
@@ -139,6 +141,9 @@
   let promptPreviewError = $state<string | null>(null);
   let promptPreviewStatus = $state<"idle" | "loading" | "error" | "ready">("idle");
   const promptPreviewRequest = latestRequest();
+  const historyWindowRequest = latestRequest();
+  let historyWindow = $state<ChatHistoryWindow | null>(null);
+  let historyLine = $state<HTMLElement | null>(null);
   let availableProfiles = $state<import("$lib/api").ChatProfileView[]>([]);
   let availableModelProfiles = $state<import("$lib/api").ChatModelProfileView[]>([]);
   let availableAgentEngines = $state<import("$lib/api").ChatAgentEngineView[]>([]);
@@ -158,6 +163,7 @@
   onDestroy(() => {
     invalidateConfiguration();
     promptPreviewRequest.invalidate();
+    historyWindowRequest.invalidate();
     threadIdentityRequest.invalidate();
     scrollRequest.invalidate();
   });
@@ -568,6 +574,48 @@
       console.error(error);
       toolsError = "Couldn't load the tool list. Try again.";
     }
+  }
+
+  // Only the host knows how much of a thread the next message sends.
+  const historyKey = $derived($activeChatThread && $activeChatThread.messages.length > 0
+    ? `${$activeChatThread.id}:${$activeChatThread.revision}:${$activeChatThread.messages.length}:${activeThreadWorking}`
+    : null);
+  $effect(() => {
+    if (historyKey === null || $hostUnreachable) return;
+    void untrack(loadHistoryWindow);
+  });
+
+  async function loadHistoryWindow() {
+    const threadId = $activeChatThread?.id;
+    if (!threadId) return;
+    const current = historyWindowRequest.begin();
+    try {
+      const window = await getChatHistoryWindow(threadId);
+      if (current()) historyWindow = window;
+    } catch (error) {
+      if (!current()) return;
+      console.error(error);
+      historyWindow = null;
+    }
+  }
+
+  // The first sent message can be a hidden record, so the line belongs to the
+  // first message shown from there on.
+  const historyLineMessageId = $derived.by(() => {
+    if (!historyWindow?.leaves_out_older) return null;
+    const messages = $activeChatThread?.messages ?? [];
+    const start = messages.findIndex((message) => message.id === historyWindow?.first_sent_message_id);
+    if (start < 0) return null;
+    return messages.find((_, index) => index >= start && isMessageShown(messages, index))?.id ?? null;
+  });
+
+  function isMessageShown(messages: ChatMessageView[], index: number): boolean {
+    return (showMetadata || messages[index].role !== "tool-status") && !isIncompleteReplyNote(messages, index);
+  }
+
+  function showHistoryLine() {
+    historyLine?.scrollIntoView({ block: "center" });
+    historyLine?.focus({ preventScroll: true });
   }
 
   async function loadPromptPreview() {
@@ -1464,10 +1512,16 @@
           <div class="sr-only" role="status">{replyAnnouncement}</div>
           <div class="messages">
             {#each ($activeChatThread?.messages ?? []) as message, messageIndex (message.id)}
-              {#if (showMetadata || message.role !== "tool-status") && !isIncompleteReplyNote($activeChatThread?.messages ?? [], messageIndex)}
+              {#if isMessageShown($activeChatThread?.messages ?? [], messageIndex)}
                 {@const note = incompleteReplyNote($activeChatThread?.messages ?? [], messageIndex)}
                 {@const unfinished = !activeThreadWorking && chatInstalled
                   && isUnfinishedReply($activeChatThread?.messages ?? [], messageIndex, note !== null)}
+                {#if message.id === historyLineMessageId}
+                  <p class="history-line" role="note" tabindex="-1" bind:this={historyLine}>
+                    The model no longer sees the messages above this line. They stay saved here. Repeat what still matters in your next message.
+                    {#if historyWindow?.first_sent_is_shortened}The message below is too long, so the model sees only its beginning.{/if}
+                  </p>
+                {/if}
                 <div class="message-stack">
                   <ChatMessage
                     message={message}
@@ -1827,6 +1881,12 @@
         {#if $tabDraftError}
           <p role="alert" class="send-error">Tab storage unavailable. Copy important drafts before reloading.</p>
         {/if}
+      {/if}
+      {#if historyLineMessageId}
+        <p class="composer-hint">
+          The model sees only the latest messages.
+          <button type="button" class="history-jump" onclick={showHistoryLine}>Show from where</button>
+        </p>
       {/if}
       <p class="composer-hint">Chat may make mistakes. Verify important information.</p>
     </form>
@@ -2319,6 +2379,24 @@
   }
   .message-stack {
     min-width: 0;
+  }
+  .history-line {
+    margin: 0;
+    padding-top: 0.75rem;
+    border-top: 1px dashed var(--color-border-strong);
+    color: var(--color-text-muted);
+    font-size: 0.82rem;
+    text-align: center;
+  }
+  .history-jump {
+    min-height: 1.5rem;
+    padding: 0 0.25rem;
+    border: 0;
+    background: none;
+    color: var(--color-accent-text);
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
   }
   .prompt-receipt {
     width: min(100%, 48rem);

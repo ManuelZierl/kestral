@@ -63,7 +63,7 @@ vi.mock("$lib/api", async (importOriginal) => {
     layers: [],
     available_skills: [],
     runtime: { host_version: "1.0.0", mode: "chat", model_id: "model", connector_kind: "openai" },
-  })), validateExtensionContext: vi.fn(async () => {}) };
+  })), validateExtensionContext: vi.fn(async () => {}), getChatHistoryWindow: vi.fn(async () => ({ first_sent_message_id: null, leaves_out_older: false, first_sent_is_shortened: false })) };
 });
 
 vi.mock("$lib/stores/hostState", async (importOriginal) => {
@@ -1517,5 +1517,63 @@ describe("ChatSurface identity", () => {
     expect(screen.queryByRole("button", { name: "Tools" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Model context" })).toBeNull();
     expect((screen.getByLabelText("send message") as HTMLButtonElement).disabled).toBe(true);
+  });
+});
+
+describe("ChatSurface history limit", () => {
+  const getWindow = vi.mocked(api.getChatHistoryWindow);
+  const notice = "The model no longer sees the messages above this line.";
+  const messages = [
+    chatMessage({ id: "m1", role: "user", text: "First question" }),
+    chatMessage({ id: "m2", role: "tool-status", text: "Used notes / search.", run_id: "run-1", status: "completed" }),
+    chatMessage({ id: "m3", role: "user", text: "Second question" }),
+  ];
+
+  it("marks where the part sent to the model begins", async () => {
+    // The first sent record is hidden, so the line moves to the next message.
+    getWindow.mockResolvedValue({ first_sent_message_id: "m2", leaves_out_older: true, first_sent_is_shortened: false });
+    seedActiveThread(thread({ messages }));
+    render(ChatSurface);
+
+    const line = await screen.findByText(notice, { exact: false });
+    expect(screen.getByText("First question").compareDocumentPosition(line)
+      & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(line.compareDocumentPosition(screen.getByText("Second question"))
+      & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(line.textContent).not.toContain("too long");
+
+    line.scrollIntoView = vi.fn();
+    await fireEvent.click(screen.getByRole("button", { name: "Show from where" }));
+    expect(line.scrollIntoView).toHaveBeenCalled();
+    expect(document.activeElement).toBe(line);
+  });
+
+  it("says when a message is sent only in part", async () => {
+    getWindow.mockResolvedValue({ first_sent_message_id: "m3", leaves_out_older: true, first_sent_is_shortened: true });
+    seedActiveThread(thread({ messages }));
+    render(ChatSurface);
+    expect((await screen.findByText(notice, { exact: false })).textContent).toContain("sees only its beginning");
+  });
+
+  it("stays quiet while the whole chat is sent, and asks again after a reply", async () => {
+    getWindow.mockResolvedValue({ first_sent_message_id: "m1", leaves_out_older: false, first_sent_is_shortened: false });
+    seedActiveThread(thread({ messages }));
+    render(ChatSurface);
+    await vi.waitFor(() => expect(getWindow).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText(notice, { exact: false })).toBeNull();
+
+    getWindow.mockResolvedValue({ first_sent_message_id: "m3", leaves_out_older: true, first_sent_is_shortened: false });
+    activeChatThread.set(thread({ revision: 1, messages: [...messages, chatMessage({ id: "m4", role: "assistant", text: "Answer" })] }));
+    expect(await screen.findByText(notice, { exact: false })).toBeTruthy();
+  });
+
+  it("never shows one chat's line in another", async () => {
+    getWindow.mockResolvedValue({ first_sent_message_id: "m3", leaves_out_older: true, first_sent_is_shortened: false });
+    seedActiveThread(thread({ messages }));
+    render(ChatSurface);
+    await screen.findByText(notice, { exact: false });
+    activeChatThread.set(thread({ id: "thread-2", resource_id: "chat-thread-2" }));
+    await vi.waitFor(() => expect(screen.queryByText(notice, { exact: false })).toBeNull());
+    expect(screen.queryByRole("button", { name: "Show from where" })).toBeNull();
   });
 });

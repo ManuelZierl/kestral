@@ -1704,6 +1704,55 @@ fn conversation_history_replays_prior_turns_to_the_llm() {
 }
 
 #[test]
+fn history_window_names_the_messages_that_are_still_sent() {
+    use crate::chat_store::{ChatMessage, ChatMessageRole, ChatMessageStatus};
+
+    let turns = |count: usize, chars: usize| {
+        (0..count)
+            .map(|index| ChatMessage {
+                message_id: format!("message-{index}"),
+                role: ChatMessageRole::User,
+                text: "x".repeat(chars),
+                reasoning: None,
+                run_id: None,
+                artifact_ids: vec![],
+                status: Some(ChatMessageStatus::Completed),
+                client_request_id: None,
+                created_at: String::new(),
+                completed_at: None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let window =
+        |first: Option<&str>, leaves_out_older, first_sent_is_shortened| ChatHistoryWindow {
+            first_sent_message_id: first.map(str::to_owned),
+            leaves_out_older,
+            first_sent_is_shortened,
+        };
+
+    assert_eq!(history_window(&[]), window(None, false, false));
+    assert_eq!(
+        history_window(&turns(MAX_HISTORY_MESSAGES, 1)),
+        window(Some("message-0"), false, false)
+    );
+    assert_eq!(
+        history_window(&turns(MAX_HISTORY_MESSAGES + 3, 1)),
+        window(Some("message-3"), true, false)
+    );
+    // Three messages of this size exceed the limit, two fit it exactly.
+    let long = turns(3, MAX_HISTORY_CHARS / 2);
+    assert_eq!(
+        history_window(&long),
+        window(Some("message-1"), true, false)
+    );
+    assert_eq!(conversation_history(&long).len(), 2);
+    assert_eq!(
+        history_window(&turns(2, MAX_HISTORY_CHARS + 1)),
+        window(Some("message-1"), true, true)
+    );
+}
+
+#[test]
 fn conversation_history_filters_ui_records_and_caps_length() {
     use crate::chat_store::{ChatMessage, ChatMessageRole, ChatMessageStatus};
 
@@ -1772,6 +1821,7 @@ fn conversation_history_filters_ui_records_and_caps_length() {
             &format!("turn {index}"),
         ));
     }
+    assert!(!history_window(&transcript[..6]).leaves_out_older);
     let capped = conversation_history(&transcript);
     assert_eq!(capped.len(), MAX_HISTORY_MESSAGES);
     assert_eq!(

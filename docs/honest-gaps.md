@@ -278,6 +278,10 @@ These limits apply to the optional Documents app (`apps/documents`).
 - Kestral does not display remaining ChatGPT Codex subscription quota. OpenAI
   controls account eligibility, model access, quota limits, and revocation;
   exhausted or ineligible accounts fail as provider errors.
+- Chat uses the same history limit for every model: the latest 40 messages and
+  about 65,000 characters. It marks where the sent part begins, but it does not
+  know a model's context size, so a model with a smaller one can still refuse
+  or cut a long request. Older messages are not summarized.
 - Chat dictation records a bounded clip only after **Dictate** and sends it to
   a granted `speech.transcribe` provider app; Kestral bundles no transcription
   engine, speech synthesis, or playback. Capture is checked automatically in
