@@ -4,6 +4,8 @@ import adapter from "@sveltejs/adapter-static";
 import { svelteTesting } from "@testing-library/svelte/vite";
 import { configDefaults } from "vitest/config";
 
+import { externalizeBootstrap } from "../scripts/externalize-bootstrap.mjs";
+
 const host = process.env.TAURI_DEV_HOST;
 const hostApiTarget = process.env.KESTRAL_HOST_API_PROXY_TARGET || "http://127.0.0.1:4310";
 
@@ -34,6 +36,17 @@ const canonicalLoopbackOrigin = {
   },
 };
 
+const staticClient = adapter({ fallback: "index.html" });
+
+/** @type {import("@sveltejs/kit").Adapter} */
+const staticClientWithoutInlineScript = {
+  ...staticClient,
+  async adapt(builder) {
+    await staticClient.adapt(builder);
+    await externalizeBootstrap("build");
+  },
+};
+
 // https://vite.dev/config/
 export default defineConfig(async () => ({
   plugins: [
@@ -43,7 +56,7 @@ export default defineConfig(async () => ({
     // See https://svelte.dev/docs/kit/single-page-apps and
     // https://v2.tauri.app/start/frontend/sveltekit/
     sveltekit({
-      adapter: adapter({ fallback: "index.html" }),
+      adapter: staticClientWithoutInlineScript,
       // TODO: Kit 3 deprecates `alias`; move `$lib` imports to `#lib` subpath
       // imports (which need explicit file extensions) in a dedicated change.
       alias: { $lib: "src/lib" },
@@ -53,7 +66,7 @@ export default defineConfig(async () => ({
 
   test: {
     environment: "jsdom",
-    exclude: [...configDefaults.exclude, "provider-worker/**"],
+    exclude: [...configDefaults.exclude, "provider-worker/**", "e2e/**"],
     // Mounted Svelte component tests (GrantPolicyEditor, AppSidebar,
     // ChatExtensionSlot, …) legitimately take several seconds under jsdom, and
     // on a loaded machine or Windows CI runner they intermittently exceeded the

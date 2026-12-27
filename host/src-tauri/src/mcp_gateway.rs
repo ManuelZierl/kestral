@@ -35,14 +35,14 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
 use app_host_kernel::invocation::InvocationResult;
-use app_host_kernel::kernel::{Kernel, PrepareInvocation};
+use app_host_kernel::kernel::Kernel;
 use app_host_kernel::primitives::capability::{CapabilityEffect, CapabilityRef};
 use app_host_kernel::primitives::run::{Initiator, RunTerminalState};
 use app_host_kernel::JsonObject;
 use mcp_adapter::protocol::LATEST_PROTOCOL_VERSION;
 
 use crate::config::{HostConfigService, McpExportProfile};
-use crate::mcp_export::principal_app_id;
+use crate::mcp_export::{is_shareable, principal_app_id};
 use crate::tool_mapping::cap_ref_to_tool_name;
 
 const MAX_BODY_BYTES: usize = 256 * 1024;
@@ -772,20 +772,32 @@ fn live_capabilities(
     profile_id: &str,
     profile: &McpExportProfile,
 ) -> Result<Vec<app_host_kernel::kernel::CapabilityUseView>, (i64, String)> {
-    let mut capabilities = state
+    let kernel = state
         .context
         .kernel
         .lock()
-        .map_err(|_| (-32000, "kernel lock poisoned".into()))?
+        .map_err(|_| (-32000, "kernel lock poisoned".into()))?;
+    exported_views(&kernel, profile_id, profile)
+}
+
+/// The actions this profile offers right now: saved in the profile, granted to
+/// its principal and usable without a data scope.
+fn exported_views(
+    kernel: &Kernel,
+    profile_id: &str,
+    profile: &McpExportProfile,
+) -> Result<Vec<app_host_kernel::kernel::CapabilityUseView>, (i64, String)> {
+    let mut views = kernel
         .available_capabilities_for(&principal_app_id(profile_id))
         .map_err(|error| (-32000, error.to_string()))?;
-    capabilities.retain(|capability| {
-        profile.capabilities.iter().any(|exported| {
-            exported.provider == capability.provider_app_id.as_str()
-                && exported.capability == capability.capability.as_str()
-        })
+    views.retain(|view| {
+        is_shareable(kernel, &view.provider_app_id, &view.capability)
+            && profile.capabilities.iter().any(|exported| {
+                exported.provider == view.provider_app_id.as_str()
+                    && exported.capability == view.capability.as_str()
+            })
     });
-    Ok(capabilities)
+    Ok(views)
 }
 
 fn tools_list_response(state: &GatewayState, profile_id: &str) -> Result<Value, (i64, String)> {
@@ -795,15 +807,7 @@ fn tools_list_response(state: &GatewayState, profile_id: &str) -> Result<Value, 
         .kernel
         .lock()
         .map_err(|_| (-32000, "kernel lock poisoned".into()))?;
-    let mut views = kernel
-        .available_capabilities_for(&principal_app_id(profile_id))
-        .map_err(|error| (-32000, error.to_string()))?;
-    views.retain(|capability| {
-        profile.capabilities.iter().any(|exported| {
-            exported.provider == capability.provider_app_id.as_str()
-                && exported.capability == capability.capability.as_str()
-        })
-    });
+    let views = exported_views(&kernel, profile_id, &profile)?;
     let tools = views.into_iter().map(|view| {
         let reference = CapabilityRef { provider: view.provider_app_id, capability: view.capability };
         let effect = kernel.capability_declaration(&reference).map(|declaration| declaration.effect).unwrap_or(CapabilityEffect::Unspecified);
@@ -818,12 +822,40 @@ fn tools_call_response(
     params: Value,
     remote: &str,
 ) -> Result<Value, (i64, String)> {
+    let tool = audit_tool_name(&params);
+    run_tool_call(state, profile_id, params, remote).inspect_err(|(_, reason)| {
+        // The caller already gets this error; an unavailable audit sink must
+        // not replace it.
+        let _ = state.context.audit.record(json!({
+            "event": "tool-call-failed", "profile": profile_id, "tool": tool,
+            "reason": reason.chars().take(MAX_AUDIT_TEXT).collect::<String>(), "remote": remote,
+        }));
+    })
+}
+
+/// The caller chooses the name, so the audit log keeps only a bounded part.
+fn audit_tool_name(params: &Value) -> Option<String> {
+    params
+        .get("name")
+        .and_then(Value::as_str)
+        .map(|name| name.chars().take(MAX_AUDIT_TEXT).collect())
+}
+
+fn run_tool_call(
+    state: &GatewayState,
+    profile_id: &str,
+    params: Value,
+    remote: &str,
+) -> Result<Value, (i64, String)> {
     let profile = profile_for(state, profile_id)?;
     enforce_rate_limit(state, profile_id, profile.rate_limit_per_minute)?;
     state
         .context
         .audit
-        .record(json!({"event": "tool-call-started", "profile": profile_id, "remote": remote}))
+        .record(json!({
+            "event": "tool-call-started", "profile": profile_id, "remote": remote,
+            "tool": audit_tool_name(&params),
+        }))
         .map_err(|error| (-32000, error))?;
     let name = params
         .get("name")
@@ -859,98 +891,53 @@ fn tools_call_response(
                 &format!("Remote MCP call: {name}"),
             )
             .map_err(|error| (-32000, error.to_string()))?;
-        let prepared = match kernel.prepare_invocation_with_timeout(
-            &run_id,
-            &capability,
-            app_host_kernel::invocation::InvocationRequest {
-                input,
-                data_scope: app_host_kernel::primitives::grant::DataScope::None,
-            },
-            CALL_TIMEOUT,
-        ) {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                let _ = kernel.end_run(&run_id, RunTerminalState::Failed);
-                return Err((-32000, error.to_string()));
-            }
-        };
+        let prepared = kernel
+            .prepare_invocation_with_timeout(
+                &run_id,
+                &capability,
+                app_host_kernel::invocation::InvocationRequest {
+                    input,
+                    data_scope: app_host_kernel::primitives::grant::DataScope::None,
+                },
+                CALL_TIMEOUT,
+            )
+            .map_err(|error| error.to_string());
         (run_id, prepared)
     };
-    let mut tool_executed = false;
-    let result = match prepared {
-        PrepareInvocation::Refused(result) => result,
-        PrepareInvocation::Prepared(prepared) => {
-            let approval = prepared.await_approval();
-            let authorized = match state
-                .context
-                .kernel
-                .lock()
-                .map_err(|_| (-32000, "kernel lock poisoned".into()))?
-                .authorize_invocation(approval)
-            {
-                Ok(authorized) => authorized,
-                Err(error) => {
-                    if let Ok(mut kernel) = state.context.kernel.lock() {
-                        let _ = kernel.end_run(&run_id, RunTerminalState::Failed);
-                    }
-                    return Err((-32000, error.to_string()));
-                }
-            };
-            match authorized {
-                app_host_kernel::AuthorizeInvocation::Refused(result) => result,
-                app_host_kernel::AuthorizeInvocation::Authorized(authorized) => {
-                    tool_executed = true;
-                    let executed = authorized.execute();
-                    // From here on the external action has already happened.
-                    // Failures below are recording failures, not execution
-                    // failures, and must say so — a plain error would invite
-                    // the remote caller to retry a non-idempotent action.
-                    match state
-                        .context
-                        .kernel
-                        .lock()
-                        .map_err(|_| recording_failure("kernel lock poisoned"))?
-                        .finalize_invocation(executed)
-                    {
-                        Ok(result) => result,
-                        Err(error) => {
-                            if let Ok(mut kernel) = state.context.kernel.lock() {
-                                let _ = kernel.end_run(&run_id, RunTerminalState::Failed);
-                            }
-                            return Err(recording_failure(&error.to_string()));
-                        }
-                    }
-                }
-            }
-        }
-    };
-    let terminal = match &result {
-        InvocationResult::Completed { .. } => RunTerminalState::Completed,
-        InvocationResult::Failed { .. } => RunTerminalState::Failed,
-        InvocationResult::Refused { .. } => RunTerminalState::Cancelled,
-    };
-    // Auditing stays fail-closed, but once the tool ran the error must carry
-    // the executed-but-unrecorded signal instead of a plain failure.
-    let bookkeeping_failure = |message: String| {
-        if tool_executed {
-            recording_failure(&message)
+    let classify = |dispatched: bool, detail: String| {
+        if dispatched {
+            recording_failure(&detail)
         } else {
-            (-32000, message)
+            (-32000, detail)
         }
     };
-    state
-        .context
-        .kernel
-        .lock()
-        .map_err(|_| bookkeeping_failure("kernel lock poisoned".into()))?
-        .end_run(&run_id, terminal)
-        .map_err(|error| bookkeeping_failure(error.to_string()))?;
+    let outcome = crate::invocation_executor::execute(
+        &state.context.kernel,
+        &run_id,
+        prepared,
+        RunTerminalState::Cancelled,
+        |token| token.execute(),
+    )
+    .map_err(|failure| classify(failure.dispatched, failure.detail))?;
+    let result = outcome.result;
+    let bookkeeping_failure = |detail| classify(outcome.dispatched, detail);
     state
         .context
         .audit
-        .record(json!({"event": "tool-called", "profile": profile_id, "tool": name, "run_id": run_id, "remote": remote, "outcome": invocation_outcome(&result)}))
+        .record(json!({"event": "tool-called", "profile": profile_id, "tool": name, "run_id": run_id, "remote": remote, "outcome": invocation_outcome(&result), "reason": failure_reason(&result)}))
         .map_err(bookkeeping_failure)?;
     Ok(mcp_tool_result(result, &profile))
+}
+
+const MAX_AUDIT_TEXT: usize = 300;
+
+fn failure_reason(result: &InvocationResult) -> Option<String> {
+    let reason = match result {
+        InvocationResult::Completed { .. } => return None,
+        InvocationResult::Refused { reason } => format!("refused: {reason:?}"),
+        InvocationResult::Failed { error } => error.clone(),
+    };
+    Some(reason.chars().take(MAX_AUDIT_TEXT).collect())
 }
 
 /// Error for failures that occur after provider code has already run: the

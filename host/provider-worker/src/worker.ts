@@ -1,9 +1,10 @@
 import { runWorker } from "./runner.ts";
-import { assertSupportedRuntime, clearAmbientEnvironment } from "./runtime.ts";
+import { assertSupportedRuntime, clearAmbientEnvironment, refuseRedirects } from "./runtime.ts";
 
 try {
   assertSupportedRuntime();
   clearAmbientEnvironment();
+  refuseRedirects();
   runWorker().catch((error) => {
     process.stderr.write(`provider worker fatal error: ${error instanceof Error ? error.name : "unknown"}\n`);
     process.exitCode = 1;

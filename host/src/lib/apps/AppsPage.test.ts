@@ -1,9 +1,12 @@
+import { CommandError } from "$lib/commandError";
 import { render, screen, waitFor } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AppStatusView, InstalledApp, PackageInspection } from "$lib/api";
+import { get } from "svelte/store";
 import { apps } from "$lib/stores/apps";
+import { permissionTarget } from "$lib/stores/navigation";
 import { activeAppId, hostInitialized } from "$lib/stores/hostState";
 import AppsPage from "./AppsPage.svelte";
 
@@ -19,6 +22,7 @@ vi.mock("$lib/api", async (importOriginal) => {
     planManagedAppTransition: vi.fn(),
     applyManagedAppTransition: vi.fn(),
     setAppEnabled: vi.fn(),
+    listIdentities: vi.fn(async () => []),
     uninstallApp: vi.fn(),
   };
 });
@@ -57,6 +61,7 @@ function status(overrides: Partial<AppStatusView> = {}): AppStatusView {
     bundled: false,
     enabled: true,
     status: "active",
+    unsandboxed: false,
     status_detail: null,
     backend_kind: "none",
     signature: "unsigned",
@@ -104,7 +109,7 @@ function inspection(overrides: Partial<PackageInspection> = {}): PackageInspecti
     host_compatible: true,
     capabilities: [],
     grant_requests: [
-      { scope_label: "notes/create", data_scope_label: "All data", condition: "requires approval", reason: "make notes", duration_label: "does not expire" },
+      { scope_label: "notes/create", data_scope_label: "All data", condition: "Ask me every time", reason: "make notes", duration_label: "does not expire" },
     ],
     extension_contributions: [],
     surfaces: [],
@@ -150,7 +155,7 @@ function installedApp(id = "com.example.thing"): InstalledApp {
 async function openInstaller(user: ReturnType<typeof userEvent.setup>): Promise<void> {
   await screen.findByText(firstAppHeading);
   await user.click(screen.getByRole("button", { name: "Install an app" }));
-  await screen.findByLabelText("Package directory path");
+  await screen.findByLabelText("App folder on the Kestral host");
 }
 
 beforeEach(() => {
@@ -246,6 +251,17 @@ describe("Apps manager", () => {
     expect(managed.textContent).toContain("Uninstall");
   });
 
+  it("lists a connected tool server with the owner's apps", async () => {
+    listInstalledApps.mockResolvedValue([
+      status({ id: "mcp-docs", display_name: "Docs server", bundled: true }),
+      status({ id: "notes", display_name: "Notes", bundled: true }),
+    ]);
+    render(AppsPage);
+
+    expect((await screen.findByTestId("app-mcp-docs")).closest("details")).toBeNull();
+    expect(screen.getByText("Bundled with Kestral (1)")).toBeTruthy();
+  });
+
   it("loads once on mount instead of reacting to its own loaded state", async () => {
     listInstalledApps.mockResolvedValue([status({ display_name: "Loaded once" })]);
     render(AppsPage);
@@ -259,7 +275,7 @@ describe("Apps manager", () => {
   it("waits and retries automatically while trusted chrome owns the kernel", async () => {
     vi.useFakeTimers();
     listInstalledApps
-      .mockRejectedValueOnce(new Error("kernel busy: a trusted-chrome decision is pending"))
+      .mockRejectedValueOnce(new CommandError("kernel_busy", "kernel busy", true))
       .mockResolvedValueOnce([status({ display_name: "Available after approval" })]);
     render(AppsPage);
 
@@ -302,13 +318,47 @@ describe("Apps manager", () => {
     render(AppsPage);
 
     // The surface renders directly…
-    expect(await screen.findByText(/surfaces are reserved here/)).toBeTruthy();
+    expect(await screen.findByText(/no screen to show here/)).toBeTruthy();
     // …without the host repeating the app's identity around it: the top bar
     // already names the app, and the sidebar's Apps tab leads to management.
     expect(screen.queryByText("Thing manifest")).toBeNull();
     expect(screen.queryByText("Manifest from the shared store.")).toBeNull();
     expect(screen.queryByText("Back to app management")).toBeNull();
     expect(screen.queryByText("All permissions granted")).toBeNull();
+  });
+
+  it("notes missing permissions of a running app without calling it broken", async () => {
+    const withRequest = installedApp();
+    withRequest.manifest.surfaces = [
+      { name: "main", kind: "panel", title: "Main panel", description: "", intents: [] },
+    ];
+    withRequest.manifest.grant_requests = [{
+      scope: { kind: "exact-capability", provider: "notes", capability: "read" },
+      data_scope: { kind: "none" },
+      condition: "silent",
+      reason: "Read notes",
+      duration: { kind: "non-expiring" },
+    }];
+    listInstalledApps.mockResolvedValue([status()]);
+    listApps.mockResolvedValue([withRequest]);
+    activeAppId.set("com.example.thing");
+    render(AppsPage);
+
+    expect(await screen.findByText(/1 permission not granted\. The app is running/)).toBeTruthy();
+    await userEvent.setup().click(screen.getByRole("button", { name: "Review permissions" }));
+    expect(get(permissionTarget)).toMatchObject({ kind: "app", appId: "com.example.thing" });
+  });
+
+  it("offers one pair of buttons, in the first-app card or above", async () => {
+    listInstalledApps.mockResolvedValue([]);
+    render(AppsPage);
+
+    await screen.findByRole("heading", { name: "Make Kestral useful for one real job" });
+    expect(screen.getAllByRole("button", { name: "Build your own" })).toHaveLength(1);
+    await userEvent.setup().click(screen.getByRole("button", { name: "Install an app" }));
+    expect(screen.queryByRole("heading", { name: "Make Kestral useful for one real job" })).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Build your own" })).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Close installer" })).toBeTruthy();
   });
 
   it("renders only standalone surfaces in an app workspace", async () => {
@@ -329,8 +379,8 @@ describe("Apps manager", () => {
 
     render(AppsPage);
 
-    expect(await screen.findByText("dashboard surfaces are reserved here; richer renderers can slot in later.")).toBeTruthy();
-    expect(screen.queryByText("panel surfaces are reserved here; richer renderers can slot in later.")).toBeNull();
+    expect(await screen.findByRole("heading", { name: "Dashboard" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Inline action" })).toBeNull();
   });
 
   it("keeps a selected app open while its management refresh waits for the kernel", async () => {
@@ -342,13 +392,13 @@ describe("Apps manager", () => {
     apps.set([withSurface]);
     activeAppId.set("com.example.thing");
     listInstalledApps
-      .mockRejectedValueOnce(new Error("kernel busy: a trusted-chrome decision is pending"))
+      .mockRejectedValueOnce(new CommandError("kernel_busy", "kernel busy", true))
       .mockResolvedValueOnce([status()]);
     listApps.mockResolvedValue([withSurface]);
 
     render(AppsPage);
 
-    expect(await screen.findByText(/surfaces are reserved here/)).toBeTruthy();
+    expect(await screen.findByText(/no screen to show here/)).toBeTruthy();
     await vi.waitFor(() => {
       expect(screen.getByRole("status").textContent).toContain("Waiting for the host");
     });
@@ -356,7 +406,7 @@ describe("Apps manager", () => {
 
     await vi.advanceTimersByTimeAsync(1000);
     await vi.waitFor(() => expect(listInstalledApps).toHaveBeenCalledTimes(2));
-    expect(screen.getByText(/surfaces are reserved here/)).toBeTruthy();
+    expect(screen.getByText(/no screen to show here/)).toBeTruthy();
   });
 
   it("shows load failures without rendering stale manifests and retries explicitly", async () => {
@@ -417,7 +467,7 @@ describe("Apps manager", () => {
     render(AppsPage);
 
     await openInstaller(user);
-    await user.type(screen.getByLabelText("Package directory path"), "/pkgs/new-app");
+    await user.type(screen.getByLabelText("App folder on the Kestral host"), "/pkgs/new-app");
     await user.click(screen.getByRole("button", { name: "Review app" }));
 
     // Inspection shown; install NOT yet called (no code executed on inspect).
@@ -446,7 +496,7 @@ describe("Apps manager", () => {
       multiple: false,
       title: "Choose an app package",
     });
-    expect((screen.getByLabelText("Package directory path") as HTMLInputElement).value)
+    expect((screen.getByLabelText("App folder on the Kestral host") as HTMLInputElement).value)
       .toBe("C:\\apps\\example-app");
   });
 
@@ -475,11 +525,29 @@ describe("Apps manager", () => {
     render(AppsPage);
     await openInstaller(user);
 
-    await user.type(screen.getByLabelText("Package directory path"), "/pkgs/bad");
+    await user.type(screen.getByLabelText("App folder on the Kestral host"), "/pkgs/bad");
     await user.click(screen.getByRole("button", { name: "Review app" }));
     await screen.findByTestId("package-inspection");
 
     expect(screen.queryByRole("button", { name: "Install app" })).toBeNull();
+  });
+
+  it("names the identities that stop running before turning their engine off", async () => {
+    listInstalledApps.mockResolvedValue([status()]);
+    vi.mocked(api.listIdentities).mockResolvedValueOnce([
+      { display_name: "Researcher", agent_app_id: "com.example.thing" } as never,
+    ]);
+    const confirmed = vi.fn((_message: string) => false);
+    vi.stubGlobal("confirm", confirmed);
+    const user = userEvent.setup();
+    render(AppsPage);
+
+    await screen.findByText("Thing");
+    await user.click(screen.getByRole("button", { name: "Disable" }));
+    await waitFor(() => expect(confirmed).toHaveBeenCalled());
+    expect(confirmed.mock.calls[0][0]).toContain("Researcher");
+    expect(setAppEnabled).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
   });
 
   it("disables a managed app", async () => {

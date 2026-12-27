@@ -1,11 +1,13 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use app_host_kernel::durable::{CommitOutcome, DurableKernelState, KernelStateStore};
 use app_host_kernel::kernel::Kernel;
 use app_host_kernel::services::chrome::{
     ApprovalDecision, CapabilityApprovalPrompt, ChromeNotice, ChromeNoticeError,
     EventSubscriptionPrompt, GrantIssuancePrompt, TrustedChrome,
 };
+use app_host_kernel::services::ledger::LedgerEvent;
 use host_lib::config::{
     HostConfigService, McpExportInteraction, McpExportProfile, McpExportProfileView,
     McpExportedCapability,
@@ -49,10 +51,15 @@ fn post(
     request.send().unwrap()
 }
 
-#[test]
-fn authenticated_client_sees_only_exported_tools_and_writes_require_local_approval() {
-    let directory = std::env::temp_dir().join(format!("mcp-gateway-test-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&directory).unwrap();
+struct Fixture {
+    config: Arc<Mutex<HostConfigService>>,
+    profile: McpExportProfileView,
+    token: String,
+    chrome: Arc<AllowChrome>,
+    kernel: Arc<Mutex<Kernel>>,
+}
+
+fn fixture(store: Option<Arc<dyn KernelStateStore>>) -> Fixture {
     let config = Arc::new(Mutex::new(HostConfigService::default()));
     let profile = McpExportProfileView {
         id: "workspace-remote".into(),
@@ -76,7 +83,7 @@ fn authenticated_client_sees_only_exported_tools_and_writes_require_local_approv
             expose_artifacts: false,
         },
     };
-    let mut token = {
+    let token = {
         let mut config = config.lock().unwrap();
         config.upsert_mcp_export_profile(profile.clone()).unwrap();
         config.rotate_mcp_export_token(&profile.id).unwrap()
@@ -84,7 +91,10 @@ fn authenticated_client_sees_only_exported_tools_and_writes_require_local_approv
     let chrome = Arc::new(AllowChrome {
         capability_approvals: AtomicUsize::new(0),
     });
-    let kernel = Arc::new(Mutex::new(Kernel::new(chrome.clone())));
+    let kernel = Arc::new(Mutex::new(match store {
+        Some(store) => Kernel::with_state_store(chrome.clone(), store).unwrap(),
+        None => Kernel::new(chrome.clone()),
+    }));
     {
         let mut kernel = kernel.lock().unwrap();
         let (manifest, handlers) =
@@ -105,6 +115,125 @@ fn authenticated_client_sees_only_exported_tools_and_writes_require_local_approv
         )
         .unwrap();
     }
+    Fixture {
+        config,
+        profile,
+        token,
+        chrome,
+        kernel,
+    }
+}
+
+enum FailAt {
+    Authorization,
+    Finalization,
+}
+
+impl KernelStateStore for FailAt {
+    fn load(&self) -> Result<Option<DurableKernelState>, String> {
+        Ok(None)
+    }
+
+    fn commit(&self, state: &DurableKernelState) -> CommitOutcome {
+        match (
+            self,
+            state.ledger_records.last().map(|record| &record.event),
+        ) {
+            (Self::Authorization, Some(LedgerEvent::ApprovalGranted { .. }))
+            | (Self::Finalization, Some(LedgerEvent::CapabilityCompleted { .. })) => {
+                CommitOutcome::NotCommitted("injected gateway persistence failure".into())
+            }
+            _ => CommitOutcome::Committed,
+        }
+    }
+}
+
+#[test]
+fn recording_errors_return_without_locking_out_the_kernel() {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .unwrap();
+    for (phase, code) in [
+        (FailAt::Authorization, -32000),
+        (FailAt::Finalization, -32004),
+    ] {
+        let Fixture {
+            config,
+            token,
+            kernel,
+            ..
+        } = fixture(Some(Arc::new(phase)));
+        let gateway = start_gateway(
+            "127.0.0.1:0",
+            GatewayContext {
+                kernel: kernel.clone(),
+                config: config.clone(),
+                auth: Arc::new(BearerProfileAuth::new(config)),
+                audit: Arc::new(AuditLog::new(None)),
+                cancel_pending_approvals: Arc::new(|| {}),
+            },
+        )
+        .unwrap();
+        let endpoint = format!("http://{}/mcp", gateway.local_addr());
+        let init = post(
+            &client,
+            &endpoint,
+            &token,
+            None,
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}),
+        );
+        let session = init.headers()["mcp-session-id"].to_str().unwrap();
+        let listing: Value = post(
+            &client,
+            &endpoint,
+            &token,
+            Some(session),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}),
+        )
+        .json()
+        .unwrap();
+        let create = listing["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .find(|name| name.contains("__create_"))
+            .unwrap();
+        let response: Value = post(
+            &client,
+            &endpoint,
+            &token,
+            Some(session),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+                "name":create,"arguments":{"title":"Remote","body":"Created"}
+            }}),
+        )
+        .json()
+        .unwrap();
+        assert_eq!(response["error"]["code"], code, "{response}");
+        let message = response["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains("injected gateway persistence failure"),
+            "{message}"
+        );
+        assert_eq!(message.contains("already executed"), code == -32004);
+        assert!(kernel.try_lock().is_ok());
+        gateway.stop();
+    }
+}
+
+#[test]
+fn authenticated_client_sees_only_exported_tools_and_writes_require_local_approval() {
+    let directory = std::env::temp_dir().join(format!("mcp-gateway-test-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let Fixture {
+        config,
+        profile,
+        mut token,
+        chrome,
+        kernel,
+    } = fixture(None);
     let audit_failure = start_gateway(
         "127.0.0.1:0",
         GatewayContext {

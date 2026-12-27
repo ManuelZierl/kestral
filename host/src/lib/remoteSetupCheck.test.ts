@@ -89,3 +89,21 @@ describe("remote LAN setup check", () => {
     expect(result.message).toContain("certificate");
   });
 });
+
+describe("remote address mistakes", () => {
+  it("asks for the scheme instead of blaming the certificate", async () => {
+    const request = vi.fn();
+    const result = await checkRemoteSetup("localhost:7016", "http://localhost:7016", request);
+    expect(result.message).toContain("Start the Host URL with https://");
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("names the address the host accepts when the page is at another one", async () => {
+    const request = vi.fn().mockResolvedValue(new Response(
+      JSON.stringify({ paired: true, authenticated: false, origin: "http://localhost:4310" }),
+    ));
+    const result = await checkRemoteSetup("http://127.0.0.1:4310", "http://127.0.0.1:4310", request);
+    expect(result.ok).toBe(false);
+    expect(result.message).toContain("only accepts sign-in from http://localhost:4310");
+  });
+});

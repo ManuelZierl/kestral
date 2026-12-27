@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/svelte";
+import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import RunLedgerTable from "$lib/system/RunLedgerTable.svelte";
@@ -53,5 +53,27 @@ describe("RunLedgerTable", () => {
       expect(document.activeElement).toBe(event);
       expect(screen.getByText("2 events").closest("details")?.open).toBe(true);
     });
+  });
+});
+
+describe("RunLedgerTable length", () => {
+  it("shows the newest 25 runs under day headings, with filters", async () => {
+    records.set(Array.from({ length: 30 }, (_, index) => ({
+      sequence: index + 1,
+      recorded_at: "2020-01-02T12:00:00Z",
+      event: {
+        kind: "run-started" as const,
+        run_id: `run-${index}`,
+        initiator: { kind: "app" as const, app_id: "chat", reason: "user" },
+        goal: index === 0 ? "chat fallback" : "chat message",
+      },
+    })));
+    render(RunLedgerTable);
+
+    expect(screen.getAllByText("Chat message")).toHaveLength(25);
+    expect(screen.queryByText("Model reply")).toBeNull();
+    expect(screen.getByRole("heading", { level: 3 }).textContent).toContain("2020");
+    await fireEvent.input(screen.getByLabelText("Search"), { target: { value: "model" } });
+    expect(screen.getByText("Model reply")).toBeTruthy();
   });
 });

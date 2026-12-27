@@ -24,7 +24,9 @@ profiles are different: they live inside one Kestral profile.
 3. Enter a name. Kestral suggests the lowercase short name used by the launch
    command; you can change it before creating the profile.
 4. Close Kestral and restart it with the command under **Profile details**:
-   `--profile <slug>`.
+   `--profile <slug>`. For the standalone backend, use the same environment as
+   before and `host-server --profile <slug>`. A new profile has no passkey yet:
+   run `host-server owner pair --profile <slug>` and pair the browser again.
 
 Creating a profile does not switch the running process. It selects the new
 profile for the next launch. The UI distinguishes **Current** from **Next
@@ -34,7 +36,10 @@ permanently removes its root; the UI requires the profile name as confirmation.
 Profile creation and deletion use a persisted transition record around the
 registry and directory changes. Startup completes a committed deletion or
 removes an uncommitted created root before exposing profiles, so an interrupted
-operation cannot leave the registry pointing at deleted data.
+operation cannot leave the registry pointing at deleted data. If a transition
+remains pending, restart Kestral before creating, importing, deleting or
+selecting another profile. If the registry, transition and profile identity
+disagree, startup stops and retains the record and data for recovery.
 
 ## Select a profile at startup
 
@@ -60,7 +65,8 @@ a profile.
 Open **Settings → Kestral profiles → Portable workspace** to create or import a
 single `.kestral-portable.zip` archive. Export verifies that the profile did not
 change while it was read, writes a manifest-first archive through a temporary
-file, and reports the final SHA-256 digest.
+file, and reports the final SHA-256 digest. The save path must be a full path;
+an existing file is replaced only after you confirm it.
 
 Portable archives include durable kernel state, configuration, Chat threads,
 trusted notices, publisher trust, gateway audit history, and bytes under
@@ -92,9 +98,10 @@ portable by the directory copy alone.
 
 Persisted formats are strict and checksummed where appropriate. Corruption or
 an unknown version fails visibly rather than silently discarding fields.
-Version `0.1.0-alpha.1` is the current pre-publication testing data shape.
-Earlier development state is not migrated and should be deleted or opened only
-with the build that created it.
+Kestral `0.1.0-alpha.2` opens profiles written by `0.1.0-alpha.1` and moves them
+forward. Copy the profile root before you update: `0.1.0-alpha.1` cannot open the
+profile afterwards. State from development builds before `0.1.0-alpha.1` is not
+migrated and should be deleted or opened only with the build that created it.
 
 On startup Kestral locks the global registry and selected profile before any
 operational store opens. A recognized forward migration stages and validates a

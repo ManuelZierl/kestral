@@ -21,7 +21,10 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::chrome::{OAuthControl, OAuthPublicEvent, PendingOAuthSessions};
-use crate::config::{active_llm_api_key_secret, ConnectorKind, ModelVariant, TextVerbosity};
+use crate::config::{
+    llm_profile_api_key_secret, llm_profile_oauth_secret, ConnectorKind, ModelVariant,
+    TextVerbosity,
+};
 use crate::node_worker::{NodeWorkerProcess, WorkerPathConfig, WorkerPaths};
 
 const PROTOCOL_VERSION: u32 = 2;
@@ -621,21 +624,24 @@ impl PiAiWorkerBackend {
     ) -> Result<LlmResponse, LlmProviderError> {
         self.with_worker(|worker| {
             let request_id = Uuid::new_v4().to_string();
-            worker.send(&WorkerCommand::Generate {
-                request_id: request_id.clone(),
-                provider: self.provider.clone(),
-                model: request.model.clone(),
-                messages: request.messages.clone(),
-                tools: request.tools.clone(),
-                response_format: request.response_format.clone(),
-                reasoning: request.reasoning.clone(),
-                text_verbosity: request.text_verbosity,
-                temperature: request.temperature,
-                max_output_tokens: request.max_tokens,
-                timeout_ms: RESPONSE_TIMEOUT.as_millis() as u64,
-            })?;
-
             let deadline = Instant::now() + RESPONSE_TIMEOUT;
+            worker.send_until(
+                &WorkerCommand::Generate {
+                    request_id: request_id.clone(),
+                    provider: self.provider.clone(),
+                    model: request.model.clone(),
+                    messages: request.messages.clone(),
+                    tools: request.tools.clone(),
+                    response_format: request.response_format.clone(),
+                    reasoning: request.reasoning.clone(),
+                    text_verbosity: request.text_verbosity,
+                    temperature: request.temperature,
+                    max_output_tokens: request.max_tokens,
+                    timeout_ms: RESPONSE_TIMEOUT.as_millis() as u64,
+                },
+                deadline,
+                is_cancelled,
+            )?;
             let mut cancellation_sent = false;
             loop {
                 if is_cancelled() && !cancellation_sent {
@@ -1035,6 +1041,15 @@ impl WorkerProcess {
     }
 
     fn send(&mut self, command: &WorkerCommand) -> Result<(), LlmProviderError> {
+        self.send_until(command, Instant::now() + SHUTDOWN_TIMEOUT, &|| false)
+    }
+
+    fn send_until(
+        &mut self,
+        command: &WorkerCommand,
+        deadline: Instant,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(), LlmProviderError> {
         command.validate().map_err(LlmProviderError)?;
         let encoded = serde_json::to_vec(command).map_err(|error| {
             LlmProviderError(format!("worker request serialization failed: {error}"))
@@ -1042,7 +1057,9 @@ impl WorkerProcess {
         serde_json::from_slice::<WorkerCommand>(&encoded).map_err(|error| {
             LlmProviderError(format!("worker request validation failed: {error}"))
         })?;
-        self.0.send(command).map_err(LlmProviderError)
+        self.0
+            .send_until(encoded, deadline, cancelled)
+            .map_err(LlmProviderError)
     }
 
     fn recv(&self, timeout: Duration) -> Result<WorkerEvent, LlmProviderError> {
@@ -1109,7 +1126,7 @@ impl WorkerProcess {
 }
 
 #[cfg(test)]
-fn read_worker_events(stdout: impl Read, sender: mpsc::Sender<Result<WorkerEvent, String>>) {
+fn read_worker_events(stdout: impl Read, sender: mpsc::SyncSender<Result<WorkerEvent, String>>) {
     crate::node_worker::read_worker_events(stdout, sender, "pi-ai worker")
 }
 
@@ -1157,6 +1174,7 @@ fn provider_worker_path_config() -> WorkerPathConfig<'static> {
 
 pub fn backend_from_profile_secrets(
     resolver: &app_host_kernel::services::broker::SecretResolver,
+    connector_id: &str,
     kind: ConnectorKind,
     base_url: String,
     needs_api_key: bool,
@@ -1164,6 +1182,7 @@ pub fn backend_from_profile_secrets(
 ) -> Result<Box<dyn LlmBackend>, String> {
     Ok(Box::new(backend_from_resolver(
         resolver,
+        connector_id,
         kind,
         base_url,
         needs_api_key,
@@ -1180,15 +1199,22 @@ pub type ModelListingOutcome = (
 
 pub fn models_from_profile_secrets(
     resolver: &app_host_kernel::services::broker::SecretResolver,
+    connector_id: &str,
     kind: ConnectorKind,
     base_url: String,
-    _default_model: String,
     needs_api_key: bool,
     oauth_credential: Option<String>,
     refresh: bool,
 ) -> Result<ModelListingOutcome, LlmProviderError> {
-    let backend = backend_from_resolver(resolver, kind, base_url, needs_api_key, oauth_credential)
-        .map_err(LlmProviderError)?;
+    let backend = backend_from_resolver(
+        resolver,
+        connector_id,
+        kind,
+        base_url,
+        needs_api_key,
+        oauth_credential,
+    )
+    .map_err(LlmProviderError)?;
     let result = backend.models(refresh);
     let update = backend.take_credential_update()?;
     Ok((result, update))
@@ -1212,6 +1238,7 @@ pub fn models_from_config(
 
 fn backend_from_resolver(
     resolver: &app_host_kernel::services::broker::SecretResolver,
+    connector_id: &str,
     kind: ConnectorKind,
     base_url: String,
     needs_api_key: bool,
@@ -1220,7 +1247,7 @@ fn backend_from_resolver(
     let api_key = if needs_api_key {
         Some(
             resolver
-                .resolve(&active_llm_api_key_secret())
+                .resolve(&llm_profile_api_key_secret(connector_id))
                 .map_err(|error| format!("missing configured API key: {error}"))?
                 .to_string(),
         )
@@ -1228,11 +1255,11 @@ fn backend_from_resolver(
         None
     };
     let oauth_credential = if kind.defaults().oauth_credential_required {
-        // Resolve the broker alias first. The latest persisted profile value
-        // is then used so a worker rotation takes effect on the next call
-        // without bypassing broker authorization.
+        // Resolve the per-profile broker credential first so broker
+        // authorization is enforced. The latest persisted profile value is
+        // then used so a worker rotation takes effect on the next call.
         resolver
-            .resolve(&active_llm_api_key_secret())
+            .resolve(&llm_profile_oauth_secret(connector_id))
             .map_err(|error| format!("missing configured OAuth credential: {error}"))?;
         Some(OAuthCredential::parse_serialized(
             oauth_credential

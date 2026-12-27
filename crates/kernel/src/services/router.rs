@@ -28,7 +28,7 @@ use crate::services::registry::Registry;
 /// Raw ledger records stay inside the trusted core: userland can observe only a
 /// closed tagged envelope with minimized run metadata or data-change metadata.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum AppEventEnvelope {
     RunEvent {
         topic: EventTopic,
@@ -68,7 +68,8 @@ impl AppEventEnvelope {
             | LedgerEvent::InvocationCancelled { capability, .. }
             | LedgerEvent::ApprovalRequested { capability, .. }
             | LedgerEvent::ApprovalGranted { capability, .. }
-            | LedgerEvent::ApprovalDenied { capability, .. } => {
+            | LedgerEvent::ApprovalDenied { capability, .. }
+            | LedgerEvent::ApprovalExpired { capability, .. } => {
                 (Some(capability.clone()), None, None)
             }
             LedgerEvent::ArtifactProduced { artifact_id, .. } => {
@@ -280,20 +281,7 @@ impl MessageRouter {
             revision,
             change_kind,
         };
-        for installed in registry.installed_apps() {
-            let app_id = &installed.manifest.app_id;
-            if registry.is_subscribed(app_id, &EventTopic::new("app-data-changed")) {
-                let inbox = self.inboxes.entry(app_id.clone()).or_insert(EventInbox {
-                    events: VecDeque::new(),
-                    dropped_events: 0,
-                });
-                if inbox.events.len() == Self::MAX_INBOX_EVENTS {
-                    inbox.events.pop_front();
-                    inbox.dropped_events += 1;
-                }
-                inbox.events.push_back(envelope.clone());
-            }
-        }
+        self.publish(envelope, registry);
     }
 
     pub fn publish_batch(&mut self, views: Vec<AppEventEnvelope>, registry: &Registry) {

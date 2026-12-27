@@ -1,10 +1,13 @@
 import { writable } from "svelte/store";
+import { workspaceSession } from "./workspace";
 import { listTrustedNotices, type TrustedNoticeRecord } from "$lib/api";
 
 export const trustedNotices = writable<TrustedNoticeRecord[]>([]);
 
 export async function refreshTrustedNotices() {
-  trustedNotices.set(await listTrustedNotices());
+  const session = workspaceSession();
+  const notices = await listTrustedNotices();
+  if (session === workspaceSession()) trustedNotices.set(notices);
 }
 
 export function appendTrustedNotice(record: TrustedNoticeRecord) {

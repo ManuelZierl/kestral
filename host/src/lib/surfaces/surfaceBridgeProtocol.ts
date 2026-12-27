@@ -22,6 +22,8 @@ import type {
   ManagedDataV2Read,
   ManagedDataV2Request,
   ManagedDocumentOperation,
+  SurfaceFilePart,
+  SurfaceFileRequest,
 } from "$lib/api";
 import type { ThemeId } from "$lib/design/colors";
 
@@ -39,6 +41,8 @@ export const MAX_SURFACE_TEXT_CHARS = 64 * 1024;
 const MAX_SURFACE_IDENTIFIER_CHARS = 256;
 const MAX_SURFACE_RESOURCE_IDS = 256;
 const MAX_MANAGED_DATA_CHUNK_BASE64_CHARS = 512 * 1024;
+/// 512 KiB as base64. Keep in step with `MAX_PART_BYTES` in `surface_files.rs`.
+const MAX_FILE_PART_BASE64_CHARS = 699_052;
 
 // -- Host → app (trusted → untrusted) ----------------------------------------
 
@@ -71,6 +75,7 @@ export interface SurfaceResponseMessage {
   protocol: typeof SURFACE_BRIDGE_PROTOCOL;
   v: number;
   type: "response";
+  instanceId?: string;
   requestId: number;
   ok: boolean;
   /// Present when ok; the op's result value.
@@ -84,13 +89,14 @@ export interface SurfaceResponseMessage {
 export interface SurfaceEventMessage {
   protocol: typeof SURFACE_BRIDGE_PROTOCOL;
   v: number;
-  type: "event";
+  type: "event" | "inbox-ready";
 }
 
 export interface SurfaceProgressMessage {
   protocol: typeof SURFACE_BRIDGE_PROTOCOL;
   v: number;
   type: "progress";
+  instanceId?: string;
   requestId: number;
   value: JsonValue;
 }
@@ -150,8 +156,13 @@ export type SurfaceOp =
     }
   | { kind: "data-v1"; request: ManagedDataRequest }
   | { kind: "data-v2"; request: ManagedDataV2Request }
+  | { kind: "list-file-resources" }
+  | { kind: "put-file-part"; part: SurfaceFilePart }
+  | { kind: "read-file"; request: SurfaceFileRequest }
   | { kind: "list-artifacts" }
-  | { kind: "list-events" };
+  | { kind: "list-events" }
+  | { kind: "inbox-status" }
+  | { kind: "drain-inbox" };
 
 export type SurfaceOpKind = SurfaceOp["kind"];
 
@@ -362,6 +373,26 @@ function isManagedContentHash(value: unknown): value is string {
 
 function isBase64Chunk(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= MAX_MANAGED_DATA_CHUNK_BASE64_CHARS && value.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(value);
+}
+
+function parseFilePart(value: unknown): SurfaceFilePart | null {
+  return isObject(value) && hasOnlyKeys(value, ["offsetBytes", "totalBytes", "contentBase64"]) &&
+    isGeneration(value.offsetBytes) && isGeneration(value.totalBytes) &&
+    typeof value.contentBase64 === "string" && value.contentBase64.length <= MAX_FILE_PART_BASE64_CHARS
+    ? { offsetBytes: value.offsetBytes, totalBytes: value.totalBytes, contentBase64: value.contentBase64 }
+    : null;
+}
+
+function parseFileRequest(value: unknown): SurfaceFileRequest | null {
+  return isObject(value) && hasOnlyKeys(value, ["resourceId", "relativePath", "maxBytes", "goal"]) &&
+    typeof value.resourceId === "string" && value.resourceId.length > 0 &&
+    value.resourceId.length <= MAX_SURFACE_IDENTIFIER_CHARS &&
+    (value.relativePath === null ||
+      (typeof value.relativePath === "string" && value.relativePath.length <= MAX_SURFACE_TEXT_CHARS)) &&
+    isRevision(value.maxBytes) &&
+    typeof value.goal === "string" && value.goal.length <= MAX_SURFACE_TEXT_CHARS
+    ? { resourceId: value.resourceId, relativePath: value.relativePath as string | null, maxBytes: value.maxBytes, goal: value.goal }
+    : null;
 }
 
 function optionalGeneration(value: Record<string, unknown>): number | undefined | null {
@@ -633,10 +664,32 @@ function parseOp(value: unknown): { ok: true; op: SurfaceOp } | { ok: false; rea
       }
       return { ok: true, op: { kind: "data-v2", request } };
     }
+    case "list-file-resources":
+      return hasOnlyKeys(value, ["kind"])
+        ? { ok: true, op: { kind: "list-file-resources" } }
+        : { ok: false, reason: "list-file-resources op contains unknown fields" };
+    case "put-file-part": {
+      const part = hasOnlyKeys(value, ["kind", "part"]) ? parseFilePart(value.part) : null;
+      return part === null
+        ? { ok: false, reason: "put-file-part op has an invalid part" }
+        : { ok: true, op: { kind: "put-file-part", part } };
+    }
+    case "read-file": {
+      const request = hasOnlyKeys(value, ["kind", "request"]) ? parseFileRequest(value.request) : null;
+      return request === null
+        ? { ok: false, reason: "read-file op has an invalid request" }
+        : { ok: true, op: { kind: "read-file", request } };
+    }
     case "list-artifacts":
       return { ok: true, op: { kind: "list-artifacts" } };
     case "list-events":
       return { ok: true, op: { kind: "list-events" } };
+    case "inbox-status":
+    case "drain-inbox":
+      if (!hasOnlyKeys(value, ["kind"])) {
+        return { ok: false, reason: "inbox op contains unknown fields" };
+      }
+      return { ok: true, op: { kind: value.kind } };
     default:
       return { ok: false, reason: `unknown op kind: ${value.kind}` };
   }
@@ -817,11 +870,11 @@ export function errorResponse(requestId: number, error: string): SurfaceResponse
   };
 }
 
-export function eventMessage(): SurfaceEventMessage {
+export function eventMessage(type: SurfaceEventMessage["type"] = "event"): SurfaceEventMessage {
   return {
     protocol: SURFACE_BRIDGE_PROTOCOL,
     v: SURFACE_BRIDGE_VERSION,
-    type: "event",
+    type,
   };
 }
 

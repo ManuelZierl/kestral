@@ -189,8 +189,8 @@ impl ProfileRegistryService {
                 writer,
             }
         };
-        service.recover_transition()?;
         service.validate_registry()?;
+        service.recover_transition()?;
         Ok(service)
     }
 
@@ -310,6 +310,9 @@ impl ProfileRegistryService {
             profile: profile.clone(),
         })?;
         if let Err(error) = self.create_profile_root(&profile) {
+            if error.is_indeterminate() {
+                return Err(error.into_message());
+            }
             return Err(self.abort_create_transition(&profile, error.into_message()));
         }
         if let Err(error) = populate(&profile) {
@@ -378,7 +381,7 @@ impl ProfileRegistryService {
             ));
         }
         self.document = candidate;
-        if let Err(error) = fs::remove_dir_all(&profile.root) {
+        if let Err(error) = self.remove_profile_root(&profile) {
             return Err(format!(
                 "profile was removed from the registry, but delete profile root failed; restart Kestral to retry cleanup: {error}"
             ));
@@ -387,6 +390,7 @@ impl ProfileRegistryService {
     }
 
     pub(crate) fn select_profile_by_slug(&mut self, slug: &str) -> Result<ProfileIdentity, String> {
+        self.require_idle_registry()?;
         let profile = self
             .document
             .profiles
@@ -436,17 +440,25 @@ impl ProfileRegistryService {
     }
 
     fn abort_create_transition(&self, profile: &ProfileRecord, error: String) -> String {
-        let root_cleanup = if profile.root.exists() {
-            fs::remove_dir_all(&profile.root)
-                .map_err(|cleanup| format!("delete staged profile root failed: {cleanup}"))
-        } else {
-            Ok(())
-        };
-        let error = combine_cleanup_error(error, root_cleanup, "staged profile root");
+        if let Err(cleanup) = self.remove_profile_root(profile) {
+            return combine_cleanup_error(error, Err(cleanup), "staged profile root");
+        }
         combine_cleanup_error(error, self.clear_transition(), "profile transition")
     }
 
+    fn require_idle_registry(&self) -> Result<(), String> {
+        match fs::symlink_metadata(transition_path(&self.default_root)) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(format!("inspect profile transition failed: {error}")),
+            Ok(_) => Err(
+                "profile transition pending; restart Kestral to recover before changing profiles"
+                    .into(),
+            ),
+        }
+    }
+
     fn persist_transition(&self, transition: ProfileTransition) -> Result<(), String> {
+        self.require_idle_registry()?;
         persist_json_document(
             &transition_path(&self.default_root),
             &ProfileTransitionDocument {
@@ -460,11 +472,12 @@ impl ProfileRegistryService {
     }
 
     fn clear_transition(&self) -> Result<(), String> {
-        match self
-            .writer
-            .remove_file(&transition_path(&self.default_root))
-        {
-            Ok(()) => Ok(()),
+        let path = transition_path(&self.default_root);
+        match self.writer.remove_file(&path) {
+            Ok(()) => self
+                .writer
+                .sync_parent_dir(&path)
+                .map_err(|error| format!("sync profile transition removal failed: {error}")),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(format!("clear profile transition failed: {error}")),
         }
@@ -483,33 +496,70 @@ impl ProfileRegistryService {
                 document.version
             ));
         }
-        match document.transition {
-            ProfileTransition::Create { profile } => {
-                let committed = self
-                    .document
-                    .profiles
-                    .iter()
-                    .any(|record| record.profile_id == profile.profile_id);
-                if committed {
-                    load_identity(&profile.root)?;
-                } else if profile.root.exists() {
-                    remove_managed_profile_root(&self.default_root, &profile)?;
-                }
+        let (ProfileTransition::Create { profile } | ProfileTransition::Delete { profile }) =
+            document.transition;
+        // The validated registry, not the direction of the interrupted write,
+        // decides whether this root is still owned.
+        if let Some(record) =
+            self.document.profiles.iter().find(|record| {
+                record.profile_id == profile.profile_id || record.root == profile.root
+            })
+        {
+            if record != &profile {
+                return Err("profile transition conflicts with the registry".into());
             }
-            ProfileTransition::Delete { profile } => {
-                let committed = self
-                    .document
-                    .profiles
-                    .iter()
-                    .all(|record| record.profile_id != profile.profile_id);
-                if committed && profile.root.exists() {
-                    remove_managed_profile_root(&self.default_root, &profile)?;
-                } else if !committed {
-                    load_identity(&profile.root)?;
-                }
-            }
+        } else {
+            self.remove_profile_root(&profile)?;
         }
         self.clear_transition()
+    }
+
+    fn remove_profile_root(&self, profile: &ProfileRecord) -> Result<(), String> {
+        let parent = self.default_root.join("profiles");
+        if profile.root.parent() != Some(parent.as_path())
+            || profile.root.file_name() != Some(profile.profile_id.as_ref())
+        {
+            return Err(
+                "refusing to recover a profile outside the managed profiles directory".into(),
+            );
+        }
+        for path in [&parent, &profile.root] {
+            match fs::symlink_metadata(path) {
+                Ok(metadata) if metadata.is_dir() => (),
+                Ok(_) => {
+                    return Err(format!(
+                        "expected managed profile directory: {}",
+                        path.display()
+                    ))
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(error) => return Err(format!("inspect managed profile failed: {error}")),
+            }
+        }
+        // A failed identity write can leave an empty directory. Never recurse
+        // into a populated directory without proving it belongs to this journal.
+        if fs::read_dir(&profile.root)
+            .map_err(|e| e.to_string())?
+            .next()
+            .is_none()
+        {
+            fs::remove_dir(&profile.root)
+        } else {
+            let identity = load_identity(&profile.root)?;
+            if identity.source != ProfileSource::Managed
+                || identity.profile_id != profile.profile_id
+                || identity.slug != profile.slug
+                || identity.display_name != profile.display_name
+                || identity.created_at != profile.created_at
+            {
+                return Err("profile transition does not match the on-disk identity".into());
+            }
+            fs::remove_dir_all(&profile.root)
+        }
+        .map_err(|error| format!("delete staged profile root failed: {error}"))?;
+        self.writer
+            .sync_parent_dir(&profile.root)
+            .map_err(|error| format!("sync profile directory removal failed: {error}"))
     }
 
     fn validate_registry(&self) -> Result<(), String> {
@@ -860,15 +910,6 @@ fn registry_path(default_root: &Path) -> PathBuf {
 
 fn transition_path(default_root: &Path) -> PathBuf {
     default_root.join(PROFILE_TRANSITION_FILE)
-}
-
-fn remove_managed_profile_root(default_root: &Path, profile: &ProfileRecord) -> Result<(), String> {
-    let expected = default_root.join("profiles").join(&profile.profile_id);
-    if profile.root != expected {
-        return Err("refusing to recover a profile outside the managed profiles directory".into());
-    }
-    fs::remove_dir_all(&profile.root)
-        .map_err(|error| format!("delete staged profile root failed: {error}"))
 }
 
 fn combine_cleanup_error(

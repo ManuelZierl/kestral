@@ -1,0 +1,118 @@
+{
+  "format_version": 1,
+  "id": "com.ma-zierl.action-script",
+  "version": "0.1.0",
+  "display_name": "Action Scripts",
+  "description": "Runs short scripts that call your other apps' tools, one checkpointed step at a time. Experimental.",
+  "icon": { "kind": "kestral", "name": "activity" },
+  "license": "MIT",
+  "min_host_version": "0.1.0-alpha.1",
+  "manifest": {
+    "capabilities": [
+      {
+        "name": "agent.run",
+        "description": "Check, write or run an action script. Each tool call in a script needs its own permission.",
+        "effect": "external-write",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["messages"],
+          "properties": {
+            "messages": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 1,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["role", "content"],
+                "properties": {
+                  "role": { "const": "user" },
+                  "content": { "type": "string", "description": "One job as JSON text." }
+                }
+              }
+            },
+            "max_duration_secs": { "type": "integer", "minimum": 60, "maximum": 3600 }
+          }
+        },
+        "output_schema": {
+          "type": "object",
+          "required": ["text", "finish_reason", "turns"],
+          "properties": {
+            "text": { "type": "string" },
+            "finish_reason": { "type": "string" },
+            "turns": { "type": "integer" }
+          }
+        }
+      }
+    ],
+    "artifact_types": [
+      {
+        "name": "agent-transcript",
+        "description": "Report of one action-script job",
+        "json_schema": { "type": "array", "items": { "type": "object" } }
+      }
+    ],
+    "config_declarations": [
+      {
+        "name": "settings",
+        "title": "Action Scripts",
+        "description": "Which apps keep their data on this computer.",
+        "json_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "local_apps": {
+              "type": "string",
+              "title": "Local apps",
+              "description": "App IDs, separated by commas. A script may pass data from any app to the read-only tools of these apps without asking. Leave empty to be asked every time.",
+              "maxLength": 2000
+            }
+          }
+        },
+        "default": { "local_apps": "" }
+      }
+    ],
+    "surfaces": [
+      {
+        "name": "scripts",
+        "kind": "dashboard",
+        "title": "Action Scripts",
+        "description": "Write, check and run one action script.",
+        "intents": [{ "provider": "com.ma-zierl.action-script", "capability": "agent.run" }],
+        "ui": { "entry": "ui/index.html" }
+      }
+    ],
+    "grant_requests": [
+      {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.action-script",
+          "capability": "agent.run"
+        },
+        "condition": "silent",
+        "duration": { "kind": "non-expiring" },
+        "data_scope": { "kind": "none" },
+        "reason": "Run this app's own script engine. Tools that a script calls keep their own permissions."
+      },
+      {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "llm-provider",
+          "capability": "llm.generate"
+        },
+        "condition": "notify",
+        "duration": { "kind": "non-expiring" },
+        "data_scope": { "kind": "resources", "resource_ids": ["llm-zone:local"] },
+        "reason": "Let a local model write a script from your request and the list of tools. It never sees tool results."
+      }
+    ]
+  },
+  "backend": {
+    "kind": "agent-worker",
+    "authority_mode": "unsandboxed",
+    "protocol_version": 1,
+    "entry": "backend/worker.mjs"
+  },
+  "data": { "kind": "none" }
+}

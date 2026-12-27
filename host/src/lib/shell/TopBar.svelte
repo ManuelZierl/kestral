@@ -43,6 +43,8 @@
   );
 </script>
 
+<svelte:head><title>{heading.title} · Kestral</title></svelte:head>
+
 <header class="topbar">
   <div class="heading">
     <h2>{heading.title}</h2>

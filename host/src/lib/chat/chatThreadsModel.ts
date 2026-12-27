@@ -1,3 +1,4 @@
+import { CommandError, isKernelBusy } from "$lib/commandError";
 import type { ChatThread, ChatThreadSummary } from "$lib/api";
 
 export interface ChatWorkspaceState {
@@ -25,6 +26,7 @@ export function upsertThreadSummary(
     created_at: thread.created_at,
     updated_at: thread.updated_at,
     message_count: thread.messages.length,
+    identity_id: thread.identity_id,
   };
   return sortByLatest([nextSummary, ...threadSummaries.filter((item) => item.id !== thread.id)]);
 }
@@ -48,6 +50,20 @@ export function renameThreadSummary(
 function sortByLatest(threadSummaries: ChatThreadSummary[]): ChatThreadSummary[] {
   return [...threadSummaries].sort((left, right) => right.updated_at.localeCompare(left.updated_at));
 }
+
+/// A send whose outcome only the host could tell. The message is for the owner.
+export class ChatSendOutcomeError extends Error {
+  constructor(readonly outcome: "unreceived", message: string) {
+    super(message);
+  }
+}
+
+export const unreceivedSend = (textRestored: boolean) => new ChatSendOutcomeError(
+  "unreceived",
+  textRestored
+    ? "Kestral did not receive your last message. Its text is back in the composer."
+    : "Kestral did not accept your last message in this chat. If it is not in the composer, enter it again.",
+);
 
 export type ChatThreadAction =
   | "create"
@@ -79,6 +95,11 @@ export function describeChatActionError(action: ChatThreadAction, error: unknown
                 : action === "engine"
                   ? "Couldn't change the agent engine."
                   : "Couldn't send your message.";
-  const busy = String(error).includes("kernel busy");
-  return busy ? `${failure} The host is busy — try again.` : `${failure} Try again.`;
+  if (isKernelBusy(error)) return `${failure} The host is busy — try again.`;
+  // A rejected command carries the host's own explanation. Anything else, such
+  // as a lost connection, has none worth showing.
+  const reason = error instanceof CommandError ? error.message : typeof error === "string" ? error : "";
+  if (!reason) return `${failure} Try again.`;
+  const sentence = reason.charAt(0).toUpperCase() + reason.slice(1);
+  return `${failure} ${/[.!?]$/.test(sentence) ? sentence : `${sentence}.`}`;
 }

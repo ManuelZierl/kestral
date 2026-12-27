@@ -22,14 +22,19 @@ for (const path of cargoFiles) {
   if (!version) throw new Error(`No package version found in ${path}`);
   versions.set(path, version);
 }
-const cargoLock = await readFile("Cargo.lock", "utf8");
-for (const packageName of ["app-host-kernel", "mcp-adapter", "host"]) {
+for (const [path, packageName] of [
+  ["Cargo.lock", "app-host-kernel"],
+  ["Cargo.lock", "mcp-adapter"],
+  ["Cargo.lock", "host"],
+  ["examples/action-script/Cargo.lock", "app-host-kernel"],
+]) {
+  const cargoLock = await readFile(path, "utf8");
   const escapedName = packageName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const version = cargoLock.match(
     new RegExp(`\\[\\[package\\]\\]\\r?\\nname = "${escapedName}"\\r?\\nversion = "([^"]+)"`),
   )?.[1];
-  if (!version) throw new Error(`No ${packageName} package version found in Cargo.lock`);
-  versions.set(`Cargo.lock (${packageName})`, version);
+  if (!version) throw new Error(`No ${packageName} package version found in ${path}`);
+  versions.set(`${path} (${packageName})`, version);
 }
 
 const unique = new Set(versions.values());

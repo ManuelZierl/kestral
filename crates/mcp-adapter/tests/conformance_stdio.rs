@@ -95,6 +95,38 @@ fn stdio_cancellation_interrupts_a_silent_server() {
 }
 
 #[test]
+fn stdio_cancellation_is_announced_to_the_server() {
+    // Answers only `ping`, with the request ID it was told to cancel.
+    let transport = StdioTransport::spawn(
+        "node",
+        &[
+            "-e",
+            "let cancelled = null;
+             require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+               const { id, method, params } = JSON.parse(line);
+               if (method === 'notifications/cancelled') cancelled = params.requestId;
+               if (method === 'tools/call') console.log(JSON.stringify({ jsonrpc: '2.0', id: 999, result: {} }));
+               if (method === 'ping') console.log(JSON.stringify({ jsonrpc: '2.0', id, result: { cancelled } }));
+             })",
+        ],
+    )
+    .expect("spawns");
+    let polls = std::sync::atomic::AtomicUsize::new(0);
+    let options = RequestOptions {
+        timeout: Duration::from_secs(30),
+        // Not cancelled before the request is sent, but soon after.
+        cancel: Some(Arc::new(move || polls.fetch_add(1, Ordering::Relaxed) > 5)),
+    };
+    let error = transport
+        .request("tools/call", json!({}), &options)
+        .unwrap_err();
+    assert!(matches!(error, McpError::Cancelled));
+    let options = RequestOptions::with_timeout(Duration::from_secs(10));
+    let pong = transport.request("ping", json!({}), &options).unwrap();
+    assert!(pong["cancelled"].is_u64(), "{pong}");
+}
+
+#[test]
 fn stdio_timeout_bounds_a_silent_server() {
     let transport =
         StdioTransport::spawn("node", &["-e", "setInterval(() => {}, 1000)"]).expect("spawns");

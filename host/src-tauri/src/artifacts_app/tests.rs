@@ -351,3 +351,66 @@ fn artifact_access_rejects_unscoped_requests_instead_of_returning_empty_results(
             if grant_id == &grant.grant_id
     )));
 }
+
+#[test]
+fn a_purged_artifact_is_refused_before_approval_only_to_a_holder_who_may_read_it() {
+    let mut kernel = Kernel::new(Arc::new(AllowChrome));
+    let consumer = AppId::new("com.example.artifact-consumer");
+    install(&mut kernel, consumer_manifest(), BTreeMap::new());
+    install(&mut kernel, artifacts_manifest(), artifacts_handlers());
+    let artifact_id = create_test_artifact(&mut kernel, &consumer);
+    kernel.purge_artifact(&artifact_id).unwrap();
+    let read = app_host_kernel::primitives::capability::CapabilityRef {
+        provider: artifacts_app_id(),
+        capability: CapabilityName::new(ARTIFACTS_READ),
+    };
+    let attempt = |kernel: &mut Kernel, id: &str| {
+        let input = object(serde_json::json!({ "artifact_id": id }));
+        let run = kernel
+            .start_run(
+                Initiator::App {
+                    app_id: consumer.clone(),
+                    reason: "test".into(),
+                },
+                "read",
+            )
+            .unwrap();
+        let prepared = kernel
+            .prepare_invocation(
+                &run,
+                &read,
+                InvocationRequest {
+                    input: input.clone(),
+                    data_scope: DataScope::resources(vec![ResourceId::new(id)]).unwrap(),
+                },
+            )
+            .unwrap();
+        match refuse_accepted_call(kernel, &read, &input, prepared) {
+            Ok(PrepareInvocation::Refused(result)) => format!("{result:?}"),
+            Ok(PrepareInvocation::Prepared(_)) => "accepted".into(),
+            Err(message) => message,
+        }
+    };
+
+    let unknown = attempt(&mut kernel, "artifact-unknown");
+    assert_eq!(attempt(&mut kernel, artifact_id.as_str()), unknown);
+    assert!(!unknown.contains("purged"), "{unknown}");
+
+    kernel
+        .issue_grant(
+            &consumer,
+            &GrantRequest {
+                scope: GrantScope::ExactCapability {
+                    provider: artifacts_app_id(),
+                    capability: CapabilityName::new(ARTIFACTS_READ),
+                },
+                data_scope: DataScope::AllResources,
+                condition: GrantCondition::Silent,
+                reason: "test".into(),
+                duration: GrantDuration::NonExpiring,
+            },
+        )
+        .unwrap();
+    assert!(attempt(&mut kernel, artifact_id.as_str()).contains("purged"));
+    assert_eq!(attempt(&mut kernel, "artifact-unknown"), "accepted");
+}

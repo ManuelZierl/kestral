@@ -1,16 +1,28 @@
 [package]
-name = "kestral-action-script-prototype"
+name = "kestral-action-script"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "Userland restricted action-script runtime adapter prototype for Kestral"
+license = "MIT"
+description = "Restricted action-script engine for the Kestral Action Scripts example app"
 
-# Stay outside the host workspace: the prototype has its own pinned Rhai frontend.
+# Stay outside the host workspace: the example has its own pinned Rhai frontend.
 [workspace]
 
 [dependencies]
-app-host-kernel = { path = "../../crates/kernel" }
-rhai = { version = "=1.26.1", features = ["internals", "sync"] }
+# Parser only. Functions, modules, closures, clocks, arrays and custom syntax
+# are compiled out, so they are syntax errors before our own checks run.
+rhai = { version = "=1.26.1", default-features = false, features = ["std", "internals", "no_function", "no_module", "no_time", "no_index", "no_custom_syntax"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-thiserror = "2"
+sha2 = "0.10"
+
+[dev-dependencies]
+app-host-kernel = { path = "../../crates/kernel" }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

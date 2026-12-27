@@ -60,9 +60,9 @@ describe("capabilityAccess", () => {
 
   it("maps grant conditions to visible badges", () => {
     expect(capabilityAccessBadge("requires-approval")).toBe(
-      "Approval on delegated/high-impact use",
+      "Ask me every time",
     );
-    expect(capabilityAccessBadge("notify")).toBe("Notifies on delegated use");
-    expect(capabilityAccessBadge("silent")).toBe("Allowed");
+    expect(capabilityAccessBadge("notify")).toBe("Tell me");
+    expect(capabilityAccessBadge("silent")).toBe("Don’t ask");
   });
 });

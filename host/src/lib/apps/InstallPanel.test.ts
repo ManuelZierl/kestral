@@ -87,7 +87,7 @@ function inspection(overrides: Partial<PackageInspection> = {}): PackageInspecti
     grant_requests: [
       {
         scope_label: "com.example.app/open",
-        data_scope_label: "all data",
+        data_scope_label: "No specific files or items",
         condition: "requires-approval",
         reason: "Needs approval",
         duration_label: "non-expiring",
@@ -172,7 +172,7 @@ describe("InstallPanel", () => {
     const user = userEvent.setup();
     render(InstallPanel, { props: { onInstalled: vi.fn(async () => undefined) } });
 
-    await user.type(screen.getByLabelText("Package directory path"), "C:/pkgs/example");
+    await user.type(screen.getByLabelText("App folder on the Kestral host"), "C:/pkgs/example");
     await user.click(screen.getByRole("button", { name: "Review app" }));
     await screen.findByTestId("package-inspection");
 
@@ -198,7 +198,7 @@ describe("InstallPanel", () => {
     const user = userEvent.setup();
     render(InstallPanel, { props: { onInstalled: vi.fn(async () => undefined) } });
 
-    await user.type(screen.getByLabelText("Package directory path"), "C:/pkgs/example");
+    await user.type(screen.getByLabelText("App folder on the Kestral host"), "C:/pkgs/example");
     await user.click(screen.getByRole("button", { name: "Review app" }));
 
     expect(await screen.findByText("Publisher trust")).toBeTruthy();
@@ -265,7 +265,7 @@ describe("InstallPanel", () => {
     const user = userEvent.setup();
     render(InstallPanel, { props: { onInstalled: vi.fn(async () => undefined) } });
 
-    await user.type(screen.getByLabelText("Package directory path"), "C:/pkgs/managed");
+    await user.type(screen.getByLabelText("App folder on the Kestral host"), "C:/pkgs/managed");
     await user.click(screen.getByRole("button", { name: "Review app" }));
 
     await screen.findByText("Data storage and retention");
@@ -300,7 +300,7 @@ describe("InstallPanel", () => {
           unchanged: [],
           added: [{
             scope_label: "com.example.app/open",
-            data_scope_label: "all data",
+            data_scope_label: "No specific files or items",
             condition: "requires-approval",
             reason: "Needs approval",
             duration_label: "non-expiring",
@@ -325,6 +325,7 @@ describe("InstallPanel", () => {
       bundled: false,
       enabled: true,
       status: "active",
+      unsandboxed: false,
       status_detail: null,
       backend_kind: "none",
       signature: "trusted",
@@ -341,12 +342,12 @@ describe("InstallPanel", () => {
     const user = userEvent.setup();
     render(InstallPanel, { props: { onInstalled } });
 
-    await user.type(screen.getByLabelText("Package directory path"), "C:/pkgs/example");
+    await user.type(screen.getByLabelText("App folder on the Kestral host"), "C:/pkgs/example");
     await user.click(screen.getByRole("button", { name: "Review app" }));
     await screen.findByRole("button", { name: "Update app" });
     expect(screen.getByText(/Format 1 → 2/)).toBeTruthy();
     expect(screen.getByText(/marks the migration as destructive/)).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "Permission diff" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Permissions" })).toBeTruthy();
     expect(screen.getAllByText("com.example.app/open")).toHaveLength(1);
 
     await user.click(screen.getByRole("button", { name: "Update app" }));
@@ -385,13 +386,28 @@ describe("InstallPanel", () => {
     const user = userEvent.setup();
     render(InstallPanel, { props: { onInstalled: vi.fn(async () => undefined) } });
 
-    await user.type(screen.getByLabelText("Package directory path"), "C:/pkgs/example");
+    await user.type(screen.getByLabelText("App folder on the Kestral host"), "C:/pkgs/example");
     await user.click(screen.getByRole("button", { name: "Review app" }));
 
     expect(await screen.findAllByRole("region", { name: "Unsandboxed native backend warning" })).toHaveLength(1);
     expect(screen.getByRole("region", { name: "Extension compatibility warning" })).toBeTruthy();
     expect(screen.getByText(/will leave 1 installed contribution dormant/)).toBeTruthy();
     expect((screen.getByRole("button", { name: "Update app" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("explains different files under an installed version without a dead button", async () => {
+    apps.set([installedApp("1.0.0")]);
+    inspectPackage.mockResolvedValue(inspection({ installed_version: "1.0.0" }));
+    const user = userEvent.setup();
+    render(InstallPanel, { props: { onInstalled: vi.fn(async () => undefined) } });
+
+    await user.type(screen.getByLabelText("App folder on the Kestral host"), "C:/pkgs/example");
+    await user.click(screen.getByRole("button", { name: "Review app" }));
+
+    expect(await screen.findByText(/Version 1\.0\.0 is already installed, but these files are different/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /installed files|conflict|Install app/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Clear review" })).toBeTruthy();
+    expect(planManagedAppTransition).not.toHaveBeenCalled();
   });
 
   it("requires a downgrade acknowledgement before preparing the downgrade review", async () => {
@@ -407,7 +423,7 @@ describe("InstallPanel", () => {
     const user = userEvent.setup();
     render(InstallPanel, { props: { onInstalled: vi.fn(async () => undefined) } });
 
-    await user.type(screen.getByLabelText("Package directory path"), "C:/pkgs/example");
+    await user.type(screen.getByLabelText("App folder on the Kestral host"), "C:/pkgs/example");
     await user.click(screen.getByRole("button", { name: "Review app" }));
     await screen.findByText("Check the downgrade acknowledgement to review the diff.");
 
@@ -415,4 +431,15 @@ describe("InstallPanel", () => {
     await user.click(screen.getByRole("checkbox", { name: /I understand this is a downgrade/ }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Downgrade app" })).toBeTruthy());
   });
+});
+
+it("says an identical package is already installed", async () => {
+  const { plannedOperationForPackage } = await import("$lib/apps/managedAppLifecycle");
+  const installed = { manifest: { version: "1.0.0" } } as never;
+  expect(plannedOperationForPackage({ version: "1.0.0", already_installed: true } as never, installed))
+    .toBe("reinstall");
+  expect(plannedOperationForPackage({ version: "1.0.0" } as never, installed)).toBe("version-conflict");
+  // A disabled app is not registered; the manager's version decides.
+  expect(plannedOperationForPackage({ version: "1.1.0", installed_version: "1.0.0" } as never, undefined))
+    .toBe("update");
 });

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { KestralIconName } from "$lib/api";
+  import type { KestralIconName, ShellIcon } from "$lib/api";
   import AppIconGraphic from "$lib/apps/AppIconGraphic.svelte";
   import type { Tab } from "$lib/stores/hostState";
   import { activeAppId } from "$lib/stores/hostState";
@@ -20,13 +20,12 @@
     tab: Tab;
     label: string;
     icon: KestralIconName;
-    secondary?: boolean;
   }
 
   interface AppNavItem extends SidebarDestination {
     kind: "app";
     appId: string;
-    icon: import("$lib/api").AppIcon | null | undefined;
+    icon: ShellIcon | null | undefined;
   }
 
   type NavItem = HostNavItem | AppNavItem;
@@ -75,7 +74,6 @@
       tab: "system",
       label: "System",
       icon: "activity",
-      secondary: true,
     },
   ];
 
@@ -93,12 +91,14 @@
       kind: "app",
       appId: app.manifest.app_id,
       label: app.manifest.display_name,
-      icon: app.icon,
+      icon: app.icon ?? (app.manifest.app_id === "routines" ? { kind: "kestral", name: "clock" } : null),
     })),
   ]);
   const orderedDestinations = $derived(arrangeSidebarDestinations(destinations, $sidebarLayout));
   const visibleDestinations = $derived(
-    orderedDestinations.filter((destination) => !$sidebarLayout.hidden.includes(destination.id)),
+    // Settings is where a hidden entry is restored from, so it always shows.
+    orderedDestinations.filter((destination) =>
+      destination.id === "host:settings" || !$sidebarLayout.hidden.includes(destination.id)),
   );
 
   function selectHostTab(tab: Tab) {
@@ -148,7 +148,6 @@
       {#if destination.kind === "host"}
         <button
           class:active={current === destination.tab && (destination.tab !== "apps" || $activeAppId === null)}
-          class:secondary={destination.secondary}
           title={destination.label}
           aria-current={current === destination.tab && (destination.tab !== "apps" || $activeAppId === null) ? "page" : undefined}
           onclick={() => selectHostTab(destination.tab)}
@@ -257,7 +256,12 @@
     flex-direction: column;
     gap: 0.35rem;
     flex: 1;
-    min-height: 0;
+    /* A long list scrolls instead of sliding under the buttons below it. */
+    min-height: 6rem;
+    overflow-y: auto;
+  }
+  .nav button {
+    flex-shrink: 0;
   }
   button {
     display: flex;
@@ -284,9 +288,6 @@
     background: linear-gradient(135deg, var(--color-sidebar-active-a), var(--color-sidebar-active-b));
     border-color: var(--color-sidebar-active-border);
     box-shadow: inset 0 0 0 1px var(--color-sidebar-card-bg);
-  }
-  button.secondary {
-    color: var(--color-sidebar-text-muted);
   }
   .icon {
     display: inline-grid;
@@ -400,6 +401,7 @@
       border-right: none;
       border-bottom: 1px solid var(--color-sidebar-border);
       flex-direction: row;
+      gap: 0.4rem;
     }
     .brand,
     .sidebar.collapsed .brand {
@@ -415,18 +417,21 @@
       /* Installed-app buttons stay in the rail and the accessibility tree;
          when they overflow, the strip scrolls rather than dropping them. */
       overflow-x: auto;
+      overflow-y: hidden;
+      min-height: 0;
     }
     .nav button {
       width: auto;
-      min-width: 2.75rem;
+      /* Narrow enough that every host destination fits 20rem unscrolled. */
+      min-width: 1.75rem;
       min-height: 2.75rem;
       flex: 1;
-      padding: 0.5rem;
+      padding: 0.5rem 0;
     }
     .customize-toggle,
     .sidebar.collapsed .customize-toggle {
-      width: 2.75rem;
-      min-width: 2.75rem;
+      width: 2.25rem;
+      min-width: 2.25rem;
       min-height: 2.75rem;
       align-self: center;
       justify-content: center;

@@ -3,6 +3,7 @@
 //! `Kernel` API — the same surface the shell and every app use.
 
 mod action_path;
+mod additive_capabilities;
 mod broker;
 mod data_scopes;
 mod durable_state;

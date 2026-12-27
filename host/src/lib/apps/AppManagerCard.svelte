@@ -5,6 +5,7 @@
     listInstalledApps,
     listManagedAppRevisions,
     planManagedAppTransition,
+    listIdentities,
     setAppEnabled,
     uninstallApp,
     type AppStatusView,
@@ -14,9 +15,10 @@
   } from "$lib/api";
   import ManagedAppDiffView from "$lib/apps/ManagedAppDiffView.svelte";
   import { activeAppId } from "$lib/stores/hostState";
-  import { openAppSettings } from "$lib/stores/navigation";
+  import { openAppPermissions, openAppSettings } from "$lib/stores/navigation";
   import { managedAppOperationLabel } from "$lib/apps/managedAppLifecycle";
   import { standaloneSurfaces } from "$lib/apps/standaloneSurfaces";
+  import { confirmAction } from "$lib/confirmAction";
 
   interface Props {
     app: AppStatusView;
@@ -29,6 +31,8 @@
 
   let busy = $state(false);
   let error = $state<string | null>(null);
+  // Shown inside the revert section, which can be collapsed.
+  let revertError = $state<string | null>(null);
   let revisionError = $state<string | null>(null);
   let revisionBusy = $state(false);
   let revisions = $state<ManagedAppRevisionView[]>([]);
@@ -36,6 +40,7 @@
   let appliedRevisionKey = "";
   let acknowledgeRevertDataCaveat = $state(false);
   let revertPlan = $state<ManagedAppTransitionPlan | null>(null);
+  let revertedTo = $state<string | null>(null);
   let confirmingUninstall = $state(false);
   // Both destructive extras default OFF: a plain uninstall stays reversible
   // (reinstall keeps your saved keys), and deleting secrets/data is an
@@ -52,19 +57,18 @@
       active: "Active",
       disabled: "Disabled",
       failed: "Failed to start",
-      "needs-permissions": "Needs permissions",
     }[app.status] ?? app.status,
   );
-  const signatureLabel = $derived(
-    {
-      bundled: "Bundled",
-      unsigned: "Unsigned",
-      "valid-unknown-key": "Valid unknown key",
-      trusted: "Trusted",
-      invalid: "Invalid",
-      revoked: "Revoked",
-    }[app.signature] ?? app.signature,
-  );
+  const SIGNATURES: Record<string, string> = {
+    bundled: "Bundled",
+    unsigned: "Unsigned",
+    "valid-unknown-key": "Valid unknown key",
+    trusted: "Trusted",
+    invalid: "Invalid",
+    revoked: "Revoked",
+  };
+  const signatureName = (verdict: string) => SIGNATURES[verdict] ?? verdict;
+  const signatureLabel = $derived(signatureName(app.signature));
 
   function integrationStatus(contribution: AppStatusView["extension_contributions"][number]): string {
     switch (contribution.compatibility) {
@@ -83,19 +87,13 @@
     selectedRevisionId ? revisions.find((revision) => revision.revision_id === selectedRevisionId) ?? null : null,
   );
 
-  function defaultRevisionId(values: ManagedAppRevisionView[]): string | null {
-    return values.length > 1
-      ? values[values.length - 2]?.revision_id ?? values[values.length - 1]?.revision_id ?? null
-      : values[values.length - 1]?.revision_id ?? null;
-  }
-
   $effect(() => {
     const next = app.revisions;
     const key = next.map((revision) => revision.revision_id).join("\u0000");
     if (key === appliedRevisionKey) return;
     appliedRevisionKey = key;
     revisions = next;
-    selectedRevisionId = defaultRevisionId(next);
+    selectedRevisionId = null;
     acknowledgeRevertDataCaveat = false;
     revertPlan = null;
   });
@@ -105,7 +103,7 @@
     revisionError = null;
     try {
       revisions = await listManagedAppRevisions(app.id);
-      selectedRevisionId = defaultRevisionId(revisions);
+      selectedRevisionId = null;
       acknowledgeRevertDataCaveat = false;
       revertPlan = null;
     } catch (failure) {
@@ -119,6 +117,7 @@
     selectedRevisionId = revisionId;
     acknowledgeRevertDataCaveat = false;
     revertPlan = null;
+    revertedTo = null;
   }
 
   async function buildRevertPlan() {
@@ -127,7 +126,7 @@
       return;
     }
     busy = true;
-    error = null;
+    revertError = null;
     try {
       revertPlan = await planManagedAppTransition({
         operation: "revert",
@@ -139,7 +138,7 @@
         acknowledge_revert_data_caveat: true,
       });
     } catch (failure) {
-      error = String(failure);
+      revertError = String(failure);
       revertPlan = null;
     } finally {
       busy = false;
@@ -148,14 +147,40 @@
 
   async function confirmRevert() {
     if (!revertPlan) return;
+    const version = revertPlan.target_version;
     busy = true;
-    error = null;
+    revertError = null;
     try {
       await onChanged(await applyManagedAppTransition(revertPlan));
+      revertedTo = version;
       selectedRevisionId = null;
       acknowledgeRevertDataCaveat = false;
       revertPlan = null;
       await loadRevisions();
+    } catch (failure) {
+      revertError = String(failure);
+    } finally {
+      busy = false;
+    }
+  }
+
+  // Turning an engine off revokes what its identities need to run.
+  async function confirmEngineOff(): Promise<boolean> {
+    const using = (await listIdentities()).filter((identity) => identity.agent_app_id === app.id);
+    if (using.length === 0) return true;
+    return confirmAction(
+      `Turn off ${app.display_name}? These identities cannot run while it is off: `
+      + `${using.map((identity) => identity.display_name).join(", ")}. `
+      + "Kestral asks for their permissions again when you turn it on.",
+    );
+  }
+
+  async function toggleEnabled() {
+    busy = true;
+    error = null;
+    try {
+      if (app.enabled && !(await confirmEngineOff())) return;
+      await onChanged(await setAppEnabled(app.id, !app.enabled));
     } catch (failure) {
       error = String(failure);
     } finally {
@@ -163,13 +188,15 @@
     }
   }
 
-  async function toggleEnabled() {
+  // Enabling an app that is not running starts it again. Permissions that are
+  // already granted stay, so only missing ones are asked for.
+  async function retry() {
     busy = true;
     error = null;
     try {
-      await onChanged(await setAppEnabled(app.id, !app.enabled));
+      await onChanged(await setAppEnabled(app.id, true));
     } catch (failure) {
-      error = String(failure);
+      error = `Could not restart ${app.display_name}: ${String(failure)}`;
     } finally {
       busy = false;
     }
@@ -213,10 +240,15 @@
       <span class="tag bundled">Bundled</span>
     {/if}
     <span class={`tag status status-${app.status}`}>{statusLabel}</span>
+    {#if app.unsandboxed}
+      <span class="tag unsandboxed" title="Its code runs with the full access of your user account.">Unsandboxed</span>
+    {/if}
     <span class="spacer"></span>
-    <span class={`tag sig sig-${app.signature}`}>
-      {signatureLabel}
-    </span>
+    {#if !app.bundled}
+      <span class={`tag sig sig-${app.signature}`}>
+        {signatureLabel}
+      </span>
+    {/if}
     <button
       class="app-settings"
       type="button"
@@ -238,19 +270,23 @@
   </div>
 
   <p class="desc">{app.description}</p>
-  <p class="meta">
-    {app.backend_kind}{app.publisher ? ` · ${app.publisher}` : ""}{app.installed_at
-      ? ` · installed ${new Date(app.installed_at).toLocaleDateString()}`
-      : ""}
-  </p>
-
-  {#if app.status === "needs-permissions"}
-    <p class="notice warn">
-      {app.missing_permissions} permission{app.missing_permissions === 1 ? "" : "s"} not granted. Manage in Settings → Permissions.
+  {#if !app.bundled}
+    <p class="meta">
+      {[
+        app.publisher,
+        app.installed_at && `Installed ${new Date(app.installed_at).toLocaleDateString()}`,
+      ].filter(Boolean).join(" · ")}
     </p>
   {/if}
-  {#if app.status === "failed" && app.status_detail}
-    <p class="notice danger">Startup failed: {app.status_detail}</p>
+
+  {#if app.status === "active" && app.missing_permissions > 0}
+    <p class="permissions-note">
+      {app.missing_permissions} permission{app.missing_permissions === 1 ? "" : "s"} not granted. The app is running; actions that need {app.missing_permissions === 1 ? "it" : "them"} are refused.
+      <button type="button" onclick={() => openAppPermissions(app.id)}>Review permissions for {app.display_name}</button>
+    </p>
+  {/if}
+  {#if app.status === "failed"}
+    <p class="notice danger">Failed to start: {app.status_detail}</p>
   {/if}
 
   {#if app.signature === "valid-unknown-key"}
@@ -275,17 +311,15 @@
   {/if}
 
   {#if !app.bundled}
-  <section class="revisions" aria-label="Retained revisions">
+  <details class="revisions">
+    <summary>Versions kept ({revisions.length})</summary>
     <div class="revisions-head">
-      <div>
-        <h4>Retained revisions</h4>
-        <p>Use one of these to revert the app version. Incompatible data requires a declared reverse migration.</p>
-      </div>
-      <button type="button" onclick={() => void loadRevisions()} disabled={revisionBusy}>Refresh revisions</button>
+      <p>You can go back to an earlier version. Incompatible data requires a declared reverse migration.</p>
+      <button type="button" onclick={() => void loadRevisions()} disabled={revisionBusy}>Refresh</button>
     </div>
 
     {#if revisionBusy && revisions.length === 0}
-      <p class="muted" role="status">Loading retained revisions…</p>
+      <p class="muted" role="status">Loading versions…</p>
     {/if}
 
     {#if revisionError}
@@ -293,7 +327,7 @@
     {/if}
 
     {#if revisions.length === 0}
-      <p class="muted">No retained revisions are available yet.</p>
+      <p class="muted">No version is kept yet.</p>
     {:else}
       <div class="revision-grid">
         {#each revisions as revision (revision.revision_id)}
@@ -301,14 +335,19 @@
             <div class="revision-head">
               <div>
                 <h5>v{revision.version}</h5>
-                <p><code>{revision.revision_id}</code></p>
               </div>
               <span class="tag">{new Date(revision.installed_at).toLocaleDateString()}</span>
             </div>
-            <p class="revision-meta">{revision.backend_kind}{revision.publisher ? ` · ${revision.publisher}` : ""} · {revision.signature_verdict}</p>
+            <p class="revision-meta">{revision.publisher ? `${revision.publisher} · ` : ""}{signatureName(revision.signature_verdict)}</p>
             <p class="revision-desc">{revision.description}</p>
             <div class="actions">
-              <button type="button" onclick={() => pickRevision(revision.revision_id)} disabled={busy}>Revert app version</button>
+              {#if revision.revision_id === app.active_revision_id}
+                <span class="tag">Installed</span>
+              {:else}
+                <button type="button" onclick={() => pickRevision(revision.revision_id)} disabled={busy}>
+                  Review revert to {revision.version}
+                </button>
+              {/if}
             </div>
           </article>
         {/each}
@@ -328,22 +367,35 @@
         </label>
 
         {#if revertPlan}
-          <ManagedAppDiffView plan={revertPlan} />
+          <ManagedAppDiffView plan={revertPlan} currentVersion={app.version} />
           <div class="actions">
             <button type="button" class="danger" onclick={() => void confirmRevert()} disabled={busy}>
               Revert app version
             </button>
           </div>
-        {:else if acknowledgeRevertDataCaveat}
-          <p class="notice warn" role="status">Review loaded. Revert is ready to commit after you inspect the diff.</p>
+        {/if}
+        {#if revertError}
+          <p class="notice danger" role="alert">{revertError}</p>
         {/if}
       </div>
+    {:else if revertedTo}
+      <!-- The long review above closes with it, which can leave another card in view. -->
+      <p
+        class="muted"
+        role="status"
+        {@attach (result) => result.scrollIntoView?.({ block: "nearest" })}
+      >{app.display_name} {revertedTo} is installed.</p>
     {/if}
-  </section>
+  </details>
   {/if}
 
   <div class="actions">
-    {#if installedApp && standaloneSurfaces(installedApp.manifest).length > 0 && app.status !== "disabled"}
+    {#if app.status === "failed" && !app.bundled}
+      <button type="button" onclick={() => void retry()} disabled={busy}>
+        {busy ? "Retrying…" : "Retry"}
+      </button>
+    {/if}
+    {#if installedApp && standaloneSurfaces(installedApp.manifest).length > 0 && app.status === "active"}
       <button onclick={() => activeAppId.set(app.id)} disabled={busy}>Open</button>
     {/if}
     {#if !app.bundled}
@@ -372,8 +424,6 @@
         {busy ? "Disconnecting…" : "Disconnect"}
       </button>
       <span class="bundled-note">Disconnecting keeps its configuration in Settings → Tool servers.</span>
-    {:else if app.bundled}
-      <span class="bundled-note">Bundled app — managed by the host.</span>
     {/if}
   </div>
 
@@ -467,9 +517,18 @@
     background: var(--color-warning-soft);
     color: var(--color-danger-text);
   }
-  .status-needs-permissions {
+  .unsandboxed {
     background: var(--color-warning-soft);
     color: var(--color-warning-text);
+  }
+  .permissions-note {
+    margin: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    color: var(--color-text-muted);
+    font-size: 0.82rem;
   }
   .sig-valid-unknown-key,
   .sig-unsigned {
@@ -551,6 +610,10 @@
     padding: 0.8rem 0;
     border-top: 1px solid var(--color-border-subtle);
   }
+  .revisions summary {
+    cursor: pointer;
+    font-weight: 600;
+  }
   .revisions-head {
     display: flex;
     align-items: start;
@@ -594,12 +657,6 @@
   .revision-head h5 {
     margin: 0;
     font-size: 0.95rem;
-  }
-  .revision-head p {
-    margin: 0;
-    color: var(--color-text-muted);
-    font-size: 0.8rem;
-    overflow-wrap: anywhere;
   }
   .ack {
     display: flex;

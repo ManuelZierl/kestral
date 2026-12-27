@@ -406,6 +406,51 @@ fn cancellation_after_authorization_skips_handler_dispatch_and_finalizes_once() 
 }
 
 #[test]
+fn surface_approval_cannot_follow_a_reopened_binding_or_changed_input() {
+    let (mut kernel, chrome, clock) = test_kernel();
+    install_notes(&mut kernel, GrantCondition::RequiresApproval);
+    let binding = kernel
+        .open_surface(&notes_app(), &composer_surface())
+        .unwrap();
+    let (run, prepared) = kernel
+        .prepare_surface_action(&binding, create_note_intent("first"))
+        .unwrap();
+    let app_host_kernel::PrepareInvocation::Prepared(prepared) = prepared else {
+        panic!("live grant")
+    };
+    let approval = prepared.await_approval();
+    kernel.close_surface(&binding);
+    let next = kernel
+        .open_surface(&notes_app(), &composer_surface())
+        .unwrap();
+    assert!(matches!(
+        kernel.authorize_invocation(approval).unwrap(),
+        app_host_kernel::AuthorizeInvocation::Refused(InvocationResult::Refused {
+            reason: RefusalReason::Cancelled
+        })
+    ));
+    kernel.end_run(&run, RunTerminalState::Cancelled).unwrap();
+    chrome.set_capability_decision(ApprovalDecision::Denied);
+    let result = kernel
+        .submit_action(&next, create_note_intent("changed"))
+        .unwrap();
+    assert!(matches!(
+        result.result,
+        InvocationResult::Refused {
+            reason: RefusalReason::ApprovalDenied
+        }
+    ));
+    let prompts = chrome.approval_prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 2);
+    assert_ne!(prompts[0].input_summary, prompts[1].input_summary);
+    assert!(!kernel
+        .records()
+        .iter()
+        .any(|r| matches!(r.event, LedgerEvent::CapabilityInvoked { .. })));
+    RunLedger::restore(clock, kernel.records().to_vec()).unwrap();
+}
+
+#[test]
 fn approval_is_revalidated_before_phased_finalization() {
     let (mut kernel, _chrome, _clock) = test_kernel();
     install_notes(&mut kernel, GrantCondition::RequiresApproval);
@@ -727,21 +772,42 @@ fn phase_tokens_cannot_cross_kernel_instances() {
 
 #[test]
 fn unrepresentable_invocation_timeout_is_rejected_without_panicking() {
-    let (mut kernel, _, _) = test_kernel();
-    install_notes(&mut kernel, GrantCondition::Silent);
-    install_chat(&mut kernel);
-    let run_id = chat_message_run(&mut kernel, "timeout overflow");
-
-    assert!(matches!(
-        kernel.prepare_invocation_with_timeout(
-            &run_id,
-            &create_note_ref(),
-            InvocationRequest {
-                input: obj(json!({"text": "x"})),
-                data_scope: DataScope::None,
-            },
+    // Duration::MAX overflows Instant. 1e13 s fits Instant and chrono's
+    // Duration but overflows the wall-clock deadline (year > 262143).
+    for condition in [GrantCondition::Silent, GrantCondition::RequiresApproval] {
+        for timeout in [
             std::time::Duration::MAX,
-        ),
-        Err(KernelError::InvalidInvocationTimeout)
-    ));
+            std::time::Duration::from_secs(10_000_000_000_000),
+        ] {
+            let (mut kernel, _, _) = test_kernel();
+            install_notes(&mut kernel, condition);
+            install_chat(&mut kernel);
+            let run_id = chat_message_run(&mut kernel, "timeout overflow");
+            let before = kernel.records().len();
+
+            assert!(
+                matches!(
+                    kernel.prepare_invocation_with_timeout(
+                        &run_id,
+                        &create_note_ref(),
+                        InvocationRequest {
+                            input: obj(json!({"text": "x"})),
+                            data_scope: DataScope::None,
+                        },
+                        timeout,
+                    ),
+                    Err(KernelError::InvalidInvocationTimeout)
+                ),
+                "{condition:?} {timeout:?}"
+            );
+            assert_eq!(kernel.records().len(), before, "{condition:?} {timeout:?}");
+            assert_eq!(kernel.records_for_run(&run_id).count(), 1);
+            kernel.end_run(&run_id, RunTerminalState::Failed).unwrap();
+            app_host_kernel::services::ledger::RunLedger::restore(
+                Arc::new(app_host_kernel::clock::SystemClock),
+                kernel.records().to_vec(),
+            )
+            .unwrap();
+        }
+    }
 }

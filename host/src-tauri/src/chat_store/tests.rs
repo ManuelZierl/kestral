@@ -163,6 +163,17 @@ fn user_message_idempotency_key_survives_reload() {
         persisted.messages[0].client_request_id.as_deref(),
         Some("request-abc")
     );
+    // Whatever was running it is gone, so the turn is closed, not left pending.
+    assert_eq!(
+        persisted.messages[0].status,
+        Some(ChatMessageStatus::Interrupted)
+    );
+    assert_eq!(
+        reloaded
+            .request_state(&thread.id, "request-abc", "note the milk")
+            .unwrap(),
+        Some(ChatRequestState::Completed)
+    );
 }
 
 #[test]

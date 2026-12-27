@@ -175,7 +175,7 @@ const lightTheme: ThemeColors = {
   text: "#202020",
   textMuted: "#62676d",
   textSoft: "#696d72",
-  textFaint: "#6d7176",
+  textFaint: "#6a6e73",
 
   accent: "#526f91",
   accentStrong: "#3d5877",
@@ -357,6 +357,7 @@ export function themeColorLabel(token: ThemeColorToken): string {
   const words = token.replace(/([a-z])([A-Z])/g, "$1 $2").split(" ");
   const label = words.map((word) => {
     if (word.toLowerCase() === "bg") return "background";
+    if (word.toLowerCase() === "chrome") return "approval dialog";
     if (word === "A") return "start";
     if (word === "B") return "end";
     return word.toLowerCase();

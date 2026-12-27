@@ -118,7 +118,7 @@ export function chatArtifactCards(
         },
       ];
     }
-    const preview = readableArtifactPreview(artifact.content);
+    const preview = artifact.purge ? "Content purged" : readableArtifactPreview(artifact.content);
     const previewCharacters = Array.from(preview);
     return [
       {

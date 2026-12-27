@@ -1,5 +1,8 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { hasErrorCode } from "$lib/commandError";
+  import { credentialName, serverStartSteps, shortNameProblem } from "$lib/settings/profileCommands";
+  import { apps } from "$lib/stores/apps";
   import { isRemoteTransport } from "$lib/hostTransport";
   import {
     exportPortableProfile,
@@ -7,10 +10,12 @@
     getPortableRecoveryStatus,
     importPortableProfile,
     type KestralProfileView,
+    type PortableSecretRecovery,
     type PortableExportResult,
     type PortableImportResult,
     type PortableRecoveryStatus,
   } from "$lib/api";
+  import { counted } from "$lib/plural";
 
   let activeProfile = $state<KestralProfileView | null>(null);
   let exportPath = $state("");
@@ -22,10 +27,14 @@
   let target = $state<"fresh" | "overwrite-current">("fresh");
   let displayName = $state("Imported workspace");
   let slug = $state("imported-workspace");
+  let slugError = $state<string | null>(null);
   let confirmation = $state("");
   let busy = $state(false);
   let error = $state<string | null>(null);
+  let occupied = $state(false);
   const remote = isRemoteTransport();
+  const names = (secrets: PortableSecretRecovery[]) =>
+    secrets.map((secret) => credentialName(secret, $apps)).join(", ");
   const overwritePhrase = $derived(activeProfile ? `RESTORE ${activeProfile.slug}` : "");
 
   onMount(() => {
@@ -65,15 +74,18 @@
     }
   }
 
-  async function runExport() {
+  // The desktop save dialog has already asked about replacing a file.
+  async function runExport(replaceExisting = !remote) {
     if (!exportPath) return;
     busy = true;
     error = null;
     exportResult = null;
+    occupied = false;
     try {
-      exportResult = await exportPortableProfile(exportPath);
+      exportResult = await exportPortableProfile(exportPath, replaceExisting);
     } catch (failure) {
-      error = String(failure);
+      error = failure instanceof Error ? failure.message : String(failure);
+      occupied = hasErrorCode(failure, "export_file_exists");
     } finally {
       busy = false;
     }
@@ -96,6 +108,8 @@
 
   async function runImport() {
     if (!preview) return;
+    slugError = target === "fresh" ? shortNameProblem(slug.trim()) : null;
+    if (slugError) return;
     busy = true;
     error = null;
     try {
@@ -126,10 +140,10 @@
         <p class="hint">Imported {new Date(recovery.imported_at).toLocaleString()}.</p>
       </div>
       {#if recovery.secrets.length}
-        <p><strong>Re-enter credentials:</strong> {recovery.secrets.map((secret) => `${secret.owner}/${secret.name}`).join(", ")}</p>
+        <p><strong>Re-enter credentials:</strong> {names(recovery.secrets)}</p>
       {/if}
       {#if recovery.apps.length}
-        <p><strong>Reinstall matching app packages:</strong> {recovery.apps.map((app) => `${app.display_name} ${app.version} (${app.package_digest})`).join(", ")}</p>
+        <p><strong>Reinstall matching app packages:</strong> {recovery.apps.map((app) => `${app.display_name} ${app.version}`).join(", ")}</p>
       {/if}
       {#if recovery.file_resources.length}
         <p><strong>Re-register file resources:</strong> {recovery.file_resources.map((resource) => resource.display_name).join(", ")}</p>
@@ -149,11 +163,18 @@
       {#if exportPath}<code>{exportPath}</code>{/if}
     {/if}
     <button type="button" class="primary" disabled={busy || !exportPath} onclick={() => void runExport()}>Export workspace</button>
+    {#if occupied}
+      <div class="danger-review" role="alert">
+        <span>{error}</span>
+        <button type="button" class="danger" disabled={busy} onclick={() => void runExport(true)}>Replace that file</button>
+      </div>
+    {/if}
     {#if exportResult}
       <div class="success" role="status">
         <strong>Portable workspace created</strong>
-        <span>{exportResult.files} files · SHA-256 <code>{exportResult.sha256}</code></span>
-        <span>{exportResult.excluded_secrets} credentials excluded · {exportResult.reinstall_apps} apps require reinstallation</span>
+        <span>Saved to <code>{exportResult.path}</code></span>
+        <span>{counted(exportResult.files, "file")} · SHA-256 <code>{exportResult.sha256}</code></span>
+        <span>{counted(exportResult.excluded_secrets, "credential")} excluded · {counted(exportResult.reinstall_apps, "app")} to install again</span>
       </div>
     {/if}
   </section>
@@ -190,7 +211,17 @@
       {#if target === "fresh"}
         <div class="fields">
           <label>Profile name <input bind:value={displayName} required /></label>
-          <label>Short name <input bind:value={slug} pattern="[a-z0-9][a-z0-9-]*" required /></label>
+          <label>
+            Short name
+            <input
+              bind:value={slug}
+              oninput={() => { slugError = null; }}
+              aria-invalid={slugError ? "true" : undefined}
+              aria-describedby={slugError ? "import-slug-error" : undefined}
+              required
+            />
+            {#if slugError}<span id="import-slug-error" class="error" role="alert">{slugError}</span>{/if}
+          </label>
         </div>
       {:else}
         <div class="danger-review">
@@ -210,14 +241,20 @@
     {#if importResult}
       <div class="success" role="status">
         <strong>Import prepared</strong>
-        <span>{importResult.restart_instructions}</span>
-        {#if importResult.secrets.length}<span>Re-enter credentials for: {importResult.secrets.map((secret) => `${secret.owner}/${secret.name}`).join(", ")}</span>{/if}
+        {#if remote && importResult.target === "fresh-profile"}
+          {@const steps = serverStartSteps(slug.trim())}
+          <span>Stop host-server, then start it with the same environment and <code>{steps.start}</code>.</span>
+          <span>The new profile has no passkey yet: run <code>{steps.pair}</code> and pair this browser again.</span>
+        {:else}
+          <span>{importResult.restart_instructions}</span>
+        {/if}
+        {#if importResult.secrets.length}<span>Re-enter credentials for: {names(importResult.secrets)}</span>{/if}
       </div>
     {/if}
   </section>
 
   {#if busy}<p role="status">Working…</p>{/if}
-  {#if error}<p class="error" role="alert">{error}</p>{/if}
+  {#if error && !occupied}<p class="error" role="alert">{error}</p>{/if}
 </div>
 
 <style>
@@ -234,7 +271,7 @@
   code { overflow-wrap: anywhere; }
   fieldset { display: grid; gap: 0.5rem; margin: 0; border: 1px solid var(--color-border); border-radius: 0.8rem; padding: 0.75rem; }
   .choice { display: flex; align-items: center; gap: 0.5rem; }
-  .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: 0.7rem; }
+  .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); align-items: start; gap: 0.7rem; }
   dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: 0.6rem; margin: 0; }
   dl div { display: grid; gap: 0.15rem; }
   dt { color: var(--color-text-muted); font-size: 0.8rem; }

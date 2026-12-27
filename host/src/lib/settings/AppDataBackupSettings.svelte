@@ -77,6 +77,12 @@
   }
   button {
     justify-self: start;
+    border: 1px solid var(--color-border-strong);
+    border-radius: 10px;
+    background: var(--color-surface-raised);
+    color: var(--color-text);
+    padding: 0.45rem 0.7rem;
+    font: inherit;
   }
   .status {
     color: var(--color-success-text);

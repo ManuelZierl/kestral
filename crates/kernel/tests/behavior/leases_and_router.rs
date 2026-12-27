@@ -171,6 +171,24 @@ fn app_data_change_is_delivered_only_to_explicit_subscribers() {
             }
         ]
     );
+    let limit = app_host_kernel::services::router::MessageRouter::MAX_INBOX_EVENTS;
+    for revision in 0..=limit {
+        kernel
+            .publish_app_data_change(
+                &chat_app(),
+                "thread",
+                revision as u64,
+                AppDataChangeKind::Updated,
+            )
+            .unwrap();
+    }
+    let status = kernel.inbox_status(&chat_app()).unwrap();
+    assert_eq!((status.queued_events, status.dropped_events), (limit, 1));
+    assert!(kernel.drain_inbox(&notes_app()).unwrap().is_empty());
+    assert!(matches!(
+        kernel.drain_inbox(&chat_app()).unwrap()[0],
+        app_host_kernel::services::router::AppEventEnvelope::AppDataChanged { revision: 1, .. }
+    ));
 }
 
 #[test]

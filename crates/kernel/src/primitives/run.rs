@@ -25,6 +25,15 @@ pub enum Initiator {
     App { app_id: AppId, reason: String },
     /// Run started by another run (on behalf of the same app).
     Run { app_id: AppId, parent_run_id: RunId },
+    /// Run delegated by one app to another app.  The delegated app is the
+    /// acting identity for capability checks; `delegated_by` preserves the
+    /// typed cross-app attribution instead of smuggling the caller through a
+    /// free-form goal or input value.
+    DelegatedRun {
+        app_id: AppId,
+        parent_run_id: RunId,
+        delegated_by: AppId,
+    },
 }
 
 impl Initiator {
@@ -33,6 +42,7 @@ impl Initiator {
             Initiator::SurfaceAction { app_id, .. } => app_id,
             Initiator::App { app_id, .. } => app_id,
             Initiator::Run { app_id, .. } => app_id,
+            Initiator::DelegatedRun { app_id, .. } => app_id,
         }
     }
 }
@@ -43,6 +53,9 @@ pub enum RunTerminalState {
     Completed,
     Failed,
     Cancelled,
+    /// The action the Run existed for was never allowed to start: its owner
+    /// denied the parked approval or left it unanswered until it expired.
+    Refused,
     /// The host recovered a run that had no durable terminal event.
     Interrupted,
 }
@@ -88,6 +101,12 @@ pub enum InvocationRecord {
         capability: CapabilityRef,
         data_scope: DataScope,
     },
+    /// The parked approval deadline passed without an answer. No provider
+    /// code ran.
+    Expired {
+        capability: CapabilityRef,
+        data_scope: DataScope,
+    },
 }
 
 /// Read model of a run, aggregated from ledger events.
@@ -104,6 +123,8 @@ pub struct RunView {
     pub approvals: Vec<ApprovalRecord>,
     pub artifacts_produced: Vec<ArtifactId>,
     pub terminal_state: Option<RunTerminalState>,
+    #[serde(default)]
+    pub waiting_for_approval: bool,
 }
 
 impl RunView {

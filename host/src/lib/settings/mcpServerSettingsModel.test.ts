@@ -4,6 +4,7 @@ import type { McpServerStatusView } from "$lib/api";
 import {
   draftFromServer,
   draftToServer,
+  headerValuePrefix,
   emptyMcpServerDraft,
   transportSummary,
 } from "./mcpServerSettingsModel";
@@ -137,5 +138,13 @@ describe("mcpServerSettingsModel", () => {
         },
       },
     });
+  });
+});
+
+describe("headerValuePrefix", () => {
+  it("separates a scheme word from the credential and leaves other prefixes alone", () => {
+    expect(headerValuePrefix("Token")).toBe("Token ");
+    expect(headerValuePrefix("Api-Key")).toBe("Api-Key ");
+    for (const kept of ["", "Token ", "key=", "sk-"]) expect(headerValuePrefix(kept)).toBe(kept);
   });
 });

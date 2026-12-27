@@ -13,13 +13,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::clock::Clock;
 use crate::errors::{KernelError, KernelResult};
-use crate::ids::{AppId, ArtifactTypeName, EventTopic, SurfaceName};
+use crate::ids::{AppId, ArtifactTypeName, CapabilityName, EventTopic, SurfaceName};
 use crate::manifest::{
     manifest_content_hash, AppManifest, ArtifactTypeDeclaration, SealedManifest,
 };
 use crate::primitives::capability::{CapabilityDeclaration, CapabilityRef};
 use crate::primitives::surface::SurfaceDeclaration;
-use crate::schema::require_valid_schema;
+use crate::schema::{compile, require_valid_schema};
 use crate::services::ledger::LedgerEvent;
 
 pub const APP_DATA_CHANGED_TOPIC: &str = "app-data-changed";
@@ -35,7 +35,23 @@ pub struct InstalledApp {
 #[derive(Clone)]
 pub struct Registry {
     clock: Arc<dyn Clock>,
-    apps: BTreeMap<AppId, InstalledApp>,
+    apps: BTreeMap<AppId, Arc<Registration>>,
+}
+
+struct Registration {
+    app: InstalledApp,
+    schemas: AppSchemas,
+}
+
+#[derive(Default)]
+struct AppSchemas {
+    capabilities: BTreeMap<CapabilityName, CapabilitySchemas>,
+    artifacts: BTreeMap<ArtifactTypeName, jsonschema::Validator>,
+}
+
+pub(crate) struct CapabilitySchemas {
+    pub input: jsonschema::Validator,
+    pub output: Option<Arc<jsonschema::Validator>>,
 }
 
 impl Registry {
@@ -47,7 +63,7 @@ impl Registry {
     }
 
     pub fn install(&mut self, sealed_manifest: SealedManifest) -> KernelResult<&InstalledApp> {
-        self.validate_install(&sealed_manifest)?;
+        let schemas = self.prepare_registration(&sealed_manifest)?;
         let SealedManifest {
             manifest,
             content_hash,
@@ -59,16 +75,26 @@ impl Registry {
             content_hash,
             installed_at: self.clock.now(),
         };
-        self.apps.insert(app_id.clone(), installed);
-        Ok(&self.apps[&app_id])
+        self.apps.insert(
+            app_id.clone(),
+            Arc::new(Registration {
+                app: installed,
+                schemas,
+            }),
+        );
+        Ok(&self.apps[&app_id].app)
     }
 
     /// Check every install boundary without changing the registry. Kernel
     /// install uses this before trusted-chrome subscription disclosure so a
     /// denied prompt never follows an invalid manifest.
     pub fn validate_install(&self, sealed_manifest: &SealedManifest) -> KernelResult<()> {
+        self.prepare_registration(sealed_manifest).map(drop)
+    }
+
+    fn prepare_registration(&self, sealed_manifest: &SealedManifest) -> KernelResult<AppSchemas> {
         let manifest = &sealed_manifest.manifest;
-        self.validate_local(sealed_manifest)?;
+        let schemas = self.validate_local(sealed_manifest)?;
         if self.apps.contains_key(&manifest.app_id) {
             // Generic install remains a fresh-registration operation. Safe
             // compatible replacements use `Registry::upgrade`.
@@ -78,7 +104,7 @@ impl Registry {
         // resolved from the current catalog, so install order and a target's
         // later replacement cannot turn an installed contributor into corrupt
         // registry state.
-        Ok(())
+        Ok(schemas)
     }
 
     /// Replace an installed declaration without changing its registration
@@ -86,7 +112,7 @@ impl Registry {
     pub fn upgrade(&mut self, sealed_manifest: SealedManifest) -> KernelResult<()> {
         let app_id = sealed_manifest.manifest.app_id.clone();
         let installed_at = self.app(&app_id)?.installed_at;
-        self.validate_local(&sealed_manifest)?;
+        let schemas = self.validate_local(&sealed_manifest)?;
         if !self
             .app(&app_id)?
             .manifest
@@ -101,11 +127,14 @@ impl Registry {
         } = sealed_manifest;
         self.apps.insert(
             manifest.app_id.clone(),
-            InstalledApp {
-                manifest,
-                content_hash,
-                installed_at,
-            },
+            Arc::new(Registration {
+                schemas,
+                app: InstalledApp {
+                    manifest,
+                    content_hash,
+                    installed_at,
+                },
+            }),
         );
         Ok(())
     }
@@ -114,7 +143,7 @@ impl Registry {
     /// hash, internal consistency, declared schemas, and event topics — with
     /// no reference to other installed apps. Both live install and two-phase
     /// recovery run this before an app can enter the catalog.
-    fn validate_local(&self, sealed_manifest: &SealedManifest) -> KernelResult<()> {
+    fn validate_local(&self, sealed_manifest: &SealedManifest) -> KernelResult<AppSchemas> {
         let manifest = &sealed_manifest.manifest;
         let content_hash = &sealed_manifest.content_hash;
         if *content_hash != manifest_content_hash(manifest) {
@@ -123,23 +152,30 @@ impl Registry {
             ));
         }
         manifest.require_consistent()?;
+        let mut schemas = AppSchemas::default();
         for capability in &manifest.capabilities {
-            require_valid_schema(
+            let input = compile(
                 &capability.input_schema,
                 &format!("input schema of capability '{}'", capability.name),
             )?;
-            if let Some(output_schema) = &capability.output_schema {
-                require_valid_schema(
+            let output = if let Some(output_schema) = &capability.output_schema {
+                Some(Arc::new(compile(
                     output_schema,
                     &format!("output schema of capability '{}'", capability.name),
-                )?;
-            }
+                )?))
+            } else {
+                None
+            };
+            schemas
+                .capabilities
+                .insert(capability.name.clone(), CapabilitySchemas { input, output });
         }
         for artifact_type in &manifest.artifact_types {
-            require_valid_schema(
+            let schema = compile(
                 &artifact_type.json_schema,
                 &format!("schema of artifact type '{}'", artifact_type.name),
             )?;
+            schemas.artifacts.insert(artifact_type.name.clone(), schema);
         }
         for declaration in &manifest.config_declarations {
             require_valid_schema(
@@ -171,7 +207,7 @@ impl Registry {
                 });
             }
         }
-        Ok(())
+        Ok(schemas)
     }
 
     pub fn uninstall(&mut self, app_id: &AppId) -> KernelResult<()> {
@@ -182,7 +218,7 @@ impl Registry {
     }
 
     pub fn installed_apps(&self) -> impl Iterator<Item = &InstalledApp> {
-        self.apps.values()
+        self.apps.values().map(|registration| &registration.app)
     }
 
     /// Rebuild the catalog from durable state.
@@ -202,9 +238,13 @@ impl Registry {
                 manifest: app.manifest.clone(),
                 content_hash: app.content_hash.clone(),
             };
-            registry.validate_local(&sealed)?;
+            let schemas = registry.validate_local(&sealed)?;
             let app_id = app.manifest.app_id.clone();
-            if registry.apps.insert(app_id.clone(), app).is_some() {
+            if registry
+                .apps
+                .insert(app_id.clone(), Arc::new(Registration { app, schemas }))
+                .is_some()
+            {
                 return Err(KernelError::Durability(format!(
                     "duplicate installed app '{}'",
                     app_id
@@ -215,9 +255,43 @@ impl Registry {
     }
 
     pub fn app(&self, app_id: &AppId) -> KernelResult<&InstalledApp> {
+        Ok(&self.registration(app_id)?.app)
+    }
+
+    fn registration(&self, app_id: &AppId) -> KernelResult<&Registration> {
         self.apps
             .get(app_id)
+            .map(Arc::as_ref)
             .ok_or_else(|| KernelError::UnknownApp(app_id.clone()))
+    }
+
+    pub(crate) fn capability_schemas(
+        &self,
+        capability: &CapabilityRef,
+    ) -> KernelResult<&CapabilitySchemas> {
+        self.registration(&capability.provider)?
+            .schemas
+            .capabilities
+            .get(&capability.capability)
+            .ok_or_else(|| KernelError::UndeclaredCapability {
+                app: capability.provider.clone(),
+                capability: capability.capability.clone(),
+            })
+    }
+
+    pub(crate) fn artifact_schema(
+        &self,
+        app: &AppId,
+        name: &ArtifactTypeName,
+    ) -> KernelResult<&jsonschema::Validator> {
+        self.registration(app)?
+            .schemas
+            .artifacts
+            .get(name)
+            .ok_or_else(|| KernelError::UndeclaredArtifactType {
+                app: app.clone(),
+                artifact_type: name.clone(),
+            })
     }
 
     pub fn capability(
@@ -264,8 +338,12 @@ impl Registry {
     }
 
     pub fn is_subscribed(&self, app_id: &AppId, topic: &EventTopic) -> bool {
-        self.apps
-            .get(app_id)
-            .is_some_and(|app| app.manifest.event_subscriptions.contains(topic))
+        self.apps.get(app_id).is_some_and(|registration| {
+            registration
+                .app
+                .manifest
+                .event_subscriptions
+                .contains(topic)
+        })
     }
 }

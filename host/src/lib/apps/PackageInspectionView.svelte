@@ -1,10 +1,13 @@
 <script lang="ts">
   import type { PackageInspection } from "$lib/api";
   import {
+    permissionTitle,
     signatureStatusExplanation,
     signatureStatusLabel,
     signatureTrustNote,
   } from "$lib/apps/managedAppLifecycle";
+  import { apps } from "$lib/stores/apps";
+  import { counted } from "$lib/plural";
 
   interface Props {
     inspection: PackageInspection;
@@ -20,6 +23,10 @@
     showPermissions = true,
     trustAction = null,
   }: Props = $props();
+
+  function appName(id: string): string {
+    return $apps.find((app) => app.manifest.app_id === id)?.manifest.display_name ?? id;
+  }
 
   const signatureKeyId = $derived(
     inspection.signature.kind === "valid-unknown-key" ||
@@ -106,6 +113,7 @@
         Trust this exact app id before install. This only records the key for
         <code>{inspection.id}</code> and does not skip the install permission review.
       </p>
+      <p>Compare this key ID with the one the publisher gives you: <code>{signatureKeyId}</code></p>
       <button type="button" onclick={trustAction.onClick} disabled={trustAction.disabled}>
         {trustAction.label}
       </button>
@@ -121,7 +129,7 @@
         <ul>
           {#each inspection.grant_requests as grant}
             <li>
-              <strong>{grant.scope_label}</strong>
+              <strong>{permissionTitle(grant, appName)}</strong>
               <span class="cond">{grant.condition}</span>
               <span class="muted">· {grant.duration_label}</span>
               <div class="muted">Data access: {grant.data_scope_label}</div>
@@ -129,7 +137,10 @@
             </li>
           {/each}
         </ul>
-        <p class="muted small">You can approve or deny each permission in the trusted install prompt.</p>
+        <p class="muted small">
+          Nothing is allowed yet. After you choose install, Kestral's own dialog lists all of them
+          once, and you choose which to allow before the app is installed.
+        </p>
       {/if}
     </section>
   {/if}
@@ -228,8 +239,8 @@
               <strong>{collection.name}</strong>
               <span class="muted">{collection.operations.join(", ")}</span>
               <div class="muted small">
-                Up to {collection.records} records, {collection.record_bytes} bytes each,
-                {collection.query_results} results per query
+                Up to {counted(collection.records, "record")}, {counted(collection.record_bytes, "byte")} each,
+                {counted(collection.query_results, "result")} per query
                 {#if collection.indexes.length > 0} · indexes: {collection.indexes.join(", ")}{/if}
                 {#if collection.unique_indexes.length > 0}
                   · unique: {collection.unique_indexes.join(", ")}
@@ -252,8 +263,8 @@
                 <strong>{collection.name}</strong>
                 <span class="muted">{collection.operations.join(", ")}</span>
                 <div class="muted small">
-                  Up to {collection.documents} documents, {collection.metadata_bytes} bytes metadata,
-                  {collection.content_bytes} bytes content
+                  Up to {counted(collection.documents, "document")}, {counted(collection.metadata_bytes, "byte")} metadata,
+                  {counted(collection.content_bytes, "byte")} content
                 </div>
                 <details class="schema">
                   <summary>Document metadata schema</summary>

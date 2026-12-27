@@ -22,6 +22,23 @@ export interface ArtifactTarget {
   artifactId: string;
 }
 
+export const SETTINGS_SECTIONS = [
+  "general",
+  "chat",
+  "profiles",
+  "identities",
+  "providers",
+  "servers",
+  "files",
+  "trust",
+  "apps",
+  "permissions",
+  "advanced",
+] as const;
+export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
+/** The Settings section last opened. */
+export const settingsSection = writable<SettingsSection>("general");
+
 let nextRequest = 0;
 
 export const activityTarget = writable<ActivityTarget | null>(null);

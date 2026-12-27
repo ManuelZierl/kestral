@@ -1,6 +1,10 @@
+[[bench]]
+name = "schema_validation"
+harness = false
+
 [package]
 name = "app-host-kernel"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 edition = "2021"
 description = "Microkernel of a lean local desktop host for agentic apps."
 

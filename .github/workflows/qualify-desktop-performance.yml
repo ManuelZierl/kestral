@@ -1,0 +1,136 @@
+name: Qualify desktop performance
+
+# Measures startup and idle resources of exact release artifacts, applies the
+# release ceilings and retains the desktop-performance-v1 evidence block.
+# It never publishes anything.
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/qualify-desktop-performance.yml
+      - scripts/desktop-performance.mjs
+      - scripts/qualification/as-standard-user.ps1
+      - scripts/qualification/desktop.mjs
+      - scripts/qualification/download.sh
+      - scripts/qualification/drop-file-cache.ps1
+      - scripts/qualification/evidence.mjs
+      - scripts/qualification/performance*.mjs
+      - scripts/qualification/processes.ps1
+      - scripts/qualification/windows-performance.*
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published release to test, for example v0.1.0-alpha.1
+        type: string
+      run_id:
+        description: Or a Release workflow run whose assembled candidate to test
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  TAG: ${{ inputs.tag || 'v0.1.0-alpha.1' }}
+  RUN_ID: ${{ inputs.run_id }}
+  QUALIFICATION_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  linux:
+    name: Linux ${{ matrix.format }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - format: deb
+            pattern: "*-linux-x86_64.deb"
+          - format: appimage
+            pattern: "*-linux-x86_64.AppImage"
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Download the exact artifact
+        run: bash scripts/qualification/download.sh '${{ matrix.pattern }}'
+      - name: Install the artifact and test tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb webkit2gtk-driver dbus-x11
+          if [ "${{ matrix.format }}" = deb ]; then
+            sudo apt-get install -y -qq "./artifact/$ARTIFACT"
+            echo "BINARY=/usr/bin/kestral" >> "$GITHUB_ENV"
+          else
+            sudo apt-get install -y -qq libfuse2t64
+            chmod +x "artifact/$ARTIFACT"
+            echo "BINARY=$PWD/artifact/$ARTIFACT" >> "$GITHUB_ENV"
+          fi
+      - name: Measure
+        run: |
+          mkdir evidence
+          xvfb-run -a dbus-run-session -- node scripts/qualification/performance.mjs \
+            "$BINARY" "artifact/$ARTIFACT" "$ARTIFACT_SHA256" "$ARTIFACT_SOURCE" evidence/linux-${{ matrix.format }}.json
+          cat evidence/*.json
+      - uses: actions/upload-artifact@v6
+        with:
+          name: performance-linux-${{ matrix.format }}
+          path: evidence
+          if-no-files-found: error
+
+  windows:
+    name: Windows ${{ matrix.format }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - format: nsis
+            pattern: "*-windows-x86_64-nsis.exe"
+          - format: portable
+            pattern: "*-windows-x86_64-portable.zip"
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Download the exact artifact
+        shell: bash
+        run: bash scripts/qualification/download.sh '${{ matrix.pattern }}'
+      - name: Measure as a standard account
+        shell: pwsh
+        run: scripts/qualification/windows-performance.ps1 -Artifacts artifact -Source $env:ARTIFACT_SOURCE -Output evidence
+      - uses: actions/upload-artifact@v6
+        with:
+          name: performance-windows-${{ matrix.format }}
+          path: evidence
+          if-no-files-found: error
+
+  ceilings:
+    name: Release ceilings
+    needs: [linux, windows]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: performance-*
+          path: measured
+          merge-multiple: true
+      - name: Apply the release ceilings to every measured artifact
+        run: |
+          artifact="$(node -p 'require("./measured/linux-deb.json").artifact.name')"
+          version="${artifact#kestral-}"
+          version="${version%-linux-x86_64.deb}"
+          node scripts/qualification/performance-block.mjs "$version" measured/windows-nsis.json measured/linux-deb.json \
+            > measured/desktop-performance-v1.md
+          node scripts/qualification/performance-block.mjs "$version" measured/windows-portable.json measured/linux-appimage.json > /dev/null
+          cat measured/desktop-performance-v1.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: desktop-performance-v1
+          path: measured
+          if-no-files-found: error

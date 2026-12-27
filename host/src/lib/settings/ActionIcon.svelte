@@ -15,8 +15,8 @@
   {:else if name === "delete"}
     <path d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13M10 11v5M14 11v5" />
   {:else if name === "import"}
-    <path d="M12 3v12m0 0 4-4m-4 4-4-4M5 19h14" />
-  {:else}
     <path d="M12 16V4m0 0 4 4m-4-4L8 8M5 20h14" />
+  {:else}
+    <path d="M12 3v12m0 0 4-4m-4 4-4-4M5 19h14" />
   {/if}
 </svg>

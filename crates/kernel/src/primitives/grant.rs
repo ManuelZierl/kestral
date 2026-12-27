@@ -30,6 +30,7 @@ pub enum DenialReason {
     NoGrant,
     Expired,
     Revoked,
+    DataEgressBlocked,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,6 +158,23 @@ impl DataScope {
         }
         Ok(())
     }
+
+    /// Resource identifiers in an invocation are also the kernel's artifact
+    /// attachment handles. `None` and the zone/profile resources are not
+    /// artifact handles.
+    pub fn artifact_ids(&self) -> Vec<ResourceId> {
+        match self {
+            DataScope::Resources { resource_ids } => resource_ids
+                .iter()
+                .filter(|id| {
+                    !id.as_str().starts_with("llm-zone:")
+                        && !id.as_str().starts_with("llm-profile:")
+                })
+                .cloned()
+                .collect(),
+            DataScope::None | DataScope::AllResources => Vec::new(),
+        }
+    }
 }
 
 impl<'de> Deserialize<'de> for DataScope {
@@ -195,6 +213,13 @@ impl GrantScope {
                 capability_ref.provider == *provider
             }
         }
+    }
+
+    /// Whether everything `requested` names is already inside this scope.
+    pub fn includes(&self, requested: &GrantScope) -> bool {
+        self == requested
+            || matches!(self, GrantScope::AllProviderCapabilities { provider }
+                if provider == requested.provider())
     }
 }
 

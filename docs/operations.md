@@ -9,7 +9,7 @@ has_children: true
 
 # Operations
 
-The planned Kestral `0.1.0-alpha.1` candidate supports native desktop mode and a
+Kestral `0.1.0-alpha.2` supports native desktop mode and a
 single-owner split deployment. This section covers both modes, the
 persisted-state contract, and the limitations relevant to operating an early
 testing build.

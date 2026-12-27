@@ -120,10 +120,7 @@ impl StreamableHttpTransport {
             ));
         }
         if !response.status().is_success() {
-            return Err(McpError::Transport(format!(
-                "MCP endpoint answered HTTP {}",
-                response.status()
-            )));
+            return Err(McpError::HttpStatus(response.status()));
         }
         Ok(response)
     }

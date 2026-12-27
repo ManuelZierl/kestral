@@ -1,0 +1,299 @@
+{
+  "format": "kestral-qualification-v1",
+  "scenario": "windows-standard-account",
+  "recorded_at": "2026-12-22T15:30:30.862Z",
+  "result": "passed",
+  "artifacts": [
+    {
+      "name": "kestral-0.1.0-alpha.1-windows-x86_64-nsis.exe",
+      "sha256": "98f57121ca724a1ff0df3d90bf8a7d32729a3ee3aa62fef0af5eda4f8f89761d",
+      "source": "published GitHub release v0.1.0-alpha.1"
+    },
+    {
+      "name": "kestral-0.1.0-alpha.1-windows-x86_64-portable.zip",
+      "sha256": "93e3e6905f28e72113ffef72a31f1771cd7a9c23fde9741f440ff0e50244c42f",
+      "source": "published GitHub release v0.1.0-alpha.1"
+    }
+  ],
+  "run": {
+    "url": "https://github.com/ManuelZierl/kestral/actions/runs/51095852196/attempts/1",
+    "harness_commit": "07d7c0397bbb7427772022744531a68ffba26b0d",
+    "runner_image": "win22",
+    "runner_image_version": "20261213.394.1",
+    "runner_arch": "X64"
+  },
+  "environment": {
+    "build": "20348.6019",
+    "architecture": "AMD64",
+    "installation_type": "Server",
+    "version": "21H2",
+    "os": "Microsoft Windows Server 2022 Datacenter",
+    "edition": "ServerDatacenter",
+    "kind": "GitHub-hosted virtual machine"
+  },
+  "account": {
+    "groups": [
+      "runnervm4wwbs\\None",
+      "Everyone",
+      "BUILTIN\\Users",
+      "NT AUTHORITY\\INTERACTIVE",
+      "CONSOLE LOGON",
+      "NT AUTHORITY\\Authenticated Users",
+      "NT AUTHORITY\\This Organization",
+      "NT AUTHORITY\\Local account",
+      "LOCAL",
+      "NT AUTHORITY\\NTLM Authentication"
+    ],
+    "administrators_member": false,
+    "integrity": "S-1-16-8192",
+    "kind": "local"
+  },
+  "webview2": {
+    "per_user": "not set",
+    "machine_wide": "131.0.2903.86"
+  },
+  "policy": {
+    "smartscreen_explorer": "not set",
+    "uac_enabled": 1,
+    "uac_prompt_for_standard_users": 3,
+    "smartscreen_policy": "not set",
+    "applocker_service": "Stopped",
+    "user_mode_code_integrity": 0
+  },
+  "checks": [
+    {
+      "name": "standard account cannot write to Program Files",
+      "observed": {
+        "user": "kestral-standard",
+        "integrity": "medium"
+      }
+    },
+    {
+      "name": "installer",
+      "observed": {
+        "file": "kestral-0.1.0-alpha.1-windows-x86_64-nsis.exe",
+        "requested_execution_level": "asInvoker",
+        "authenticode": "NotSigned"
+      }
+    },
+    {
+      "name": "silent install completes without elevation",
+      "observed": {
+        "install_path": "C:\\Users\\kestral-standard\\AppData\\Local\\Kestral",
+        "installed_apps_entry": {
+          "DisplayName": "Kestral",
+          "DisplayVersion": "0.1.0-alpha.1",
+          "Publisher": "ma-zierl",
+          "InstallLocation": "\"C:\\Users\\kestral-standard\\AppData\\Local\\Kestral\"",
+          "UninstallString": "\"C:\\Users\\kestral-standard\\AppData\\Local\\Kestral\\uninstall.exe\""
+        },
+        "start_menu": "C:\\Users\\kestral-standard\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Kestral.lnk"
+      }
+    },
+    {
+      "name": "installed executable",
+      "observed": {
+        "file": "kestral.exe",
+        "requested_execution_level": "not declared",
+        "authenticode": "NotSigned"
+      }
+    },
+    {
+      "name": "installer: operating-system user",
+      "observed": "kestral-standard"
+    },
+    {
+      "name": "installer: first launch reaches a usable Chat composer",
+      "observed": {
+        "ms": 10489.0258,
+        "permissionReviews": 1
+      }
+    },
+    {
+      "name": "installer: bundled apps are installed",
+      "observed": [
+        "Chat",
+        "LLM Provider",
+        "Artifacts",
+        "Permissions",
+        "File Broker"
+      ]
+    },
+    {
+      "name": "installer: navigation",
+      "observed": "Apps, Artifacts, System and Settings opened"
+    },
+    {
+      "name": "installer: provider credential is stored by the operating system",
+      "observed": {
+        "store": "Windows Credential Manager",
+        "entries": [
+          "Target: LegacyGeneric:target=secret-c6e591bc600e06ac6d6a8150023957c91374314ed1adbc6a68d6e4a3c1f5b0d6.ai-app-host"
+        ]
+      }
+    },
+    {
+      "name": "installer: provider answers through Chat with the stored credential",
+      "observed": {
+        "authorized": 1,
+        "refused": 0
+      }
+    },
+    {
+      "name": "installer: credential value is absent from every profile file",
+      "observed": "C:\\Users\\kestral-standard\\AppData\\Roaming\\com.ma-zierl.host"
+    },
+    {
+      "name": "installer: restart keeps permissions, conversation, provider and credential",
+      "observed": {
+        "ms": 878.232399999999,
+        "permissionReviews": 0
+      }
+    },
+    {
+      "name": "Start menu entry opens the Kestral window",
+      "observed": {
+        "executable": "C:\\Users\\kestral-standard\\AppData\\Local\\Kestral\\kestral.exe",
+        "window": "Kestral"
+      }
+    },
+    {
+      "name": "silent uninstall completes without elevation",
+      "observed": {
+        "removed": [
+          "C:\\Users\\kestral-standard\\AppData\\Local\\Kestral",
+          "Installed apps entry",
+          "Start menu entry"
+        ],
+        "retained_profile": {
+          "directories": [
+            "C:\\Users\\kestral-standard\\AppData\\Roaming\\com.ma-zierl.host",
+            "C:\\Users\\kestral-standard\\AppData\\Local\\com.ma-zierl.host"
+          ],
+          "files": 163,
+          "unchanged": true
+        }
+      }
+    },
+    {
+      "name": "portable executable",
+      "observed": {
+        "file": "kestral.exe",
+        "requested_execution_level": "not declared",
+        "authenticode": "NotSigned",
+        "directory": "C:\\Users\\kestral-standard\\Kestral portable"
+      }
+    },
+    {
+      "name": "portable: operating-system user",
+      "observed": "kestral-standard"
+    },
+    {
+      "name": "portable: retained profile opens with its conversation, provider and credential",
+      "observed": {
+        "ms": 1266.7677999999999,
+        "permissionReviews": 0
+      }
+    },
+    {
+      "name": "portable: Clear key removes the credential from the operating-system store",
+      "observed": "no Kestral entry remains"
+    },
+    {
+      "name": "the user can delete the retained profile",
+      "observed": [
+        "C:\\Users\\kestral-standard\\AppData\\Roaming\\com.ma-zierl.host",
+        "C:\\Users\\kestral-standard\\AppData\\Local\\com.ma-zierl.host"
+      ]
+    },
+    {
+      "name": "portable: operating-system user",
+      "observed": "kestral-standard"
+    },
+    {
+      "name": "portable: first launch reaches a usable Chat composer",
+      "observed": {
+        "ms": 2014.9692,
+        "permissionReviews": 1
+      }
+    },
+    {
+      "name": "portable: bundled apps are installed",
+      "observed": [
+        "Chat",
+        "LLM Provider",
+        "Artifacts",
+        "Permissions",
+        "File Broker"
+      ]
+    },
+    {
+      "name": "portable: navigation",
+      "observed": "Apps, Artifacts, System and Settings opened"
+    },
+    {
+      "name": "portable: provider credential is stored by the operating system",
+      "observed": {
+        "store": "Windows Credential Manager",
+        "entries": [
+          "Target: LegacyGeneric:target=secret-68b0044a428f3a4d6d731a0eb8da688ce45ff8cd3e619ded05f08f5f60237248.ai-app-host"
+        ]
+      }
+    },
+    {
+      "name": "portable: provider answers through Chat with the stored credential",
+      "observed": {
+        "authorized": 1,
+        "refused": 0
+      }
+    },
+    {
+      "name": "portable: credential value is absent from every profile file",
+      "observed": "C:\\Users\\kestral-standard\\AppData\\Roaming\\com.ma-zierl.host"
+    },
+    {
+      "name": "portable: restart keeps permissions, conversation, provider and credential",
+      "observed": {
+        "ms": 857.6839999999997,
+        "permissionReviews": 0
+      }
+    },
+    {
+      "name": "portable: operating-system user",
+      "observed": "kestral-standard"
+    },
+    {
+      "name": "portable: retained profile opens with its conversation, provider and credential",
+      "observed": {
+        "ms": 824.9884000000001,
+        "permissionReviews": 0
+      }
+    },
+    {
+      "name": "portable: Clear key removes the credential from the operating-system store",
+      "observed": "no Kestral entry remains"
+    },
+    {
+      "name": "deleting the portable directory removes the application",
+      "observed": {
+        "installed_apps_entry": false,
+        "start_menu_entry": false,
+        "retained_profile": [
+          "C:\\Users\\kestral-standard\\AppData\\Roaming\\com.ma-zierl.host",
+          "C:\\Users\\kestral-standard\\AppData\\Local\\com.ma-zierl.host"
+        ]
+      }
+    },
+    {
+      "name": "machine-wide services, program directories and installed-program entries added",
+      "observed": []
+    }
+  ],
+  "not_verified": [
+    "The interactive SmartScreen or unknown-publisher prompt after a browser download. The recorded policy values are configuration, not an observed prompt.",
+    "The interactive installer and uninstaller pages; both ran with /S.",
+    "Installation on a machine without a WebView2 runtime.",
+    "A clean consumer Windows edition, a managed device, or a physical desktop session.",
+    "Real provider accounts; the provider is a loopback fixture with a disposable credential."
+  ]
+}

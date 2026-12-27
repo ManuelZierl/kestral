@@ -24,6 +24,12 @@ export async function checkRemoteSetup(
 ): Promise<RemoteSetupCheck> {
   let host: URL;
   let browser: URL;
+  if (!/^https?:\/\//i.test(hostUrl.trim())) {
+    return {
+      ok: false,
+      message: `Start the Host URL with https:// (or http:// on this computer), for example ${browserOrigin}.`,
+    };
+  }
   try {
     host = new URL(hostUrl.trim());
     browser = new URL(browserOrigin);
@@ -60,9 +66,12 @@ export async function checkRemoteSetup(
   try {
     response = await request(new URL("/api/auth/status", host).href, { credentials: "include" });
   } catch {
+    const elsewhere = host.origin === browser.origin
+      ? ""
+      : ` ${host.origin} is a different address from this page: the page's security policy (connect-src) or the host's allowed origin can block it. Try ${browser.origin}.`;
     return {
       ok: false,
-      message: "The Kestral API could not be reached. Check this device's DNS, HTTPS certificate trust, firewall, proxy /api routing and the configured browser origin.",
+      message: "The Kestral API could not be reached. Check this device's DNS, HTTPS certificate trust, firewall, proxy /api routing and the configured browser origin." + elsewhere,
     };
   }
 
@@ -97,6 +106,14 @@ export async function checkRemoteSetup(
     return {
       ok: false,
       message: "The address returned a page or unexpected response, not a Kestral API status. Check the /api proxy.",
+    };
+  }
+
+  if ("origin" in payload && typeof payload.origin === "string" && payload.origin !== browser.origin) {
+    return {
+      ok: false,
+      paired: payload.paired,
+      message: `This Kestral host only accepts sign-in from ${payload.origin}, but this page is ${browser.origin}. Open ${payload.origin} instead.`,
     };
   }
 

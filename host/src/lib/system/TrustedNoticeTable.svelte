@@ -1,11 +1,19 @@
 <script lang="ts">
   import { trustedNotices } from "$lib/stores/trustedNotices";
   import type { TrustedNoticeRecord } from "$lib/api";
+  import { apps } from "$lib/stores/apps";
+  import { identities } from "$lib/stores/identities";
+  import { grantUseLabel, holderLabel } from "$lib/system/actionLabel";
   import { openActivity, openPermission } from "$lib/stores/navigation";
+
+  const names = $derived({ apps: $apps, identities: $identities });
 
   function summary(record: TrustedNoticeRecord) {
     if (record.notice.kind === "grant-use") {
-      return `${record.notice.app_id} used ${record.notice.capability.provider}/${record.notice.capability.capability}`;
+      return grantUseLabel(record.notice, names);
+    }
+    if (record.notice.kind === "routine-status") {
+      return `${record.notice.routine_name}: ${record.notice.message}`;
     }
     return `Lease conflict on ${record.notice.resource}`;
   }
@@ -22,7 +30,7 @@
 </script>
 
 {#if $trustedNotices.length === 0}
-  <p class="empty">No trusted notices yet in this session.</p>
+  <p class="empty">No trusted notices yet.</p>
 {:else}
   <div class="list">
     {#each $trustedNotices as record}
@@ -32,13 +40,14 @@
             <button
               type="button"
               class="summary"
+              title={`${record.notice.app_id}: ${record.notice.capability.provider}/${record.notice.capability.capability}`}
               onclick={() => openNoticeActivity(record)}
             >{summary(record)}</button>
               <button
                 type="button"
                 class="settings"
                 onclick={() => openNoticePermission(record)}
-                aria-label={`Open the permission used by ${record.notice.app_id}`}
+                aria-label={`Open the permission used by ${holderLabel(record.notice.app_id, names)}`}
                 title="Open permission settings"
               >
                 <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">

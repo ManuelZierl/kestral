@@ -89,3 +89,37 @@ fn reset_refuses_a_marker_for_another_profile() {
     assert!(data.exists());
     std::fs::remove_dir_all(paths.root()).unwrap();
 }
+
+#[test]
+fn a_cancelled_reset_is_no_longer_pending_and_deletes_nothing() {
+    let paths = test_paths("cancel");
+    let data = paths.root().join("chat-threads.json");
+    std::fs::write(&data, "chat").unwrap();
+    let completed = CompletedReset::default();
+    stage(&paths, "RESET default").unwrap();
+    assert!(status(&paths, &completed).unwrap().pending_since.is_some());
+
+    cancel(&paths).unwrap();
+    cancel(&paths).unwrap();
+
+    assert!(status(&paths, &completed).unwrap().pending_since.is_none());
+    assert!(!apply_pending(&paths).unwrap());
+    assert!(data.exists());
+    std::fs::remove_dir_all(paths.root()).unwrap();
+}
+
+#[test]
+fn an_applied_reset_is_reported_until_dismissed() {
+    let paths = test_paths("completed");
+    let completed = CompletedReset::default();
+    stage(&paths, "RESET default").unwrap();
+
+    completed.record(apply_pending(&paths).unwrap());
+
+    let after = status(&paths, &completed).unwrap();
+    assert!(after.pending_since.is_none());
+    assert!(after.completed_at.is_some());
+    completed.dismiss();
+    assert!(status(&paths, &completed).unwrap().completed_at.is_none());
+    std::fs::remove_dir_all(paths.root()).unwrap();
+}

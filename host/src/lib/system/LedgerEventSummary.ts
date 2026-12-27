@@ -10,6 +10,8 @@ function initiatorLabel(initiator: Initiator): string {
       return `${initiator.app_id} (${initiator.reason})`;
     case "run":
       return `${initiator.app_id}, follow-up of an earlier run`;
+    case "delegated-run":
+      return `${initiator.app_id}, delegated by ${initiator.delegated_by}`;
   }
 }
 
@@ -34,6 +36,8 @@ export function ledgerEventSummary(record: LedgerRecord): string {
       return `Approval granted for ${capabilityLabel(event.capability)}`;
     case "approval-denied":
       return `Approval denied for ${capabilityLabel(event.capability)}`;
+    case "approval-expired":
+      return `Approval request for ${capabilityLabel(event.capability)} expired unanswered`;
     case "artifact-produced":
       return `Produced ${event.artifact_type}`;
     case "run-ended":
@@ -54,6 +58,7 @@ export function ledgerEventDetail(record: LedgerRecord): string | null {
     case "approval-requested":
     case "approval-granted":
     case "approval-denied":
+    case "approval-expired":
       return `Grant ${event.grant_id} · Requested scope: ${dataScopeLabel(event.data_scope)}`;
     case "invocation-refused":
     case "invocation-cancelled":

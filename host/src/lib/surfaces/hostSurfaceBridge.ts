@@ -19,6 +19,7 @@ import type {
   AppEventView,
   CapabilityRef,
   CompareAppConfigResult,
+  EventInboxStatus,
   JsonObject,
   JsonValue,
   ManagedDataCommand,
@@ -26,6 +27,10 @@ import type {
   SurfaceStateEntry,
   SurfaceActionOutcome,
   SurfaceBinding,
+  SurfaceFilePart,
+  SurfaceFileRequest,
+  SurfaceFileResource,
+  SurfaceFileStatus,
 } from "$lib/api";
 import {
   errorResponse,
@@ -57,8 +62,16 @@ export interface SurfaceBridgeActions {
     value: JsonObject | null,
   ): Promise<SurfaceStateEntry>;
   managedData(request: ManagedDataCommand): Promise<JsonValue>;
+  /// Only resources the app already holds a File Broker grant for.
+  listFileResources(): Promise<SurfaceFileResource[]>;
+  /// Collects a file for a later action; it is not an action itself.
+  putFilePart(part: SurfaceFilePart): Promise<SurfaceFileStatus>;
+  /// One File Broker action; the content stays with the host.
+  readFile(request: SurfaceFileRequest): Promise<SurfaceActionOutcome>;
   listArtifacts(): Promise<Artifact[]>;
   listEvents(): Promise<AppEventView[]>;
+  inboxStatus(): Promise<EventInboxStatus>;
+  drainInbox(): Promise<AppEventView[]>;
 }
 
 export interface CreateSurfaceBridgeOptions {
@@ -92,6 +105,7 @@ export interface SurfaceBridge {
   /// Attach as a `window` message listener. Synchronous and total: it never
   /// throws, and never returns a rejected promise, regardless of input.
   handleMessage(event: MessageEvent): void;
+  dispose(): void;
 }
 
 export function createSurfaceBridge(options: CreateSurfaceBridgeOptions): SurfaceBridge {
@@ -99,7 +113,6 @@ export function createSurfaceBridge(options: CreateSurfaceBridgeOptions): Surfac
     binding,
     declaredIntents,
     actions,
-    post,
     isTrustedSource,
     onReady,
     onAppError,
@@ -109,6 +122,16 @@ export function createSurfaceBridge(options: CreateSurfaceBridgeOptions): Surfac
   } = options;
   const pendingRequestIds = new Set<number>();
   const maxPendingRequests = 16;
+  let disposed = false;
+
+  function post(message: HostToAppMessage): void {
+    if (disposed) return;
+    if (message.type === "response" || message.type === "progress") {
+      options.post({ ...message, instanceId: binding.instance_id });
+    } else {
+      options.post(message);
+    }
+  }
 
   function reject(reason: string): void {
     onRejected?.(reason);
@@ -154,10 +177,20 @@ export function createSurfaceBridge(options: CreateSurfaceBridgeOptions): Surfac
         return actions.managedData(op.request);
       case "data-v2":
         return actions.managedData({ contractVersion: 2, request: op.request });
+      case "list-file-resources":
+        return (await actions.listFileResources()) as unknown as JsonValue;
+      case "put-file-part":
+        return { ...await actions.putFilePart(op.part) };
+      case "read-file":
+        return (await actions.readFile(op.request)) as unknown as JsonValue;
       case "list-artifacts":
         return (await actions.listArtifacts()) as unknown as JsonValue;
       case "list-events":
         return (await actions.listEvents()) as unknown as JsonValue;
+      case "inbox-status":
+        return { ...await actions.inboxStatus() };
+      case "drain-inbox":
+        return (await actions.drainInbox()) as unknown as JsonValue;
     }
   }
 
@@ -211,6 +244,7 @@ export function createSurfaceBridge(options: CreateSurfaceBridgeOptions): Surfac
   }
 
   function handleMessage(event: MessageEvent): void {
+    if (disposed) return;
     try {
       // 1. Origin + source: the message must come from this surface's frame.
       if (!isTrustedSource(event)) {
@@ -244,7 +278,10 @@ export function createSurfaceBridge(options: CreateSurfaceBridgeOptions): Surfac
     }
   }
 
-  return { handleMessage };
+  return { handleMessage, dispose() {
+    disposed = true;
+    pendingRequestIds.clear();
+  } };
 }
 
 /// Build the origin+source guard for a specific frame window. A message is

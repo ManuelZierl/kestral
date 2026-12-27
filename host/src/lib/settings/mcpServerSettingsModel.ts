@@ -106,13 +106,19 @@ export function draftToServer(draft: McpServerDraft): DraftResult {
     authentication = {
       kind: "static-header",
       header_name: headerName,
-      value_prefix: draft.httpValuePrefix,
+      value_prefix: headerValuePrefix(draft.httpValuePrefix),
     };
   }
   return {
     ok: true,
     server: { id, display_name: displayName, transport: { kind: "streamable-http", url, authentication } },
   };
+}
+
+/// The prefix is joined to the credential as it stands. A scheme word such as
+/// "Token" needs the space people do not think to type.
+export function headerValuePrefix(prefix: string): string {
+  return /^[A-Za-z]+(-[A-Za-z]+)*$/.test(prefix) ? `${prefix} ` : prefix;
 }
 
 export function transportSummary(server: McpServerStatusView): string {

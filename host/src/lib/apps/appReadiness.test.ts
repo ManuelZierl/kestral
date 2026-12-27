@@ -12,6 +12,7 @@ function app(overrides: Partial<AppStatusView> = {}): AppStatusView {
     bundled: false,
     enabled: true,
     status: "active",
+    unsandboxed: false,
     status_detail: null,
     backend_kind: "none",
     signature: "unsigned",
@@ -51,7 +52,7 @@ describe("focused app readiness", () => {
   it("requires an enabled active independently installed custom screen", () => {
     expect(hasUsableFocusedApp([app()])).toBe(true);
     expect(hasUsableFocusedApp([app({ enabled: false, status: "disabled" })])).toBe(false);
-    expect(hasUsableFocusedApp([app({ status: "needs-permissions" })])).toBe(false);
+    expect(hasUsableFocusedApp([app({ status: "failed" })])).toBe(false);
     expect(hasUsableFocusedApp([app({ status: "failed" })])).toBe(false);
     expect(hasUsableFocusedApp([app({ surfaces: [] })])).toBe(false);
     expect(hasUsableFocusedApp([app({ surfaces: [{ name: "form", kind: "form", title: "Form", has_custom_ui: false }] })])).toBe(false);

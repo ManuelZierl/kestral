@@ -1,0 +1,198 @@
+{
+  "format_version": 1,
+  "id": "com.ma-zierl.kestral-model-profiles",
+  "version": "0.1.2",
+  "display_name": "Model Profiles",
+  "description": "Save reusable model, prompt, generation, and tool configurations for Chat.",
+  "publisher": {
+    "name": "Kestral reference apps"
+  },
+  "license": "MIT",
+  "icon": {
+    "kind": "kestral",
+    "name": "settings"
+  },
+  "min_host_version": "0.1.0-alpha.1",
+  "manifest": {
+    "capabilities": [],
+    "surfaces": [
+      {
+        "name": "model-profiles",
+        "kind": "dashboard",
+        "title": "Model Profiles",
+        "description": "Create and maintain reusable model and prompt setups for Chat.",
+        "intents": [],
+        "ui": {
+          "entry": "ui/index.html"
+        }
+      }
+    ],
+    "config_declarations": [
+      {
+        "name": "model-profiles",
+        "title": "Model profiles",
+        "description": "Reusable model, prompt, generation, and tool configurations selected in Chat.",
+        "json_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "profiles"
+          ],
+          "properties": {
+            "profiles": {
+              "type": "array",
+              "maxItems": 64,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "title",
+                  "description",
+                  "connector_id",
+                  "model",
+                  "reasoning",
+                  "temperature",
+                  "max_output_tokens",
+                  "tools",
+                  "prompt"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64,
+                    "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 120,
+                    "pattern": "^\\S(?:[\\s\\S]*\\S)?$"
+                  },
+                  "description": {
+                    "type": "string",
+                    "maxLength": 1000,
+                    "pattern": "^(?:|\\S(?:[\\s\\S]*\\S)?)$"
+                  },
+                  "connector_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "pattern": "^\\S(?:[\\s\\S]*\\S)?$"
+                  },
+                  "model": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "pattern": "^\\S(?:[\\s\\S]*\\S)?$"
+                  },
+                  "reasoning": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "enum": [
+                      "minimal",
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max",
+                      null
+                    ]
+                  },
+                  "temperature": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "maximum": 2
+                  },
+                  "max_output_tokens": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 1,
+                    "maximum": 1000000
+                  },
+                  "tools": {
+                    "type": "array",
+                    "maxItems": 64,
+                    "uniqueItems": true,
+                    "items": {
+                      "type": "string",
+                      "minLength": 3,
+                      "maxLength": 257,
+                      "pattern": "^[^/\\s]+/[^/\\s]+$"
+                    }
+                  },
+                  "prompt": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "layer_ids",
+                      "custom_texts"
+                    ],
+                    "properties": {
+                      "layer_ids": {
+                        "type": "array",
+                        "maxItems": 64,
+                        "uniqueItems": true,
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 256,
+                          "pattern": "^\\S(?:[\\s\\S]*\\S)?$",
+                          "not": {
+                            "const": "protocol"
+                          }
+                        }
+                      },
+                      "custom_texts": {
+                        "type": "array",
+                        "maxItems": 8,
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 16384,
+                          "pattern": "^\\S(?:[\\s\\S]*\\S)?$"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "default": {
+          "profiles": []
+        }
+      }
+    ],
+    "extension_contributions": [
+      {
+        "target_app": "chat",
+        "extension_point": "model-profile-editor",
+        "contract_version": 1,
+        "surface": "model-profiles"
+      }
+    ],
+    "grant_requests": []
+  },
+  "backend": {
+    "kind": "none"
+  },
+  "data": {
+    "kind": "none"
+  },
+  "integrity": {
+    "algorithm": "sha256",
+    "assets": {
+      "ui/index.html": "sha256-7bc4fd136d4fa125bebedbf80a3debb08aaec4472e24188f0396b31b1e2ffc1b"
+    }
+  }
+}

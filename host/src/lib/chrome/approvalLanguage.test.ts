@@ -21,14 +21,14 @@ describe("dataScopeSummary", () => {
 
 describe("conditionSummary", () => {
   it("names silent reuse as the highest-trust outcome", () => {
-    expect(conditionSummary("silent")).toBe("Runs without asking you again");
+    expect(conditionSummary("silent")).toBe("Don’t ask: it runs without asking or telling you");
   });
   it("distinguishes notify from silent", () => {
-    expect(conditionSummary("notify")).toBe("Notifies you on delegated use");
+    expect(conditionSummary("notify")).toBe("Tell me: it runs, and you get a notice");
   });
   it("distinguishes approval-gated use from low-risk direct actions", () => {
     expect(conditionSummary("requires-approval")).toBe(
-      "Asks before delegated or higher-impact use",
+      "Ask me every time: you approve each use",
     );
   });
 });

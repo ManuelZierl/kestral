@@ -83,3 +83,20 @@ it("keeps a trusted key when the inline revoke confirm is dismissed", async () =
   expect(revokePublisherKey).not.toHaveBeenCalled();
   expect(screen.getAllByRole("button", { name: "Revoke" })).toHaveLength(2);
 });
+
+it("warns before trusting a revoked key again", async () => {
+  const ask = vi.fn(() => false);
+  vi.stubGlobal("confirm", ask);
+  const user = userEvent.setup();
+  render(PackageTrustSettings);
+  await screen.findByText("ed25519:key-2");
+
+  await user.type(screen.getByLabelText("App id"), "com.example.revoked");
+  await user.type(screen.getByLabelText("Key id"), "ed25519:key-2");
+  await user.type(screen.getByLabelText("Public key"), "BASE64KEY2");
+  await user.click(screen.getByRole("button", { name: "Trust key" }));
+
+  expect(ask).toHaveBeenCalled();
+  expect(trustPublisherKey).not.toHaveBeenCalled();
+  vi.unstubAllGlobals();
+});

@@ -18,11 +18,12 @@ use app_host_kernel::services::chrome::{
     EventSubscriptionPrompt, GrantIssuancePrompt, InstallApprovalDecision, InstallApprovalPrompt,
     TrustedChrome,
 };
-use axum::body::{to_bytes, Body};
+use axum::body::{to_bytes, Body, HttpBody};
 use axum::extract::State;
 use axum::http::header::{
     ACCESS_CONTROL_ALLOW_CREDENTIALS, ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS,
-    ACCESS_CONTROL_ALLOW_ORIGIN, CACHE_CONTROL, CONTENT_TYPE, COOKIE, ORIGIN, SET_COOKIE, VARY,
+    ACCESS_CONTROL_ALLOW_ORIGIN, CACHE_CONTROL, CONNECTION, CONTENT_TYPE, COOKIE, ORIGIN,
+    SET_COOKIE, VARY,
 };
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -36,11 +37,13 @@ use serde::Serialize;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
+use crate::approval_facts::ApprovalSources;
 #[cfg(test)]
 use crate::build_host;
 use crate::chrome::{
-    ChromeRequest, PendingApprovals, TrustedNoticeStore, CHROME_NOTICE_EVENT, CHROME_OAUTH_EVENT,
-    CHROME_REQUEST_EVENT, CHROME_REQUEST_EXPIRED_EVENT,
+    expiry, ChromeRequest, OAuthPublicEvent, PendingApprovals, Removal, ResolvedRequest,
+    TrustedNoticeStore, CHROME_NOTICE_EVENT, CHROME_OAUTH_EVENT, CHROME_REQUEST_EVENT,
+    CHROME_REQUEST_EXPIRED_EVENT, CHROME_REQUEST_RESOLVED_EVENT,
 };
 use crate::remote_auth::{AuthFailure, AuthenticationFinish, RegistrationFinish, RemoteOwnerAuth};
 use crate::{host_paths::HostPaths, ChatStreamEvent, Host, HostState};
@@ -129,6 +132,25 @@ impl RemoteEventHub {
         Ok(())
     }
 
+    /// A finished sign-in must not come back when a page replays events.
+    fn publish_oauth(&self, event: &OAuthPublicEvent) -> Result<(), String> {
+        if let Some(session_id) = event.ends() {
+            self.forget_oauth_session(session_id)?;
+        }
+        self.publish(CHROME_OAUTH_EVENT, event)
+    }
+
+    fn forget_oauth_session(&self, session_id: &str) -> Result<(), String> {
+        self.events
+            .lock()
+            .map_err(|_| "remote event queue lock poisoned".to_string())?
+            .retain(|record| {
+                record.event != CHROME_OAUTH_EVENT
+                    || record.payload.get("session_id").and_then(Value::as_str) != Some(session_id)
+            });
+        Ok(())
+    }
+
     fn since(&self, sequence: u64) -> Result<RemoteEventBatch, String> {
         self.events
             .lock()
@@ -196,7 +218,21 @@ fn event_stream(
     )
 }
 
+fn publish_removal(events: &RemoteEventHub, request_id: u64, removal: Removal) {
+    let _ = match removal {
+        Removal::Expired => events.publish(CHROME_REQUEST_EXPIRED_EVENT, &request_id),
+        Removal::Answered { approved } => events.publish(
+            CHROME_REQUEST_RESOLVED_EVENT,
+            &ResolvedRequest {
+                request_id,
+                approved,
+            },
+        ),
+    };
+}
+
 struct RemoteChrome {
+    sources: Arc<ApprovalSources>,
     pending: Arc<PendingApprovals>,
     notices: Arc<Mutex<TrustedNoticeStore>>,
     events: Arc<RemoteEventHub>,
@@ -218,9 +254,7 @@ impl RemoteChrome {
                     .publish(CHROME_REQUEST_EVENT, &request_id)
                     .is_ok()
             },
-            move || {
-                let _ = events.publish(CHROME_REQUEST_EXPIRED_EVENT, &request_id);
-            },
+            move |removal| publish_removal(&events, request_id, removal),
         )
     }
 }
@@ -230,15 +264,27 @@ impl TrustedChrome for RemoteChrome {
         let request_id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
         self.ask(
             request_id,
-            ChromeRequest::GrantIssuance { request_id, prompt },
+            ChromeRequest::GrantIssuance {
+                request_id,
+                expires_at: expiry(),
+                prompt,
+            },
         )
     }
 
-    fn approve_capability(&self, prompt: CapabilityApprovalPrompt) -> ApprovalDecision {
+    fn approve_capability(&self, mut prompt: CapabilityApprovalPrompt) -> ApprovalDecision {
+        let input = std::mem::take(&mut prompt.input);
+        let facts = self.sources.describe(&prompt.capability, &input);
         let request_id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
         self.ask(
             request_id,
-            ChromeRequest::CapabilityApproval { request_id, prompt },
+            ChromeRequest::CapabilityApproval {
+                request_id,
+                expires_at: expiry(),
+                prompt,
+                facts: Box::new(facts),
+                input: Arc::new(input),
+            },
         )
     }
 
@@ -262,7 +308,11 @@ impl TrustedChrome for RemoteChrome {
         let request_id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
         self.ask(
             request_id,
-            ChromeRequest::EventSubscription { request_id, prompt },
+            ChromeRequest::EventSubscription {
+                request_id,
+                expires_at: expiry(),
+                prompt,
+            },
         )
     }
 
@@ -278,7 +328,11 @@ impl TrustedChrome for RemoteChrome {
             event_decision: prompt.event.as_ref().map(|_| ApprovalDecision::Denied),
             grant_decisions: vec![ApprovalDecision::Denied; prompt.grants.len()],
         };
-        let request = ChromeRequest::InstallApproval { request_id, prompt };
+        let request = ChromeRequest::InstallApproval {
+            request_id,
+            expires_at: expiry(),
+            prompt,
+        };
         let events = self.events.clone();
         self.pending.wait_for_install_decision(
             request_id,
@@ -289,9 +343,7 @@ impl TrustedChrome for RemoteChrome {
                     .publish(CHROME_REQUEST_EVENT, &request_id)
                     .is_ok()
             },
-            move || {
-                let _ = events.publish(CHROME_REQUEST_EXPIRED_EVENT, &request_id);
-            },
+            move |removal| publish_removal(&events, request_id, removal),
         )
     }
 }
@@ -320,8 +372,12 @@ fn optional_argument<T: DeserializeOwned>(
         .map_err(|error| format!("invalid command argument '{name}': {error}"))
 }
 
-fn output<T: Serialize>(value: T) -> Result<Value, String> {
-    serde_json::to_value(value).map_err(|error| format!("serialize command result failed: {error}"))
+use crate::command_error::CommandErrorCode;
+use crate::CommandError;
+
+fn output<T: Serialize>(value: T) -> Result<Value, CommandError> {
+    serde_json::to_value(value)
+        .map_err(|error| format!("serialize command result failed: {error}").into())
 }
 
 /// Route a remote command to the same command function the Tauri IPC layer
@@ -336,7 +392,7 @@ async fn dispatch(
     events: &Arc<RemoteEventHub>,
     command: &str,
     arguments: Map<String, Value>,
-) -> Result<Value, String> {
+) -> Result<Value, CommandError> {
     macro_rules! state {
         () => {
             HostState::direct(host)
@@ -350,6 +406,42 @@ async fn dispatch(
 
     match command {
         "bootstrap_startup_apps" => done!(crate::bootstrap_startup_apps(state!()).await),
+        "list_routines" => done!(crate::list_routines(state!()).await),
+        "create_routine" => {
+            done!(crate::create_routine(state!(), argument(&arguments, "request")?).await)
+        }
+        "update_routine" => done!(
+            crate::update_routine(
+                state!(),
+                argument(&arguments, "id")?,
+                argument(&arguments, "request")?
+            )
+            .await
+        ),
+        "delete_routine" => {
+            done!(crate::delete_routine(state!(), argument(&arguments, "id")?).await)
+        }
+        "preview_routine" => {
+            done!(crate::preview_routine(state!(), argument(&arguments, "request")?).await)
+        }
+        "set_routine_paused" => done!(
+            crate::set_routine_paused(
+                state!(),
+                argument(&arguments, "id")?,
+                argument(&arguments, "paused")?
+            )
+            .await
+        ),
+        "test_routine" => done!(crate::test_routine(state!(), argument(&arguments, "id")?).await),
+        "list_routine_approvals" => done!(crate::list_routine_approvals(state!()).await),
+        "resolve_routine_approval" => done!(
+            crate::resolve_routine_approval(
+                state!(),
+                argument(&arguments, "runId")?,
+                argument(&arguments, "approved")?
+            )
+            .await
+        ),
         "attach_chat_artifact" => {
             done!(
                 crate::attach_chat_artifact(
@@ -365,6 +457,11 @@ async fn dispatch(
         "get_chat_thread" => done!(crate::get_chat_thread(
             state!(),
             argument(&arguments, "threadId")?
+        )),
+        "get_chat_request_status" => done!(crate::get_chat_request_status(
+            state!(),
+            argument(&arguments, "threadId")?,
+            argument(&arguments, "requestId")?
         )),
         "get_chat_prompt_preview" => done!(
             crate::get_chat_prompt_preview(
@@ -420,7 +517,37 @@ async fn dispatch(
                 .await
             )
         }
-        "create_chat_thread" => done!(crate::create_chat_thread(state!()).await),
+        "create_chat_thread" => {
+            done!(
+                crate::create_chat_thread(state!(), optional_argument(&arguments, "agentEngine")?)
+                    .await
+            )
+        }
+        "list_identities" => done!(crate::list_identities(state!()).await),
+        "get_thread_identity" => {
+            done!(crate::get_thread_identity(state!(), argument(&arguments, "threadId")?).await)
+        }
+        "update_identity" => {
+            done!(
+                crate::update_identity(
+                    state!(),
+                    argument(&arguments, "id")?,
+                    argument(&arguments, "request")?
+                )
+                .await
+            )
+        }
+        "create_identity" => {
+            done!(crate::create_identity(state!(), argument(&arguments, "request")?).await)
+        }
+        "delete_identity" => {
+            done!(crate::delete_identity(state!(), argument(&arguments, "id")?).await)
+        }
+        "bind_thread_identity" => done!(crate::bind_thread_identity(
+            state!(),
+            argument(&arguments, "threadId")?,
+            argument(&arguments, "identityId")?
+        )),
         "rename_chat_thread" => done!(crate::rename_chat_thread(
             state!(),
             argument(&arguments, "threadId")?,
@@ -446,6 +573,23 @@ async fn dispatch(
                 )
                 .await
             )
+        }
+        // The browser client's own browser decides capture; this host has no
+        // webview to answer for.
+        "arm_microphone_capture" => Err("microphone permission belongs to the browser here"
+            .to_string()
+            .into()),
+        "transcribe_chat_audio" => done!(
+            crate::transcribe_chat_audio(
+                state!(),
+                argument(&arguments, "provider")?,
+                argument(&arguments, "requestId")?,
+                argument(&arguments, "recording")?
+            )
+            .await
+        ),
+        "cancel_chat_audio" => {
+            done!(crate::cancel_chat_audio(state!(), argument(&arguments, "requestId")?).await)
         }
         "cancel_chat_message" => {
             done!(crate::cancel_chat_message(state!(), argument(&arguments, "threadId")?).await)
@@ -532,9 +676,16 @@ async fn dispatch(
                 restart_required: true,
             }))
         }
+        "get_system_reset_status" => done!(crate::get_system_reset_status(state!())),
+        "cancel_system_reset" => done!(crate::cancel_system_reset(state!())),
+        "dismiss_system_reset_notice" => {
+            crate::dismiss_system_reset_notice(state!());
+            done!(Ok::<_, String>(()))
+        }
         "export_portable_profile" => done!(crate::portable::export(
             &host.paths,
-            std::path::Path::new(&argument::<String>(&arguments, "destination")?)
+            std::path::Path::new(&argument::<String>(&arguments, "destination")?),
+            optional_argument(&arguments, "replaceExisting")?.unwrap_or(false)
         )),
         "import_portable_profile" => {
             let mut profiles = host
@@ -581,10 +732,9 @@ async fn dispatch(
             )
             .await
         ),
-        "delete_connector_config" => done!(crate::delete_connector_config(
-            state!(),
-            argument(&arguments, "connectorId")?
-        )),
+        "delete_connector_config" => done!(
+            crate::delete_connector_config(state!(), argument(&arguments, "connectorId")?).await
+        ),
         "put_secret" => done!(
             crate::put_secret(
                 state!(),
@@ -602,6 +752,19 @@ async fn dispatch(
             )
             .await
         ),
+        "list_timed_out_requests" => output(crate::list_timed_out_requests(state!())),
+        "get_approval_input" => output(crate::get_approval_input(
+            state!(),
+            argument(&arguments, "requestId")?,
+        )),
+        "get_app_data_entry" => {
+            done!(crate::get_app_data_entry(state!(), argument(&arguments, "resourceId")?).await)
+        }
+        "dismiss_timed_out_request" => {
+            crate::dismiss_timed_out_request(state!(), argument(&arguments, "requestId")?);
+            output(())
+        }
+        "check_credential_store" => done!(crate::check_credential_store(state!())),
         "has_secret" => done!(crate::has_secret(
             state!(),
             argument(&arguments, "owner")?,
@@ -622,6 +785,14 @@ async fn dispatch(
                 argument(&arguments, "holder")?,
                 argument(&arguments, "resourceId")?,
                 argument(&arguments, "operations")?
+            )
+            .await
+        ),
+        "set_file_resource_watch" => done!(
+            crate::set_file_resource_watch(
+                state!(),
+                argument(&arguments, "resourceId")?,
+                argument(&arguments, "enabled")?
             )
             .await
         ),
@@ -669,12 +840,32 @@ async fn dispatch(
             argument(&arguments, "serverId")?
         )),
         "connect_mcp_server" => {
-            done!(crate::connect_mcp_server(state!(), argument(&arguments, "serverId")?).await)
+            done!(
+                crate::connect_mcp_server(
+                    state!(),
+                    argument(&arguments, "serverId")?,
+                    arguments
+                        .get("allowUnsafeStdio")
+                        .cloned()
+                        .map(serde_json::from_value::<bool>)
+                        .transpose()
+                        .map_err(|error| format!("invalid allowUnsafeStdio: {error}"))?
+                        .unwrap_or(false),
+                )
+                .await
+            )
         }
+        "cancel_mcp_connect" => done!(crate::cancel_mcp_connect(
+            state!(),
+            argument(&arguments, "serverId")?
+        )),
         "disconnect_mcp_server" => {
             done!(crate::disconnect_mcp_server(state!(), argument(&arguments, "serverId")?).await)
         }
         "list_mcp_export_profiles" => done!(crate::list_mcp_export_profiles(state!())),
+        "list_mcp_shareable_capabilities" => {
+            done!(crate::list_mcp_shareable_capabilities(state!()).await)
+        }
         "upsert_mcp_export_profile" => done!(
             crate::upsert_mcp_export_profile(state!(), argument(&arguments, "profile")?).await
         ),
@@ -720,9 +911,29 @@ async fn dispatch(
         "list_grants" => done!(crate::list_grants(state!())),
         "ledger_records" => done!(crate::ledger_records(state!())),
         "list_artifacts" => done!(crate::list_artifacts(state!())),
+        "artifact_retention" => done!(crate::artifact_retention(state!()).await),
+        "set_artifact_retention" => done!(
+            crate::set_artifact_retention(
+                state!(),
+                argument(&arguments, "kind")?,
+                optional_argument(&arguments, "days")?
+            )
+            .await
+        ),
+        "purge_artifact" => {
+            done!(crate::purge_artifact(state!(), argument(&arguments, "artifactId")?).await)
+        }
         "list_app_artifacts" => done!(crate::list_app_artifacts(
             state!(),
             argument(&arguments, "appId")?
+        )),
+        "event_inbox_status" => done!(crate::event_inbox_status(
+            state!(),
+            argument(&arguments, "binding")?
+        )),
+        "drain_event_inbox" => done!(crate::drain_event_inbox(
+            state!(),
+            argument(&arguments, "binding")?
         )),
         "app_surface_events" => done!(crate::app_surface_events(
             state!(),
@@ -749,6 +960,26 @@ async fn dispatch(
                 argument(&arguments, "key")?,
                 argument(&arguments, "expectedRevision")?,
                 optional_argument(&arguments, "value")?
+            )
+            .await
+        ),
+        "list_surface_file_resources" => done!(crate::list_surface_file_resources(
+            state!(),
+            argument(&arguments, "binding")?
+        )),
+        "put_surface_file_part" => done!(
+            crate::put_surface_file_part(
+                state!(),
+                argument(&arguments, "binding")?,
+                argument(&arguments, "part")?
+            )
+            .await
+        ),
+        "read_surface_file" => done!(
+            crate::read_surface_file(
+                state!(),
+                argument(&arguments, "binding")?,
+                argument(&arguments, "request")?
             )
             .await
         ),
@@ -810,6 +1041,18 @@ async fn dispatch(
         "request_app_grants" => {
             done!(crate::request_app_grants(state!(), argument(&arguments, "appId")?).await)
         }
+        "list_package_permission_requests" => {
+            done!(crate::list_package_permission_requests(state!()))
+        }
+        "request_package_permission" => done!(
+            crate::request_package_permission(
+                state!(),
+                argument(&arguments, "appId")?,
+                argument(&arguments, "holder")?,
+                argument(&arguments, "request")?,
+            )
+            .await
+        ),
         "request_manifest_grant" => done!(
             crate::request_manifest_grant(
                 state!(),
@@ -852,7 +1095,7 @@ async fn dispatch(
             optional_argument(&arguments, "eventApproved")?,
             argument(&arguments, "grantApprovals")?
         )),
-        _ => Err(format!("unknown host command '{command}'")),
+        _ => Err(format!("unknown host command '{command}'").into()),
     }
 }
 
@@ -865,12 +1108,37 @@ struct ServerState {
     active_commands: AtomicUsize,
 }
 
-struct ActiveCommandGuard<'a>(&'a AtomicUsize);
+struct ActiveCommandGuard(Arc<ServerState>);
 
-impl Drop for ActiveCommandGuard<'_> {
+impl Drop for ActiveCommandGuard {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Release);
+        self.0.active_commands.fetch_sub(1, Ordering::Release);
     }
+}
+
+/// Run an accepted command to its end even if the client goes away. The HTTP
+/// server drops the request future when the connection closes, which would
+/// otherwise abandon a Chat send between steps whenever a phone locks or
+/// changes networks, leaving it neither finished nor safe to repeat.
+async fn run_command(
+    host: Arc<Host>,
+    events: Arc<RemoteEventHub>,
+    active_command: Option<ActiveCommandGuard>,
+    command: String,
+    arguments: Map<String, Value>,
+) -> Result<Value, CommandError> {
+    tokio::spawn(async move {
+        let _active_command = active_command;
+        let result = dispatch(&host, &events, &command, arguments).await;
+        // A command may fail after committing a change (e.g. status refresh).
+        // Invalidate conservatively; this event never authorizes a replay.
+        if let Some(scopes) = state_change_scopes(&command) {
+            let _ = events.publish(HOST_STATE_CHANGED_EVENT, &HostStateChanged { scopes });
+        }
+        result
+    })
+    .await
+    .map_err(|error| format!("host command stopped unexpectedly: {error}"))?
 }
 
 fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
@@ -892,7 +1160,18 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "set_chat_thread_profile"
         | "set_chat_agent_engine"
         | "remove_chat_contribution" => Some(&["chat"]),
-        "send_chat_message" | "cancel_chat_message" => Some(&["artifacts", "chat", "records"]),
+        "create_identity" | "update_identity" | "delete_identity" | "bind_thread_identity" => {
+            Some(&["apps", "chat", "config", "grants", "records"])
+        }
+        // A send may issue the chosen model's permission.
+        "send_chat_message" => Some(&["artifacts", "chat", "grants", "records"]),
+        "cancel_chat_message" => Some(&["artifacts", "chat", "records"]),
+        // An event-triggered routine installs its host subscription app.
+        "create_routine" | "update_routine" => Some(&["apps", "grants", "records", "routines"]),
+        "delete_routine" => Some(&["records", "routines"]),
+        "set_routine_paused" => Some(&["routines"]),
+        "test_routine" | "resolve_routine_approval" => Some(&["artifacts", "records", "routines"]),
+        "transcribe_chat_audio" | "cancel_chat_audio" => Some(&["artifacts", "records"]),
         "update_host_config"
         | "update_app_config"
         | "compare_and_update_app_config"
@@ -904,16 +1183,20 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "delete_mcp_server"
         | "put_mcp_http_auth_secret"
         | "clear_mcp_http_auth_secret" => Some(&["config"]),
-        "register_file_resource" | "remove_file_resource" | "grant_file_resource_access" => {
-            Some(&["config", "grants"])
-        }
+        "register_file_resource"
+        | "remove_file_resource"
+        | "grant_file_resource_access"
+        | "set_file_resource_watch" => Some(&["config", "grants"]),
         "grant_artifact_access" => Some(&["grants", "records"]),
-        "submit_action" | "submit_action_with_progress" | "cancel_surface_action" => {
-            Some(&["artifacts", "records"])
-        }
+        "purge_artifact" | "set_artifact_retention" => Some(&["artifacts"]),
+        "submit_action"
+        | "submit_action_with_progress"
+        | "cancel_surface_action"
+        | "read_surface_file" => Some(&["artifacts", "records"]),
         "revoke_grant"
         | "request_app_grants"
         | "request_manifest_grant"
+        | "request_package_permission"
         | "submit_permission_proposal"
         | "issue_editor_grant"
         | "replace_grant" => Some(&["grants", "records"]),
@@ -928,6 +1211,83 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         "create_kestral_profile" | "delete_kestral_profile" | "import_portable_profile" => {
             Some(&["profiles"])
         }
+        "request_system_reset" | "cancel_system_reset" | "dismiss_system_reset_notice" => {
+            Some(&["system-reset"])
+        }
+        // Reads and operations with private state or their own event channel.
+        // Command parity tests require an explicit choice for each addition.
+        "app_surface_events"
+        | "arm_microphone_capture"
+        | "available_capabilities_for"
+        | "cancel_llm_oauth"
+        | "cancel_mcp_connect"
+        | "close_surface"
+        | "discover_connector_models_draft"
+        | "drain_event_inbox"
+        | "event_inbox_status"
+        | "export_portable_profile"
+        | "get_active_kestral_profile"
+        | "get_app_config"
+        | "get_chat_prompt_preview"
+        | "get_chat_request_status"
+        | "get_chat_thread"
+        | "get_config_storage_info"
+        | "get_host_config"
+        | "get_portable_recovery_status"
+        | "get_surface_state"
+        | "get_surface_ui"
+        | "get_thread_identity"
+        | "has_mcp_export_token"
+        | "has_mcp_http_auth_secret"
+        | "check_credential_store"
+        | "list_surface_file_resources"
+        | "list_timed_out_requests"
+        | "get_approval_input"
+        | "get_app_data_entry"
+        | "dismiss_timed_out_request"
+        | "has_secret"
+        | "inspect_git_package"
+        | "inspect_package"
+        | "ledger_records"
+        | "list_app_artifacts"
+        | "list_apps"
+        | "list_artifacts"
+        | "artifact_retention"
+        | "list_chat_agent_engines"
+        | "list_chat_model_profiles"
+        | "list_chat_profiles"
+        | "list_chat_threads"
+        | "list_connector_configs"
+        | "list_file_resources"
+        | "list_grants"
+        | "list_identities"
+        | "list_installed_apps"
+        | "list_package_permission_requests"
+        | "list_kestral_profiles"
+        | "list_managed_app_revisions"
+        | "list_mcp_export_profiles"
+        | "list_mcp_servers"
+        | "list_publisher_trust"
+        | "list_routine_approvals"
+        | "list_routines"
+        | "preview_routine"
+        | "list_trusted_file_resources"
+        | "list_trusted_notices"
+        | "managed_data_request"
+        | "mcp_export_recent_activity"
+        | "list_mcp_shareable_capabilities"
+        | "mcp_gateway_status"
+        | "open_surface"
+        | "plan_managed_app_transition"
+        | "put_surface_file_part"
+        | "put_surface_state"
+        | "get_system_reset_status"
+        | "resolve_approval"
+        | "resolve_install_approval"
+        | "resolve_llm_oauth_prompt"
+        | "start_llm_oauth"
+        | "test_connector_config"
+        | "validate_extension_context" => None,
         _ => None,
     }
 }
@@ -980,12 +1340,13 @@ fn request_origin(state: &ServerState, headers: &HeaderMap) -> Result<Option<Str
     }
 }
 
-async fn read_json_body<T: DeserializeOwned>(body: Body) -> Result<T, AuthFailure> {
-    let body = to_bytes(body, MAX_REQUEST_BYTES as usize)
+async fn read_json_body<T: DeserializeOwned>(body: &mut Body) -> Result<T, AuthFailure> {
+    let body = to_bytes(std::mem::take(body), MAX_REQUEST_BYTES as usize)
         .await
         .map_err(|_| AuthFailure {
             status: 413,
             message: "request body is too large".into(),
+            code: None,
         })?;
     serde_json::from_slice(&body)
         .map_err(|error| AuthFailure::bad_request(format!("invalid request body: {error}")))
@@ -998,7 +1359,11 @@ struct RegistrationStartRequest {
 }
 
 fn auth_failure_response(failure: AuthFailure, origin: Option<&str>) -> Response<Body> {
-    json_response(failure.status, json!({ "error": failure.message }), origin)
+    let body = match failure.code {
+        Some(code) => json!(CommandError::new(code, failure.message)),
+        None => json!({ "error": failure.message }),
+    };
+    json_response(failure.status, body, origin)
 }
 
 fn cookie_header(headers: &HeaderMap) -> Option<&str> {
@@ -1125,15 +1490,34 @@ fn sse_response(
     response
 }
 
+/// The server closes a connection whose request body was not read to its end.
+/// Unless the response says so, a reverse proxy reuses that connection and the
+/// owner's next command fails with HTTP 502.
 async fn handle_request(
     State(state): State<Arc<ServerState>>,
     request: Request<Body>,
 ) -> Response<Body> {
-    let (parts, body) = request.into_parts();
-    let origin = match request_origin(&state, &parts.headers) {
+    let (parts, mut body) = request.into_parts();
+    let mut response = route_request(&state, parts, &mut body).await;
+    if !body.is_end_stream() || response.status() == StatusCode::PAYLOAD_TOO_LARGE {
+        response
+            .headers_mut()
+            .insert(CONNECTION, HeaderValue::from_static("close"));
+    }
+    response
+}
+
+async fn route_request(
+    state: &Arc<ServerState>,
+    parts: axum::http::request::Parts,
+    body: &mut Body,
+) -> Response<Body> {
+    let origin = match request_origin(state, &parts.headers) {
         Ok(origin) => origin,
         Err(()) => {
-            return json_response(403, json!({ "error": "origin not allowed" }), None);
+            let failure =
+                CommandError::new(CommandErrorCode::OriginNotAllowed, "origin not allowed");
+            return json_response(403, json!(failure), None);
         }
     };
     if parts.method == Method::OPTIONS {
@@ -1148,11 +1532,22 @@ async fn handle_request(
             .lock()
             .map(|mut auth| {
                 let authenticated = auth.authenticate_cookie(cookie);
-                json!({ "paired": auth.is_paired(), "authenticated": authenticated })
+                // The accepted page address lets a browser that reaches the
+                // API through another one say where to go.
+                let mut status = json!({
+                    "paired": auth.is_paired(),
+                    "authenticated": authenticated,
+                    "origin": state.allowed_origin,
+                });
+                if authenticated {
+                    status["draft_scope"] = json!(auth.draft_scope(cookie));
+                }
+                status
             })
             .map_err(|_| AuthFailure {
                 status: 500,
                 message: "remote owner authentication lock poisoned".into(),
+                code: None,
             });
         return match result {
             Ok(value) => json_response(200, value, origin.as_deref()),
@@ -1182,6 +1577,7 @@ async fn handle_request(
                     .map_err(|_| AuthFailure {
                         status: 500,
                         message: "remote owner authentication lock poisoned".into(),
+                        code: None,
                     })
                     .and_then(|mut auth| auth.start_registration(&input.pairing_code));
                 match result {
@@ -1200,13 +1596,15 @@ async fn handle_request(
                     .map_err(|_| AuthFailure {
                         status: 500,
                         message: "remote owner authentication lock poisoned".into(),
+                        code: None,
                     })
                     .and_then(|mut auth| {
                         let token = auth.finish_registration(input)?;
-                        Ok(auth.session_cookie(&token))
+                        let cookie = auth.session_cookie(&token);
+                        Ok((auth.draft_scope(Some(&cookie)).map(str::to_owned), cookie))
                     });
                 match result {
-                    Ok(cookie) => {
+                    Ok((draft_scope, cookie)) => {
                         state.auth_revision.send_modify(|revision| *revision += 1);
                         let mut headers = HeaderMap::new();
                         headers.insert(
@@ -1216,7 +1614,7 @@ async fn handle_request(
                         );
                         json_response_with_headers(
                             200,
-                            json!({ "authenticated": true }),
+                            json!({ "authenticated": true, "draft_scope": draft_scope }),
                             origin.as_deref(),
                             headers,
                         )
@@ -1231,6 +1629,7 @@ async fn handle_request(
                     .map_err(|_| AuthFailure {
                         status: 500,
                         message: "remote owner authentication lock poisoned".into(),
+                        code: None,
                     })
                     .and_then(|mut auth| auth.start_authentication());
                 match result {
@@ -1249,13 +1648,15 @@ async fn handle_request(
                     .map_err(|_| AuthFailure {
                         status: 500,
                         message: "remote owner authentication lock poisoned".into(),
+                        code: None,
                     })
                     .and_then(|mut auth| {
                         let token = auth.finish_authentication(input)?;
-                        Ok(auth.session_cookie(&token))
+                        let cookie = auth.session_cookie(&token);
+                        Ok((auth.draft_scope(Some(&cookie)).map(str::to_owned), cookie))
                     });
                 match result {
-                    Ok(cookie) => {
+                    Ok((draft_scope, cookie)) => {
                         state.auth_revision.send_modify(|revision| *revision += 1);
                         let mut headers = HeaderMap::new();
                         headers.insert(
@@ -1265,7 +1666,7 @@ async fn handle_request(
                         );
                         json_response_with_headers(
                             200,
-                            json!({ "authenticated": true }),
+                            json!({ "authenticated": true, "draft_scope": draft_scope }),
                             origin.as_deref(),
                             headers,
                         )
@@ -1392,7 +1793,7 @@ async fn handle_request(
         };
     }
     if parts.method == Method::GET && path == "/api/events/stream" {
-        return sse_response(&state, &parts.headers, parts.uri.query(), origin.as_deref());
+        return sse_response(state, &parts.headers, parts.uri.query(), origin.as_deref());
     }
     let Some(command) = path.strip_prefix("/api/invoke/") else {
         return json_response(404, json!({ "error": "not found" }), origin.as_deref());
@@ -1404,13 +1805,16 @@ async fn handle_request(
             origin.as_deref(),
         );
     }
-    let _active_command = if matches!(
+    let active_command = if matches!(
         command,
-        "resolve_approval"
+        "get_chat_request_status"
+            | "resolve_approval"
             | "resolve_install_approval"
             | "cancel_chat_message"
+            | "cancel_chat_audio"
             | "resolve_llm_oauth_prompt"
             | "cancel_llm_oauth"
+            | "cancel_mcp_connect"
     ) {
         None
     } else {
@@ -1422,24 +1826,37 @@ async fn handle_request(
                 origin.as_deref(),
             );
         }
-        Some(ActiveCommandGuard(&state.active_commands))
+        Some(ActiveCommandGuard(state.clone()))
     };
     let arguments = match read_json_body::<Map<String, Value>>(body).await {
         Ok(arguments) => arguments,
         Err(failure) => return auth_failure_response(failure, origin.as_deref()),
     };
-    let result = dispatch(&state.host, &state.events, command, arguments).await;
+    let result = run_command(
+        state.host.clone(),
+        state.events.clone(),
+        active_command,
+        command.to_string(),
+        arguments,
+    )
+    .await;
     match result {
-        Ok(value) => {
-            if let Some(scopes) = state_change_scopes(command) {
-                let _ = state
-                    .events
-                    .publish(HOST_STATE_CHANGED_EVENT, &HostStateChanged { scopes });
-            }
-            json_response(200, value, origin.as_deref())
+        Ok(value) => json_response(200, value, origin.as_deref()),
+        Err(error) => {
+            let mut body = json!(error);
+            body["error"] = Value::String(error.message);
+            json_response(400, body, origin.as_deref())
         }
-        Err(error) => json_response(400, json!({ "error": error }), origin.as_deref()),
     }
+}
+
+/// Routines must run before any browser connects. Bootstrapping startup apps
+/// is what starts the scheduler, so do it here when routines exist.
+pub(crate) async fn start_background_routines(host: Arc<crate::Host>) -> Result<(), String> {
+    if crate::routines::list(&host.routines)?.is_empty() {
+        return Ok(());
+    }
+    crate::bootstrap_startup_apps(crate::HostState::direct(&host)).await
 }
 
 pub fn run_from_env() -> Result<(), String> {
@@ -1467,7 +1884,7 @@ pub fn run_from_env() -> Result<(), String> {
     )?;
     crate::portable::apply_pending(&host_paths)?;
     crate::profile_migration::run(&host_paths)?;
-    crate::system_reset::apply_pending(&host_paths)?;
+    let reset_applied = crate::system_reset::apply_pending(&host_paths)?;
     if std::env::var_os("KESTRAL_WORKER_RESOURCE_DIR").is_none() {
         if let Some(resource_dir) = std::env::var_os("HOST_RESOURCE_DIR") {
             std::env::set_var("KESTRAL_WORKER_RESOURCE_DIR", resource_dir);
@@ -1488,17 +1905,20 @@ pub fn run_from_env() -> Result<(), String> {
             .map_err(|error| error.to_string())?,
     ));
     let events = Arc::new(RemoteEventHub::default());
+    let sources = Arc::new(ApprovalSources::default());
     let chrome = Arc::new(RemoteChrome {
+        sources: sources.clone(),
         pending: pending.clone(),
         notices: notices.clone(),
         events: events.clone(),
         next_request_id: AtomicU64::new(0),
     });
     let host = crate::build_host_with_lock(host_paths, profile_lock, chrome, pending, notices)?;
+    host.completed_reset.record(reset_applied);
+    sources.attach(host.file_resources.clone());
     let oauth_events = events.clone();
-    host.oauth.set_publisher(Arc::new(move |event| {
-        oauth_events.publish(CHROME_OAUTH_EVENT, event)
-    }))?;
+    host.oauth
+        .set_publisher(Arc::new(move |event| oauth_events.publish_oauth(event)))?;
     let state = Arc::new(ServerState {
         host,
         events,
@@ -1519,6 +1939,12 @@ pub fn run_from_env() -> Result<(), String> {
             .local_addr()
             .map_err(|error| format!("read remote API listen address failed: {error}"))?;
         eprintln!("Kestral backend listening on http://{local_addr}");
+        let host = state.host.clone();
+        tokio::spawn(async move {
+            if let Err(error) = start_background_routines(host).await {
+                eprintln!("Background routine startup failed: {error}");
+            }
+        });
         let app = Router::new().fallback(handle_request).with_state(state);
         axum::serve(listener, app)
             .await

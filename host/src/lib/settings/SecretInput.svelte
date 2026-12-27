@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { checkSecret, removeSecret, saveSecret } from "$lib/stores/config";
+  import { onMount } from "svelte";
+  import { checkSecret, credentialStoreProblem, removeSecret, saveSecret } from "$lib/stores/config";
   import {
     secretInputPlaceholder,
     secretStatusAfterClear,
@@ -16,12 +17,27 @@
     checkStored?: () => Promise<boolean>;
     saveStored?: (value: string) => Promise<void>;
     clearStored?: () => Promise<void>;
+    /** Lets an enclosing form include a typed key in its own Save. */
+    value?: string;
+    onStored?: () => void;
+    /** Why "Save key" cannot be used yet, for example a missing name. */
+    saveBlocked?: boolean;
   }
 
-  let { owner, secretName, label, checkStored, saveStored, clearStored }: Props = $props();
+  let {
+    owner,
+    secretName,
+    label,
+    checkStored,
+    saveStored,
+    clearStored,
+    value = $bindable(""),
+    onStored,
+    saveBlocked = false,
+  }: Props = $props();
   const inputId = $derived(`secret-${owner}-${secretName}`);
 
-  let value = $state("");
+  let storeProblem = $state<string | null>(null);
   let status = $state<SecretStatus>("checking");
   let saving = $state(false);
   let clearing = $state(false);
@@ -61,14 +77,24 @@
       });
   });
 
+  // Say that nothing can be stored before anyone types a key. A host that
+  // cannot answer leaves the field usable; saving then reports its own error.
+  onMount(() => {
+    void Promise.resolve()
+      .then(credentialStoreProblem)
+      .then((problem) => (storeProblem = problem ?? null))
+      .catch(() => {});
+  });
+
   async function submit(event: SubmitEvent) {
     event.preventDefault();
-    if (saving || clearing || value.trim() === "") return;
+    if (saving || clearing || saveBlocked || value.trim() === "") return;
     saving = true;
     error = null;
     try {
       await (saveStored ? saveStored(value) : saveSecret(owner, secretName, value));
       value = "";
+      onStored?.();
       await refreshStatus("save", ++secretRequestId);
     } catch (failure) {
       status = "error";
@@ -116,11 +142,21 @@
       <span>{label}</span>
       <span class="status {status}">{secretStatusLabel(status)}</span>
     </span>
-    <input id={inputId} bind:value={value} type="password" placeholder={secretInputPlaceholder(status)} />
+    <input
+      id={inputId}
+      bind:value={value}
+      type="password"
+      placeholder={secretInputPlaceholder(status)}
+      disabled={storeProblem !== null}
+    />
   </label>
-  <p class="note">Stored in your operating system credential vault. The host keeps status only.</p>
+  {#if storeProblem}
+    <p class="unavailable" role="alert">{storeProblem}</p>
+  {:else}
+    <p class="note">Stored in your operating system credential vault. The host keeps status only.</p>
+  {/if}
   <div class="actions">
-    <button type="submit" disabled={saving || clearing || value.trim() === ""}>Save key</button>
+    <button type="submit" disabled={saving || clearing || saveBlocked || value.trim() === ""}>Save key</button>
     {#if confirmingClear}
       <span class="confirm-inline">
         Clear this key?
@@ -191,9 +227,14 @@
     color: var(--color-warning-text);
     font-size: 0.85rem;
   }
+  .unavailable {
+    margin: 0;
+    color: var(--color-danger-text);
+    font-size: 0.85rem;
+  }
   .note {
     margin: 0;
-    color: var(--color-warning-text);
+    color: var(--color-text-muted);
     font-size: 0.85rem;
   }
   input {

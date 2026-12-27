@@ -1,0 +1,151 @@
+{
+  "format_version": 1,
+  "id": "com.ma-zierl.scoped-memory",
+  "version": "0.1.1",
+  "display_name": "Scoped Memory",
+  "description": "Local full-text recall of approved artifact copies by namespace. Next step: open Artifacts and choose Add to memory.",
+  "license": "MIT",
+  "min_host_version": "0.1.0-alpha.1",
+  "manifest": {
+    "capabilities": [
+      {
+        "name": "memory.put",
+        "description": "Index an approved artifact in this namespace. Shared views require a released identity summary.",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "x-kestral-memory-v1": true,
+          "required": [
+            "namespace",
+            "artifact_id"
+          ],
+          "properties": {
+            "namespace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9._-]+$"
+            },
+            "artifact_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          }
+        },
+        "effect": "local-write"
+      },
+      {
+        "name": "memory.query",
+        "description": "Find indexed facts and their original Run and artifact IDs by keywords.",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "x-kestral-memory-v1": true,
+          "required": [
+            "namespace",
+            "query"
+          ],
+          "properties": {
+            "namespace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9._-]+$"
+            },
+            "query": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          }
+        },
+        "effect": "read-only"
+      },
+      {
+        "name": "memory.summarize",
+        "description": "Return an extractive digest of matching facts with sources.",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "x-kestral-memory-v1": true,
+          "required": [
+            "namespace",
+            "query"
+          ],
+          "properties": {
+            "namespace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9._-]+$"
+            },
+            "query": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          }
+        },
+        "effect": "read-only"
+      },
+      {
+        "name": "memory.delete",
+        "description": "Remove an indexed copy by source artifact ID.",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "x-kestral-memory-v1": true,
+          "required": [
+            "namespace",
+            "artifact_id"
+          ],
+          "properties": {
+            "namespace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9._-]+$"
+            },
+            "artifact_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          }
+        },
+        "effect": "destructive"
+      }
+    ],
+    "surfaces": [],
+    "grant_requests": []
+  },
+  "backend": {
+    "kind": "mcp-stdio",
+    "authority_mode": "unsandboxed",
+    "command": "node",
+    "args": [
+      "backend/server.mjs"
+    ]
+  },
+  "data": {
+    "kind": "versioned",
+    "format_version": 1,
+    "migration": {
+      "protocol_version": 1,
+      "command": "node",
+      "entry": "backend/migrate.mjs",
+      "args": [
+        "backend/migrate.mjs"
+      ],
+      "transitions": []
+    }
+  },
+  "integrity": {
+    "algorithm": "sha256",
+    "assets": {
+      "backend/server.mjs": "sha256-e1891885c31db8312d5034c953aeefc6d95088cf4b066ff0f037c55b22152025",
+      "backend/migrate.mjs": "sha256-a3636a3b2538932eb00b4d620216ec043330caf0158d99e49789adadfc65cb51"
+    }
+  }
+}

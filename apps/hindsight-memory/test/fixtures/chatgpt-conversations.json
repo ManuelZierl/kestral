@@ -1,0 +1,188 @@
+[
+ {
+  "id": "conv-hike",
+  "conversation_id": "conv-hike",
+  "title": "Planning a hiking trip",
+  "create_time": 1709370000.5,
+  "update_time": 1709373600.25,
+  "current_node": "m4",
+  "mapping": {
+   "root": {
+    "id": "root",
+    "message": null,
+    "parent": null,
+    "children": [
+     "m0"
+    ]
+   },
+   "m0": {
+    "id": "m0",
+    "message": {
+     "id": "m0",
+     "author": {
+      "role": "system"
+     },
+     "create_time": null,
+     "content": {
+      "content_type": "text",
+      "parts": [
+       ""
+      ]
+     },
+     "metadata": {
+      "is_visually_hidden_from_conversation": true
+     }
+    },
+    "parent": "root",
+    "children": [
+     "m1"
+    ]
+   },
+   "m1": {
+    "id": "m1",
+    "message": {
+     "id": "m1",
+     "author": {
+      "role": "user"
+     },
+     "create_time": 1709370001,
+     "content": {
+      "content_type": "text",
+      "parts": [
+       "I want to hike in Yosemite in May. I am vegetarian, please plan food accordingly."
+      ]
+     },
+     "metadata": {}
+    },
+    "parent": "m0",
+    "children": [
+     "m2",
+     "m2b"
+    ]
+   },
+   "m2b": {
+    "id": "m2b",
+    "message": {
+     "id": "m2b",
+     "author": {
+      "role": "assistant"
+     },
+     "create_time": 1709370002,
+     "content": {
+      "content_type": "text",
+      "parts": [
+       "(regenerated draft that was not kept)"
+      ]
+     },
+     "metadata": {}
+    },
+    "parent": "m1",
+    "children": []
+   },
+   "m2": {
+    "id": "m2",
+    "message": {
+     "id": "m2",
+     "author": {
+      "role": "assistant"
+     },
+     "create_time": 1709370003,
+     "content": {
+      "content_type": "text",
+      "parts": [
+       "Great choice. Here is a vegetarian meal plan for the Mist Trail."
+      ]
+     },
+     "metadata": {}
+    },
+    "parent": "m1",
+    "children": [
+     "m3"
+    ]
+   },
+   "m3": {
+    "id": "m3",
+    "message": {
+     "id": "m3",
+     "author": {
+      "role": "user"
+     },
+     "create_time": 1709370100,
+     "content": {
+      "content_type": "multimodal_text",
+      "parts": [
+       {
+        "content_type": "image_asset_pointer",
+        "asset_pointer": "file-service://file-trailmap"
+       },
+       "Here is the trail map I will use."
+      ]
+     },
+     "metadata": {
+      "attachments": [
+       {
+        "id": "file-trailmap",
+        "name": "trail-map.png",
+        "mime_type": "image/png"
+       }
+      ]
+     }
+    },
+    "parent": "m2",
+    "children": [
+     "m4"
+    ]
+   },
+   "m4": {
+    "id": "m4",
+    "message": {
+     "id": "m4",
+     "author": {
+      "role": "assistant"
+     },
+     "create_time": 1709370200,
+     "content": {
+      "content_type": "text",
+      "parts": [
+       "The map shows the Half Dome cables route."
+      ]
+     },
+     "metadata": {}
+    },
+    "parent": "m3",
+    "children": []
+   }
+  }
+ },
+ {
+  "id": "conv-broken",
+  "title": "Broken record without mapping"
+ },
+ {
+  "id": "conv-empty",
+  "title": "Only system",
+  "create_time": 1709000000,
+  "update_time": 1709000000,
+  "current_node": "s1",
+  "mapping": {
+   "s1": {
+    "id": "s1",
+    "message": {
+     "id": "s1",
+     "author": {
+      "role": "system"
+     },
+     "content": {
+      "content_type": "text",
+      "parts": [
+       "system"
+      ]
+     },
+     "metadata": {}
+    },
+    "parent": null,
+    "children": []
+   }
+  }
+ }
+]

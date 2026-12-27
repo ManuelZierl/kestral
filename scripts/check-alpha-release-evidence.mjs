@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { desktopPerformance } from "./desktop-performance.mjs";
 
 const COMMIT = /^[0-9a-f]{40}$/;
 const SHA256 = /^sha256-[0-9a-f]{64}$/;
@@ -178,6 +179,11 @@ export function validateEvidenceReport(report, promotion, hostVersion, { require
     }
     if (decision !== "APPROVE") fail("complete mode requires final decision APPROVE");
     if (!releaseCommit) fail("complete mode requires --release-commit with a full 40-hex commit");
+    // The published first alpha explicitly lacks numeric desktop observations.
+    if (hostVersion !== "0.1.0-alpha.1") {
+      const desktop = desktopPerformance(sections["Performance Baseline And Ceilings"], hostVersion);
+      return { testedCoreCommit, decision, desktop };
+    }
   }
   return { testedCoreCommit, decision };
 }
@@ -213,6 +219,7 @@ async function main() {
     readFile("release/promoted-apps.json", "utf8").then(JSON.parse),
   ]);
   const result = validateEvidenceReport(report, promotion, packageDocument.version, { requireComplete, releaseCommit });
+  if (result.desktop) console.log(JSON.stringify(result.desktop, null, 2));
   console.log(`Validated release evidence structure for ${packageDocument.version}${requireComplete ? ` at tested core ${result.testedCoreCommit}` : " (pending allowed)"}.`);
 }
 

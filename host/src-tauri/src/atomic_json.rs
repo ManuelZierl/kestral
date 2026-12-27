@@ -20,10 +20,7 @@ pub(crate) trait AtomicFileWriter: Send + Sync {
     /// leave the directory still pointing at the pre-rename file, so a store
     /// that reported a successful write comes back stale.
     ///
-    /// Defaults to a no-op: test doubles have nothing to sync, and
-    /// [`FileKernelStateStore`](crate::kernel_state::FileKernelStateStore)
-    /// deliberately opts out so it can report a failed sync as an
-    /// indeterminate (rather than failed) commit.
+    /// Defaults to a no-op: test doubles have nothing to sync.
     fn sync_parent_dir(&self, path: &Path) -> io::Result<()> {
         let _ = path;
         Ok(())
@@ -108,7 +105,7 @@ where
     parse_document(file, path, label).map(Some)
 }
 
-fn restrict_existing_file(file: &fs::File, label: &str) -> Result<(), String> {
+pub(crate) fn restrict_existing_file(file: &fs::File, label: &str) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -176,7 +173,7 @@ where
     })
 }
 
-fn temporary_path(path: &Path) -> PathBuf {
+pub(crate) fn temporary_path(path: &Path) -> PathBuf {
     let file_name = path.file_name().unwrap_or_default().to_string_lossy();
     path.with_file_name(format!(".{file_name}.{}.tmp", Uuid::new_v4()))
 }

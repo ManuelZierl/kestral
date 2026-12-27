@@ -2,6 +2,7 @@
   import type { InstalledApp } from "$lib/api";
   import { standaloneSurfaces } from "$lib/apps/standaloneSurfaces";
   import JsonSchemaForm from "$lib/settings/JsonSchemaForm.svelte";
+  import SecretInput from "$lib/settings/SecretInput.svelte";
   import { supportsJsonSchemaForm } from "$lib/settings/jsonSchemaFormModel";
   import { appConfigEntry, hostConfig, saveAppConfig } from "$lib/stores/config";
   import { activeAppId, currentTab } from "$lib/stores/hostState";
@@ -12,6 +13,7 @@
 
   let { app }: Props = $props();
   let entry = $derived(appConfigEntry($hostConfig, app.manifest.app_id));
+  let connectors = $derived(app.manifest.connectors.filter((connector) => connector.secret_names.length > 0));
   let hasStandaloneSurface = $derived(standaloneSurfaces(app.manifest).length > 0);
 
   function openApp() {
@@ -48,9 +50,19 @@
         </div>
       {/if}
     </div>
-  {:else}
-    <p class="empty">This app has no configurable settings.</p>
   {/each}
+  {#each connectors as connector (connector.name)}
+    <div class="config-block credentials">
+      <h4>{connector.name} credentials</h4>
+      <p>{connector.description}</p>
+      {#each connector.secret_names as secretName (secretName)}
+        <SecretInput owner={app.manifest.app_id} {secretName} label={secretName} />
+      {/each}
+    </div>
+  {/each}
+  {#if app.manifest.config_declarations.length === 0 && connectors.length === 0}
+    <p class="empty">This app has no configurable settings.</p>
+  {/if}
 </section>
 
 <style>
@@ -77,6 +89,10 @@
   }
   .config-block {
     margin-top: 0.9rem;
+  }
+  .credentials {
+    display: grid;
+    gap: 0.65rem;
   }
   .structured-settings {
     display: grid;

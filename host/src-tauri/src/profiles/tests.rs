@@ -223,6 +223,73 @@ fn running_profile_cannot_be_deleted_after_next_launch_selection_changes() {
 }
 
 #[test]
+fn indeterminate_transition_blocks_mutations_until_restart() {
+    let root = temp_root("pending-transition");
+    let mut registry = ProfileRegistryService::open(root.clone()).unwrap();
+    let inactive = registry
+        .create_clean_profile("Work".into(), "work".into())
+        .unwrap();
+    registry.select_profile_by_slug("default").unwrap();
+    registry.writer = Arc::new(FailingAtomicFileWriter::new(
+        FailingFileOperation::SyncParent,
+    ));
+    let error = registry
+        .create_clean_profile("New".into(), "new".into())
+        .unwrap_err();
+    assert!(error.contains("indeterminate"), "{error}");
+    let path = super::transition_path(&root);
+    let marker = std::fs::read(&path).unwrap();
+    registry.writer = super::standard_writer();
+    for error in [
+        registry
+            .create_clean_profile("Other".into(), "other".into())
+            .unwrap_err(),
+        registry.select_profile_by_slug("work").unwrap_err(),
+        registry
+            .delete_profile(&inactive.profile.profile_id, "default")
+            .unwrap_err(),
+    ] {
+        assert!(error.contains("transition pending"), "{error}");
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), marker);
+    drop(registry);
+    let mut recovered = ProfileRegistryService::open(root).unwrap();
+    assert!(!path.exists());
+    recovered.select_profile_by_slug("work").unwrap();
+}
+
+#[test]
+fn failed_import_cleanup_retains_the_marker_and_unidentified_data() {
+    let root = temp_root("failed-import-cleanup");
+    let mut registry = ProfileRegistryService::open(root.clone()).unwrap();
+    let mut staged = None;
+    registry
+        .create_imported_profile("Import".into(), "import".into(), |profile| {
+            staged = Some(profile.root.clone());
+            std::fs::rename(
+                super::profile_identity_path(&profile.root),
+                profile.root.join("saved"),
+            )
+            .unwrap();
+            Err("populate failed".into())
+        })
+        .unwrap_err();
+    let staged = staged.unwrap();
+    let path = super::transition_path(&root);
+    let marker = std::fs::read(&path).unwrap();
+    assert!(registry
+        .create_clean_profile("Other".into(), "other".into())
+        .is_err());
+    drop(registry);
+    assert!(ProfileRegistryService::open(root.clone()).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), marker);
+    std::fs::rename(staged.join("saved"), super::profile_identity_path(&staged)).unwrap();
+    ProfileRegistryService::open(root).unwrap();
+    assert!(!staged.exists());
+    assert!(!path.exists());
+}
+
+#[test]
 fn startup_removes_root_from_interrupted_uncommitted_create() {
     let root = temp_root("recover-create");
     let registry = ProfileRegistryService::open(root.clone()).unwrap();

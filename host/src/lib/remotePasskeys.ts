@@ -104,20 +104,22 @@ export function authenticationCredentialToJson(credential: PublicKeyCredential):
   };
 }
 
-export async function createPasskey(challenge: unknown): Promise<unknown> {
+export async function createPasskey(challenge: unknown, signal: AbortSignal): Promise<unknown> {
   requirePasskeys();
-  const credential = await navigator.credentials.create(
-    creationOptionsFromJson(challenge as CreationChallenge),
-  );
+  const credential = await navigator.credentials.create({
+    ...creationOptionsFromJson(challenge as CreationChallenge),
+    signal,
+  });
   if (!(credential instanceof PublicKeyCredential)) throw new Error("Passkey creation returned no credential");
   return registrationCredentialToJson(credential);
 }
 
-export async function getPasskey(challenge: unknown): Promise<unknown> {
+export async function getPasskey(challenge: unknown, signal: AbortSignal): Promise<unknown> {
   requirePasskeys();
-  const credential = await navigator.credentials.get(
-    requestOptionsFromJson(challenge as RequestChallenge),
-  );
+  const credential = await navigator.credentials.get({
+    ...requestOptionsFromJson(challenge as RequestChallenge),
+    signal,
+  });
   if (!(credential instanceof PublicKeyCredential)) throw new Error("Passkey sign-in returned no credential");
   return authenticationCredentialToJson(credential);
 }

@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
+  import { startAddressSync } from "$lib/shell/address";
   import AppsPage from "$lib/apps/AppsPage.svelte";
   import ChatSurface from "$lib/chat/ChatSurface.svelte";
   import HostShell from "$lib/shell/HostShell.svelte";
@@ -18,15 +19,24 @@
     initializeHost,
     shellError,
     startPolling,
-    stopPolling,
+    disconnectWorkspace,
+    hostInitialized,
     type Tab,
   } from "$lib/stores/hostState";
+  import { workspaceSession } from "$lib/stores/workspace";
 
   let mounted = $state(false);
   const connected = $derived(!needsRemoteConnection() || $remoteConnectionAuthenticated);
 
+  $effect(() => {
+    if (connected && $hostInitialized) return untrack(() => startAddressSync());
+  });
+
   onMount(() => {
     let active = true;
+    const unsubscribe = remoteConnectionAuthenticated.subscribe((authenticated) => {
+      if (needsRemoteConnection() && !authenticated) disconnectWorkspace();
+    });
     void (async () => {
       if (needsRemoteConnection()) await restoreRemoteConnection();
       if (!active) return;
@@ -34,7 +44,8 @@
     })();
     return () => {
       active = false;
-      stopPolling();
+      unsubscribe();
+      disconnectWorkspace();
     };
   });
 
@@ -43,8 +54,9 @@
   }
 
   async function hostReady() {
+    const session = workspaceSession();
     await initializeHost();
-    startPolling();
+    if (session === workspaceSession() && connected) startPolling();
   }
 
   function selectTab(tab: Tab) {

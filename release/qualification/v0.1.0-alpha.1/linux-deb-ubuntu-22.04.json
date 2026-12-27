@@ -1,0 +1,265 @@
+{
+  "format": "kestral-qualification-v1",
+  "scenario": "linux-deb",
+  "recorded_at": "2026-12-22T15:35:54.001Z",
+  "result": "passed",
+  "artifact": {
+    "name": "kestral-0.1.0-alpha.1-linux-x86_64.deb",
+    "sha256": "7a42c0fc51eeac1b84e052f5524fd3d59a1d47da6774e455d95738bb31a5e2db",
+    "source": "published GitHub release v0.1.0-alpha.1"
+  },
+  "run": {
+    "url": "https://github.com/ManuelZierl/kestral/actions/runs/51097398192/attempts/1",
+    "harness_commit": "e7fa4495f8257a9b662266bacbd5395a623092c0",
+    "runner_image": "ubuntu24",
+    "runner_image_version": "20261129.29.1",
+    "runner_arch": "X64"
+  },
+  "environment": {
+    "os": "Ubuntu 22.04.5 LTS",
+    "kernel": "7.0.0-1020-azure",
+    "architecture": "amd64",
+    "apt": "apt 2.4.15 (amd64)",
+    "kind": "disposable container from the official Ubuntu image; no desktop session or systemd",
+    "account": {
+      "name": "qualifier",
+      "uid": 1000,
+      "groups": "qualifier",
+      "sudo": "apt only"
+    },
+    "packages_before": 102
+  },
+  "root_boundaries": [
+    {
+      "command": "sudo apt install ./kestral-0.1.0-alpha.1-linux-x86_64.deb",
+      "reason": "unpacks the package below /usr and installs its dependencies"
+    },
+    {
+      "command": "sudo apt remove kestral",
+      "reason": "deletes the packaged files"
+    },
+    {
+      "command": "sudo apt purge kestral",
+      "reason": "same files as remove; the package has no system configuration"
+    }
+  ],
+  "checks": [
+    {
+      "name": "package contents requested of root",
+      "observed": {
+        "control_members": [
+          "control",
+          "md5sums"
+        ],
+        "maintainer_scripts": [],
+        "configuration_files": false,
+        "depends": "libwebkit2gtk-4.1-0, libgtk-3-0",
+        "files": [
+          "/usr/bin/kestral",
+          "/usr/bin/host-server",
+          "/usr/lib/Kestral/provider-worker/worker.mjs",
+          "/usr/lib/Kestral/provider-worker/runtime/LICENSE",
+          "/usr/lib/Kestral/provider-worker/runtime/node",
+          "/usr/lib/Kestral/THIRD-PARTY-NOTICES.txt",
+          "/usr/share/icons/hicolor/32x32/apps/kestral.png",
+          "/usr/share/icons/hicolor/256x256@2/apps/kestral.png",
+          "/usr/share/icons/hicolor/128x128/apps/kestral.png",
+          "/usr/share/applications/Kestral.desktop"
+        ],
+        "outside_usr": [],
+        "setuid_setgid_or_world_writable": [],
+        "not_owned_by_root": [],
+        "services_or_autostart": []
+      }
+    },
+    {
+      "name": "install without sudo is refused",
+      "observed": {
+        "command": "apt install ./kestral-0.1.0-alpha.1-linux-x86_64.deb",
+        "exit": 100,
+        "message": [
+          "E: Could not open lock file /var/lib/dpkg/lock-frontend - open (13: Permission denied)",
+          "E: Unable to acquire the dpkg frontend lock (/var/lib/dpkg/lock-frontend), are you root?"
+        ]
+      }
+    },
+    {
+      "name": "install with sudo",
+      "observed": {
+        "command": "sudo apt install ./kestral-0.1.0-alpha.1-linux-x86_64.deb",
+        "kestral_files": 10,
+        "dependency_packages": 269,
+        "generated_files": 1557,
+        "generated_files_mentioning_kestral": [
+          "/usr/share/icons/hicolor/icon-theme.cache"
+        ],
+        "setuid_files_from_dependencies": [
+          {
+            "path": "/usr/bin/fusermount3",
+            "package": "fuse3"
+          },
+          {
+            "path": "/usr/bin/pkexec",
+            "package": "pkexec"
+          },
+          {
+            "path": "/usr/lib/dbus-1.0/dbus-daemon-launch-helper",
+            "package": "dbus"
+          },
+          {
+            "path": "/usr/libexec/polkit-agent-helper-1",
+            "package": "polkitd"
+          }
+        ],
+        "apt_notices": []
+      }
+    },
+    {
+      "name": "declared dependencies resolve every shared library",
+      "observed": [
+        "/usr/bin/kestral",
+        "/usr/bin/host-server",
+        "/usr/lib/Kestral/provider-worker/runtime/node"
+      ]
+    },
+    {
+      "name": "Kestral runs without sudo rights",
+      "observed": "sudo permission removed from qualifier before the first launch"
+    },
+    {
+      "name": "operating-system user",
+      "observed": {
+        "name": "qualifier",
+        "uid": 1000
+      }
+    },
+    {
+      "name": "first launch reaches a usable Chat composer",
+      "observed": {
+        "ms": 1002.8485219999999,
+        "permissionReviews": 1
+      }
+    },
+    {
+      "name": "bundled apps are installed",
+      "observed": [
+        "Chat",
+        "LLM Provider",
+        "Artifacts",
+        "Permissions",
+        "File Broker"
+      ]
+    },
+    {
+      "name": "navigation",
+      "observed": "Apps, Artifacts, System and Settings opened"
+    },
+    {
+      "name": "provider credential is stored by the operating system",
+      "observed": {
+        "store": "Secret Service (gnome-keyring)",
+        "entries": [
+          "attribute.username = secret-2a0cd477772e5814abb405ed3af3313df167b75e4ddbe271f2ca3dc5a7d64f9d"
+        ]
+      }
+    },
+    {
+      "name": "provider answers through Chat with the stored credential",
+      "observed": {
+        "authorized": 1,
+        "refused": 0
+      }
+    },
+    {
+      "name": "credential value is absent from every profile file",
+      "observed": "/home/qualifier/.config/com.ma-zierl.host"
+    },
+    {
+      "name": "restart keeps permissions, conversation, provider and credential",
+      "observed": {
+        "ms": 658.7388840000003,
+        "permissionReviews": 0
+      }
+    },
+    {
+      "name": "desktop menu entry opens the Kestral window",
+      "observed": {
+        "entry": "/usr/share/applications/Kestral.desktop",
+        "executable": "/usr/bin/kestral",
+        "process_user": "qualifier"
+      }
+    },
+    {
+      "name": "sudo apt remove kestral",
+      "observed": {
+        "package_state": "not known to dpkg",
+        "application_files_left": [],
+        "retained_profile": {
+          "directories": [
+            "/home/qualifier/.config/com.ma-zierl.host",
+            "/home/qualifier/.local/share/com.ma-zierl.host"
+          ],
+          "files": 18,
+          "unchanged": true
+        }
+      }
+    },
+    {
+      "name": "operating-system user",
+      "observed": {
+        "name": "qualifier",
+        "uid": 1000
+      }
+    },
+    {
+      "name": "retained profile opens with its conversation, provider and credential",
+      "observed": {
+        "ms": 772.330965,
+        "permissionReviews": 0
+      }
+    },
+    {
+      "name": "Clear key removes the credential from the operating-system store",
+      "observed": "no Kestral entry remains"
+    },
+    {
+      "name": "sudo apt purge kestral",
+      "observed": {
+        "package_state": "not known to dpkg",
+        "application_files_left": [],
+        "retained_profile": {
+          "directories": [
+            "/home/qualifier/.config/com.ma-zierl.host",
+            "/home/qualifier/.local/share/com.ma-zierl.host"
+          ],
+          "files": 18,
+          "unchanged": true
+        }
+      }
+    },
+    {
+      "name": "traces after purge",
+      "observed": {
+        "kestral_named_paths": [],
+        "generated_files_mentioning_kestral": [],
+        "dependency_packages_still_installed": 269,
+        "mentions_in_package_manager_logs": [
+          "/var/log/dpkg.log",
+          "/var/log/apt/history.log",
+          "/var/log/apt/term.log"
+        ]
+      }
+    },
+    {
+      "name": "retained profile is deleted by the user without root",
+      "observed": [
+        "/home/qualifier/.config/com.ma-zierl.host",
+        "/home/qualifier/.local/share/com.ma-zierl.host"
+      ]
+    }
+  ],
+  "not_verified": [
+    "A physical desktop with a compositor, GPU acceleration or a graphical software installer.",
+    "Real provider accounts; the provider is a loopback fixture with a disposable credential."
+  ]
+}

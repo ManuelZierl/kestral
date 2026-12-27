@@ -34,12 +34,12 @@ pub(crate) fn invocation_data_scope(
     capability: &CapabilityRef,
     input: &JsonObject,
 ) -> DataScope {
-    managed_data_invocation_data_scope(kernel, capability, input)
+    declared_invocation_data_scope(kernel, capability, input)
         .or_else(|| crate::artifacts_app::invocation_data_scope(kernel, holder, capability, input))
         .unwrap_or_else(|| crate::file_resources::invocation_data_scope(capability, input))
 }
 
-fn managed_data_invocation_data_scope(
+fn declared_invocation_data_scope(
     kernel: &Kernel,
     capability: &CapabilityRef,
     input: &JsonObject,
@@ -50,6 +50,12 @@ fn managed_data_invocation_data_scope(
         .capabilities
         .iter()
         .find(|declaration| declaration.name == capability.capability)?;
+    if crate::memory_contract::enabled(&declaration.input_schema) {
+        return Some(
+            crate::memory_contract::scope(capability.capability.as_str(), input)
+                .unwrap_or(DataScope::None),
+        );
+    }
     if let Some(annotation) = declaration.input_schema.get(MANAGED_DATA_EXPORT_ANNOTATION) {
         let Some(collection) = annotation
             .as_object()
@@ -135,16 +141,18 @@ pub fn capability_view_to_tool_def_named(view: &CapabilityUseView, name: String)
         .iter()
         .map(|authorization| authorization.data_scope.clone())
         .collect::<Vec<_>>();
+    let mut parameters = crate::file_resources::constrain_tool_schema_to_grants(
+        &capability,
+        &view.input_schema,
+        &data_scopes,
+    );
+    crate::memory_contract::constrain(&mut parameters, &data_scopes);
     ToolDefinition {
         type_: "function".into(),
         function: ToolFunction {
             name,
             description: format!("[{}] {}", view.provider_display_name, view.description),
-            parameters: crate::file_resources::constrain_tool_schema_to_grants(
-                &capability,
-                &view.input_schema,
-                &data_scopes,
-            ),
+            parameters,
         },
     }
 }

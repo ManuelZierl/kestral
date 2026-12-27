@@ -2,6 +2,7 @@
   import type { JsonObject } from "$lib/api";
   import {
     collectJsonObject,
+    neededFor,
     schemaFields,
     toInputValue,
   } from "$lib/settings/jsonSchemaFormModel";
@@ -20,6 +21,7 @@
   let saving = $state(false);
   let saved = $state(false);
   let loadedValue = "";
+  let fields = $derived(schemaFields(schema));
 
   $effect(() => {
     const nextValue = JSON.stringify([schema, initialValue]);
@@ -67,7 +69,7 @@
 </script>
 
 <form onsubmit={submit}>
-  {#each schemaFields(schema) as field}
+  {#each fields as field}
     <label class:boolean={field.type === "boolean"}>
       {#if field.type === "boolean"}
         <input
@@ -79,13 +81,27 @@
         <span>{field.title}</span>
       {:else}
         <span>{field.title}</span>
-        {#if field.type === "string" && field.input === "multiline"}
+        {#if field.options}
+          <select
+            value={values[field.name]}
+            onchange={(event) => updateValue(field.name, event.currentTarget.value)}
+            required={field.required}
+          >
+            {#if !field.options.includes(values[field.name])}
+              <option value={values[field.name]}>{values[field.name] || "Choose…"}</option>
+            {/if}
+            {#each field.options as option (option)}
+              <option value={option}>{option}</option>
+            {/each}
+          </select>
+        {:else if field.type === "string" && field.input === "multiline"}
           <textarea
             minlength={field.minLength}
             maxlength={field.maxLength}
             value={values[field.name]}
             oninput={(event) => updateValue(field.name, event.currentTarget.value)}
             required={field.required && field.type !== "string"}
+            aria-required={neededFor(field, fields, values) !== null || undefined}
           ></textarea>
         {:else}
           <input
@@ -98,6 +114,7 @@
             value={values[field.name]}
             oninput={(event) => updateValue(field.name, event.currentTarget.value)}
             required={field.required && field.type !== "string"}
+            aria-required={neededFor(field, fields, values) !== null || undefined}
           />
         {/if}
       {/if}
@@ -141,6 +158,7 @@
     height: 1.1rem;
   }
   input,
+  select,
   textarea {
     border: 1px solid var(--color-border-strong);
     border-radius: 10px;

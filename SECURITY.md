@@ -2,10 +2,8 @@
 
 ## Supported versions
 
-Kestral is preparing its first public release. Before `v0.1.0-alpha.1` is
-published, no development revision is supported as a stable security baseline.
-After publication, only the latest public prerelease is supported while the
-project remains in alpha.
+Only the latest public prerelease is supported while the project remains in
+alpha. Older prereleases and development revisions receive no security fixes.
 
 Alpha support means confirmed vulnerabilities will be assessed and fixed when
 practical. It does not imply production readiness, a response-time guarantee,

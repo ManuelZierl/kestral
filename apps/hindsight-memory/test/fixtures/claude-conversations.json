@@ -1,0 +1,49 @@
+[
+ {
+  "uuid": "c-garden",
+  "name": "Balcony garden",
+  "created_at": "2024-05-01T08:00:00.000000Z",
+  "updated_at": "2024-05-01T09:30:00.000000Z",
+  "chat_messages": [
+   {
+    "uuid": "cm1",
+    "text": "My balcony faces north. What herbs survive shade?",
+    "content": [
+     {
+      "type": "text",
+      "text": "My balcony faces north. What herbs survive shade?"
+     }
+    ],
+    "sender": "human",
+    "created_at": "2024-05-01T08:00:00.000000Z",
+    "attachments": [
+     {
+      "file_name": "balcony.txt",
+      "file_type": "text/plain",
+      "extracted_content": "2m x 1m"
+     }
+    ],
+    "files": []
+   },
+   {
+    "uuid": "cm2",
+    "text": "Mint, parsley and chives tolerate shade well.",
+    "content": [
+     {
+      "type": "text",
+      "text": "Mint, parsley and chives tolerate shade well."
+     }
+    ],
+    "sender": "assistant",
+    "created_at": "2024-05-01T08:01:00.000000Z",
+    "attachments": [],
+    "files": []
+   }
+  ]
+ },
+ {
+  "uuid": "c-bad",
+  "name": "Missing messages"
+ },
+ "not even an object"
+]
