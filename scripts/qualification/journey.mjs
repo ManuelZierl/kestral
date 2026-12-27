@@ -113,7 +113,7 @@ const openProviders = async (app) => {
   await app.click("Model providers", ".settings-nav button");
 };
 
-async function chat(app, text, reply) {
+async function chat(app, text, reply, { newProvider = false } = {}) {
   await openChat(app);
   await app.waitFor(`(() => {
     const composer = document.querySelector('textarea[aria-label="chat message"]');
@@ -123,6 +123,8 @@ async function chat(app, text, reply) {
     return true;
   })()`, "the Chat composer");
   await app.click("send message");
+  // Chat asks once per provider. A later question would leave the reply waiting.
+  if (newProvider) await app.click("Grant permission", ".chrome-dialog button");
   await app.waitForText(reply, 60_000);
   // Credential changes are refused while the Run is still being finalized.
   await app.waitFor("!document.querySelector('.cancel-run')", "the Chat Run to finish");
@@ -147,6 +149,12 @@ try {
     await writeFile(join(dirname(output), "first-launch.png"), await app.screenshot());
 
     await app.click("Apps", ".nav button");
+    // Bundled apps stay folded away below the owner's own apps.
+    await app.waitFor(`(() => {
+      const bundled = document.querySelector("details.bundled-apps");
+      if (bundled && !bundled.open) bundled.querySelector("summary").click();
+      return bundled?.open;
+    })()`, "the bundled apps");
     for (const name of BUNDLED_APPS) await app.waitForText(name);
     record("bundled apps are installed", BUNDLED_APPS);
     for (const page of ["Artifacts", "System", "Settings"]) {
@@ -157,7 +165,7 @@ try {
 
     await openProviders(app);
     await app.click("Add another provider");
-    await app.fill("Profile id", "llm-provider/qualification");
+    await app.fill("Name", "qualification");
     await app.fill("Kind", "open-ai-compatible");
     await app.fill("Base URL", `http://127.0.0.1:${provider.port}/v1`);
     await app.fill("Default model", MODEL);
@@ -175,7 +183,7 @@ try {
     })()`, "Use as Chat default");
     await app.click("Save");
     await app.waitForText("Saved");
-    await chat(app, MESSAGE, "Synthetic first reply 1 ");
+    await chat(app, MESSAGE, "Synthetic first reply 1 ", { newProvider: true });
     record("provider answers through Chat with the stored credential", { ...provider.requests });
 
     await app.close();
