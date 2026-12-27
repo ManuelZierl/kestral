@@ -70,7 +70,7 @@ npm test
 The helper delegates to the dependency-free `create-kestral-app` package in
 `packages/create-kestral-app`. Its bundled template also works outside a core
 checkout: from that package directory, run `npm pack` and install the resulting
-`create-kestral-app-0.1.0-alpha.1.tgz` with `npm install --global <tarball-path>`.
+`create-kestral-app-0.1.0-alpha.2.tgz` with `npm install --global <tarball-path>`.
 Then use `create-kestral-app <directory> --id <id> --name <name>`. Registry
 publication is still a release step; these instructions do not assume an npm
 registry release exists.

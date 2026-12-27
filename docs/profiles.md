@@ -98,9 +98,10 @@ portable by the directory copy alone.
 
 Persisted formats are strict and checksummed where appropriate. Corruption or
 an unknown version fails visibly rather than silently discarding fields.
-Version `0.1.0-alpha.1` is the current pre-publication testing data shape.
-Earlier development state is not migrated and should be deleted or opened only
-with the build that created it.
+Kestral `0.1.0-alpha.2` opens profiles written by `0.1.0-alpha.1` and moves them
+forward. Copy the profile root before you update: `0.1.0-alpha.1` cannot open the
+profile afterwards. State from development builds before `0.1.0-alpha.1` is not
+migrated and should be deleted or opened only with the build that created it.
 
 On startup Kestral locks the global registry and selected profile before any
 operational store opens. A recognized forward migration stages and validates a

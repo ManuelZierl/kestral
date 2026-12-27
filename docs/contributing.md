@@ -189,8 +189,15 @@ Linux and Windows, builds both platform artifact sets, requires the complete
 matrix, writes and verifies checksums, and marks versions with `-alpha.N` or
 `-beta.N` as GitHub prereleases.
 
-Before creating a tag, run the **Release** workflow manually from the intended
-`main` commit and enter the manifest version without a `v` prefix. This
+A release needs measurements of its own files, so it starts with a candidate.
+Run the **Release** workflow manually on `develop` or `main` with **candidate**
+checked: it builds and checks everything, but accepts evidence that still says
+`PENDING`. Pass the number of that run as `run_id` to the qualification
+workflows below, then complete the evidence.
+
+Before creating a tag, run the **Release** workflow again from the intended
+`main` commit, without **candidate**, and enter the manifest version without a
+`v` prefix. This
 `workflow_dispatch` path executes validation, both platform builds, artifact
 download, matrix checks, provenance, and checksums, then retains the assembled
 release as a workflow artifact without creating a GitHub Release. Only a `v*`
@@ -202,7 +209,8 @@ artifact downloaded within that same run, not the earlier manual-run bytes.
 
 `release/promoted-apps.json` is the release roster for app compatibility
 claims. Each entry names an HTTPS repository, full source commit, package
-version, host-canonical package SHA-256, exact host version, extension
+version, host-canonical package SHA-256, the oldest host version the package
+accepts, the exact host version it was tested with, extension
 contributions, and a SHA-256-pinned external evidence URL. The release workflow
 verifies that each source commit exists in its declared GitHub repository,
 downloads only the evidence document, and checks it against
@@ -409,7 +417,7 @@ with its SmartScreen warning, the installer pages, and a consumer edition.
    the alpha because Tauri/WiX rejects its SemVer prerelease identifier.
 2. Use a clean Windows VM snapshot or a separate standard local user with no
    prior Kestral profile. Ensure `node` is absent from `PATH` if possible.
-3. Start `kestral-0.1.0-alpha.1-windows-x86_64-nsis.exe` normally. A UAC credential or consent
+3. Start `kestral-0.1.0-alpha.2-windows-x86_64-nsis.exe` normally. A UAC credential or consent
    prompt is a release failure. Confirm the destination is under the user's
    local application data, not `Program Files`.
 4. Launch Kestral from the Start menu. Confirm Chat, LLM Provider, and File

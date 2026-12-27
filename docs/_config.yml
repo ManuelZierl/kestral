@@ -13,7 +13,7 @@ search_enabled: true
 heading_anchors: true
 back_to_top: true
 back_to_top_text: Back to top
-footer_content: "Kestral 0.1.0-alpha.1 documentation."
+footer_content: "Kestral 0.1.0-alpha.2 documentation."
 callouts:
   warning:
     title: Warning

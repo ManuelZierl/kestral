@@ -71,8 +71,8 @@ is missing on the Ubuntu 22.04 build runner. The archive includes this page as
 `DEPLOYMENT.md`.
 
 ```sh
-tar -xzf kestral-0.1.0-alpha.1-linux-x86_64-server.tar.gz
-cd Kestral-0.1.0-alpha.1-linux-x86_64-server
+tar -xzf kestral-0.1.0-alpha.2-linux-x86_64-server.tar.gz
+cd Kestral-0.1.0-alpha.2-linux-x86_64-server
 export HOST_REMOTE_BIND="127.0.0.1:4310"
 export HOST_REMOTE_ORIGIN="https://kestral.example"
 export HOST_RESOURCE_DIR="$PWD"
@@ -131,7 +131,7 @@ cargo run -p host --bin host-server -- owner pair
 
 ## Serve the browser client
 
-Extract `kestral-browser-client-0.1.0-alpha.1.zip` to a static web root. The
+Extract `kestral-browser-client-0.1.0-alpha.2.zip` to a static web root. The
 recommended deployment serves the client and proxies `/api/` from one HTTPS
 origin. For example, an equivalent Caddy configuration is:
 

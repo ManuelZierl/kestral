@@ -9,20 +9,19 @@ nav_order: 3
 
 # Alpha limitations
 
-The following limits are part of the `0.1.0-alpha.1` testing boundary, not
+The following limits are part of the `0.1.0-alpha.2` testing boundary, not
 hidden fallback behavior.
 
 ## Platform and distribution
 
-- Windows and Linux packages are built by CI, but this first alpha has limited
+- Windows and Linux packages are built by CI, but the alpha has limited
   clean-machine and distribution coverage. macOS artifacts are not produced.
   The Windows artifacts are qualified as a standard account on hosted virtual
   machines only. The interactive installer pages, the SmartScreen prompt, a
   machine without a WebView2 runtime, consumer editions and managed devices are
   not covered.
-- `v0.1.0-alpha.1` is unsigned. The release workflow now provides detached
-  signatures only. Windows SmartScreen can show
-  **Unknown publisher**, and managed application-control policy can block the
+- Downloads carry detached signatures only, and `v0.1.0-alpha.1` has none.
+  Windows SmartScreen can show **Unknown publisher**, and managed application-control policy can block the
   installer, portable executable, application, or uninstaller completely.
   Signing trust and administrator rights are separate; the current-user NSIS
   and portable ZIP are not intended to require elevation.

@@ -102,7 +102,7 @@ release archive. The account can run these files but not change them:
 ~~~sh
 sudo adduser --disabled-password --gecos "" kestral
 sudo mkdir -p /opt/kestral
-sudo tar -xzf kestral-0.1.0-alpha.1-linux-x86_64-server.tar.gz \
+sudo tar -xzf kestral-0.1.0-alpha.2-linux-x86_64-server.tar.gz \
   -C /opt/kestral --strip-components=1 --no-same-owner
 ~~~
 

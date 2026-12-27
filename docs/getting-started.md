@@ -12,10 +12,10 @@ nav_order: 2
 1. TOC
 {:toc}
 
-Kestral `0.1.0-alpha.1` is the planned first public testing release. It has not
-been published and is not a production-ready general-user release. Until it is
-published, build from source. The artifact names and installation steps below
-describe the intended release candidate.
+Kestral `0.1.0-alpha.2` is a public testing release, not a production-ready
+general-user release. If you already use `0.1.0-alpha.1`, read
+[Updating from v0.1.0-alpha.1]({{ internal_link_prefix }}{% link alpha-release.md %}#updating-from-v010-alpha1)
+first.
 
 ## First startup
 
@@ -45,8 +45,8 @@ successful GitHub Actions release run.
 
 ### Verify the release signature
 
-The original `v0.1.0-alpha.1` downloads are unsigned. For releases made with
-the signing workflow, download `RELEASE.sigstore.json` beside your chosen file.
+Releases are signed from `v0.1.0-alpha.2` on; `v0.1.0-alpha.1` is not. Download
+`RELEASE.sigstore.json` beside your chosen file.
 If the bundle is missing or verification fails, stop before installing. Use a
 current GitHub CLI (`gh`) and replace `VERSION` with the expected version
 without the `v`, and `FILE` with the downloaded filename. This single command
@@ -65,15 +65,15 @@ explains who controls the signing identity.
 
 ### Windows
 
-- `kestral-0.1.0-alpha.1-windows-x86_64-nsis.exe` is the primary current-user
+- `kestral-0.1.0-alpha.2-windows-x86_64-nsis.exe` is the primary current-user
   installer. It installs under the current user's local application data and
   should not request elevation.
-- `kestral-0.1.0-alpha.1-windows-x86_64-portable.zip` requires no installation.
+- `kestral-0.1.0-alpha.2-windows-x86_64-portable.zip` requires no installation.
   Extract the complete archive and run `kestral.exe` without moving it away from
   the bundled `provider-worker/` resources.
 
 This alpha does not publish an MSI: the current Tauri/WiX pipeline rejects a
-SemVer prerelease identifier such as `alpha.1`. In general, an MSI or
+SemVer prerelease identifier such as `alpha.2`. In general, an MSI or
 machine-wide installer may require administrator rights depending on its
 configuration; that is separate from whether its files are signed.
 
@@ -97,16 +97,16 @@ end in `.ai-app-host`.
 Verify a download in PowerShell:
 
 ```powershell
-(Get-FileHash -Algorithm SHA256 .\kestral-0.1.0-alpha.1-windows-x86_64-nsis.exe).Hash.ToLowerInvariant()
+(Get-FileHash -Algorithm SHA256 .\kestral-0.1.0-alpha.2-windows-x86_64-nsis.exe).Hash.ToLowerInvariant()
 ```
 
 ### Linux
 
-- `kestral-0.1.0-alpha.1-linux-x86_64.AppImage` normally runs from your home
+- `kestral-0.1.0-alpha.2-linux-x86_64.AppImage` normally runs from your home
   directory without root. Mark it executable with
-  `chmod +x kestral-0.1.0-alpha.1-linux-x86_64.AppImage` first.
-- `kestral-0.1.0-alpha.1-linux-x86_64.deb` installs system-wide and normally
-  requires `sudo apt install ./kestral-0.1.0-alpha.1-linux-x86_64.deb`.
+  `chmod +x kestral-0.1.0-alpha.2-linux-x86_64.AppImage` first.
+- `kestral-0.1.0-alpha.2-linux-x86_64.deb` installs system-wide and normally
+  requires `sudo apt install ./kestral-0.1.0-alpha.2-linux-x86_64.deb`.
 
 Linux downloads use direct file verification. There is no signed APT repository
 or embedded package signature. Desktop environments and package tools

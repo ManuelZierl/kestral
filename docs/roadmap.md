@@ -12,14 +12,14 @@ nav_order: 7
 1. TOC
 {:toc}
 
-This page records direction beyond the current Kestral release candidate. It is
+This page records direction beyond the current Kestral release. It is
 a planning document, not a release promise. Scope, sequencing, and version
 targets may change as personal use, external app work, and security review
 produce evidence.
 
 For implemented behavior, use the [0.1 documentation]({{ internal_link_prefix }}{% link index.md %}). For
 known release limits, use [Alpha limitations]({{ internal_link_prefix }}{% link honest-gaps.md %}). Public
-Chat and app contracts implemented for the current 0.1 candidate are documented under
+Chat and app contracts implemented for the current 0.1 release are documented under
 [Building an app package]({{ internal_link_prefix }}{% link writing-apps.md %}), not repeated here as
 future work.
 
@@ -48,10 +48,10 @@ providers, agent engines, notes, retrieval, and automation remain userland
 behavior. The fact that Chat is installed by default does not make it the
 canonical interface or product ontology.
 
-## First public baseline
+## Release baseline
 
-The immediate priority is a dependable `v0.1.0-alpha.1`, not more platform
-breadth. Before publication:
+The immediate priority is a dependable alpha series, not more platform breadth.
+Before every release:
 
 - the planned release status, persisted formats, package contracts, worker
   protocols, and promoted external apps must agree exactly;
@@ -64,9 +64,9 @@ breadth. Before publication:
 - the project must record a reproducible baseline for startup, installed size,
   idle resources, worker cost, and time to first useful result.
 
-Development data created before that public baseline remains disposable. See
-[Versioning and recovery]({{ internal_link_prefix }}{% link versioning.md %}) for the exact current and
-post-publication rules.
+Development data created before `v0.1.0-alpha.1` remains disposable. See
+[Versioning and recovery]({{ internal_link_prefix }}{% link versioning.md %}) for the exact current
+rules.
 
 ## Personal workspace exploration
 

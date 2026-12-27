@@ -12,6 +12,10 @@ on:
         description: Product version to build without publishing (without a v prefix)
         required: true
         type: string
+      candidate:
+        description: Build a candidate from main or develop whose release evidence is still pending
+        default: false
+        type: boolean
 
 env:
   CARGO_TERM_COLOR: always
@@ -27,6 +31,10 @@ jobs:
   validate:
     name: Validate release
     runs-on: ubuntu-22.04
+    env:
+      # The evidence measures the candidate, so it cannot exist before it.
+      # A tag push has no inputs and always needs the complete evidence.
+      CANDIDATE: ${{ github.event_name == 'workflow_dispatch' && inputs.candidate }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -35,7 +43,8 @@ jobs:
         run: test -z "$(git status --porcelain --untracked-files=all)"
       - name: Require release commit to belong to main
         run: |
-          git fetch --no-tags origin main
+          git fetch --no-tags origin main develop
+          if [ "$CANDIDATE" = true ] && git merge-base --is-ancestor "$GITHUB_SHA" origin/develop; then exit 0; fi
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main
       - uses: actions/setup-node@v6
         with:
@@ -59,9 +68,14 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           node --test scripts/check-alpha-release-evidence.test.mjs
-          node scripts/check-alpha-release-evidence.mjs --require-complete --release-commit "$GITHUB_SHA"
           node --test scripts/check-promoted-app-contracts.test.mjs
-          node scripts/check-promoted-app-contracts.mjs --require-evidence --verify-remotes --release-commit "$GITHUB_SHA"
+          if [ "$CANDIDATE" = true ]; then
+            node scripts/check-alpha-release-evidence.mjs
+            node scripts/check-promoted-app-contracts.mjs --verify-remotes
+          else
+            node scripts/check-alpha-release-evidence.mjs --require-complete --release-commit "$GITHUB_SHA"
+            node scripts/check-promoted-app-contracts.mjs --require-evidence --verify-remotes --release-commit "$GITHUB_SHA"
+          fi
       - name: Verify that Kestral does not depend on its apps
         run: node scripts/check-app-isolation.mjs
       - name: Verify focused app scaffold
