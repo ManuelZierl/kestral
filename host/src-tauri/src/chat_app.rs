@@ -84,7 +84,9 @@ pub const MAX_HISTORY_CHARS: usize = 64 * 1024;
 const FALLBACK_LLM_TIMEOUT: Duration = crate::llm_client::INVOCATION_TIMEOUT;
 const AGENT_RUN: &str = "agent.run";
 const LLM_PROVIDER: &str = "llm-provider";
-const LLM_GENERATE: &str = "llm.generate";
+const LLM_GENERATE: &str = crate::llm_provider::GENERATE;
+pub(crate) const ENGINE_READS_NO_IMAGES: &str =
+    "The selected agent can't read images yet. Choose Plain LLM for this chat, or remove the images.";
 pub const MESSAGE_ACTIONS_CONTRACT: u32 = 6;
 pub const COMPOSER_CONTEXT_CONTRACT: u32 = 1;
 pub const COMPOSER_ACTIONS_CONTRACT: u32 = 1;
@@ -1125,6 +1127,7 @@ pub(crate) fn prepare_injected_context(
             tool_calls: None,
             tool_call_id: None,
             name: None,
+            images: vec![],
         },
         receipt,
     }))
@@ -1206,6 +1209,7 @@ fn rejected_tool_call_note(label: &str, detail: &str, run_id: RunId) -> ChatMess
         ),
         run_id: Some(run_id.as_str().to_string()),
         artifact_ids: vec![],
+        images: vec![],
         client_request_id: None,
         created_at: chrono::Utc::now().to_rfc3339(),
         completed_at: None,

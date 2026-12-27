@@ -1,8 +1,10 @@
 use crate::chat_store::{ChatContributionKind, ChatContributionLifecycle, ChatThread};
 use crate::config::{HostConfigService, LlmEgressZone, LlmProfileRuntime};
 use crate::{chat_runtime::ChatHost, llm_provider};
-use app_host_kernel::ids::{AppId, ArtifactId};
+use app_host_kernel::ids::{AppId, ArtifactId, CapabilityName};
 use app_host_kernel::primitives::artifact::ArtifactDataClass;
+use app_host_kernel::primitives::capability::CapabilityRef;
+use app_host_kernel::primitives::grant::DataScope;
 use app_host_kernel::Kernel;
 use std::sync::Arc;
 
@@ -33,6 +35,51 @@ fn external(kernel: &Kernel, thread: &ChatThread) -> bool {
 const BLOCKED: &str =
     "Local-only artifact: use a local-only identity or attach an approved summary.";
 
+/// What Chat sends to a provider profile. Each needs its own permission.
+#[derive(Clone, Copy)]
+pub enum ChatContent {
+    Messages,
+    Images,
+}
+
+impl ChatContent {
+    fn capability(self) -> CapabilityRef {
+        CapabilityRef {
+            provider: llm_provider::llm_provider_app_id(),
+            capability: CapabilityName::new(match self {
+                Self::Messages => llm_provider::GENERATE,
+                Self::Images => llm_provider::GENERATE_WITH_IMAGES,
+            }),
+        }
+    }
+}
+
+/// Whether Chat may already send this to the profile.
+pub async fn chat_may_send(
+    host: &Arc<ChatHost>,
+    profile: &LlmProfileRuntime,
+    content: ChatContent,
+) -> Result<bool, String> {
+    let capability = content.capability();
+    let scopes = [
+        llm_provider::llm_profile_resource_id(&profile.connector_id),
+        llm_provider::llm_zone_resource_id(profile.egress_zone),
+    ]
+    .map(|id| DataScope::Resources {
+        resource_ids: vec![id],
+    });
+    crate::kernel_access::with_kernel_blocking(host.kernel.clone(), move |kernel| {
+        Ok(kernel
+            .grants_for(&crate::chat_app::chat_app_id())
+            .iter()
+            .any(|grant| {
+                grant.scope.covers(&capability)
+                    && scopes.iter().any(|scope| grant.data_scope.covers(scope))
+            }))
+    })
+    .await
+}
+
 /// Old unscoped grants are not upgraded. Only an interactive send in an
 /// unbound thread can request a new, exact provider permission for Chat.
 /// `profile` must be the profile the send will actually use, after any stale
@@ -41,42 +88,18 @@ pub async fn request_chat_profile(
     host: &Arc<ChatHost>,
     thread_id: &str,
     profile: &LlmProfileRuntime,
+    content: ChatContent,
 ) -> Result<(), String> {
-    use app_host_kernel::ids::CapabilityName;
-    use app_host_kernel::primitives::capability::CapabilityRef;
-    use app_host_kernel::primitives::grant::{
-        DataScope, GrantCondition, GrantDuration, GrantScope,
-    };
+    use app_host_kernel::primitives::grant::{GrantCondition, GrantDuration, GrantScope};
     use app_host_kernel::services::broker::IssueResult;
+    if chat_may_send(host, profile, content).await? {
+        return Ok(());
+    }
     let holder = crate::chat_app::chat_app_id();
-    let capability = CapabilityRef {
-        provider: llm_provider::llm_provider_app_id(),
-        capability: CapabilityName::new("llm.generate"),
-    };
+    let capability = content.capability();
     let scope = DataScope::Resources {
         resource_ids: vec![llm_provider::llm_profile_resource_id(&profile.connector_id)],
     };
-    let zone = DataScope::Resources {
-        resource_ids: vec![llm_provider::llm_zone_resource_id(profile.egress_zone)],
-    };
-    let covered = {
-        let (holder, capability, scope, zone) = (
-            holder.clone(),
-            capability.clone(),
-            scope.clone(),
-            zone.clone(),
-        );
-        crate::kernel_access::with_kernel_blocking(host.kernel.clone(), move |kernel| {
-            Ok(kernel.grants_for(&holder).iter().any(|g| {
-                g.scope.covers(&capability)
-                    && (g.data_scope.covers(&scope) || g.data_scope.covers(&zone))
-            }))
-        })
-        .await?
-    };
-    if covered {
-        return Ok(());
-    }
     check_thread(host, thread_id, profile.egress_zone == LlmEgressZone::Cloud).await?;
     let request = app_host_kernel::manifest::GrantRequest {
         scope: GrantScope::ExactCapability {
@@ -87,7 +110,11 @@ pub async fn request_chat_profile(
         condition: GrantCondition::Silent,
         duration: GrantDuration::NonExpiring,
         reason: format!(
-            "Send Chat messages to {} ({})",
+            "Send {} to {} ({})",
+            match content {
+                ChatContent::Messages => "Chat messages",
+                ChatContent::Images => "images you attach in Chat",
+            },
             profile.connector_id,
             profile.egress_zone.as_str()
         ),
@@ -96,7 +123,11 @@ pub async fn request_chat_profile(
         .await?
     {
         IssueResult::Issued(_) => Ok(()),
-        IssueResult::Refused => Err("Chat profile permission declined.".into()),
+        IssueResult::Refused => Err(match content {
+            ChatContent::Messages => "Chat profile permission declined.",
+            ChatContent::Images => "Permission to send images to this model provider declined.",
+        }
+        .into()),
     }
 }
 

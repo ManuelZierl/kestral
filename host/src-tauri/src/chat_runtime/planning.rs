@@ -8,9 +8,13 @@ use app_host_kernel::ids::AppId;
 
 use super::{authorize_injected_contexts, receipt_for_contributions, ChatHost};
 use crate::chat_app;
+use crate::chat_images::{ChatImageFiles, LoadedImage, MAX_SENT_IMAGE_BYTES};
 use crate::chat_model_profiles::{ChatModelProfilePrompt, ChatModelProfileReceipt};
-use crate::chat_store::{ChatAgentEngineReceipt, ChatAgentEngineState, ChatContribution};
+use crate::chat_store::{
+    ChatAgentEngineReceipt, ChatAgentEngineState, ChatContribution, ChatImage,
+};
 use crate::config::{HostConfigService, LlmProfileRuntime};
+use crate::egress::ChatContent;
 use crate::identities::{self, Identity};
 use crate::kernel_access::with_kernel_blocking;
 use crate::llm_client;
@@ -24,6 +28,8 @@ pub(super) struct SendPlan {
 /// The inputs of one Chat session, ready to start once the message is stored.
 pub(super) struct SessionPlan {
     history: Vec<llm_client::ChatMessage>,
+    /// The images of the message being sent.
+    images: Vec<llm_client::ImageInput>,
     model_contributions: Vec<ChatContribution>,
     assistant_profile_ref: String,
     assistant_profile_digest: String,
@@ -42,7 +48,15 @@ pub(super) struct SessionPlan {
 
 /// Read everything one send depends on. A selection that no longer resolves
 /// falls back to its default, and the thread records that.
-pub(super) async fn plan_send(host: &Arc<ChatHost>, thread_id: &str) -> Result<SendPlan, String> {
+///
+/// Images are sent only to a model that is called directly, and only under a
+/// permission of their own. Without it, earlier images stay out of the request.
+pub(super) async fn plan_send(
+    host: &Arc<ChatHost>,
+    thread_id: &str,
+    attached: &[LoadedImage],
+    image_files: &ChatImageFiles,
+) -> Result<SendPlan, String> {
     let (pinned_model_profile, selected_agent_engine_receipt, identity_id) = {
         let store = host
             .chat_store
@@ -124,7 +138,8 @@ pub(super) async fn plan_send(host: &Arc<ChatHost>, thread_id: &str) -> Result<S
     )
     .await?;
     if let (None, Some(profile)) = (&identity, &chat_llm_profile) {
-        crate::egress::request_chat_profile(host, thread_id, profile).await?;
+        crate::egress::request_chat_profile(host, thread_id, profile, ChatContent::Messages)
+            .await?;
     }
 
     if model_profile_stale {
@@ -230,6 +245,31 @@ pub(super) async fn plan_send(host: &Arc<ChatHost>, thread_id: &str) -> Result<S
             .map_err(|_| "chat store lock poisoned".to_string())?;
         store.set_chat_agent_engine_state(thread_id, engine_state)?;
     }
+    let calls_model_directly = matches!(execution_engine, chat_app::ChatExecutionEngine::PlainLlm);
+    if !attached.is_empty() && !calls_model_directly {
+        return Err(chat_app::ENGINE_READS_NO_IMAGES.into());
+    }
+    let may_send_images = match &chat_llm_profile {
+        Some(profile) if calls_model_directly => {
+            if !attached.is_empty() {
+                crate::egress::request_chat_profile(host, thread_id, profile, ChatContent::Images)
+                    .await?;
+            }
+            crate::egress::chat_may_send(host, profile, ChatContent::Images).await?
+        }
+        _ => false,
+    };
+    let mut budget =
+        MAX_SENT_IMAGE_BYTES.saturating_sub(attached.iter().map(|image| image.bytes.len()).sum());
+    let mut load_image = |image: &ChatImage| {
+        if !may_send_images {
+            return None;
+        }
+        let loaded = image_files.load(image).ok()?;
+        budget = budget.checked_sub(loaded.bytes.len())?;
+        Some(loaded.to_model())
+    };
+    let history = chat_app::conversation_history(&transcript, &mut load_image);
     let contribution_receipt = receipt_for_contributions(&contributions)?;
     let authorized_injected_contexts = with_kernel_blocking(host.kernel.clone(), move |kernel| {
         authorize_injected_contexts(kernel, &thread_resource_id, injected_contexts)
@@ -242,7 +282,8 @@ pub(super) async fn plan_send(host: &Arc<ChatHost>, thread_id: &str) -> Result<S
     Ok(SendPlan {
         contributions,
         session: SessionPlan {
-            history: chat_app::conversation_history(&transcript),
+            history,
+            images: attached.iter().map(LoadedImage::to_model).collect(),
             model_contributions: contribution_receipt.clone(),
             assistant_profile_ref,
             assistant_profile_digest,
@@ -274,7 +315,7 @@ impl SessionPlan {
         let message = message.to_owned();
         let file_resources = host.file_resources.clone();
         with_kernel_blocking(host.kernel.clone(), move |kernel| {
-            chat_app::prepare_chat_message_with_prompt_for_consumer(
+            let mut start = chat_app::prepare_chat_message_with_prompt_for_consumer(
                 kernel,
                 &self.history,
                 &message,
@@ -294,7 +335,11 @@ impl SessionPlan {
                 self.execution_engine,
                 Some(&file_resources),
                 self.consumer_app_id,
-            )
+            )?;
+            if let chat_app::ChatStart::Active(session) = &mut start {
+                session.attach_images(self.images);
+            }
+            Ok(start)
         })
         .await
     }

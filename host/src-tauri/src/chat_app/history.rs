@@ -3,6 +3,8 @@ use super::{
     truncate_chars, ChatMessage, ChatMessageRole, ChatMessageStatus, LlmChatMessage,
     MAX_HISTORY_CHARS, MAX_HISTORY_MESSAGES,
 };
+use crate::chat_store::ChatImage;
+use crate::llm_client::ImageInput;
 use serde::Serialize;
 
 /// The part of a thread the next message sends to the model.
@@ -23,11 +25,23 @@ pub struct ChatHistoryWindow {
 /// unsupported claims. Raw tool output remains out of cross-turn history.
 /// History is capped to the most recent [`MAX_HISTORY_MESSAGES`] and
 /// [`MAX_HISTORY_CHARS`].
-pub fn conversation_history(transcript: &[ChatMessage]) -> Vec<LlmChatMessage> {
-    let (history, omitted) = capped_history(transcript);
+///
+/// `load_image` is asked for the images of the kept messages, newest first.
+/// The model is told about every image it does not return.
+pub fn conversation_history(
+    transcript: &[ChatMessage],
+    load_image: &mut dyn FnMut(&ChatImage) -> Option<ImageInput>,
+) -> Vec<LlmChatMessage> {
+    let (mut history, omitted) = capped_history(transcript);
+    history.drain(..omitted);
+    for (view, message) in history.iter_mut().rev() {
+        message.images = view.images.iter().filter_map(&mut *load_image).collect();
+        if message.images.len() < view.images.len() {
+            message.content.push_str(IMAGE_LEFT_OUT);
+        }
+    }
     let mut history = history
         .into_iter()
-        .skip(omitted)
         .map(|(_, message)| message)
         .collect::<Vec<_>>();
     if let Some(message) = history.first_mut() {
@@ -77,6 +91,8 @@ fn capped_history(transcript: &[ChatMessage]) -> (Vec<(&ChatMessage, LlmChatMess
 /// it back as something it said.
 const HOST_STATUS_PREFIX: &str = "[host status, not a model reply]";
 
+const IMAGE_LEFT_OUT: &str = "\n\n[host note: an image of this message is not included any more]";
+
 /// How `keep_partial_reply` opens the explanation behind a reply that stopped
 /// part-way.
 pub(crate) const INCOMPLETE_REPLY_PREFIX: &str = "The reply above is incomplete.";
@@ -98,6 +114,7 @@ fn history_message(view: &ChatMessage, partial_reply: bool) -> Option<LlmChatMes
         tool_calls: None,
         tool_call_id: None,
         name: None,
+        images: vec![],
     };
     let text = view.text.trim();
     if text.is_empty() {

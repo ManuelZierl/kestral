@@ -49,18 +49,51 @@ function customOpenAiProvider(config: ProviderConfig, modelId: string): Provider
   });
 }
 
+/** Ollama says for each installed model what it can read. */
+async function ollamaReadsImages(config: ProviderConfig, model: string, signal: AbortSignal): Promise<boolean | undefined> {
+  const response = await fetch(`${ollamaRoot(config)}/api/show`, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...(config.api_key ? { authorization: `Bearer ${config.api_key}` } : {}) },
+    body: JSON.stringify({ model }),
+    redirect: "error",
+    signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+  });
+  if (!response.ok) return undefined;
+  const { capabilities } = await response.json() as { capabilities?: unknown };
+  return Array.isArray(capabilities) ? capabilities.includes("vision") : undefined;
+}
+
+/**
+ * Whether the selected model reads images, from what the catalogue or the
+ * server states. Undefined means nobody says; names are never interpreted.
+ */
+export async function modelReadsImages(scope: ProviderScope, config: ProviderConfig, signal: AbortSignal): Promise<boolean | undefined> {
+  if (!scope.model) return undefined;
+  if (scope.modelIsKnown) return scope.model.input.includes("image");
+  if (config.kind !== "ollama") return undefined;
+  try {
+    return await ollamaReadsImages(config, scope.model.id, signal);
+  } catch (error) {
+    if (signal.aborted) throw error;
+    return undefined;
+  }
+}
+
 function discoveredModel(template: Model<"openai-completions">, id: string): Model<"openai-completions"> {
   return { ...template, id, name: id };
+}
+
+function ollamaRoot(config: ProviderConfig): string {
+  return (config.base_url ?? "http://127.0.0.1:11434").replace(/\/v1\/?$/, "").replace(/\/$/, "");
 }
 
 async function discoverOpenAiCompatibleModels(
   config: ProviderConfig,
   template: Model<"openai-completions">,
 ): Promise<Model<"openai-completions">[]> {
-  const configuredBase = config.base_url ?? "http://127.0.0.1:11434";
   const url = config.kind === "ollama"
-    ? `${configuredBase.replace(/\/v1\/?$/, "").replace(/\/$/, "")}/api/tags`
-    : `${configuredBase.replace(/\/$/, "")}/models`;
+    ? `${ollamaRoot(config)}/api/tags`
+    : `${(config.base_url ?? "").replace(/\/$/, "")}/models`;
   const headers = new Headers({ accept: "application/json" });
   if (config.api_key) headers.set("authorization", `Bearer ${config.api_key}`);
   const response = await fetch(url, { headers, redirect: "error", signal: AbortSignal.timeout(15_000) });
@@ -169,19 +202,22 @@ export interface ProviderScope {
   models: Models;
   providerId: string;
   model?: Model<Api>;
+  /** The catalogue knows this exact model, so its `input` is a fact. */
+  modelIsKnown: boolean;
   credentialStore: RequestCredentialStore;
   updatedCredential(): Promise<OAuthCredential | undefined>;
 }
 
 export type ProviderFactory = (config: ProviderConfig) => Provider;
 
-function providerScope(models: Models, providerId: string, credentialStore: RequestCredentialStore, initial?: OAuthCredential, model?: Model<Api>): ProviderScope {
+function providerScope(models: Models, providerId: string, credentialStore: RequestCredentialStore, initial?: OAuthCredential, model?: Model<Api>, modelIsKnown = false): ProviderScope {
   const initialJson = initial === undefined ? undefined : canonicalJson(initial);
   return {
     models,
     providerId,
     credentialStore,
     ...(model ? { model } : {}),
+    modelIsKnown,
     updatedCredential: async () => {
       const current = await credentialStore.read(providerId);
       if (current?.type !== "oauth" || canonicalJson(current) === initialJson) return undefined;
@@ -205,13 +241,14 @@ export function createProviderScope(config: ProviderConfig, modelId?: string, pr
   const credentialStore = new RequestCredentialStore(provider.id, config.oauth_credential);
   const models = createModels({ authContext: NO_AMBIENT_AUTH, credentials: credentialStore });
   let selected = modelId ? provider.getModels().find((model) => model.id === modelId) : undefined;
+  const modelIsKnown = selected !== undefined;
   if (selected && config.base_url) selected = { ...selected, baseUrl: config.base_url };
   if (!selected && modelId) selected = conservativeModel(provider, modelId, config.base_url);
   if (selected && !provider.getModels().some((model) => model.id === selected?.id && model.baseUrl === selected?.baseUrl)) {
     provider = createProvider({ id: provider.id, name: provider.name, baseUrl: provider.baseUrl, headers: provider.headers, auth: provider.auth, models: [...provider.getModels().filter((model) => model.id !== selected?.id), selected], api: { stream: (model, context, options) => providerFactory(config).stream(model, context, options), streamSimple: (model, context, options) => providerFactory(config).streamSimple(model, context, options) } });
   }
   models.setProvider(provider);
-  return providerScope(models, provider.id, credentialStore, config.oauth_credential, selected);
+  return providerScope(models, provider.id, credentialStore, config.oauth_credential, selected, modelIsKnown);
 }
 
 export function normalizedModels(scope: ProviderScope) {

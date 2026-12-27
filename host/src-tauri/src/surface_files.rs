@@ -8,9 +8,7 @@
 //! A capability opts in with [`MARKER`] and a required `file` input, which is
 //! the SHA-256 of a held file. The backend receives the content in
 //! `_kestral.file`, so the Run's recorded input still identifies it.
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
 
 use app_host_kernel::ids::{AppId, ResourceId};
 use app_host_kernel::invocation::{HandlerFailure, InvocationContext, InvocationResult};
@@ -25,37 +23,16 @@ use app_host_kernel::JsonObject;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 
 use crate::file_resources::{
     file_broker_app_id, FileResourceGrantOperation, FileResourceRegistryService,
     SurfaceFileResource, MAX_WHOLE_FILE_BYTES,
 };
+use crate::held_files::HeldFiles;
 
 const MARKER: &str = "x-kestral-file-input-v1";
-const MAX_PART_BYTES: usize = 512 * 1024;
 /// Files kept at once, over all surfaces.
 const MAX_HELD_FILES: usize = 4;
-const KEPT_FOR: Duration = Duration::from_secs(10 * 60);
-
-/// What a surface learns about the file it handed over.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct SurfaceFileStatus {
-    pub(crate) received_bytes: usize,
-    pub(crate) total_bytes: usize,
-    /// Set once the file is complete. It is the `file` input of a capability.
-    pub(crate) sha256: Option<String>,
-}
-
-/// One part of a file. The part at offset 0 starts a new file.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct SurfaceFilePart {
-    pub(crate) offset_bytes: usize,
-    pub(crate) total_bytes: usize,
-    pub(crate) content_base64: String,
-}
 
 /// A registered file the surface asks the File Broker for.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -69,140 +46,26 @@ pub(crate) struct SurfaceFileRequest {
     pub(crate) goal: String,
 }
 
-struct HeldFile {
-    app_id: AppId,
-    total: usize,
-    bytes: Arc<Vec<u8>>,
-    sha256: Option<String>,
-    touched: Instant,
-}
+pub(crate) type SurfaceFiles = HeldFiles<SurfaceBinding>;
 
-#[derive(Default)]
-pub(crate) struct SurfaceFiles {
-    held: Mutex<BTreeMap<SurfaceBinding, HeldFile>>,
+impl Default for SurfaceFiles {
+    fn default() -> Self {
+        Self::new(
+            MAX_WHOLE_FILE_BYTES,
+            MAX_HELD_FILES,
+            "Other app pages are holding files. Close one of them, or try again in 10 minutes.",
+        )
+    }
 }
 
 impl SurfaceFiles {
-    fn slots(&self) -> MutexGuard<'_, BTreeMap<SurfaceBinding, HeldFile>> {
-        self.slots_at(Instant::now())
-    }
-
-    fn slots_at(&self, now: Instant) -> MutexGuard<'_, BTreeMap<SurfaceBinding, HeldFile>> {
-        let mut held = self
-            .held
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        held.retain(|_, file| now.saturating_duration_since(file.touched) < KEPT_FOR);
-        held
-    }
-
-    pub(crate) fn append(
-        &self,
-        binding: &SurfaceBinding,
-        part: &SurfaceFilePart,
-    ) -> Result<SurfaceFileStatus, String> {
-        if part.total_bytes == 0 {
-            return Err("The file is empty.".into());
-        }
-        if part.total_bytes > MAX_WHOLE_FILE_BYTES {
-            return Err(format!(
-                "The file is larger than {} MiB.",
-                MAX_WHOLE_FILE_BYTES / (1024 * 1024)
-            ));
-        }
-        let content = STANDARD
-            .decode(&part.content_base64)
-            .map_err(|_| "The file part is not valid base64.".to_string())?;
-        if content.len() > MAX_PART_BYTES {
-            return Err("A file part may hold at most 512 KiB.".into());
-        }
-        let mut held = self.slots();
-        if part.offset_bytes == 0 {
-            Self::make_room(&mut held, binding)?;
-            held.insert(
-                binding.clone(),
-                HeldFile {
-                    app_id: binding.app_id.clone(),
-                    total: part.total_bytes,
-                    bytes: Arc::default(),
-                    sha256: None,
-                    touched: Instant::now(),
-                },
-            );
-        }
-        let fits = held.get(binding).is_some_and(|file| {
-            file.sha256.is_none()
-                && file.total == part.total_bytes
-                && file.bytes.len() == part.offset_bytes
-                && !content.is_empty()
-                && content.len() <= part.total_bytes - part.offset_bytes
-        });
-        if !fits {
-            held.remove(binding);
-            return Err(
-                "The parts of the file did not fit together. Choose the file again.".into(),
-            );
-        }
-        let file = held.get_mut(binding).expect("checked above");
-        Arc::make_mut(&mut file.bytes).extend_from_slice(&content);
-        file.touched = Instant::now();
-        if file.bytes.len() == file.total {
-            file.sha256 = Some(sha256(&file.bytes));
-        }
-        Ok(SurfaceFileStatus {
-            received_bytes: file.bytes.len(),
-            total_bytes: file.total,
-            sha256: file.sha256.clone(),
-        })
-    }
-
-    /// Hold a complete file and return its SHA-256.
-    pub(crate) fn hold(&self, binding: &SurfaceBinding, bytes: Vec<u8>) -> Result<String, String> {
-        let sha256 = sha256(&bytes);
-        let mut held = self.slots();
-        Self::make_room(&mut held, binding)?;
-        held.insert(
-            binding.clone(),
-            HeldFile {
-                app_id: binding.app_id.clone(),
-                total: bytes.len(),
-                sha256: Some(sha256.clone()),
-                bytes: Arc::new(bytes),
-                touched: Instant::now(),
-            },
-        );
-        Ok(sha256)
-    }
-
-    /// A surface holds one file; another surface's file is never pushed out.
-    fn make_room(
-        held: &mut BTreeMap<SurfaceBinding, HeldFile>,
-        binding: &SurfaceBinding,
-    ) -> Result<(), String> {
-        held.remove(binding);
-        if held.len() >= MAX_HELD_FILES {
-            return Err(
-                "Other app pages are holding files. Close one of them, or try again in 10 minutes."
-                    .into(),
-            );
-        }
-        Ok(())
-    }
-
-    pub(crate) fn release(&self, binding: &SurfaceBinding) {
-        self.slots().remove(binding);
-    }
-
     /// Forget what the pages of an app that is no longer active handed over.
     pub(crate) fn release_app(&self, app_id: &AppId) {
-        self.slots().retain(|_, file| &file.app_id != app_id);
+        self.release_where(|binding| &binding.app_id == app_id);
     }
 
     fn content(&self, app_id: &AppId, sha256: &str) -> Option<Arc<Vec<u8>>> {
-        self.slots()
-            .values()
-            .find(|file| &file.app_id == app_id && file.sha256.as_deref() == Some(sha256))
-            .map(|file| file.bytes.clone())
+        self.find(sha256, |binding| &binding.app_id == app_id)
     }
 
     /// The backend's input with the held file added. Only the app that handed
@@ -350,10 +213,6 @@ pub(crate) fn resources_for(
         .map(|view| view.grant)
         .collect::<Vec<_>>();
     registry.resources_granted_by(&active)
-}
-
-fn sha256(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
 }
 
 #[cfg(test)]

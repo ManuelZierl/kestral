@@ -176,6 +176,7 @@ One owner parses and evolves each durable representation:
 | Secret-reference index and derived vault account identities | `config` | Profile root and OS credential vault |
 | Checksummed kernel projection | `kernel_state` with the kernel durable types | Profile root |
 | Chat threads and pending backend send markers | `chat_store` | Profile root |
+| Images of chat messages, one file per content; absent means none | `chat_images` | `chat-images/` in the profile root |
 | Refused, revoked and replaced permissions; absent means none, and portable archives leave it behind | `startup_grants` | Profile root |
 | Named identities and routine state | `identities`, `routines` | Profile root |
 | Installed-app registry, revision records, payloads, and update journal | `app_manager` | Profile root |
@@ -265,7 +266,12 @@ empty connector map; a string must resolve to a configured profile.
 
 Chat thread v4 is the only supported chat-store format. Every thread, message,
 profile receipt, and composition receipt must contain the complete v4 field set;
-nullable values are represented explicitly as `null`. Untouched empty threads
+nullable values are represented explicitly as `null`. The one exception is a
+message's `images` list, written only when the message has images; each entry
+holds the file's SHA-256, media type, and name. Threads stored before image
+support load unchanged. A host that predates it refuses a chat store that
+contains images and leaves it untouched. Image files that no message names are
+removed when a chat is deleted and at startup. Untouched empty threads
 remain runtime drafts and are omitted from the document; draft contributions
 give an otherwise message-free thread meaningful persisted content. Contributions
 are keyed by `source_app_id` plus
@@ -649,6 +655,11 @@ File Broker 0.2.0 uses this rule to add `file.read-range`. Profiles written by
 0.1.0-alpha.1 keep their file permissions, and reading in parts needs a new one.
 An older Kestral that opens such a profile again does not know the added
 capability and replaces File Broker, which revokes every file permission.
+
+LLM Provider 0.6.0 uses it to add `llm.generate-with-images`. Profiles written
+by 0.1.0-alpha.2, with LLM Provider 0.5.0, keep their model permissions, and
+sending images needs a new one. An older Kestral that opens such a profile
+again replaces LLM Provider, which revokes every model permission.
 
 An added point may activate a previously installed dormant contribution whose
 exact contract matches. That contribution was separately reviewed at install

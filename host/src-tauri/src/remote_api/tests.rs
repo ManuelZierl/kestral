@@ -817,6 +817,7 @@ fn commands_without_refresh_scopes_are_reads_or_deliberate_exceptions() {
         "export_portable_profile",
         "managed_data_request",
         "open_surface",
+        "put_chat_image_part",
         "put_surface_file_part",
         "put_surface_state",
         // Ends in the result of the `connect_mcp_server` it stops.

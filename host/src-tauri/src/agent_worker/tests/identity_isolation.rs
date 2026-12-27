@@ -396,6 +396,7 @@ impl Fixture {
             self.host.chat.clone(),
             thread.into(),
             "summarize my finances".into(),
+            vec![],
             uuid::Uuid::new_v4().to_string(),
             Arc::new(|_| {}),
         ))
@@ -630,6 +631,7 @@ fn a_running_send_keeps_the_identity_it_started_with() {
             &thread,
             "request",
             "hello",
+            &[],
             Arc::new(AtomicBool::new(false)),
         )
         .unwrap();

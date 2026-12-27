@@ -412,7 +412,7 @@ hosts, including names that begin with private-address-looking labels such as
 `10.example.com`, require acknowledgement. This classification parses the
 configured URL; it is not a guarantee about DNS resolution or network routing.
 Grants for `llm-provider` capabilities (`llm.generate`, `llm.models.list`,
-`llm.models.refresh`) can be scoped through `DataScope::Resources` to exact
+`llm.models.refresh`, `llm.generate-with-images`) can be scoped through `DataScope::Resources` to exact
 provider profiles (`llm-profile:<connector_id>`) or egress zones
 (`llm-zone:local`, `llm-zone:cloud`). The `llm-provider` handlers re-verify
 `context.authorized_data_scope` against the resolved profile and zone before
@@ -440,6 +440,16 @@ cannot restore a revoked grant or extend its deadline. The same holds for a
 step an agent requests inside a routine: the owner reviews its exact stored
 input, the answer covers that input once, and no answer means it never runs.
 The agent can propose further steps, but each needs its own permission.
+
+Images need `llm.generate-with-images`, a separate capability, so no existing
+model permission covers them. Chat asks for it when the owner first sends an
+image to a provider profile, and without it earlier images of a chat stay out of
+the request. Neither the plain model loop nor an agent engine is offered the
+capability as a tool, and an agent's own request for it is refused. The page
+converts each image to PNG or JPEG; the host checks the size and the file
+signature, but does not decode images. Stored images are owner data in the
+profile. An authenticated owner session reads them; app surfaces and apps that
+may read chats do not receive them.
 
 No provider is selected in a fresh profile. An unconfigured `llm.generate`
 invocation fails visibly without reading a credential, starting the provider

@@ -250,7 +250,7 @@ pub(crate) fn prepare_chat_message_with_prompt_for_consumer(
     let available_tool_refs = available
         .iter()
         .filter(|view| {
-            view.capability != CapabilityName::new(LLM_GENERATE)
+            !crate::llm_provider::is_generation(&view.capability)
                 && view.capability != CapabilityName::new(AGENT_RUN)
         })
         .map(|view| format!("{}/{}", view.provider_app_id, view.capability))
@@ -394,6 +394,7 @@ fn contribution_context_message(
         tool_calls: None,
         tool_call_id: None,
         name: None,
+        images: vec![],
     }))
 }
 
@@ -415,6 +416,7 @@ pub(super) fn invocation_input(
             tool_calls: None,
             tool_call_id: None,
             name: None,
+            images: vec![],
         });
         input.insert(
             "system_prompt".into(),
@@ -442,6 +444,7 @@ pub(super) fn invocation_input(
             tool_calls: None,
             tool_call_id: None,
             name: None,
+            images: vec![],
         }];
         messages.extend(history.iter().cloned());
         messages.push(LlmChatMessage {
@@ -450,6 +453,7 @@ pub(super) fn invocation_input(
             tool_calls: None,
             tool_call_id: None,
             name: None,
+            images: vec![],
         });
         input.insert(
             "messages".into(),
@@ -503,7 +507,7 @@ fn plain_chat_tools(
     let mut tool_lookup = BTreeMap::new();
     let mut tool_definitions = Vec::new();
     for view in available.iter().filter(|view| {
-        view.capability != CapabilityName::new(LLM_GENERATE)
+        !crate::llm_provider::is_generation(&view.capability)
             && view.capability != CapabilityName::new(AGENT_RUN)
             && allowed_tool_refs.is_none_or(|allowed| {
                 allowed.contains(&format!("{}/{}", view.provider_app_id, view.capability))
@@ -544,6 +548,7 @@ pub(super) fn plain_llm_transcript(
         tool_calls: None,
         tool_call_id: None,
         name: None,
+        images: vec![],
     }];
     transcript.extend(history.iter().cloned());
     transcript.push(LlmChatMessage {
@@ -552,6 +557,7 @@ pub(super) fn plain_llm_transcript(
         tool_calls: None,
         tool_call_id: None,
         name: None,
+        images: vec![],
     });
     transcript
 }
@@ -564,6 +570,7 @@ fn permission_hint_message() -> ChatMessage {
         reasoning: None,
         run_id: None,
         artifact_ids: vec![],
+        images: vec![],
         status: Some(ChatMessageStatus::Completed),
         client_request_id: None,
         created_at: chrono::Utc::now().to_rfc3339(),

@@ -385,6 +385,45 @@ plain grant-aware model/tool loop instead. Conversation remains available, and
 the UI identifies a missing permission when restoring the delegated engine is
 possible.
 
+### Images
+
+To ask a model about a screenshot, a photo or a diagram, choose **Attach
+images** next to the message box, paste an image, or drop one onto the box. On a
+phone, the button also offers the camera. A message holds up to four images and
+needs text with them.
+
+Kestral draws each image again before it is sent: at most 2,000 pixels on the
+longer side, as PNG or JPEG, without the details a photo file carries, such as
+where it was taken. The original file is not kept. An image your browser cannot
+open, or that stays above 2 MiB, is refused.
+
+Sending images to a model provider is a permission of its own. Chat asks for it
+the first time you send one to a provider profile. The permission for text
+messages does not include images, and you can remove either in **Settings →
+Permissions**.
+
+The model has to read images. For built-in providers Kestral knows from the
+model list, and Ollama says it for each installed model. If the model cannot,
+the reply says so and nothing was sent to it. For other servers and models that
+are not in the list, Kestral cannot know: it sends the image, and an error from
+the provider appears as the reply. Kestral never switches to another model and
+never turns an image into text by itself. To read the text of a scanned page,
+use an app such as Documents.
+
+Later messages send the images of the conversation again, the newest first and
+up to 8 MiB in one request, so that you can ask more about them. The model is
+told when an earlier image is left out. That happens above this limit, without
+the image permission for the provider in use, and with a model that cannot read
+images.
+
+Agent engines and identities cannot receive images yet. With an engine
+selected, choose **Use Plain LLM** to send them.
+
+Images belong to the chat. They are part of a portable workspace, and an image
+is deleted with the last chat that shows it. If a send fails, the text and the
+images return to the message box. Reloading the page before sending loses
+attached images, also when unsent text is kept.
+
 ### Optional dictation
 
 Dictation needs a microphone, a browser or webview with `MediaRecorder`

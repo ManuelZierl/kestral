@@ -72,6 +72,16 @@ pub struct ChatMessage {
     pub tool_call_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImageInput>,
+}
+
+/// An image of a user message, as base64.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImageInput {
+    pub media_type: crate::chat_store::ChatImageType,
+    pub data: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -469,7 +479,7 @@ enum WorkerEvent {
     },
     Completed {
         request_id: String,
-        response: WorkerResponse,
+        response: Box<WorkerResponse>,
         #[serde(default)]
         credential: Option<OAuthCredential>,
     },
@@ -671,7 +681,7 @@ impl PiAiWorkerBackend {
                         credential,
                     } if event_request_id == request_id => {
                         self.store_credential_update(credential)?;
-                        return Ok(response.into());
+                        return Ok((*response).into());
                     }
                     WorkerEvent::Failed {
                         request_id: event_request_id,

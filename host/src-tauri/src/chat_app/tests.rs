@@ -362,6 +362,7 @@ impl crate::agent_worker::AgentEngine for ToolCallingEngine {
                 tool_calls: None,
                 tool_call_id: None,
                 name: None,
+                images: vec![],
             }],
         })
     }
@@ -1671,6 +1672,7 @@ fn conversation_history_replays_prior_turns_to_the_llm() {
             tool_calls: None,
             tool_call_id: None,
             name: None,
+            images: vec![],
         },
         LlmChatMessage {
             role: "assistant".into(),
@@ -1678,6 +1680,7 @@ fn conversation_history_replays_prior_turns_to_the_llm() {
             tool_calls: None,
             tool_call_id: None,
             name: None,
+            images: vec![],
         },
     ];
 
@@ -1716,6 +1719,7 @@ fn history_window_names_the_messages_that_are_still_sent() {
                 reasoning: None,
                 run_id: None,
                 artifact_ids: vec![],
+                images: vec![],
                 status: Some(ChatMessageStatus::Completed),
                 client_request_id: None,
                 created_at: String::new(),
@@ -1745,7 +1749,7 @@ fn history_window_names_the_messages_that_are_still_sent() {
         history_window(&long),
         window(Some("message-1"), true, false)
     );
-    assert_eq!(conversation_history(&long).len(), 2);
+    assert_eq!(conversation_history(&long, &mut |_| None).len(), 2);
     assert_eq!(
         history_window(&turns(2, MAX_HISTORY_CHARS + 1)),
         window(Some("message-1"), true, true)
@@ -1763,6 +1767,7 @@ fn conversation_history_filters_ui_records_and_caps_length() {
         reasoning: None,
         run_id: None,
         artifact_ids: vec![],
+        images: vec![],
         status: Some(status),
         client_request_id: None,
         created_at: String::new(),
@@ -1797,7 +1802,7 @@ fn conversation_history_filters_ui_records_and_caps_length() {
         ),
     ];
 
-    let history = conversation_history(&transcript);
+    let history = conversation_history(&transcript, &mut |_| None);
     assert_eq!(history.len(), 4);
     assert_eq!(history[0].role, "user");
     assert_eq!(history[0].content, "hi");
@@ -1822,7 +1827,7 @@ fn conversation_history_filters_ui_records_and_caps_length() {
         ));
     }
     assert!(!history_window(&transcript[..6]).leaves_out_older);
-    let capped = conversation_history(&transcript);
+    let capped = conversation_history(&transcript, &mut |_| None);
     assert_eq!(capped.len(), MAX_HISTORY_MESSAGES);
     assert_eq!(
         capped.last().unwrap().content,
@@ -1841,7 +1846,7 @@ fn conversation_history_filters_ui_records_and_caps_length() {
             "The reply above is incomplete. Request cancelled.",
         ),
     ];
-    let replayed = conversation_history(&stopped);
+    let replayed = conversation_history(&stopped, &mut |_| None);
     assert_eq!(replayed[0].content, "tok0 tok1");
     assert_eq!(
         replayed[1].content,
@@ -1853,7 +1858,7 @@ fn conversation_history_filters_ui_records_and_caps_length() {
         ChatMessageStatus::Completed,
         &"x".repeat(MAX_HISTORY_CHARS + 10),
     )];
-    let capped = conversation_history(&oversized);
+    let capped = conversation_history(&oversized, &mut |_| None);
     assert!(capped[0].content.chars().count() <= MAX_HISTORY_CHARS);
     assert!(capped[0].content.ends_with("[truncated by Chat]"));
 }
@@ -1868,6 +1873,7 @@ fn conversation_history_replays_successful_tool_provenance() {
             reasoning: None,
             run_id: Some("run-tool-1".into()),
             artifact_ids: vec![],
+            images: vec![],
             status: Some(ChatMessageStatus::Completed),
             client_request_id: None,
             created_at: String::new(),
@@ -1880,6 +1886,7 @@ fn conversation_history_replays_successful_tool_provenance() {
             reasoning: None,
             run_id: Some("run-chat-1".into()),
             artifact_ids: vec![],
+            images: vec![],
             status: Some(ChatMessageStatus::Completed),
             client_request_id: None,
             created_at: String::new(),
@@ -1887,7 +1894,7 @@ fn conversation_history_replays_successful_tool_provenance() {
         },
     ];
 
-    let history = conversation_history(&transcript);
+    let history = conversation_history(&transcript, &mut |_| None);
 
     assert_eq!(history.len(), 2);
     assert_eq!(
@@ -2649,6 +2656,7 @@ fn model_settings_reach_plain_and_delegated_provider_calls() {
         tool_calls: None,
         tool_call_id: None,
         name: None,
+        images: vec![],
     }];
     let (_, plain) = llm_generate_input(&transcript, &[], &settings);
     assert_eq!(plain["profile"], delegated["profile"]);

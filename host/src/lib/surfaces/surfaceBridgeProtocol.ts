@@ -22,7 +22,7 @@ import type {
   ManagedDataV2Read,
   ManagedDataV2Request,
   ManagedDocumentOperation,
-  SurfaceFilePart,
+  FilePart,
   SurfaceFileRequest,
 } from "$lib/api";
 import type { ThemeId } from "$lib/design/colors";
@@ -157,7 +157,7 @@ export type SurfaceOp =
   | { kind: "data-v1"; request: ManagedDataRequest }
   | { kind: "data-v2"; request: ManagedDataV2Request }
   | { kind: "list-file-resources" }
-  | { kind: "put-file-part"; part: SurfaceFilePart }
+  | { kind: "put-file-part"; part: FilePart }
   | { kind: "read-file"; request: SurfaceFileRequest }
   | { kind: "list-artifacts" }
   | { kind: "list-events" }
@@ -375,7 +375,7 @@ function isBase64Chunk(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= MAX_MANAGED_DATA_CHUNK_BASE64_CHARS && value.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(value);
 }
 
-function parseFilePart(value: unknown): SurfaceFilePart | null {
+function parseFilePart(value: unknown): FilePart | null {
   return isObject(value) && hasOnlyKeys(value, ["offsetBytes", "totalBytes", "contentBase64"]) &&
     isGeneration(value.offsetBytes) && isGeneration(value.totalBytes) &&
     typeof value.contentBase64 === "string" && value.contentBase64.length <= MAX_FILE_PART_BASE64_CHARS

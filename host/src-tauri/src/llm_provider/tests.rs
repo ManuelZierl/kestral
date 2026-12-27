@@ -8,7 +8,7 @@ use crate::llm_client::LlmResponse;
 fn bundled_manifest_identity_is_pinned_for_durable_installs() {
     assert_eq!(
         seal(llm_provider_manifest()).content_hash,
-        "c8fec82c067a18c1d71beb0f7a5ecec3bc561936ff9e923620f67c816f2c651c"
+        "94813b338fc2fa2717d00de1498c1d8cedfea96b5c40d3cc7d05fd78e0b7a719"
     );
 }
 
@@ -188,8 +188,8 @@ fn models_capability_keeps_its_sealed_output_shape() {
 #[test]
 fn llm_capability_contracts_declare_effects_and_output_schemas() {
     let manifest = llm_provider_manifest();
-    assert_eq!(manifest.version, "0.5.0");
-    assert_eq!(manifest.capabilities.len(), 3);
+    assert_eq!(manifest.version, "0.6.0");
+    assert_eq!(manifest.capabilities.len(), 4);
 
     let contracts = manifest
         .capabilities
@@ -220,8 +220,46 @@ fn llm_capability_contracts_declare_effects_and_output_schemas() {
                 CapabilityEffect::ExternalWrite,
                 Some(models_output_schema())
             ),
+            (
+                "llm.generate-with-images",
+                CapabilityEffect::ExternalWrite,
+                Some(llm_response_schema())
+            ),
         ]
     );
+}
+
+/// Installed 0.5.0 declarations are upgraded in place, with their permissions,
+/// only while everything they declared stays as it is.
+#[test]
+fn image_support_is_only_appended_to_the_released_declaration() {
+    let mut manifest = llm_provider_manifest();
+    manifest.capabilities.pop();
+    manifest.version = "0.5.0".into();
+    assert_eq!(
+        seal(manifest).content_hash,
+        "c8fec82c067a18c1d71beb0f7a5ecec3bc561936ff9e923620f67c816f2c651c"
+    );
+}
+
+#[test]
+fn only_the_image_capability_takes_images_and_only_from_the_user() {
+    let picture = json!([{"media_type": "image/png", "data": "iVBORw0KGgo="}]);
+    let accepts = |schema: JsonObject, message: Value| {
+        jsonschema::validator_for(&Value::Object(schema))
+            .unwrap()
+            .is_valid(&json!({"messages": [message]}))
+    };
+    let user = json!({"role": "user", "content": "Look", "images": picture});
+    assert!(accepts(generate_with_images_input_schema(), user.clone()));
+    assert!(!accepts(generate_input_schema(), user));
+    for refused in [
+        json!({"role": "system", "content": "Look", "images": picture}),
+        json!({"role": "user", "content": "Look", "images": [{"media_type": "image/svg+xml", "data": "PHN2Zz4="}]}),
+        json!({"role": "user", "content": "Look", "images": [{"media_type": "image/png", "url": "https://example.com"}]}),
+    ] {
+        assert!(!accepts(generate_with_images_input_schema(), refused));
+    }
 }
 
 #[test]
@@ -357,6 +395,7 @@ fn generation_persists_oauth_rotation_on_success_and_failure() {
             tool_calls: None,
             tool_call_id: None,
             name: None,
+            images: vec![],
         },
         reasoning: None,
         usage: None,
@@ -821,6 +860,7 @@ fn concurrent_oauth_generations_serialize_refresh_and_reject_stale_writeback() {
                     tool_calls: None,
                     tool_call_id: None,
                     name: None,
+                    images: vec![],
                 },
                 reasoning: None,
                 usage: None,

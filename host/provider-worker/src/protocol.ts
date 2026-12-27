@@ -33,9 +33,17 @@ export interface HostToolCall {
   function: { name: string; arguments: string };
 }
 
+export const IMAGE_MEDIA_TYPES = ["image/png", "image/jpeg"] as const;
+
+/** One picture of a user message, as base64. */
+export interface HostImage {
+  media_type: (typeof IMAGE_MEDIA_TYPES)[number];
+  data: string;
+}
+
 export type HostMessage =
   | { role: "system"; content: string }
-  | { role: "user"; content: string }
+  | { role: "user"; content: string; images?: HostImage[] }
   | { role: "assistant"; content: string; tool_calls?: HostToolCall[] }
   | { role: "tool"; content: string; tool_call_id: string; name?: string };
 
@@ -245,13 +253,28 @@ function parseToolCall(value: unknown, label: string): HostToolCall {
   return { id: string(input.id, `${label}.id`), type: "function", function: { name: string(fn.name, `${label}.function.name`), arguments: args } };
 }
 
+function parseImage(value: unknown, label: string): HostImage {
+  const input = object(value, label);
+  exact(input, ["media_type", "data"], label);
+  const media_type = IMAGE_MEDIA_TYPES.find((type) => type === input.media_type);
+  if (!media_type) throw new ProtocolError(`${label}.media_type is unsupported`);
+  const data = string(input.data, `${label}.data`);
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(data)) throw new ProtocolError(`${label}.data must be base64`);
+  return { media_type, data };
+}
+
 function parseMessage(value: unknown, index: number): HostMessage {
   const label = `messages[${index}]`;
   const input = object(value, label);
   const role = string(input.role, `${label}.role`);
-  if (role === "system" || role === "user") {
+  if (role === "system") {
     exact(input, ["role", "content"], label);
     return { role, content: string(input.content, `${label}.content`, true) };
+  }
+  if (role === "user") {
+    exact(input, ["role", "content", "images"], label);
+    const images = input.images === undefined ? undefined : parseArray(input.images, `${label}.images`).map((image, i) => parseImage(image, `${label}.images[${i}]`));
+    return { role, content: string(input.content, `${label}.content`, true), ...(images === undefined ? {} : { images }) };
   }
   if (role === "assistant") {
     exact(input, ["role", "content", "tool_calls"], label);

@@ -620,11 +620,18 @@ fn upgrade_kernel(kernel: &Weak<Mutex<Kernel>>) -> Result<Arc<Mutex<Kernel>>, St
 }
 
 /// Transcription input is owner-recorded audio from the Chat composer; agent
-/// tool calls carry model-generated arguments and may not reach it.
-fn reject_composer_only(capability: &CapabilityRef) -> Result<(), String> {
+/// tool calls carry model-generated arguments and may not reach it. The same
+/// holds for images.
+fn reject_owner_only(capability: &CapabilityRef) -> Result<(), String> {
     if capability.capability.as_str() == crate::dictation::CAPABILITY {
         return Err(format!(
             "{} accepts only owner-recorded composer audio, not agent tool calls",
+            capability.qualified_name()
+        ));
+    }
+    if capability.capability.as_str() == crate::llm_provider::GENERATE_WITH_IMAGES {
+        return Err(format!(
+            "{} accepts only images the owner attached, not agent calls",
             capability.qualified_name()
         ));
     }
@@ -649,7 +656,7 @@ fn handle_request(
                     .available_capabilities_for(&app_id)
                     .map_err(|error| error.to_string())?;
                 available.retain(|view| {
-                    reject_composer_only(&CapabilityRef {
+                    reject_owner_only(&CapabilityRef {
                         provider: view.provider_app_id.clone(),
                         capability: view.capability.clone(),
                     })
@@ -712,7 +719,7 @@ fn dispatch_invocation(
         input,
         control,
     } = request;
-    reject_composer_only(&capability)?;
+    reject_owner_only(&capability)?;
     // The agent runtime is only an execution adapter. Child work belongs to
     // the principal that initiated the delegated agent run, not to the
     // runtime's own app installation.

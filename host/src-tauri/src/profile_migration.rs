@@ -65,6 +65,12 @@ pub(crate) const DURABLE_STORE_OWNERS: &[DurableStoreOwner] = &[
         location: "profile root",
     },
     DurableStoreOwner {
+        store: "chat images",
+        owner: "chat_images",
+        format: "files named by SHA-256",
+        location: "chat-images/",
+    },
+    DurableStoreOwner {
         store: "installed-app registry and payload records",
         owner: "app_manager",
         format: "registry v4 / package format 1",

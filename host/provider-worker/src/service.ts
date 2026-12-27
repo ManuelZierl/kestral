@@ -2,7 +2,7 @@ import { observeProvider, providerFailureCode, type ProviderObservation } from "
 import { randomUUID } from "node:crypto";
 import { type AssistantMessage, type AuthEvent, type AuthPrompt, type OAuthAuth, type OAuthCredential } from "@earendil-works/pi-ai";
 import { toHostResponse, toPiContext } from "./conversion.ts";
-import { createProviderScope, normalizedModels, oauthAdapter, type ProviderScope } from "./providers.ts";
+import { createProviderScope, modelReadsImages, normalizedModels, oauthAdapter, type ProviderScope } from "./providers.ts";
 import { validateOAuthCredential, type InboundCommand, type OAuthProviderConfig, type ProviderConfig } from "./protocol.ts";
 
 export type Emit = (message: Record<string, unknown>) => void;
@@ -162,6 +162,12 @@ export function providerPayload(
   return object;
 }
 
+class ImagesUnsupportedError extends Error {
+  constructor(model: string) {
+    super(`the model ${model} does not read images`);
+  }
+}
+
 export class WorkerService {
   readonly #active = new Map<string, AbortController>();
   readonly #pendingPrompts = new Map<string, Map<string, PendingPrompt>>();
@@ -304,9 +310,20 @@ export class WorkerService {
     try {
       scope = this.#providerScope(command.provider, command.model);
       if (!scope.model) throw new Error(`unknown model ${command.model}`);
-      const context = toPiContext(command.messages, command.tools, scope.model);
+      const { models } = scope;
+      let { model } = scope;
+      if (command.messages.some((message) => message.role === "user" && message.images?.length)) {
+        const readsImages = await modelReadsImages(scope, command.provider, controller.signal);
+        const question = command.messages.filter((message) => message.role === "user").at(-1);
+        // An older image is left out with a note to the model; the one being
+        // asked about never is.
+        if (readsImages === false && question?.role === "user" && question.images?.length) {
+          throw new ImagesUnsupportedError(command.model);
+        }
+        model = { ...model, input: readsImages === false ? ["text"] : ["text", "image"] };
+      }
+      const context = toPiContext(command.messages, command.tools, model);
       const startedAt = performance.now();
-      const { models, model } = scope;
       const stream = observeProvider(seen, () => models.streamSimple(model, context, {
         signal: controller.signal,
         apiKey: command.provider.api_key,
@@ -346,7 +363,7 @@ export class WorkerService {
     } catch (error) {
       const cancelled = controller.signal.aborted || errorCode(error) === "cancelled";
       const credential = await scope?.updatedCredential();
-      emit({ type: "failed", request_id: command.request_id, code: cancelled ? "cancelled" : providerFailureCode(seen), message: cancelled ? "request cancelled" : redactedError(error, [...providerSecrets(command.provider), ...credentialStrings(credential)]), ...(credential ? { credential } : {}) });
+      emit({ type: "failed", request_id: command.request_id, code: cancelled ? "cancelled" : error instanceof ImagesUnsupportedError ? "provider_no_images" : providerFailureCode(seen), message: cancelled ? "request cancelled" : redactedError(error, [...providerSecrets(command.provider), ...credentialStrings(credential)]), ...(credential ? { credential } : {}) });
     } finally {
       await cleanupRequestResources(command.request_id);
       this.#active.delete(command.request_id);

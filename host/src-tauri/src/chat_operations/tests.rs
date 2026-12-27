@@ -8,7 +8,7 @@ fn delete_excludes_sends_until_release_and_cancellation_does_not_release_early()
     let store = Mutex::new(store);
     let ops = Arc::new(ChatOperations::default());
     let cancelled = Arc::new(AtomicBool::new(false));
-    let admit = || ops.admit(&store, &id, "request", "hello", cancelled.clone());
+    let admit = || ops.admit(&store, &id, "request", "hello", &[], cancelled.clone());
     let deleting = ops.reserve_delete(&id).unwrap();
     assert!(admit().is_err());
     assert!(ops.cancel(&id).is_err());
@@ -36,7 +36,7 @@ fn an_abandoned_send_is_marked_interrupted_and_never_replayed() {
     let ops = Arc::new(ChatOperations::default());
     let cancelled = Arc::new(AtomicBool::new(false));
     let Admission::Started(send) = ops
-        .admit(&store, &id, "lost", "hello", cancelled.clone())
+        .admit(&store, &id, "lost", "hello", &[], cancelled.clone())
         .unwrap()
     else {
         panic!("unexpected replay")
@@ -44,7 +44,7 @@ fn an_abandoned_send_is_marked_interrupted_and_never_replayed() {
     store
         .lock()
         .unwrap()
-        .append_user_message(&id, "hello".into(), "lost".into())
+        .append_user_message(&id, "hello".into(), "lost".into(), &[])
         .unwrap();
     let status = |ops: &ChatOperations| {
         ops.read_thread(&store, &id).unwrap().messages()[0]
@@ -63,7 +63,7 @@ fn an_abandoned_send_is_marked_interrupted_and_never_replayed() {
     );
 
     let Admission::Completed(thread) = ops
-        .admit(&store, &id, "lost", "hello", cancelled.clone())
+        .admit(&store, &id, "lost", "hello", &[], cancelled.clone())
         .unwrap()
     else {
         panic!("an interrupted request must not run again")
@@ -73,7 +73,7 @@ fn an_abandoned_send_is_marked_interrupted_and_never_replayed() {
         Some(crate::chat_store::ChatMessageStatus::Interrupted)
     );
     assert!(matches!(
-        ops.admit(&store, &id, "next", "hello", cancelled),
+        ops.admit(&store, &id, "next", "hello", &[], cancelled),
         Ok(Admission::Started(_))
     ));
 }
@@ -97,7 +97,7 @@ fn request_status_follows_a_send_without_admitting_one() {
 
     let cancelled = Arc::new(AtomicBool::new(false));
     let Admission::Started(send) = ops
-        .admit(&store, &id, "request", "hello", cancelled)
+        .admit(&store, &id, "request", "hello", &[], cancelled)
         .unwrap()
     else {
         panic!("unexpected replay")
@@ -126,7 +126,7 @@ fn request_status_follows_a_send_without_admitting_one() {
     store
         .lock()
         .unwrap()
-        .append_user_message(&id, "hello".into(), "request".into())
+        .append_user_message(&id, "hello".into(), "request".into(), &[])
         .unwrap();
     assert!(matches!(status("request"), ChatRequestStatus::Running(_)));
     drop(send);

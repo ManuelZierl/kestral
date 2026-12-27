@@ -16,6 +16,7 @@ use sha2::Digest;
 
 use crate::agent_worker::KernelInvokerClient;
 use crate::chat_app;
+use crate::chat_images::{ChatImageRef, ImageUploads};
 use crate::chat_operations::{Admission, ChatOperations};
 use crate::chat_store::{
     AuthorizedChatInjectedContext, ChatCompositionReceipt, ChatContribution, ChatInjectedContext,
@@ -35,6 +36,7 @@ pub(crate) struct ChatHost {
     pub(crate) config: Arc<Mutex<HostConfigService>>,
     pub(crate) chat_store: Arc<Mutex<ChatStore>>,
     pub(crate) chat_operations: Arc<ChatOperations>,
+    pub(crate) image_uploads: ImageUploads,
     pub(crate) file_resources: SharedFileResources,
     pub(crate) identities: Arc<Mutex<identities::Store>>,
 }
@@ -43,6 +45,7 @@ pub(crate) async fn send_chat_message_with_progress(
     host: Arc<ChatHost>,
     thread_id: String,
     message: String,
+    images: Vec<ChatImageRef>,
     request_id: String,
     on_event: Arc<dyn Fn(ChatStreamEvent) + Send + Sync>,
 ) -> Result<SendChatMessageResult, String> {
@@ -57,12 +60,21 @@ pub(crate) async fn send_chat_message_with_progress(
         return Err("chat request id must be at most 128 characters".into());
     }
 
+    let image_files = host
+        .chat_store
+        .lock()
+        .map_err(|_| "chat store lock poisoned".to_string())?
+        .image_files()
+        .clone();
+    let attached = image_files.resolve(&host.image_uploads, &request_id, &images)?;
+
     let cancelled = Arc::new(AtomicBool::new(false));
     let _send_guard = match host.chat_operations.admit(
         &host.chat_store,
         &thread_id,
         &request_id,
         &trimmed,
+        &images,
         cancelled.clone(),
     )? {
         Admission::Started(guard) => guard,
@@ -82,11 +94,11 @@ pub(crate) async fn send_chat_message_with_progress(
         contributions,
         contribution_receipt,
         session,
-    } = plan_send(&host, &thread_id).await?;
+    } = plan_send(&host, &thread_id, &attached, &image_files).await?;
     host.chat_store
         .lock()
         .map_err(|_| "chat store lock poisoned".to_string())?
-        .append_user_message(&thread_id, trimmed.clone(), request_id.clone())?;
+        .append_user_message(&thread_id, trimmed.clone(), request_id.clone(), &attached)?;
     let prepared_chat = session.start(&host, &thread_id, &trimmed).await;
 
     // Kept here so a cancelled or failed reply does not lose what was shown.
@@ -192,6 +204,7 @@ pub(crate) async fn send_chat_message_with_progress(
                 reasoning: None,
                 run_id: failed_run.map(|run_id| run_id.as_str().to_string()),
                 artifact_ids: vec![],
+                images: vec![],
                 client_request_id: None,
                 created_at: chrono::Utc::now().to_rfc3339(),
                 completed_at: None,
@@ -706,6 +719,7 @@ pub(crate) fn build_assistant_messages(
             .iter()
             .map(|artifact| artifact.artifact_id.as_str().to_string())
             .collect(),
+        images: vec![],
         client_request_id: None,
         created_at: chrono::Utc::now().to_rfc3339(),
         completed_at: None,
@@ -733,6 +747,7 @@ pub(crate) fn build_assistant_messages(
             reasoning: None,
             run_id,
             artifact_ids: vec![],
+            images: vec![],
             client_request_id: None,
             created_at: chrono::Utc::now().to_rfc3339(),
             completed_at: None,
@@ -838,6 +853,7 @@ pub(crate) fn tool_feedback(records: &[LedgerRecord], root_run_id: &str) -> Vec<
                     ),
                     run_id: Some(record.event.run_id().as_str().to_string()),
                     artifact_ids: vec![],
+                    images: vec![],
                     client_request_id: None,
                     created_at: chrono::Utc::now().to_rfc3339(),
                     completed_at: None,
@@ -866,6 +882,7 @@ pub(crate) fn tool_feedback(records: &[LedgerRecord], root_run_id: &str) -> Vec<
                 ),
                 run_id: Some(record.event.run_id().as_str().to_string()),
                 artifact_ids: vec![],
+                images: vec![],
                 client_request_id: None,
                 created_at: chrono::Utc::now().to_rfc3339(),
                 completed_at: None,
@@ -887,6 +904,7 @@ pub(crate) fn tool_feedback(records: &[LedgerRecord], root_run_id: &str) -> Vec<
                 ),
                 run_id: Some(record.event.run_id().as_str().to_string()),
                 artifact_ids: vec![],
+                images: vec![],
                 client_request_id: None,
                 created_at: chrono::Utc::now().to_rfc3339(),
                 completed_at: None,
@@ -901,6 +919,7 @@ pub(crate) fn tool_feedback(records: &[LedgerRecord], root_run_id: &str) -> Vec<
                 text: format!("{} failed: {error}", capability_label(capability)),
                 run_id: Some(record.event.run_id().as_str().to_string()),
                 artifact_ids: vec![],
+                images: vec![],
                 client_request_id: None,
                 created_at: chrono::Utc::now().to_rfc3339(),
                 completed_at: None,
@@ -1017,6 +1036,7 @@ fn provider_failure_sentence(error: &str) -> &'static str {
         "provider_auth" => "The model provider refused the API key or sign-in. Check it in Settings -> Model providers.",
         "provider_rate_limit" => "The model provider is limiting requests (rate limit or quota). Wait before sending again, or check your plan with the provider.",
         "provider_server" => "The model provider had an internal error. Try again later.",
+        "provider_no_images" => "The selected model can't read images, so nothing was sent to it. Choose a model that can, describe the image in words, or use an app that reads the text in it.",
         "provider_rejected" => "The model provider rejected the request. Check the model and address in Settings -> Model providers.",
         "provider_redirect" => "The provider address redirects elsewhere, which Kestral does not follow. Enter the final address in Settings -> Model providers.",
         "provider_unreachable" => "Kestral could not reach the model provider. Check the address in Settings -> Model providers and that the server is running.",

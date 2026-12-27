@@ -110,6 +110,10 @@ fn host_with_recording_provider(
                 seal(llm_provider::llm_provider_manifest()),
                 BTreeMap::from([
                     (CapabilityName::new("llm.generate"), generate),
+                    (
+                        CapabilityName::new(llm_provider::GENERATE_WITH_IMAGES),
+                        models(),
+                    ),
                     (CapabilityName::new("llm.models.list"), models()),
                     (CapabilityName::new("llm.models.refresh"), models()),
                 ]),
@@ -138,6 +142,7 @@ fn send(host: &Arc<Host>, thread_id: String) -> Result<SendChatMessageResult, St
         HostState::direct(host),
         thread_id,
         "hello".into(),
+        vec![],
         Uuid::new_v4().to_string(),
         Arc::new(|_| {}),
     ))

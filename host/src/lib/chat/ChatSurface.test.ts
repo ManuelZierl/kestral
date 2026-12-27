@@ -63,7 +63,7 @@ vi.mock("$lib/api", async (importOriginal) => {
     layers: [],
     available_skills: [],
     runtime: { host_version: "1.0.0", mode: "chat", model_id: "model", connector_kind: "openai" },
-  })), validateExtensionContext: vi.fn(async () => {}), getChatHistoryWindow: vi.fn(async () => ({ first_sent_message_id: null, leaves_out_older: false, first_sent_is_shortened: false })) };
+  })), validateExtensionContext: vi.fn(async () => {}), getChatImage: vi.fn(), getChatHistoryWindow: vi.fn(async () => ({ first_sent_message_id: null, leaves_out_older: false, first_sent_is_shortened: false })) };
 });
 
 vi.mock("$lib/stores/hostState", async (importOriginal) => {
@@ -96,9 +96,15 @@ vi.mock("$lib/stores/chatThreads", async () => {
     setChatDraft: vi.fn((threadId, draft) => chatDrafts.update((current) => new Map(current).set(threadId, draft))),
     setChatDraftText: vi.fn((threadId, text) => chatDrafts.update((current) => {
       const next = new Map(current);
-      const draft = next.get(threadId) ?? { text: "", contributions: [] };
+      const draft = next.get(threadId) ?? { text: "", contributions: [], images: [] };
       next.set(threadId, { ...draft, text });
       return next;
+    })),
+    NO_DRAFT: { text: "", contributions: [], images: [] },
+    imageUploads: writable(new Map()),
+    updateChatDraftImages: vi.fn((threadId, update) => chatDrafts.update((current) => {
+      const draft = current.get(threadId) ?? { text: "", contributions: [], images: [] };
+      return new Map(current).set(threadId, { ...draft, images: update(draft.images) });
     })),
     clearChatDraft: vi.fn((threadId) => chatDrafts.update((current) => {
       const next = new Map(current);
@@ -959,7 +965,7 @@ describe("ChatSurface composer", () => {
 
     await fireEvent.keyDown(composer, { key: "Enter" });
     await vi.waitFor(() => {
-      expect(sendMessageToActiveThread).toHaveBeenCalledWith("hello");
+      expect(sendMessageToActiveThread).toHaveBeenCalledWith("hello", []);
     });
     expect((composer as HTMLTextAreaElement).value).toBe("");
   });
@@ -1010,7 +1016,7 @@ describe("ChatSurface composer", () => {
     const composer = screen.getByLabelText("chat message") as HTMLTextAreaElement;
     await fireEvent.input(composer, { target: { value: "typed early" } });
 
-    chatDrafts.set(new Map([["thread-1", { text: "recovered draft", contributions: [] }]]));
+    chatDrafts.set(new Map([["thread-1", { text: "recovered draft", contributions: [], images: [] }]]));
     seedActiveThread();
 
     await vi.waitFor(() => expect(get(chatDrafts).get("thread-1")?.text).toBe("recovered draft\n\ntyped early"));
@@ -1095,6 +1101,7 @@ describe("ChatSurface composer", () => {
         created_at: "2026-07-26T10:00:00Z",
         updated_at: "2026-07-26T10:00:00Z",
       }],
+      images: [],
     }]]));
     render(ChatSurface);
 
@@ -1121,6 +1128,7 @@ describe("ChatSurface composer", () => {
         created_at: "2026-07-26T10:00:00Z",
         updated_at: "2026-07-26T10:00:00Z",
       }],
+      images: [],
     }]]));
     render(ChatSurface);
 
@@ -1371,7 +1379,7 @@ describe("ChatSurface empty state", () => {
     expect(chatStores.sendMessageAgain).not.toHaveBeenCalled();
     await fireEvent.click(screen.getByRole("button", { name: "Send again" }));
 
-    expect(chatStores.sendMessageAgain).toHaveBeenCalledWith("Book the room");
+    expect(chatStores.sendMessageAgain).toHaveBeenCalledWith("Book the room", []);
   });
 });
 
@@ -1509,7 +1517,7 @@ describe("ChatSurface identity", () => {
   it("stops a chat whose identity was deleted", async () => {
     getThreadIdentity.mockResolvedValue({ identity_id: "identity-gone", display_name: null, model_access: "none" });
     const gone = thread({ identity_id: "identity-gone", messages: [chatMessage({ id: "m1", role: "user", text: "hi" })] });
-    chatDrafts.set(new Map([[gone.id, { text: "next", contributions: [] }]]));
+    chatDrafts.set(new Map([[gone.id, { text: "next", contributions: [], images: [] }]]));
     seedActiveThread(gone);
     render(ChatSurface);
     await screen.findByText(/identity was deleted. You can still read the chat/);
@@ -1575,5 +1583,75 @@ describe("ChatSurface history limit", () => {
     activeChatThread.set(thread({ id: "thread-2", resource_id: "chat-thread-2" }));
     await vi.waitFor(() => expect(screen.queryByText(notice, { exact: false })).toBeNull());
     expect(screen.queryByRole("button", { name: "Show from where" })).toBeNull();
+  });
+});
+
+describe("ChatSurface images", () => {
+  const picture = { sha256: "a".repeat(64), name: "plan.png", media_type: "image/png" as const, content: "iVBORw0KGgo=" };
+  const draft = (images = [picture]) => chatDrafts.set(new Map([["thread-1", { text: "What is this?", contributions: [], images }]]));
+  const sendButton = () => screen.getByLabelText("send message") as HTMLButtonElement;
+
+  it("shows an attached image, sends it with the question and lets the owner remove it", async () => {
+    seedActiveThread();
+    draft();
+    render(ChatSurface);
+    expect((await screen.findByAltText("plan.png")).getAttribute("src")).toBe("data:image/png;base64,iVBORw0KGgo=");
+
+    await fireEvent.click(sendButton());
+    expect(sendMessageToActiveThread).toHaveBeenCalledWith("What is this?", [picture]);
+
+    draft();
+    await fireEvent.click(await screen.findByRole("button", { name: "Remove plan.png" }));
+    expect(screen.queryByAltText("plan.png")).toBeNull();
+  });
+
+  it("gives the images back with the text when a send fails", async () => {
+    seedActiveThread();
+    draft();
+    sendMessageToActiveThread.mockRejectedValueOnce(new Error("offline"));
+    render(ChatSurface);
+    await fireEvent.click(sendButton());
+    expect(await screen.findByAltText("plan.png")).toBeTruthy();
+    expect((screen.getByLabelText("chat message") as HTMLTextAreaElement).value).toBe("What is this?");
+  });
+
+  it("does not send images to an agent and offers the model itself", async () => {
+    seedActiveThread(thread({ chat_agent_engine_ref: "com.example.agent" }));
+    vi.mocked(api.listChatAgentEngines).mockResolvedValueOnce([
+      { app_id: "com.example.agent", display_name: "Agent", version: "1.0.0", available: true, unavailable_reason: null },
+    ] as unknown as Awaited<ReturnType<typeof api.listChatAgentEngines>>);
+    draft();
+    render(ChatSurface);
+    await screen.findByText("Agent can't read images yet.", { exact: false });
+    expect(sendButton().disabled).toBe(true);
+    await fireEvent.click(screen.getByRole("button", { name: "Use Plain LLM" }));
+    expect(selectChatAgentEngine).toHaveBeenCalledWith("thread-1", null);
+  });
+
+  it("keeps text that was copied together with its picture as text", async () => {
+    seedActiveThread();
+    render(ChatSurface);
+    const paste = (types: string[]) => {
+      const event = new Event("paste", { bubbles: true, cancelable: true });
+      Object.assign(event, { clipboardData: { types, files: [new File(["x"], "broken.png", { type: "image/png" })] } });
+      screen.getByLabelText("chat message").dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    expect(paste(["text/plain", "Files"])).toBe(false);
+    expect(paste(["Files"])).toBe(true);
+    // jsdom cannot decode images, which is also what a damaged file does.
+    expect(await screen.findByText("broken.png can't be opened as an image.")).toBeTruthy();
+  });
+
+  it("shows the images of a sent message and sends them again", async () => {
+    const { content: _, ...sent } = picture;
+    vi.mocked(api.getChatImage).mockResolvedValue({ media_type: "image/png", content_base64: "iVBORw0KGgo=" });
+    seedActiveThread(thread({ messages: [
+      chatMessage({ id: "m1", role: "user", text: "What is this?", status: "interrupted", images: [sent] }),
+    ] }));
+    render(ChatSurface);
+    expect((await screen.findByAltText("plan.png")).getAttribute("src")).toContain("data:image/png");
+    await fireEvent.click(screen.getByRole("button", { name: "Send again" }));
+    expect(chatStores.sendMessageAgain).toHaveBeenCalledWith("What is this?", [sent]);
   });
 });

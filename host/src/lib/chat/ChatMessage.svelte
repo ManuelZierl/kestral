@@ -5,6 +5,7 @@
   import ArtifactInlineCard from "$lib/chat/ArtifactInlineCard.svelte";
   import PermissionProposalCard from "$lib/chat/PermissionProposalCard.svelte";
   import { renderMarkdown } from "$lib/chat/markdown";
+  import ChatImage from "$lib/chat/ChatImage.svelte";
   import { chatRemedy } from "$lib/chat/chatRemedy";
   import { openAppPermissions, openAppSettings } from "$lib/stores/navigation";
   import { documentSources, linkSources, searchSources } from "$lib/chat/searchSources";
@@ -61,7 +62,7 @@
     showThinking?: boolean;
     /// Offered only for the latest turn when it was interrupted. Sending it
     /// again is the owner's explicit choice; nothing is replayed by itself.
-    onSendAgain?: (text: string) => void;
+    onSendAgain?: () => void;
     /// Who needs the permission a refused reply lacked: Chat or its identity.
     permissionHolder?: string;
     /// Offered on the latest reply an agent engine failed to produce.
@@ -702,13 +703,21 @@
         <p class="incomplete-note">{incompleteNote}</p>
       {/if}
 
+      {#if message.images?.length}
+        <ul class="images" aria-label="Attached images">
+          {#each message.images as image, index (`${image.sha256}:${index}`)}
+            <li><ChatImage {image} /></li>
+          {/each}
+        </ul>
+      {/if}
+
       {#if message.role === "user" && message.status === "interrupted"}
         <p class="interrupted-note">
           Kestral stopped before a reply was saved. This was not sent again, because it may already
           have had effects.
         </p>
         {#if onSendAgain}
-          <button type="button" class="send-again" onclick={() => onSendAgain(message.text)}>
+          <button type="button" class="send-again" onclick={onSendAgain}>
             Send again
           </button>
         {/if}
@@ -909,6 +918,21 @@
   }
   .entry.user .text {
     color: var(--color-text);
+  }
+  .images {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .images li {
+    max-width: 100%;
+    max-height: 20rem;
+  }
+  .images li:not(:only-child) {
+    max-height: 10rem;
   }
   /* Rendered Markdown for assistant replies. Tight, readable spacing that
      matches the conversation rhythm rather than document defaults. */

@@ -88,6 +88,11 @@ model zones and asks for approval on every use. The returned text stays visibly 
 until the person chooses **Add suggestion**. The generated safety test makes
 those defaults explicit so later authority changes are visible in code review.
 
+To send images as well, request `llm-provider/llm.generate-with-images`. It
+takes the same input, except that a user message may carry `images`: a list of
+objects with `media_type` (`image/png` or `image/jpeg`) and base64 `data`. It
+needs a grant of its own.
+
 Start by replacing the item schema and interface with one concrete recurring
 job. Keep task-specific interaction and data in the app; add host capabilities
 only for work that crosses an app, model, file, or external-system boundary.

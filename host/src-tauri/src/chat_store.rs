@@ -10,6 +10,7 @@ use uuid::Uuid;
 use crate::atomic_json::{
     load_json_document, persist_json_document, standard_writer, AtomicFileWriter,
 };
+use crate::chat_images::{ChatImageFiles, ChatImageRef, LoadedImage};
 
 const CHAT_STORE_VERSION: u32 = 4;
 pub(crate) const MAX_INJECTED_CONTEXTS_PER_SOURCE: usize = 100;
@@ -144,6 +145,23 @@ pub enum ChatMessageStatus {
     Cancelled,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ChatImageType {
+    #[serde(rename = "image/png")]
+    Png,
+    #[serde(rename = "image/jpeg")]
+    Jpeg,
+}
+
+/// An image the owner attached. Its bytes are a file of `chat_images`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChatImage {
+    pub sha256: String,
+    pub media_type: ChatImageType,
+    pub name: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChatMessage {
@@ -156,6 +174,8 @@ pub struct ChatMessage {
     #[serde(deserialize_with = "deserialize_required_option")]
     pub run_id: Option<String>,
     pub artifact_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ChatImage>,
     #[serde(deserialize_with = "deserialize_required_option")]
     pub status: Option<ChatMessageStatus>,
     #[serde(deserialize_with = "deserialize_required_option")]
@@ -496,6 +516,7 @@ fn interrupt_pending(threads: &mut [ChatThread]) -> bool {
 
 pub struct ChatStore {
     path: PathBuf,
+    image_files: ChatImageFiles,
     document: ChatStoreDocument,
     writer: Arc<dyn AtomicFileWriter>,
 }
@@ -564,11 +585,38 @@ impl ChatStore {
         // Nothing survives the process that was running it. This is derived on
         // every load and reaches disk with the next change.
         interrupt_pending(&mut document.threads);
-        Ok(Self {
+        let store = Self {
+            image_files: ChatImageFiles::new(path.with_file_name("chat-images")),
             path,
             document,
             writer,
-        })
+        };
+        // Without stored chats every image looks unused, also when the owner has
+        // only moved the file away.
+        if store.path.exists() {
+            store.remove_unused_images();
+        }
+        Ok(store)
+    }
+
+    pub(crate) fn image_files(&self) -> &ChatImageFiles {
+        &self.image_files
+    }
+
+    /// The chats are already saved, so a file that stays behind is not an
+    /// error of the change. The next start removes it.
+    fn remove_unused_images(&self) {
+        let used = self
+            .document
+            .threads
+            .iter()
+            .flat_map(|thread| &thread.messages)
+            .flat_map(|message| &message.images)
+            .map(|image| image.sha256.as_str())
+            .collect();
+        if let Err(error) = self.image_files.keep_only(&used) {
+            eprintln!("Unused chat images could not be removed: {error}");
+        }
     }
 
     /// Close a thread's pending request that no send is running any more. Its
@@ -750,7 +798,9 @@ impl ChatStore {
         if candidate.threads.len() == previous_len {
             return Err(format!("unknown chat thread: {thread_id}"));
         }
-        self.commit(candidate)
+        self.commit(candidate)?;
+        self.remove_unused_images();
+        Ok(())
     }
 
     pub fn set_assistant_profile(
@@ -1127,6 +1177,7 @@ impl ChatStore {
                 reasoning: None,
                 run_id,
                 artifact_ids,
+                images: vec![],
                 status,
                 client_request_id: None,
                 created_at: now_iso(),
@@ -1137,12 +1188,17 @@ impl ChatStore {
 
     /// Append the user's turn, recording the client-supplied idempotency key
     /// so a retried send can be recognized instead of re-executed.
-    pub fn append_user_message(
+    pub(crate) fn append_user_message(
         &mut self,
         thread_id: &str,
         text: String,
         client_request_id: String,
+        images: &[LoadedImage],
     ) -> Result<ChatThread, String> {
+        // Saved first: a stored message never names a missing image.
+        for image in images {
+            self.image_files.store(image)?;
+        }
         self.append_message_view(
             thread_id,
             ChatMessage {
@@ -1152,6 +1208,7 @@ impl ChatStore {
                 reasoning: None,
                 run_id: None,
                 artifact_ids: vec![],
+                images: images.iter().map(|loaded| loaded.image.clone()).collect(),
                 status: Some(ChatMessageStatus::Pending),
                 client_request_id: Some(client_request_id),
                 created_at: now_iso(),
@@ -1160,11 +1217,12 @@ impl ChatStore {
         )
     }
 
-    pub fn request_state(
+    pub(crate) fn request_state(
         &self,
         thread_id: &str,
         client_request_id: &str,
         message: &str,
+        images: &[ChatImageRef],
     ) -> Result<Option<ChatRequestState>, String> {
         let thread = self
             .document
@@ -1179,7 +1237,12 @@ impl ChatStore {
         else {
             return Ok(None);
         };
-        if request.text != message.trim() {
+        let same_images = request
+            .images
+            .iter()
+            .map(|image| &image.sha256)
+            .eq(images.iter().map(|image| &image.sha256));
+        if request.text != message.trim() || !same_images {
             return Err("chat request id was already used with different content".into());
         }
         Ok(Some(

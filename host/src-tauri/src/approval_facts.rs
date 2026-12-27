@@ -123,9 +123,10 @@ impl ApprovalSources {
         let mut binary = vec![];
         let outline = outline_binary(input, &mut binary);
         let outline = (!binary.is_empty()).then(|| clip_outline(&outline));
-        let model_request = matches!(capability.capability.as_str(), "agent.run" | "llm.generate")
-            .then(|| describe_model_request(input))
-            .flatten();
+        let model_request = (capability.capability.as_str() == "agent.run"
+            || crate::llm_provider::is_generation(&capability.capability))
+        .then(|| describe_model_request(input))
+        .flatten();
         ApprovalFacts {
             binary,
             outline,

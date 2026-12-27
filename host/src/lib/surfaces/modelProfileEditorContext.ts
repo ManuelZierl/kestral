@@ -1,3 +1,4 @@
+import { isModelRequest } from "$lib/chat/chatRemedy";
 import {
   availableCapabilitiesFor,
   discoverConnectorModelsDraft,
@@ -83,7 +84,7 @@ export async function loadSurfaceHostContext(app: InstalledApp, surfaceName: str
   ]);
   const connectorContexts = await Promise.all(connectors.map(connectorContext));
   const tools = capabilities
-    .filter((view) => view.capability !== "llm.generate" && view.capability !== "agent.run")
+    .filter((view) => !isModelRequest(view.capability))
     .map((view) => ({
       reference: `${view.provider_app_id}/${view.capability}`,
       provider: view.provider_display_name,

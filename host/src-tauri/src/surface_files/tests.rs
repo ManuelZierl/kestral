@@ -1,4 +1,8 @@
 use super::*;
+use std::collections::BTreeMap;
+use std::time::Instant;
+
+use crate::held_files::{FilePart, KEPT_FOR, MAX_PART_BYTES};
 use app_host_kernel::ids::{CapabilityName, SurfaceInstanceId, SurfaceName};
 use app_host_kernel::invocation::CapabilityOutcome;
 use app_host_kernel::kernel::PrepareInvocation;
@@ -49,8 +53,8 @@ fn binding(app: &str, instance: &str) -> SurfaceBinding {
     }
 }
 
-fn part(offset_bytes: usize, total_bytes: usize, content: &[u8]) -> SurfaceFilePart {
-    SurfaceFilePart {
+fn part(offset_bytes: usize, total_bytes: usize, content: &[u8]) -> FilePart {
+    FilePart {
         offset_bytes,
         total_bytes,
         content_base64: STANDARD.encode(content),
@@ -343,7 +347,7 @@ fn a_read_without_a_permission_holds_nothing() {
     let page = world.open(APP);
     let outcome = world.read(&page, &resource, 1024);
     assert!(matches!(outcome.result, InvocationResult::Refused { .. }));
-    assert!(world.files.slots().is_empty());
+    assert!(world.files.slots_at(Instant::now()).is_empty());
 }
 
 #[test]
@@ -363,7 +367,7 @@ fn a_read_that_ends_after_its_page_closed_holds_nothing() {
     );
     world.kernel.lock().unwrap().close_surface(&page);
     assert!(keep_read(&world.files, &world.kernel, &page, outcome).is_err());
-    assert!(world.files.slots().is_empty());
+    assert!(world.files.slots_at(Instant::now()).is_empty());
 }
 
 #[test]

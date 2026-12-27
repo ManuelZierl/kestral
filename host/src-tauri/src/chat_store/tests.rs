@@ -97,7 +97,7 @@ fn creates_thread_with_initial_agent_engine_in_one_snapshot() {
     assert_eq!(thread.chat_agent_engine_receipt, Some(receipt));
     assert_eq!(thread.revision, 0);
     store
-        .append_user_message(&thread.id, "hello".into(), "request-1".into())
+        .append_user_message(&thread.id, "hello".into(), "request-1".into(), &[])
         .unwrap();
     let reloaded = ChatStore::new(path)
         .unwrap()
@@ -149,7 +149,12 @@ fn user_message_idempotency_key_survives_reload() {
     let mut store = ChatStore::new(path.clone()).unwrap();
     let thread = store.create_thread().unwrap();
     let updated = store
-        .append_user_message(&thread.id, "note the milk".into(), "request-abc".into())
+        .append_user_message(
+            &thread.id,
+            "note the milk".into(),
+            "request-abc".into(),
+            &[],
+        )
         .unwrap();
     assert_eq!(
         updated.messages[0].client_request_id.as_deref(),
@@ -170,7 +175,7 @@ fn user_message_idempotency_key_survives_reload() {
     );
     assert_eq!(
         reloaded
-            .request_state(&thread.id, "request-abc", "note the milk")
+            .request_state(&thread.id, "request-abc", "note the milk", &[])
             .unwrap(),
         Some(ChatRequestState::Completed)
     );
@@ -218,7 +223,7 @@ fn prompt_receipt_is_recorded_for_the_exact_request_and_survives_reload() {
     let mut store = ChatStore::new(path.clone()).unwrap();
     let thread = store.create_thread().unwrap();
     store
-        .append_user_message(&thread.id, "hello".into(), "request-1".into())
+        .append_user_message(&thread.id, "hello".into(), "request-1".into(), &[])
         .unwrap();
     store
         .complete_request_with_prompt_receipt(
@@ -231,6 +236,7 @@ fn prompt_receipt_is_recorded_for_the_exact_request_and_survives_reload() {
                 reasoning: None,
                 run_id: None,
                 artifact_ids: vec![],
+                images: vec![],
                 status: Some(ChatMessageStatus::Completed),
                 client_request_id: None,
                 created_at: String::new(),
@@ -277,7 +283,7 @@ fn prompt_receipt_and_response_fail_atomically_for_an_unknown_request() {
     let mut store = ChatStore::new(path.clone()).unwrap();
     let thread = store.create_thread().unwrap();
     store
-        .append_user_message(&thread.id, "existing".into(), "request-1".into())
+        .append_user_message(&thread.id, "existing".into(), "request-1".into(), &[])
         .unwrap();
     let before = std::fs::read_to_string(&path).unwrap();
 
@@ -318,17 +324,17 @@ fn request_lifecycle_rejects_content_mismatch_and_completes_atomically() {
     let mut store = ChatStore::new(path.clone()).unwrap();
     let thread = store.create_thread().unwrap();
     store
-        .append_user_message(&thread.id, "original".into(), "request-1".into())
+        .append_user_message(&thread.id, "original".into(), "request-1".into(), &[])
         .unwrap();
 
     assert_eq!(
         store
-            .request_state(&thread.id, "request-1", "original")
+            .request_state(&thread.id, "request-1", "original", &[])
             .unwrap(),
         Some(ChatRequestState::Pending)
     );
     assert!(store
-        .request_state(&thread.id, "request-1", "different")
+        .request_state(&thread.id, "request-1", "different", &[])
         .unwrap_err()
         .contains("different content"));
 
@@ -343,6 +349,7 @@ fn request_lifecycle_rejects_content_mismatch_and_completes_atomically() {
                 reasoning: None,
                 run_id: None,
                 artifact_ids: vec![],
+                images: vec![],
                 status: Some(ChatMessageStatus::Completed),
                 client_request_id: None,
                 created_at: String::new(),
@@ -359,7 +366,7 @@ fn request_lifecycle_rejects_content_mismatch_and_completes_atomically() {
     assert_eq!(
         ChatStore::new(path)
             .unwrap()
-            .request_state(&thread.id, "request-1", "original")
+            .request_state(&thread.id, "request-1", "original", &[])
             .unwrap(),
         Some(ChatRequestState::Completed)
     );
@@ -581,7 +588,7 @@ fn missing_current_v4_thread_field_is_rejected() {
     let mut store = ChatStore::new(path.clone()).unwrap();
     let thread = store.create_thread().unwrap();
     store
-        .append_user_message(&thread.id, "hello".into(), "request-1".into())
+        .append_user_message(&thread.id, "hello".into(), "request-1".into(), &[])
         .unwrap();
     let mut document: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -695,7 +702,7 @@ fn duplicate_thread_identities_fail_fast_on_load() {
     let mut store = ChatStore::new(path.clone()).unwrap();
     let thread = store.create_thread().unwrap();
     store
-        .append_user_message(&thread.id, "hello".into(), "request-1".into())
+        .append_user_message(&thread.id, "hello".into(), "request-1".into(), &[])
         .unwrap();
     let mut document: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -714,7 +721,7 @@ fn duplicate_thread_resource_identities_fail_fast_on_load() {
     let mut store = ChatStore::new(path.clone()).unwrap();
     let thread = store.create_thread().unwrap();
     store
-        .append_user_message(&thread.id, "hello".into(), "request-1".into())
+        .append_user_message(&thread.id, "hello".into(), "request-1".into(), &[])
         .unwrap();
     let mut document: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -796,7 +803,7 @@ fn failed_chat_write_keeps_memory_and_disk_unchanged() {
 
     let thread = store.create_thread().unwrap();
     let error = store
-        .append_user_message(&thread.id, "hello".into(), "request-1".into())
+        .append_user_message(&thread.id, "hello".into(), "request-1".into(), &[])
         .unwrap_err();
 
     assert!(error.contains("injected write failure"));
@@ -812,7 +819,7 @@ fn failed_chat_rename_rolls_back_memory_and_disk() {
         let mut store = ChatStore::new(path.clone()).unwrap();
         let thread = store.create_thread().unwrap();
         store
-            .append_user_message(&thread.id, "hello".into(), "request-1".into())
+            .append_user_message(&thread.id, "hello".into(), "request-1".into(), &[])
             .unwrap()
     };
     let before = std::fs::read_to_string(&path).unwrap();

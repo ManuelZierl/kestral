@@ -25,6 +25,7 @@ mod approval_inbox;
 mod artifacts_app;
 mod atomic_json;
 pub mod chat_app;
+mod chat_images;
 pub mod chat_model_profiles;
 mod chat_operations;
 mod chat_runtime;
@@ -40,6 +41,7 @@ mod egress;
 mod file_resources;
 mod git_source;
 mod grants;
+mod held_files;
 pub(crate) mod host_paths;
 pub mod identities;
 pub mod identity;
@@ -1886,24 +1888,58 @@ fn get_chat_request_status(
         .request_status(&host.chat_store, &thread_id, &request_id)
 }
 
+/// Collect one part of an image for the message that `request_id` will send.
+#[tauri::command]
+async fn put_chat_image_part(
+    host: HostState<'_>,
+    request_id: String,
+    index: usize,
+    part: held_files::FilePart,
+) -> Result<held_files::HeldFileStatus, String> {
+    let host = host.chat.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        host.image_uploads.append(&(request_id, index), &part)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn get_chat_image(
+    host: HostState<'_>,
+    sha256: String,
+) -> Result<chat_images::ChatImageContent, String> {
+    let files = host
+        .chat_store
+        .lock()
+        .map_err(|_| "chat store lock poisoned".to_string())?
+        .image_files()
+        .clone();
+    tauri::async_runtime::spawn_blocking(move || files.content(&sha256))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
 #[tauri::command]
 async fn send_chat_message(
     host: HostState<'_>,
     thread_id: String,
     message: String,
+    images: Vec<chat_images::ChatImageRef>,
     request_id: String,
     on_event: Channel<ChatStreamEvent>,
 ) -> Result<SendChatMessageResult, String> {
     let progress = Arc::new(move |event| {
         let _ = on_event.send(event);
     });
-    send_chat_message_with_progress(host, thread_id, message, request_id, progress).await
+    send_chat_message_with_progress(host, thread_id, message, images, request_id, progress).await
 }
 
 async fn send_chat_message_with_progress(
     host: HostState<'_>,
     thread_id: String,
     message: String,
+    images: Vec<chat_images::ChatImageRef>,
     request_id: String,
     on_event: Arc<dyn Fn(ChatStreamEvent) + Send + Sync>,
 ) -> Result<SendChatMessageResult, String> {
@@ -1911,6 +1947,7 @@ async fn send_chat_message_with_progress(
         host.chat.clone(),
         thread_id,
         message,
+        images,
         request_id,
         on_event,
     )
@@ -2064,8 +2101,8 @@ fn list_surface_file_resources(
 async fn put_surface_file_part(
     host: HostState<'_>,
     binding: SurfaceBinding,
-    part: surface_files::SurfaceFilePart,
-) -> Result<surface_files::SurfaceFileStatus, String> {
+    part: held_files::FilePart,
+) -> Result<held_files::HeldFileStatus, String> {
     let open = binding.clone();
     with_kernel_blocking(host.kernel.clone(), move |kernel| {
         kernel
@@ -2470,6 +2507,7 @@ fn build_host_with_lock(
             config: config.clone(),
             chat_store: chat_store.clone(),
             chat_operations: chat_operations.clone(),
+            image_uploads: chat_images::image_uploads(),
             file_resources: file_resources.clone(),
             identities: identity_store,
         }),
@@ -2695,6 +2733,8 @@ pub fn run() {
             discover_connector_models_draft,
             get_chat_request_status,
             get_chat_thread,
+            get_chat_image,
+            put_chat_image_part,
             get_chat_history_window,
             get_chat_prompt_preview,
             list_chat_profiles,

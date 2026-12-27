@@ -8,6 +8,7 @@ use super::{
     PrepareInvocation, PreparedInvocation, RefusalReason, RunId, RunTerminalState, ToolCall,
     ToolCallFunction, ToolDefinition, Value, VecDeque, LLM_GENERATE, LLM_PROVIDER,
 };
+use crate::llm_client::ImageInput;
 
 /// The host-owned result of preparing one child invocation. The token is
 /// opaque to chat; only the host drives its execution and finalization.
@@ -106,6 +107,16 @@ pub(super) struct PlainChatState {
 }
 
 impl ChatSession {
+    /// Give the owner's message, the last one, its images. Only a direct model
+    /// call carries them; a send to an engine was refused before.
+    pub(crate) fn attach_images(&mut self, images: Vec<ImageInput>) {
+        if let ChatMode::Plain(state) = &mut self.mode {
+            if let Some(message) = state.transcript.last_mut() {
+                message.images = images;
+            }
+        }
+    }
+
     pub fn parent_run_id(&self) -> &RunId {
         &self.parent_run_id
     }
@@ -321,6 +332,7 @@ impl ChatSession {
                                 tool_calls: None,
                                 tool_call_id: Some(tool_call.tool_call_id),
                                 name: Some(tool_call.tool_name),
+                                images: vec![],
                             });
                             return Ok(ChatStep::Continue);
                         }
@@ -356,6 +368,7 @@ impl ChatSession {
                                         tool_calls: None,
                                         tool_call_id: Some(tool_call.tool_call_id),
                                         name: Some(tool_call.tool_name),
+                                        images: vec![],
                                     });
                                     return Ok(ChatStep::Continue);
                                 }
@@ -403,6 +416,7 @@ impl ChatSession {
                                 tool_calls: None,
                                 tool_call_id: Some(tool_call.tool_call_id),
                                 name: Some(tool_call.tool_name),
+                                images: vec![],
                             });
                             return Ok(ChatStep::Continue);
                         }
@@ -645,6 +659,7 @@ impl ChatSession {
                             tool_calls: Some(tool_calls.clone()),
                             tool_call_id: None,
                             name: None,
+                            images: vec![],
                         });
                         queue_tool_calls(state, tool_calls);
                         return Ok(None);
@@ -686,6 +701,7 @@ impl ChatSession {
                     tool_calls: None,
                     tool_call_id: Some(pending.tool_call_id),
                     name: Some(pending.tool_name),
+                    images: vec![],
                 });
                 Ok(None)
             }
@@ -714,6 +730,7 @@ impl ChatSession {
                     tool_calls: None,
                     tool_call_id: Some(pending.tool_call_id),
                     name: Some(pending.tool_name),
+                    images: vec![],
                 });
                 Ok(None)
             }
@@ -727,6 +744,7 @@ impl ChatSession {
                     tool_calls: None,
                     tool_call_id: Some(pending.tool_call_id),
                     name: Some(pending.tool_name),
+                    images: vec![],
                 });
                 Ok(None)
             }
@@ -783,6 +801,7 @@ fn queue_tool_calls(state: &mut PlainChatState, tool_calls: Vec<ToolCall>) {
                 tool_calls: None,
                 tool_call_id: Some(tool_call_id),
                 name: Some(tool_name),
+                images: vec![],
             });
             continue;
         };
@@ -798,6 +817,7 @@ fn queue_tool_calls(state: &mut PlainChatState, tool_calls: Vec<ToolCall>) {
                     tool_calls: None,
                     tool_call_id: Some(tool_call_id),
                     name: Some(tool_name.clone()),
+                    images: vec![],
                 });
                 continue;
             }
@@ -832,6 +852,12 @@ pub(super) fn llm_generate_input(
     tool_definitions: &[ToolDefinition],
     model_settings: &ChatModelSettings,
 ) -> (CapabilityRef, JsonObject) {
+    let has_images = transcript.iter().any(|message| !message.images.is_empty());
+    let capability = if has_images {
+        crate::llm_provider::GENERATE_WITH_IMAGES
+    } else {
+        LLM_GENERATE
+    };
     let mut input = JsonObject::new();
     input.insert(
         "messages".into(),
@@ -861,7 +887,7 @@ pub(super) fn llm_generate_input(
     (
         CapabilityRef {
             provider: AppId::new(LLM_PROVIDER),
-            capability: CapabilityName::new(LLM_GENERATE),
+            capability: CapabilityName::new(capability),
         },
         input,
     )

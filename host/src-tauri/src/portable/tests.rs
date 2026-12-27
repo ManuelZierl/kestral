@@ -23,6 +23,9 @@ fn export_import_round_trip_preserves_profile_files_and_app_data() {
         CommitOutcome::Committed
     );
     fs::write(paths.chat_store_path(), br#"{"version":4,"threads":[]}"#).unwrap();
+    let image = paths.root().join("chat-images").join("a".repeat(64));
+    fs::create_dir_all(image.parent().unwrap()).unwrap();
+    fs::write(&image, b"image").unwrap();
     let app_data = paths.root().join("apps/.data/com.example/data.json");
     fs::create_dir_all(app_data.parent().unwrap()).unwrap();
     fs::write(&app_data, br#"{"kept":true}"#).unwrap();
@@ -51,6 +54,10 @@ fn export_import_round_trip_preserves_profile_files_and_app_data() {
     assert_eq!(
         fs::read(imported.root.join("chat-threads.json")).unwrap(),
         br#"{"version":4,"threads":[]}"#
+    );
+    assert_eq!(
+        fs::read(imported.root.join("chat-images").join("a".repeat(64))).unwrap(),
+        b"image"
     );
     assert_eq!(
         fs::read(imported.root.join("apps/.data/com.example/data.json")).unwrap(),

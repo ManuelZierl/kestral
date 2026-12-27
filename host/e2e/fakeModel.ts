@@ -7,11 +7,16 @@ interface OpenReply {
   end(): void;
 }
 
+type ContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string } };
+
 // A scripted OpenAI-compatible model on loopback. A reply starts at once and
 // stays open until `finish` when the prompt asks for "slow" work.
 export async function startFakeModel(replies: Record<string, string>) {
   const prompts: string[] = [];
   const systemPrompts: string[] = [];
+  const images: string[][] = [];
   const open = new Set<OpenReply>();
   const server = createServer(async (request, response) => {
     if (request.url !== "/v1/chat/completions") {
@@ -21,9 +26,13 @@ export async function startFakeModel(replies: Record<string, string>) {
     }
     let body = "";
     for await (const chunk of request) body += chunk;
-    const messages = JSON.parse(body).messages as { role: string; content: string }[];
-    const prompt = messages.findLast((message) => message.role === "user")!.content;
+    const messages = JSON.parse(body).messages as { role: string; content: string | ContentPart[] }[];
+    const question = messages.findLast((message) => message.role === "user")!.content;
+    const parts: ContentPart[] = typeof question === "string" ? [{ type: "text", text: question }] : question;
+    const prompt = parts.map((part) => part.type === "text" ? part.text : "").join("");
     prompts.push(prompt);
+    images.push(messages.flatMap(({ content }) => typeof content === "string" ? [] : content)
+      .flatMap((part) => part.type === "image_url" ? [part.image_url.url] : []));
     systemPrompts.push(messages.filter((message) => message.role === "system").map((message) => message.content).join("\n"));
     const write = (delta: object, finish: string | null = null) =>
       response.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
@@ -50,6 +59,8 @@ export async function startFakeModel(replies: Record<string, string>) {
     prompts,
     /** The instructions sent with each of them. */
     systemPrompts,
+    /** The images sent with each of them, as `data:` addresses. */
+    images,
     say(text: string) {
       for (const reply of open) reply.write(text);
     },

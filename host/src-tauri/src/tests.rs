@@ -27,6 +27,7 @@ use uuid::Uuid;
 mod grounded_chat;
 
 mod app_secrets;
+mod chat_images;
 mod provider_change;
 
 pub(super) struct StartupTestChrome;
@@ -510,7 +511,7 @@ fn restored_chat_is_asked_later_for_a_lost_grant_when_it_upgrades() {
                 .unwrap()
                 .manifest
                 .version,
-            "0.5.0"
+            "0.6.0"
         );
         assert_eq!(
             kernel.installed_app(&chat).unwrap().manifest.version,
@@ -1021,6 +1022,59 @@ fn harmless_bundled_app_manifest_upgrade_preserves_authority() {
 }
 
 #[test]
+fn image_support_arrives_without_touching_model_permissions() {
+    let path = startup_test_dir("llm-provider-images");
+    let host = build_test_host(path.clone()).unwrap();
+    let mut kernel = host.kernel.lock().unwrap();
+    let mut released = llm_provider::llm_provider_manifest();
+    released.version = "0.5.0".into();
+    let added = released.capabilities.pop().unwrap();
+    assert_eq!(added.name.as_str(), llm_provider::GENERATE_WITH_IMAGES);
+    let mut handlers = llm_provider::llm_provider_handlers(host.config.clone());
+    handlers.remove(&added.name);
+    let prepared = kernel.prepare_install(seal(released), handlers).unwrap();
+    kernel.commit_install(prepared.await_approval()).unwrap();
+    let chat = AppId::new("model-user");
+    let capability = |name: &str| CapabilityRef {
+        provider: llm_provider::llm_provider_app_id(),
+        capability: CapabilityName::new(name),
+    };
+    let mut user = test_manifest(&chat, vec![], vec![]);
+    user.grant_requests = vec![app_host_kernel::manifest::GrantRequest {
+        scope: GrantScope::ExactCapability {
+            provider: llm_provider::llm_provider_app_id(),
+            capability: CapabilityName::new(llm_provider::GENERATE),
+        },
+        data_scope: DataScope::None,
+        condition: GrantCondition::Silent,
+        reason: "Use a model".into(),
+        duration: GrantDuration::NonExpiring,
+    }];
+    let prepared = kernel.prepare_install(seal(user), BTreeMap::new()).unwrap();
+    kernel.commit_install(prepared.await_approval()).unwrap();
+    let before = kernel.grants_for(&chat)[0].grant_id.clone();
+    drop(kernel);
+
+    tauri::async_runtime::block_on(install_bundled_apps_phased(
+        host.clone(),
+        host.config.clone(),
+        host.file_resources.clone(),
+    ))
+    .unwrap();
+
+    let kernel = host.kernel.lock().unwrap();
+    let after = kernel.grants_for(&chat);
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].grant_id, before);
+    assert!(!after[0]
+        .scope
+        .covers(&capability(llm_provider::GENERATE_WITH_IMAGES)));
+    drop(kernel);
+    drop(host);
+    let _ = std::fs::remove_dir_all(path);
+}
+
+#[test]
 fn tool_feedback_surfaces_completed_tool_use_as_compact_status() {
     let run_id = RunId::new("run-parent");
     let tool_run = RunId::new("run-tool");
@@ -1176,6 +1230,7 @@ fn build_assistant_messages_prepends_tool_status_hint() {
         reasoning: None,
         run_id: None,
         artifact_ids: vec![],
+        images: vec![],
         status: Some(ChatMessageStatus::Completed),
         client_request_id: None,
         created_at: String::new(),

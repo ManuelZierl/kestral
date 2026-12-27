@@ -42,6 +42,7 @@ fn each_provider_failure_cause_has_its_own_sentence() {
         "provider_auth",
         "provider_rate_limit",
         "provider_server",
+        "provider_no_images",
         "provider_rejected",
         "provider_redirect",
         "provider_unreachable",
@@ -124,6 +125,10 @@ fn post_dispatch_recording_failure_warns_against_blind_retry() {
                         ),
                     ),
                     (
+                        CapabilityName::new(crate::llm_provider::GENERATE_WITH_IMAGES),
+                        handler(serde_json::json!({}), None),
+                    ),
+                    (
                         CapabilityName::new("llm.models.list"),
                         handler(serde_json::json!({"models": [], "refreshed": false}), None),
                     ),
@@ -151,6 +156,7 @@ fn post_dispatch_recording_failure_warns_against_blind_retry() {
         host.chat.clone(),
         thread.id,
         "hello".into(),
+        vec![],
         "request-1".into(),
         Arc::new(|_| {}),
     ))
@@ -187,6 +193,7 @@ fn a_send_that_cannot_be_planned_stores_no_message() {
         host.chat.clone(),
         thread.id.clone(),
         "Hello".into(),
+        vec![],
         "request-1".into(),
         Arc::new(|_| {}),
     ))
@@ -228,6 +235,7 @@ fn a_cancelled_reply_keeps_the_streamed_text_and_says_it_is_incomplete() {
         reasoning: None,
         run_id: None,
         artifact_ids: vec![],
+        images: vec![],
         client_request_id: None,
         created_at: chrono::Utc::now().to_rfc3339(),
         completed_at: None,

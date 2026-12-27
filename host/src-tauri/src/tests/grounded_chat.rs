@@ -180,6 +180,7 @@ fn grounded_chat_answers_from_indexed_documents() {
                 HostState::direct(&host),
                 thread.id,
                 question.clone(),
+                vec![],
                 Uuid::new_v4().to_string(),
                 Arc::new(|_| {}),
             )

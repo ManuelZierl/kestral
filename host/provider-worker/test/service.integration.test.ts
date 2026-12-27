@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { test } from "node:test";
 import { once } from "node:events";
 import { refuseRedirects } from "../src/runtime.ts";
+import type { HostMessage } from "../src/protocol.ts";
 import { providerPayload, WorkerService } from "../src/service.ts";
 
 async function withServer(
@@ -195,4 +196,65 @@ test("does not call unreadable data a dropped connection", async (t) => {
       assert.equal(events.find((event) => event.type === "failed")?.code, "provider_invalid_response");
     });
   }
+});
+
+const PICTURE = { media_type: "image/png" as const, data: "iVBORw0KGgo=" };
+
+/** Ask a local model about a picture and return the request it received. */
+async function askAboutPicture(kind: "ollama" | "open-ai-compatible", capabilities: string[] | undefined, messages: HostMessage[]) {
+  const requests: Record<string, unknown>[] = [];
+  const events: Record<string, unknown>[] = [];
+  await withServer((request, response) => {
+    let body = "";
+    request.setEncoding("utf8");
+    request.on("data", (chunk: string) => body += chunk);
+    request.on("end", () => {
+      if (request.url === "/api/show") {
+        response.writeHead(capabilities ? 200 : 404, { "content-type": "application/json" });
+        response.end(JSON.stringify({ capabilities }));
+        return;
+      }
+      requests.push(JSON.parse(body) as Record<string, unknown>);
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.end('data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"A cat"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+    });
+  }, async (baseUrl) => {
+    await new WorkerService().handle({
+      command: "generate",
+      request_id: "picture",
+      provider: { kind, base_url: baseUrl },
+      model: "fixture-model",
+      messages,
+      timeout_ms: 5_000,
+    }, (event) => events.push(event));
+  });
+  return { sent: requests.map((request) => JSON.stringify(request.messages)), result: events.at(-1)! };
+}
+
+test("a picture reaches a model that reads images, unchanged", async () => {
+  for (const [kind, capabilities] of [["ollama", ["completion", "vision"]], ["open-ai-compatible", undefined]] as const) {
+    const { sent, result } = await askAboutPicture(kind, capabilities && [...capabilities], [{ role: "user", content: "What is this?", images: [PICTURE] }]);
+    assert.equal(result.type, "completed", kind);
+    assert.equal(sent.length, 1);
+    assert(sent[0].includes(`data:image/png;base64,${PICTURE.data}`));
+    assert(sent[0].includes("What is this?"));
+  }
+});
+
+test("a text-only model refuses the picture it is asked about before anything is sent", async () => {
+  const { sent, result } = await askAboutPicture("ollama", ["completion"], [{ role: "user", content: "What is this?", images: [PICTURE] }]);
+  assert.equal(result.type, "failed");
+  assert.equal(result.code, "provider_no_images");
+  assert.deepEqual(sent, []);
+});
+
+test("a text-only model can go on with a chat that holds an older picture", async () => {
+  const { sent, result } = await askAboutPicture("ollama", ["completion"], [
+    { role: "user", content: "What is this?", images: [PICTURE] },
+    { role: "assistant", content: "A cat" },
+    { role: "user", content: "Thanks. Tell me a joke." },
+  ]);
+  assert.equal(result.type, "completed");
+  assert(!sent[0].includes(PICTURE.data));
+  assert(sent[0].includes("image omitted"));
 });

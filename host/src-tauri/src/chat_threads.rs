@@ -277,7 +277,7 @@ pub(crate) async fn list_model_profiles(
             .map_err(|error| error.to_string())?
             .into_iter()
             .filter(|view| {
-                view.capability.as_str() != "llm.generate"
+                !crate::llm_provider::is_generation(&view.capability)
                     && view.capability.as_str() != chat_app::CHAT_AGENT_ENGINE_CONTRACT
             })
             .map(|view| format!("{}/{}", view.provider_app_id, view.capability))

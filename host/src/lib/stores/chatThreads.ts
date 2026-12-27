@@ -12,9 +12,12 @@ import {
   setChatAgentEngine,
   sendChatMessage,
   attachChatArtifact,
+  type ChatImage,
+  type ChatImageRef,
   type ChatThread,
   type ChatThreadSummary,
 } from "$lib/api";
+import { forgetImages, uploadImages, type DraftImage } from "$lib/chat/chatImages";
 import { HostUnreachableError } from "$lib/commandError";
 import {
   ChatSendOutcomeError,
@@ -52,8 +55,17 @@ export const streamingChatReplies = writable<ReadonlyMap<string, StreamingChatRe
 export interface ChatDraft {
   text: string;
   contributions: ChatContribution[];
+  images: DraftImage[];
 }
+export const NO_DRAFT: Readonly<ChatDraft> = { text: "", contributions: [], images: [] };
 export const chatDrafts = writable<ReadonlyMap<string, ChatDraft>>(new Map());
+export interface ImageUpload {
+  position: number;
+  total: number;
+}
+/// The image a send is handing to the host right now, by thread.
+export const imageUploads = writable<ReadonlyMap<string, ImageUpload>>(new Map());
+const cancelledUploads = new Set<string>();
 /// What became of a send that this page did not see through, by thread.
 export const chatSendNotices = writable<ReadonlyMap<string, string>>(new Map());
 /// Sends this page is waiting for. Calling an entry reads the host's view of
@@ -77,6 +89,9 @@ export function resetChatThreads() {
   sendingChatThreadIds.set(new Set());
   streamingChatReplies.set(new Map());
   chatDrafts.set(new Map());
+  imageUploads.set(new Map());
+  cancelledUploads.clear();
+  forgetImages();
   chatSendNotices.set(new Map());
   sendsInFlight.clear();
   reattaching.clear();
@@ -109,6 +124,7 @@ function applyThreadResult(threadId: string, thread: ChatThread, updateDraft: bo
     setChatDraft(threadId, {
       text: get(chatDrafts).get(threadId)?.text ?? "",
       contributions: thread.contributions ?? [],
+      images: get(chatDrafts).get(threadId)?.images ?? [],
     });
   }
 }
@@ -116,7 +132,7 @@ function applyThreadResult(threadId: string, thread: ChatThread, updateDraft: bo
 function updateChatDraft(threadId: string, update: (draft: ChatDraft) => ChatDraft) {
   chatDrafts.update((current) => {
     const next = new Map(current);
-    next.set(threadId, update(next.get(threadId) ?? { text: "", contributions: [] }));
+    next.set(threadId, update(next.get(threadId) ?? NO_DRAFT));
     return next;
   });
 }
@@ -135,11 +151,25 @@ export function setChatDraftText(threadId: string, text: string) {
   updateChatDraft(threadId, (draft) => ({ ...draft, text }));
 }
 
+/** Images stay in this page's memory: they are too large for tab storage. */
+export function updateChatDraftImages(threadId: string, update: (images: DraftImage[]) => DraftImage[]) {
+  updateChatDraft(threadId, (draft) => ({ ...draft, images: update(draft.images) }));
+}
+
 export function clearChatDraft(threadId: string) {
   rememberText(threadId, "");
   chatDrafts.update((current) => {
     const next = new Map(current);
     next.delete(threadId);
+    return next;
+  });
+}
+
+function setImageUpload(threadId: string, upload: ImageUpload | null) {
+  imageUploads.update((current) => {
+    const next = new Map(current);
+    if (upload) next.set(threadId, upload);
+    else next.delete(threadId);
     return next;
   });
 }
@@ -261,6 +291,7 @@ export async function selectChatThread(threadId: string) {
   setChatDraft(threadId, {
     text: get(chatDrafts).get(threadId)?.text ?? recoverText(threadId) ?? "",
     contributions: thread.contributions ?? get(chatDrafts).get(threadId)?.contributions ?? [],
+    images: get(chatDrafts).get(threadId)?.images ?? [],
   });
   // The thread itself shows a send that is still open, including one made from
   // another device. Before the host has recorded it, only this browser knows.
@@ -330,7 +361,8 @@ function isUntouchedChatDraft(thread: ChatThread): boolean {
     && (thread.chat_agent_engine_ref ?? null) === newChatEngine()
     && thread.messages.length === 0
     && !draft?.text
-    && (draft?.contributions.length ?? 0) === 0;
+    && (draft?.contributions.length ?? 0) === 0
+    && (draft?.images.length ?? 0) === 0;
 }
 
 async function createNewChatThreadOnce(): Promise<ChatThread> {
@@ -361,7 +393,7 @@ async function createNewChatThreadOnce(): Promise<ChatThread> {
   activeChatThreadId.set(thread.id);
   persistActiveThreadId(thread.id);
   chatThreads.update((currentThreads) => upsertThreadSummary(currentThreads, thread));
-  setChatDraft(thread.id, { text: "", contributions: thread.contributions ?? [] });
+  setChatDraft(thread.id, { ...NO_DRAFT, contributions: thread.contributions ?? [] });
   return thread;
 }
 
@@ -546,6 +578,7 @@ async function followSend(
 async function sendAndFollow(
   threadId: string,
   message: string,
+  images: ChatImageRef[],
   requestId: string,
   onReply: (update: (reply: StreamingChatReply) => StreamingChatReply) => void,
 ): Promise<ChatThread | null> {
@@ -562,7 +595,7 @@ async function sendAndFollow(
   try {
     return await new Promise<ChatThread | null>((resolve, reject) => {
       sendsInFlight.set(threadId, () => follow().then(resolve, reject));
-      sendChatMessage(threadId, message, requestId, (event) => {
+      sendChatMessage(threadId, message, images, requestId, (event) => {
         if (finished || following) return;
         onReply((reply) => event.kind === "llm-stream-start"
           ? { text: "", reasoning: "" }
@@ -631,14 +664,15 @@ async function reattachSend(threadId: string, requestId: string, startedAt?: str
 }
 
 /// An explicit resend is a new request, never a retry of the interrupted one.
-export async function sendMessageAgain(message: string) {
+export async function sendMessageAgain(message: string, images: ChatImage[] = []) {
   const threadId = get(activeChatThreadId);
   if (threadId) persistPendingSend(threadId, null);
-  await sendMessageToActiveThread(message);
+  await sendMessageToActiveThread(message, images.map((image) => ({ ...image, content: null })));
 }
 
 export async function sendMessageToActiveThread(
   message: string,
+  images: DraftImage[] = [],
 ) {
   const threadId = get(activeChatThreadId);
   if (!threadId) {
@@ -648,7 +682,7 @@ export async function sendMessageToActiveThread(
   setSendNotice(threadId, null);
   const composedMessage = message;
   const session = workspaceSession();
-  const digest = await messageDigest(message);
+  const digest = await messageDigest([message, ...images.map((image) => image.content ?? image.sha256)].join("\n"));
   if (session !== workspaceSession()) throw new Error("Workspace changed before sending");
   const retry = pendingSend(threadId);
   const requestId = retry?.digest === digest ? retry.requestId : crypto.randomUUID();
@@ -676,6 +710,7 @@ export async function sendMessageToActiveThread(
                   reasoning: null,
                   run_id: null,
                   artifact_ids: [],
+                  images,
                   status: "pending",
                   client_request_id: requestId,
                   created_at: new Date().toISOString(),
@@ -686,7 +721,19 @@ export async function sendMessageToActiveThread(
           : thread,
       );
     }
-    const thread = await sendAndFollow(threadId, composedMessage, requestId, (update) => {
+    const checkUpload = () => {
+      if (session !== workspaceSession()) throw new Error("Workspace changed before sending");
+      if (cancelledUploads.delete(threadId)) {
+        throw new ChatSendOutcomeError("cancelled", "You cancelled this message before it was sent. It is back in the message box.");
+      }
+    };
+    const sentImages = await uploadImages(requestId, images, (position) => {
+      checkUpload();
+      setImageUpload(threadId, { position, total: images.length });
+    });
+    checkUpload();
+    setImageUpload(threadId, null);
+    const thread = await sendAndFollow(threadId, composedMessage, sentImages, requestId, (update) => {
       if (session !== workspaceSession()) return;
       updateStreamingReply(threadId, update(get(streamingChatReplies).get(threadId) ?? { text: "", reasoning: "" }));
     });
@@ -725,6 +772,7 @@ export async function sendMessageToActiveThread(
     if (session === workspaceSession()) {
       // Delivered, or handed back to the caller as a draft.
       rememberText(submittedTextKey(threadId), "");
+      setImageUpload(threadId, null);
       updateStreamingReply(threadId, null);
       markThreadSending(threadId, false);
     }
@@ -760,5 +808,7 @@ export async function removeChatContributionFromThread(
 export async function cancelMessageForActiveThread() {
   const threadId = get(activeChatThreadId);
   if (!threadId) throw new Error("No active chat thread");
-  await cancelChatMessage(threadId);
+  // The host learns of the message only after its images.
+  if (get(imageUploads).has(threadId)) cancelledUploads.add(threadId);
+  else await cancelChatMessage(threadId);
 }

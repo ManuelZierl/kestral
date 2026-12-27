@@ -11,15 +11,18 @@ import {
 } from "$lib/hostTransport";
 import type {
   ChatHistoryWindow,
+  ChatImage,
+  ChatImageContent,
+  ChatImageRef,
   FileReadFacts,
   GrantEditorRequest,
   ManagedAppTransitionRequest,
   ManagedDataCommand,
   ManagedDataV2Request,
-  SurfaceFilePart,
+  FilePart,
   SurfaceFileRequest,
   SurfaceFileResource,
-  SurfaceFileStatus,
+  HeldFileStatus,
 } from "./hostContract";
 
 // Bundled app adapters may use the same typed host transport without
@@ -30,6 +33,9 @@ export { invoke };
 // generated from Rust. New types need no copy here; re-export them like these.
 export type {
   ChatHistoryWindow,
+  ChatImage,
+  ChatImageContent,
+  ChatImageRef,
   FileReadFacts,
   GrantEditorRequest,
   ManagedAppTransitionRequest,
@@ -40,10 +46,10 @@ export type {
   ManagedDataV2DocumentOperation as ManagedDocumentOperation,
   ManagedDataV2Read,
   ManagedDataV2Request,
-  SurfaceFilePart,
+  FilePart,
   SurfaceFileRequest,
   SurfaceFileResource,
-  SurfaceFileStatus,
+  HeldFileStatus,
 } from "./hostContract";
 
 export type JsonValue =
@@ -1266,6 +1272,8 @@ export interface ChatMessageView {
   reasoning?: string | null;
   run_id: string | null;
   artifact_ids: string[];
+  /** Images the owner attached; absent when there are none. */
+  images?: ChatImage[];
   status: ChatMessageStatus | null;
   /** Client idempotency key; present on user messages sent by this UI. */
   client_request_id?: string | null;
@@ -1547,6 +1555,10 @@ export const bindThreadIdentity = (threadId: string, identityId: string) =>
   invoke<void>("bind_thread_identity", { threadId, identityId });
 export const getChatHistoryWindow = (threadId: string) =>
   invoke<ChatHistoryWindow>("get_chat_history_window", { threadId });
+export const putChatImagePart = (requestId: string, index: number, part: FilePart) =>
+  invoke<HeldFileStatus>("put_chat_image_part", { requestId, index, part });
+export const getChatImage = (sha256: string) =>
+  invoke<ChatImageContent>("get_chat_image", { sha256 });
 export const getChatThread = (threadId: string) => invoke<ChatThread>("get_chat_thread", { threadId });
 export const getChatPromptPreview = (candidateConfig?: JsonObject, threadId?: string) =>
   (candidateConfig
@@ -1579,11 +1591,12 @@ export const deleteChatThread = (threadId: string) =>
 export const sendChatMessage = (
   threadId: string,
   message: string,
+  images: ChatImageRef[],
   requestId: string,
   onStream: (event: ChatStreamEvent) => void,
 ) => invokeChatWithProgress<SendChatMessageResult, ChatStreamEvent>(
   requestId,
-  { threadId, message },
+  { threadId, message, images },
   onStream,
 );
 export type ChatRequestStatus =
@@ -1794,8 +1807,8 @@ export const putSurfaceState = (
 /** The registered files and folders the app behind this surface may use. */
 export const listSurfaceFileResources = (binding: SurfaceBinding) =>
   invoke<SurfaceFileResource[]>("list_surface_file_resources", { binding });
-export const putSurfaceFilePart = (binding: SurfaceBinding, part: SurfaceFilePart) =>
-  invoke<SurfaceFileStatus>("put_surface_file_part", { binding, part });
+export const putSurfaceFilePart = (binding: SurfaceBinding, part: FilePart) =>
+  invoke<HeldFileStatus>("put_surface_file_part", { binding, part });
 export const readSurfaceFile = (binding: SurfaceBinding, request: SurfaceFileRequest) =>
   invoke<SurfaceActionOutcome>("read_surface_file", { binding, request });
 export const requestManagedData = (binding: SurfaceBinding, request: ManagedDataCommand) =>

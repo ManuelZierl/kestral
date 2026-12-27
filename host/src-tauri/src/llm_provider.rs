@@ -25,7 +25,9 @@ use std::sync::{Arc, Mutex};
 use serde_json::{json, Value};
 
 use app_host_kernel::ids::{AppId, ArtifactTypeName, CapabilityName, ResourceId, SurfaceName};
-use app_host_kernel::invocation::{CapabilityHandler, CapabilityOutcome, HandlerFailure};
+use app_host_kernel::invocation::{
+    CapabilityHandler, CapabilityOutcome, HandlerFailure, InvocationContext,
+};
 use app_host_kernel::kernel::Kernel;
 use app_host_kernel::manifest::{seal, AppManifest, ArtifactTypeDeclaration, ConnectorDeclaration};
 use app_host_kernel::primitives::artifact::ArtifactDraft;
@@ -86,6 +88,10 @@ pub fn llm_provider_app_id() -> AppId {
     AppId::new("llm-provider")
 }
 
+/// Text requests, the only kind every model permission covers.
+pub const GENERATE: &str = "llm.generate";
+/// The same request with images. Sending them is a permission of its own.
+pub const GENERATE_WITH_IMAGES: &str = "llm.generate-with-images";
 pub const LLM_RESPONSE_ARTIFACT_TYPE: &str = "llm-response";
 pub const NO_PROVIDER_CONFIGURED_ERROR: &str = "no LLM provider profile is configured";
 pub const LLM_PROFILE_RESOURCE_PREFIX: &str = "llm-profile:";
@@ -200,11 +206,56 @@ fn enforce_authorized_profile_scope(
     }
 }
 
+/// Whether this capability asks a model, and so is never a model's tool.
+pub fn is_generation(capability: &CapabilityName) -> bool {
+    matches!(capability.as_str(), GENERATE | GENERATE_WITH_IMAGES)
+}
+
+/// One handler under both names.
+fn generation_handlers(
+    generate: impl Fn(&JsonObject, &InvocationContext) -> Result<CapabilityOutcome, HandlerFailure>
+        + Send
+        + Sync
+        + 'static,
+) -> [(CapabilityName, CapabilityHandler); 2] {
+    let generate = Arc::new(generate);
+    [GENERATE, GENERATE_WITH_IMAGES].map(|name| {
+        let generate = Arc::clone(&generate);
+        let handler: CapabilityHandler = Box::new(move |input, context| generate(input, context));
+        (CapabilityName::new(name), handler)
+    })
+}
+
 fn object(value: Value) -> JsonObject {
     match value {
         Value::Object(object) => object,
         _ => unreachable!("literals below are objects"),
     }
+}
+
+fn generate_with_images_input_schema() -> JsonObject {
+    let mut schema = generate_input_schema();
+    let user = schema["properties"]["messages"]["items"]["oneOf"]
+        .as_array_mut()
+        .and_then(|roles| {
+            roles
+                .iter_mut()
+                .find(|message| message["properties"]["role"]["const"] == "user")
+        })
+        .expect("user messages are declared above");
+    user["properties"]["images"] = json!({
+        "type": "array",
+        "items": {
+            "type": "object",
+            "properties": {
+                "media_type": {"enum": ["image/png", "image/jpeg"]},
+                "data": {"type": "string", "minLength": 1, "description": "Base64"}
+            },
+            "required": ["media_type", "data"],
+            "additionalProperties": false
+        }
+    });
+    schema
 }
 
 fn generate_input_schema() -> JsonObject {
@@ -460,7 +511,7 @@ fn connector_declaration(
 pub fn llm_provider_manifest() -> AppManifest {
     AppManifest {
         app_id: llm_provider_app_id(),
-        version: "0.5.0".into(),
+        version: "0.6.0".into(),
         display_name: "LLM Provider".into(),
         description: "Provides generation and model discovery through broker-mediated secrets"
             .into(),
@@ -492,6 +543,18 @@ pub fn llm_provider_manifest() -> AppManifest {
                 input_schema: models_input_schema(),
                 effect: CapabilityEffect::ExternalWrite,
                 output_schema: Some(models_output_schema()),
+            },
+            // Appended, never merged into `llm.generate`: a changed input
+            // schema would replace this app and revoke every model permission.
+            CapabilityDeclaration {
+                output_data_class: None,
+                projection: false,
+                name: CapabilityName::new(GENERATE_WITH_IMAGES),
+                description: "Send a chat completion request whose user messages hold images."
+                    .into(),
+                input_schema: generate_with_images_input_schema(),
+                effect: CapabilityEffect::ExternalWrite,
+                output_schema: Some(llm_response_schema()),
             },
         ],
         surfaces: vec![SurfaceDeclaration {
@@ -575,7 +638,7 @@ fn llm_provider_handlers_with_backend(
         + 'static,
 ) -> BTreeMap<CapabilityName, CapabilityHandler> {
     let generate_config = Arc::clone(&host_config);
-    let generate_handler: CapabilityHandler = Box::new(move |input, context| {
+    let generate = generation_handlers(move |input, context| {
         if context.cancellation.is_cancelled() {
             return Err(HandlerFailure("LLM request cancelled".into()));
         }
@@ -662,8 +725,8 @@ fn llm_provider_handlers_with_backend(
         })
     });
 
-    BTreeMap::from([
-        (CapabilityName::new("llm.generate"), generate_handler),
+    let mut handlers = BTreeMap::from(generate);
+    handlers.extend([
         (
             CapabilityName::new("llm.models.list"),
             models_handler(Arc::clone(&host_config), false),
@@ -672,7 +735,8 @@ fn llm_provider_handlers_with_backend(
             CapabilityName::new("llm.models.refresh"),
             models_handler(host_config, true),
         ),
-    ])
+    ]);
+    handlers
 }
 
 fn reasoning_for_request(
@@ -947,9 +1011,9 @@ pub fn install_fake_llm_provider_recording(
     let manifest = llm_provider_manifest();
     let responses = Arc::new(std::sync::Mutex::new(responses));
 
-    let generate_handler: app_host_kernel::invocation::CapabilityHandler = {
+    let generate = {
         let responses = responses.clone();
-        Box::new(move |input, _context| {
+        generation_handlers(move |input, _context| {
             if let Some(recorder) = &recorded_inputs {
                 recorder
                     .lock()
@@ -987,8 +1051,8 @@ pub fn install_fake_llm_provider_recording(
             artifacts: vec![],
         })
     });
-    let handlers = BTreeMap::from([
-        (CapabilityName::new("llm.generate"), generate_handler),
+    let mut handlers = BTreeMap::from(generate);
+    handlers.extend([
         (CapabilityName::new("llm.models.list"), list_handler),
         (CapabilityName::new("llm.models.refresh"), refresh_handler),
     ]);

@@ -85,6 +85,7 @@ impl AgentEngine for ToolCallingEngine {
                 tool_calls: None,
                 tool_call_id: None,
                 name: None,
+                images: vec![],
             }],
         })
     }
@@ -563,11 +564,16 @@ fn agent_tools_never_include_or_dispatch_speech_transcription() {
         .iter()
         .all(|tool| tool.view.capability.as_str() != crate::dictation::CAPABILITY));
 
-    assert!(reject_composer_only(&CapabilityRef {
-        provider: AppId::new("speech"),
-        capability: CapabilityName::new(crate::dictation::CAPABILITY),
-    })
-    .is_err());
+    for (provider, capability) in [
+        ("speech", crate::dictation::CAPABILITY),
+        ("llm-provider", crate::llm_provider::GENERATE_WITH_IMAGES),
+    ] {
+        assert!(reject_owner_only(&CapabilityRef {
+            provider: AppId::new(provider),
+            capability: CapabilityName::new(capability),
+        })
+        .is_err());
+    }
     assert!(kernel
         .lock()
         .unwrap()

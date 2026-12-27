@@ -458,6 +458,18 @@ async fn dispatch(
             state!(),
             argument(&arguments, "threadId")?
         )),
+        "get_chat_image" => {
+            done!(crate::get_chat_image(state!(), argument(&arguments, "sha256")?).await)
+        }
+        "put_chat_image_part" => done!(
+            crate::put_chat_image_part(
+                state!(),
+                argument(&arguments, "requestId")?,
+                argument(&arguments, "index")?,
+                argument(&arguments, "part")?
+            )
+            .await
+        ),
         "get_chat_history_window" => done!(crate::get_chat_history_window(
             state!(),
             argument(&arguments, "threadId")?
@@ -572,6 +584,7 @@ async fn dispatch(
                     state!(),
                     argument(&arguments, "threadId")?,
                     argument(&arguments, "message")?,
+                    argument(&arguments, "images")?,
                     request_id,
                     progress
                 )
@@ -1233,6 +1246,7 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "get_active_kestral_profile"
         | "get_app_config"
         | "get_chat_history_window"
+        | "get_chat_image"
         | "get_chat_prompt_preview"
         | "get_chat_request_status"
         | "get_chat_thread"
@@ -1284,6 +1298,7 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "mcp_gateway_status"
         | "open_surface"
         | "plan_managed_app_transition"
+        | "put_chat_image_part"
         | "put_surface_file_part"
         | "put_surface_state"
         | "get_system_reset_status"

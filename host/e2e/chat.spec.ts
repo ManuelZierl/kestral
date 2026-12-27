@@ -51,3 +51,33 @@ test("text typed while another chat opens belongs to that chat", async ({ chat }
   await expect(chat.getByRole("heading", { name: "Ask anything" })).toBeVisible();
   await expect(composer(chat)).not.toHaveValue("for the long chat");
 });
+
+test("the owner asks about a screenshot and goes on without sending it anew", async ({ chat, kestral }) => {
+  const picture = { name: "plan.png", mimeType: "image/png", buffer: await chat.screenshot() };
+  const attach = (files: typeof picture | typeof picture[]) =>
+    chat.locator('input[type="file"][accept="image/*"]').setInputFiles(files);
+  await attach({ name: "notes.png", mimeType: "image/png", buffer: Buffer.from("not an image") });
+  await expect(chat.getByText("notes.png can't be opened as an image.")).toBeVisible();
+
+  await attach([picture, { ...picture, name: "second.png" }]);
+  await expect(chat.getByAltText("second.png")).toBeVisible();
+  await chat.getByRole("button", { name: "Remove second.png" }).click();
+  await send(chat, "What does the picture show?");
+  // Sending images is a permission of its own, asked for once.
+  await expect(chat.getByRole("alertdialog")).toContainText("images you attach in Chat");
+  await chat.getByRole("button", { name: "Grant permission" }).click();
+  await expect(chat.getByText("Answer to: What does the picture show?.", { exact: true })).toBeInViewport({ ratio: 1 });
+  const [sent, ...others] = kestral.model.images.at(-1)!;
+  expect(sent).toMatch(/^data:image\/(png|jpeg);base64,/);
+  expect(others).toEqual([]);
+
+  // The image loads after the messages are shown and must not push the answer away.
+  await chat.reload();
+  const shown = chat.getByAltText("plan.png");
+  await expect(shown).toBeVisible();
+  expect(await shown.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
+  await expect(chat.getByText("Answer to: What does the picture show?.", { exact: true })).toBeInViewport({ ratio: 1 });
+  await send(chat, "And the colors?");
+  await expect(chat.getByText("Answer to: And the colors?.", { exact: true })).toBeVisible();
+  expect(kestral.model.images.at(-1)).toEqual([sent]);
+});

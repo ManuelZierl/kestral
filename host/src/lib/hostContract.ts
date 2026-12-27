@@ -203,6 +203,10 @@ export interface HostCommands {
     args: { threadId: string };
     result: ChatHistoryWindow;
   };
+  get_chat_image: {
+    args: { sha256: string };
+    result: ChatImageContent;
+  };
   get_chat_prompt_preview: {
     args: { candidateConfig?: JsonObject | null; threadId?: string | null };
     result: ChatPromptPreview;
@@ -421,6 +425,10 @@ export interface HostCommands {
     result: Artifact;
     refreshes: ["artifacts"];
   };
+  put_chat_image_part: {
+    args: { requestId: string; index: number; part: FilePart };
+    result: HeldFileStatus;
+  };
   put_mcp_http_auth_secret: {
     args: { serverId: string; value: string };
     result: void;
@@ -432,8 +440,8 @@ export interface HostCommands {
     refreshes: ["config"];
   };
   put_surface_file_part: {
-    args: { binding: SurfaceBinding; part: SurfaceFilePart };
-    result: SurfaceFileStatus;
+    args: { binding: SurfaceBinding; part: FilePart };
+    result: HeldFileStatus;
   };
   put_surface_state: {
     args: { binding: SurfaceBinding; key: string; expectedRevision: number; value?: JsonObject | null };
@@ -527,7 +535,7 @@ export interface HostCommands {
     refreshes: ["mcp-export"];
   };
   send_chat_message: {
-    args: { threadId: string; message: string; requestId: string };
+    args: { threadId: string; message: string; images: ChatImageRef[]; requestId: string };
     result: SendChatMessageResult;
     progress: ChatStreamEvent;
     refreshes: ["artifacts", "chat", "grants", "records"];
@@ -1039,6 +1047,26 @@ export interface ChatHistoryWindow {
   first_sent_is_shortened: boolean;
 }
 
+export interface ChatImage {
+  sha256: string;
+  media_type: ChatImageType;
+  name: string;
+}
+
+export interface ChatImageContent {
+  media_type: ChatImageType;
+  content_base64: string;
+}
+
+export interface ChatImageRef {
+  sha256: string;
+  name: string;
+}
+
+export type ChatImageType =
+  | "image/png"
+  | "image/jpeg";
+
 export interface ChatInjectedContext {
   source_app_id: string;
   source_app_version: string;
@@ -1082,6 +1110,7 @@ export interface ChatMessage {
   reasoning: string | null;
   run_id: string | null;
   artifact_ids: string[];
+  images?: ChatImage[];
   status: ChatMessageStatus | null;
   client_request_id: string | null;
   created_at: string;
@@ -1438,6 +1467,12 @@ export interface ExtensionPointDeclaration {
   context_schema: JsonObject;
 }
 
+export interface FilePart {
+  offsetBytes: number;
+  totalBytes: number;
+  contentBase64: string;
+}
+
 export interface FileReadFacts {
   resource_name: string;
   relative_path: string;
@@ -1552,6 +1587,12 @@ export interface GrantView {
   expires_at: string | null;
   holder_display_name: string;
   status: GrantStatus;
+}
+
+export interface HeldFileStatus {
+  received_bytes: number;
+  total_bytes: number;
+  sha256: string | null;
 }
 
 export interface HostConfig {
@@ -2255,12 +2296,6 @@ export interface SurfaceDeclaration {
   intents: CapabilityRef[];
 }
 
-export interface SurfaceFilePart {
-  offsetBytes: number;
-  totalBytes: number;
-  contentBase64: string;
-}
-
 export interface SurfaceFileRequest {
   resourceId: string;
   relativePath?: string | null;
@@ -2274,12 +2309,6 @@ export interface SurfaceFileResource {
   kind: FileResourceKind;
   status: FileResourceStatus;
   operations: FileResourceGrantOperation[];
-}
-
-export interface SurfaceFileStatus {
-  received_bytes: number;
-  total_bytes: number;
-  sha256: string | null;
 }
 
 export type SurfaceKind =

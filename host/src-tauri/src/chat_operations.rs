@@ -1,5 +1,6 @@
 //! Per-thread admission. Never acquire the kernel or await while holding
 //! the registry lock. A reservation, unlike the lock, can span a send.
+use crate::chat_images::ChatImageRef;
 use crate::chat_store::{ChatMessageStatus, ChatRequestState, ChatStore, ChatThread};
 use crate::ChatStreamEvent;
 use app_host_kernel::ids::RunId;
@@ -81,6 +82,7 @@ impl ChatOperations {
         thread_id: &str,
         request_id: &str,
         message: &str,
+        images: &[ChatImageRef],
         cancelled: Arc<AtomicBool>,
     ) -> Result<Admission, String> {
         let mut active = self.lock()?;
@@ -91,7 +93,7 @@ impl ChatOperations {
             .lock()
             .map_err(|_| "chat store lock poisoned".to_string())?;
         close_abandoned_request(&active, &mut store, thread_id)?;
-        match store.request_state(thread_id, request_id, message)? {
+        match store.request_state(thread_id, request_id, message, images)? {
             Some(ChatRequestState::Completed) => {
                 return Ok(Admission::Completed(Box::new(store.get_thread(thread_id)?)));
             }

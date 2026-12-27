@@ -11,6 +11,7 @@
     availableCapabilitiesFor,
     type CapabilityUseView,
     type ChatHistoryWindow,
+    type ChatImage,
     type ChatPromptPreview,
     type ChatMessageView,
     type ChatThreadSummary,
@@ -20,6 +21,9 @@
   } from "$lib/api";
   import { mostInteractiveCondition } from "$lib/apps/capabilityAccess";
   import { actionTitle } from "$lib/chrome/approvalSubjects";
+  import ChatImageView from "$lib/chat/ChatImage.svelte";
+  import { imageFiles, MAX_IMAGES_PER_MESSAGE, prepareImage } from "$lib/chat/chatImages";
+  import { isModelRequest } from "$lib/chat/chatRemedy";
   import ChatMessage from "$lib/chat/ChatMessage.svelte";
   import Dictation from "$lib/chat/Dictation.svelte";
   import { newChatEngine, setNewChatEngine } from "$lib/stores/newChatEngine";
@@ -54,6 +58,9 @@
     activeChatThread,
     chatDrafts,
     chatSendNotices,
+    imageUploads,
+    NO_DRAFT,
+    updateChatDraftImages,
     chatThreads,
     cancelMessageForActiveThread,
     createNewChatThread,
@@ -234,8 +241,7 @@
       }
     >();
     for (const tool of activeTools) {
-      // Chat calls these itself; they are never offered to the model as tools.
-      if (tool.capability === "llm.generate" || tool.capability === "agent.run") continue;
+      if (isModelRequest(tool.capability)) continue;
       const group = groups.get(tool.provider_app_id) ?? {
         id: tool.provider_app_id,
         name: tool.provider_display_name,
@@ -312,9 +318,12 @@
   const streamingReply = $derived(
     $activeChatThread ? ($streamingChatReplies.get($activeChatThread.id) ?? null) : null,
   );
+  const imageUpload = $derived($activeChatThread ? $imageUploads.get($activeChatThread.id) : undefined);
   const replyPhase = $derived(
     waitingForApproval
       ? "Waiting for approval"
+      : imageUpload
+        ? `Sending image ${imageUpload.position} of ${imageUpload.total}`
       : streamingReply?.text
         ? "Writing the reply"
         : streamingReply?.reasoning
@@ -328,8 +337,8 @@
   const composerThreadId = $derived(opening > 0 ? undefined : $activeChatThread?.id);
   const activeDraft = $derived(
     composerThreadId
-      ? ($chatDrafts.get(composerThreadId) ?? { text: "", contributions: [] })
-      : { text: earlyText, contributions: [] },
+      ? ($chatDrafts.get(composerThreadId) ?? NO_DRAFT)
+      : { ...NO_DRAFT, text: earlyText },
   );
   $effect(() => {
     const threadId = composerThreadId;
@@ -418,6 +427,11 @@
     $records;
     if (untrack(() => userPinnedToBottom)) void scrollToBottom();
   });
+
+  // An image has no height until it has loaded, after the message was shown.
+  function keepEndInView() {
+    if (userPinnedToBottom) void scrollToBottom();
+  }
 
   // What failed while the host was away is loaded again once it answers. The
   // connection status says why meanwhile.
@@ -729,13 +743,14 @@
     deleteConfirmThreadId = null;
     const session = workspaceSession();
     try {
-      await sendMessageToActiveThread(submittedDraft.text);
+      await sendMessageToActiveThread(submittedDraft.text, submittedDraft.images);
     } catch (error) {
       if (session !== workspaceSession()) return;
       const currentDraft = $chatDrafts.get(threadId);
       setChatDraft(threadId, {
         text: [submittedDraft.text, currentDraft?.text ?? ""].filter((text) => text !== "").join("\n\n"),
         contributions: [...submittedDraft.contributions, ...(currentDraft?.contributions ?? [])],
+        images: [...submittedDraft.images, ...(currentDraft?.images ?? [])],
       });
       forceScrollToBottom = false;
       // Its thread shows what became of the message.
@@ -755,7 +770,7 @@
     sendError += " If it keeps failing, check this identity's permissions.";
   }
 
-  async function sendAgain(text: string) {
+  async function sendAgain(text: string, images: ChatImage[] = []) {
     const threadId = $activeChatThread?.id;
     if (!threadId || $sendingChatThreadIds.has(threadId) || !chatInstalled) return;
     forceScrollToBottom = true;
@@ -763,12 +778,13 @@
     sendErrorIdentity = null;
     const session = workspaceSession();
     try {
-      await sendMessageAgain(text);
+      await sendMessageAgain(text, images);
     } catch (error) {
       if (session !== workspaceSession()) return;
       if (error instanceof ChatSendOutcomeError) {
         const draft = $chatDrafts.get(threadId)?.text;
         setChatDraftText(threadId, [text, draft].filter(Boolean).join("\n\n"));
+        returnImages(threadId, images);
       } else {
         showSendError(threadId, error);
       }
@@ -778,18 +794,102 @@
     }
   }
 
+  /** Put images the host already has back into the message box. */
+  function returnImages(threadId: string, images: ChatImage[]) {
+    updateChatDraftImages(threadId, (current) => [
+      ...images.map((image) => ({ ...image, content: null })),
+      ...current.filter((image) => !images.some((returned) => returned.sha256 === image.sha256)),
+    ]);
+  }
+
+  let imageError = $state<string | null>(null);
+  let preparingImages = $state(0);
+  let draggingImages = $state(false);
+  let imageInput = $state<HTMLInputElement | null>(null);
+  // An identity always works through its agent, and agents read no images yet.
+  const imagesPossible = $derived(chatInstalled && !!composerThreadId && !$activeChatThread?.identity_id);
+  const engineBlocksImages = $derived(
+    activeDraft.images.length > 0 && threadEngine !== null && !unavailableEngine,
+  );
+  const tooManyImages = $derived(activeDraft.images.length > MAX_IMAGES_PER_MESSAGE);
+
+  async function addImages(files: File[]) {
+    const threadId = composerThreadId;
+    if (!threadId || files.length === 0) return;
+    imageError = null;
+    preparingImages += 1;
+    try {
+      // One at a time: a decoded photo takes a lot of memory.
+      for (const file of files) {
+        if (($chatDrafts.get(threadId)?.images.length ?? 0) >= MAX_IMAGES_PER_MESSAGE) {
+          imageError = `A message can hold at most ${MAX_IMAGES_PER_MESSAGE} images.`;
+          break;
+        }
+        const image = await prepareImage(file);
+        updateChatDraftImages(threadId, (images) => [...images, image]);
+      }
+    } catch (error) {
+      imageError = error instanceof Error ? error.message : "This image can't be used.";
+    } finally {
+      preparingImages -= 1;
+    }
+    composer?.focus();
+  }
+
+  function removeImage(sha256: string) {
+    if (!composerThreadId) return;
+    imageError = null;
+    updateChatDraftImages(composerThreadId, (images) => images.filter((image) => image.sha256 !== sha256));
+    composer?.focus();
+  }
+
+  function pasteImages(event: ClipboardEvent) {
+    // Text copied with a picture of itself, as spreadsheets do, stays text.
+    if (!imagesPossible || event.clipboardData?.types.includes("text/plain")) return;
+    const files = imageFiles(event.clipboardData);
+    if (files.length === 0) return;
+    event.preventDefault();
+    void addImages(files);
+  }
+
+  function dragOverComposer(event: DragEvent) {
+    if (!imagesPossible || !event.dataTransfer?.types.includes("Files")) return;
+    event.preventDefault();
+    draggingImages = true;
+  }
+
+  function dropOnComposer(event: DragEvent) {
+    draggingImages = false;
+    if (!imagesPossible || !event.dataTransfer?.types.includes("Files")) return;
+    event.preventDefault();
+    const files = imageFiles(event.dataTransfer);
+    if (files.length === 0) imageError = "Only images can be added to a message.";
+    void addImages(files);
+  }
+
+  async function switchToPlainLlm() {
+    const thread = $activeChatThread;
+    if (!thread) return;
+    try {
+      await selectChatAgentEngine(thread.id, null);
+    } catch (error) {
+      sendError = describeChatActionError("engine", error);
+    }
+  }
+
   function editLastMessage() {
     const thread = $activeChatThread;
     const message = thread?.messages[lastUserMessageIndex];
     if (!thread || !message) return;
     // What is already typed stays, after the message being edited.
     updateDraftText([message.text, activeDraft.text].filter((text) => text !== "").join("\n\n"));
+    returnImages(thread.id, message.images ?? []);
     composer?.focus();
   }
 
   function retryLastMessage() {
     const message = $activeChatThread?.messages[lastUserMessageIndex];
-    if (message) void sendAgain(message.text);
+    if (message) void sendAgain(message.text, message.images);
   }
 
   /** Whether the reply at `index` ends the conversation by failing or being cancelled. */
@@ -812,7 +912,7 @@
       console.error(error);
       return;
     }
-    await sendAgain(message.text);
+    await sendAgain(message.text, message.images);
   }
 
   async function send(event: SubmitEvent) {
@@ -1483,7 +1583,7 @@
     {/if}
 
     <div class="log-shell">
-      <div class="log" bind:this={log} onscroll={handleLogScroll}>
+      <div class="log" bind:this={log} onscroll={handleLogScroll} onloadcapture={keepEndInView}>
         {#if isEmpty}
           <section class="empty-state">
             <div class="greeting">
@@ -1534,7 +1634,7 @@
                     {readingObservation}
                     incompleteNote={note}
                     onSendAgain={!activeThreadWorking && chatInstalled && messageIndex === lastUserMessageIndex
-                      ? sendAgain
+                      ? () => void sendAgain(message.text, message.images)
                       : undefined}
                     permissionHolder={threadPrincipal()}
                     onRetryPlain={!activeThreadWorking
@@ -1786,7 +1886,17 @@
           </section>
         {/if}
       </div>
-      <div class="composer-box">
+      <!-- Dropping is a shortcut for the attach button below. -->
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div
+        class="composer-box"
+        class:dragging={draggingImages}
+        ondragover={dragOverComposer}
+        ondragleave={(event) => {
+          if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) draggingImages = false;
+        }}
+        ondrop={dropOnComposer}
+      >
         <div id="composer-tools" class="composer-tools" class:open={optionsOpen}>
           {#if !$activeChatThread?.identity_id && (usableAgentEngines.length > 0 || $activeChatThread?.chat_agent_engine_ref)}
             <div class="engine-choice">
@@ -1844,11 +1954,58 @@
             {/if}
           </p>
         {/if}
+        {#if activeDraft.images.length > 0 || preparingImages > 0}
+          <ul class="draft-images" aria-label="Images for this message">
+            {#each activeDraft.images as image (image.sha256)}
+              <li>
+                <ChatImageView {image} />
+                <button type="button" class="remove-image" aria-label={`Remove ${image.name}`} onclick={() => removeImage(image.sha256)}>
+                  <svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true">
+                    <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.6" fill="none" stroke-linecap="round" />
+                  </svg>
+                </button>
+              </li>
+            {/each}
+            {#if preparingImages > 0}<li class="preparing" role="status">Preparing image</li>{/if}
+          </ul>
+        {/if}
+        {#if engineBlocksImages}
+          <p class="engine-notice" role="status">
+            {threadEngine ? engineName(threadEngine) : "The agent"} can't read images yet.
+            <button type="button" class="mini-btn" onclick={() => void switchToPlainLlm()}>Use Plain LLM</button>
+          </p>
+        {/if}
+        {#if imageError || tooManyImages}
+          <p class="engine-notice" role="alert">
+            {tooManyImages ? `Remove images until ${MAX_IMAGES_PER_MESSAGE} are left.` : imageError}
+          </p>
+        {/if}
         <div class="composer-entry">
+          {#if imagesPossible}
+            <button type="button" class="attach-btn" aria-label="Attach images" title="Attach images" onclick={() => imageInput?.click()}>
+              <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="4" width="18" height="16" rx="3" /><circle cx="8.5" cy="9.5" r="1.6" /><path d="M4 18l5.5-5.5 3.5 3.5 3-3 4.5 4.5" />
+              </svg>
+            </button>
+            <input
+              bind:this={imageInput}
+              class="image-input"
+              type="file"
+              accept="image/*"
+              multiple
+              tabindex="-1"
+              aria-hidden="true"
+              onchange={(event) => {
+                void addImages(Array.from(event.currentTarget.files ?? []));
+                event.currentTarget.value = "";
+              }}
+            />
+          {/if}
           <textarea
             bind:this={composer}
             value={activeDraft.text}
-            placeholder="Message Chat…"
+            placeholder={activeDraft.images.length > 0 ? "Ask about the image…" : "Message Chat…"}
+            onpaste={pasteImages}
             aria-label="chat message"
             onkeydown={handleComposerKeydown}
             oninput={(event) => {
@@ -1860,7 +2017,7 @@
           <button
             type="submit"
             class="send-btn"
-            disabled={activeThreadWorking || !chatInstalled || identityDeleted || !composerThreadId || (activeDraft.text.trim() === "" && activeDraft.contributions.length === 0) || activeDraft.contributions.some((contribution) => contribution.completeness === "unavailable" || (contribution.kind === "resource-ref" && contribution.lifecycle !== "accepted"))}
+            disabled={activeThreadWorking || preparingImages > 0 || engineBlocksImages || tooManyImages || !chatInstalled || identityDeleted || !composerThreadId || (activeDraft.text.trim() === "" && activeDraft.contributions.length === 0) || activeDraft.contributions.some((contribution) => contribution.completeness === "unavailable" || (contribution.kind === "resource-ref" && contribution.lifecycle !== "accepted"))}
             aria-label="send message"
           >
             <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
@@ -2553,6 +2710,64 @@
     background: var(--color-surface-raised);
     transition: border-color 120ms ease, box-shadow 120ms ease;
   }
+  .composer-box.dragging {
+    border-color: var(--color-accent);
+    border-style: dashed;
+  }
+  .draft-images {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.6rem;
+    margin: 0;
+    padding: 0.4rem 0.4rem 0 0;
+    list-style: none;
+  }
+  .draft-images li {
+    position: relative;
+    max-width: 8rem;
+    max-height: 5rem;
+  }
+  .draft-images .preparing {
+    align-self: center;
+    color: var(--color-text-muted);
+    font-size: 0.8rem;
+  }
+  .remove-image {
+    position: absolute;
+    top: -0.4rem;
+    right: -0.4rem;
+    width: 1.6rem;
+    height: 1.6rem;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border: 1px solid var(--color-border-hover);
+    border-radius: 50%;
+    background: var(--color-surface-raised);
+    color: var(--color-text);
+    cursor: pointer;
+  }
+  .attach-btn {
+    flex-shrink: 0;
+    width: 2.5rem;
+    height: 2.5rem;
+    margin-left: -0.6rem;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--color-text-soft);
+    cursor: pointer;
+  }
+  .attach-btn:hover {
+    background: var(--color-surface-muted);
+    color: var(--color-text);
+  }
+  .image-input {
+    display: none;
+  }
   .composer-entry {
     min-width: 0;
     display: flex;
@@ -2785,6 +3000,7 @@
   }
   textarea {
     flex: 1;
+    min-width: 0;
     border: none;
     outline: none;
     resize: none;
@@ -2955,17 +3171,6 @@
     }
     .composer-box {
       border-radius: 1rem;
-    }
-    .composer-entry {
-      flex-wrap: wrap;
-    }
-    .composer-box textarea {
-      order: 1;
-      flex-basis: calc(100% - 3rem);
-      min-width: 0;
-    }
-    .composer-box .send-btn {
-      order: 2;
     }
   }
   /* While typing above a phone keyboard, the conversation and the composer

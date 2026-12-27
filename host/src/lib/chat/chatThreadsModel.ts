@@ -53,7 +53,7 @@ function sortByLatest(threadSummaries: ChatThreadSummary[]): ChatThreadSummary[]
 
 /// A send whose outcome only the host could tell. The message is for the owner.
 export class ChatSendOutcomeError extends Error {
-  constructor(readonly outcome: "unreceived", message: string) {
+  constructor(readonly outcome: "unreceived" | "cancelled", message: string) {
     super(message);
   }
 }

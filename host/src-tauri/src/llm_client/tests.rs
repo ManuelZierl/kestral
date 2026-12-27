@@ -133,6 +133,7 @@ fn generate_command_matches_worker_protocol() {
             tool_calls: None,
             tool_call_id: None,
             name: None,
+            images: vec![],
         }],
         tools: None,
         response_format: Some(JsonObject::from_iter([(
@@ -424,6 +425,7 @@ fn sample_response() -> LlmResponse {
             }]),
             tool_call_id: None,
             name: None,
+            images: vec![],
         },
         reasoning: None,
         usage: Some(Usage {

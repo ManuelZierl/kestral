@@ -3,7 +3,8 @@ import { get } from "svelte/store";
 import { webcrypto } from "node:crypto";
 import { bindWorkspaceStorage, endWorkspaceSession, workspaceKey } from "./workspace";
 
-import type { Artifact, ChatStreamEvent, ChatThread, ChatThreadSummary } from "$lib/api";
+import type { Artifact, ChatImageRef, ChatStreamEvent, ChatThread, ChatThreadSummary, FilePart } from "$lib/api";
+import type { DraftImage } from "$lib/chat/chatImages";
 
 const backend = vi.hoisted(() => ({
   nextId: 1,
@@ -66,6 +67,7 @@ vi.mock("$lib/api", () => ({
   sendChatMessage: vi.fn(async (
     threadId: string,
     message: string,
+    images: ChatImageRef[],
     requestId: string,
     onStream: (event: ChatStreamEvent) => void,
   ) => {
@@ -78,6 +80,7 @@ vi.mock("$lib/api", () => ({
       text: message,
       run_id: null,
       artifact_ids: [],
+      images: images.map((image) => ({ ...image, media_type: "image/png" as const })),
       status: "completed",
       created_at: "2026-07-09T09:00:00.000Z",
       completed_at: "2026-07-09T09:00:01.000Z",
@@ -86,6 +89,15 @@ vi.mock("$lib/api", () => ({
     thread.updated_at = `2026-07-09T12:00:0${backend.nextId}Z`;
     return { thread: cloneThread(thread) };
   }),
+  putChatImagePart: vi.fn(async (_requestId: string, index: number, part: FilePart) => {
+    const received = part.offsetBytes + atob(part.contentBase64).length;
+    return {
+      received_bytes: received,
+      total_bytes: part.totalBytes,
+      sha256: received === part.totalBytes ? `stored-${index}` : null,
+    };
+  }),
+  getChatImage: vi.fn(),
   setChatThreadProfile: vi.fn(async (threadId: string) => {
     const thread = backend.threads.find((candidate) => candidate.id === threadId);
     if (!thread) throw new Error(`unknown chat thread: ${threadId}`);
@@ -117,6 +129,7 @@ vi.mock("$lib/api", () => ({
 
 import {
   cancelChatMessage,
+  putChatImagePart,
   createChatThread,
   getChatRequestStatus,
   deleteChatThread,
@@ -149,6 +162,8 @@ import {
   reconcileSends,
   refreshChatThreads,
   sendingChatThreadIds,
+  imageUploads,
+  cancelMessageForActiveThread,
   streamingChatReplies,
 } from "$lib/stores/chatThreads";
 import { HostUnreachableError } from "$lib/commandError";
@@ -338,9 +353,9 @@ describe("chatThreads store", () => {
       releaseSend = resolve;
     });
     const realSend = vi.mocked(sendChatMessage).getMockImplementation()!;
-    vi.mocked(sendChatMessage).mockImplementationOnce(async (threadId, message, requestId, onStream) => {
+    vi.mocked(sendChatMessage).mockImplementationOnce(async (threadId, message, images, requestId, onStream) => {
       await gate;
-      return realSend(threadId, message, requestId, onStream);
+      return realSend(threadId, message, images, requestId, onStream);
     });
 
     const pendingSend = sendMessageToActiveThread("hello");
@@ -423,27 +438,85 @@ describe("chatThreads store", () => {
 
     vi.mocked(sendChatMessage).mockRejectedValueOnce(new Error("transport lost"));
     await expect(sendMessageToActiveThread("hello")).rejects.toThrow("transport lost");
-    const failedRequestId = vi.mocked(sendChatMessage).mock.calls.at(-1)![2];
+    const failedRequestId = vi.mocked(sendChatMessage).mock.calls.at(-1)![3];
 
     // Retrying the identical text must reuse the key so the host can
     // recognize already-executed work.
     await sendMessageToActiveThread("hello");
-    expect(vi.mocked(sendChatMessage).mock.calls.at(-1)![2]).toBe(failedRequestId);
+    expect(vi.mocked(sendChatMessage).mock.calls.at(-1)![3]).toBe(failedRequestId);
 
     // A different message is new work and gets a fresh key.
     await sendMessageToActiveThread("something else");
-    expect(vi.mocked(sendChatMessage).mock.calls.at(-1)![2]).not.toBe(failedRequestId);
+    expect(vi.mocked(sendChatMessage).mock.calls.at(-1)![3]).not.toBe(failedRequestId);
+  });
+
+  describe("images", () => {
+    const image = (name: string, content: string | null): DraftImage =>
+      ({ sha256: `local-${name}`, name, media_type: "image/png", content });
+    const parts = () => vi.mocked(putChatImagePart).mock.calls;
+
+    it("hands new images over in parts and names only stored ones in the message", async () => {
+      await createNewChatThread();
+      vi.mocked(putChatImagePart).mockClear();
+      const large = btoa("x".repeat(400 * 1024));
+      await sendMessageToActiveThread("Compare", [image("large", large), image("kept", null)]);
+
+      const [, , images, requestId] = vi.mocked(sendChatMessage).mock.calls.at(-1)!;
+      expect(images).toEqual([
+        { sha256: "stored-0", name: "large" },
+        { sha256: "local-kept", name: "kept" },
+      ]);
+      expect(parts().map(([id, index, part]) => [id, index, part.offsetBytes, part.totalBytes])).toEqual([
+        [requestId, 0, 0, 400 * 1024],
+        [requestId, 0, 384 * 1024, 400 * 1024],
+      ]);
+      expect(parts().map(([, , part]) => part.contentBase64).join("")).toBe(large);
+      expect(get(imageUploads).size).toBe(0);
+    });
+
+    it("tells the host nothing when the owner cancels during the upload", async () => {
+      const { id } = await createNewChatThread();
+      vi.mocked(sendChatMessage).mockClear();
+      vi.mocked(cancelChatMessage).mockClear();
+      let finishPart!: () => void;
+      const upload = vi.mocked(putChatImagePart).getMockImplementation()!;
+      vi.mocked(putChatImagePart).mockImplementationOnce(async (...part) => {
+        await new Promise<void>((resolve) => (finishPart = resolve));
+        return upload(...part);
+      });
+      const sending = sendMessageToActiveThread("Look", [image("one", "eA=="), image("two", "eQ==")]);
+      await vi.waitFor(() => expect(get(imageUploads).get(id)).toEqual({ position: 1, total: 2 }));
+      await cancelMessageForActiveThread();
+      finishPart();
+      await expect(sending).rejects.toThrow("back in the message box");
+      expect(sendChatMessage).not.toHaveBeenCalled();
+      expect(cancelChatMessage).not.toHaveBeenCalled();
+      expect(get(activeChatThread)?.messages).toEqual([]);
+
+      // The next message is not affected.
+      await sendMessageToActiveThread("Look", [image("one", "eA==")]);
+      expect(sendChatMessage).toHaveBeenCalledTimes(1);
+    });
+
+    it("treats the same text with another image as another message", async () => {
+      await createNewChatThread();
+      vi.mocked(sendChatMessage).mockRejectedValueOnce(new Error("transport lost"));
+      await expect(sendMessageToActiveThread("Look", [image("one", "eA==")])).rejects.toThrow("transport lost");
+      const failed = vi.mocked(sendChatMessage).mock.calls.at(-1)![3];
+      await sendMessageToActiveThread("Look", [image("one", "eQ==")]);
+      expect(vi.mocked(sendChatMessage).mock.calls.at(-1)![3]).not.toBe(failed);
+    });
   });
 
   it("uses a new request id when the owner explicitly sends an interrupted message again", async () => {
     await createNewChatThread();
     vi.mocked(sendChatMessage).mockRejectedValueOnce(new Error("transport lost"));
     await expect(sendMessageToActiveThread("hello")).rejects.toThrow("transport lost");
-    const lostRequestId = vi.mocked(sendChatMessage).mock.calls.at(-1)![2];
+    const lostRequestId = vi.mocked(sendChatMessage).mock.calls.at(-1)![3];
 
     await sendMessageAgain("hello");
 
-    expect(vi.mocked(sendChatMessage).mock.calls.at(-1)![2]).not.toBe(lostRequestId);
+    expect(vi.mocked(sendChatMessage).mock.calls.at(-1)![3]).not.toBe(lostRequestId);
   });
 
   it("restores a retry request id from local storage after module state is lost", async () => {
@@ -459,7 +532,7 @@ describe("chatThreads store", () => {
 
     await sendMessageToActiveThread("hello");
 
-    expect(vi.mocked(sendChatMessage).mock.calls.at(-1)![2]).toBe("durable-request");
+    expect(vi.mocked(sendChatMessage).mock.calls.at(-1)![3]).toBe("durable-request");
     expect(globalThis.localStorage.getItem(workspaceKey("kernel.pending-chat-sends"))).toBe(
       JSON.stringify({ version: 2, sends: {} }),
     );
@@ -479,7 +552,7 @@ describe("chatThreads store", () => {
       bindWorkspaceStorage(host, profile);
       await selectChatThread(thread.id);
       await sendMessageToActiveThread("private text");
-      expect(vi.mocked(sendChatMessage).mock.calls.at(-1)![2]).not.toBe(request);
+      expect(vi.mocked(sendChatMessage).mock.calls.at(-1)![3]).not.toBe(request);
       expect(localStorage.getItem(key)).toBe(stored);
     }
     endWorkspaceSession();
@@ -495,7 +568,7 @@ describe("chatThreads store", () => {
     await sendMessageToActiveThread("continue");
 
     expect(vi.mocked(sendChatMessage).mock.calls.at(-1)?.[1]).toBe("continue");
-    expect(vi.mocked(sendChatMessage).mock.calls.at(-1)).toHaveLength(4);
+    expect(vi.mocked(sendChatMessage).mock.calls.at(-1)).toHaveLength(5);
   });
 
   it("does not leave a new chat for a list that was read before it existed", async () => {
@@ -601,7 +674,7 @@ describe("chatThreads store", () => {
   });
 
   describe("sends whose response was lost", () => {
-    const requestId = () => vi.mocked(sendChatMessage).mock.calls.at(-1)![2];
+    const requestId = () => vi.mocked(sendChatMessage).mock.calls.at(-1)![3];
     const record = (threadId: string, text: string, id: string, status: "pending" | "completed" | "interrupted") => {
       const thread = backend.threads.find((candidate) => candidate.id === threadId)!;
       thread.messages = [{

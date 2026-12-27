@@ -114,6 +114,12 @@ hidden fallback behavior.
   Brave's documentation and has not been qualified with a paid key. Brave's
   standard terms do not allow storing results, while Kestral keeps every
   search result as an artifact.
+- Agent engines and named identities receive no images. Chat refuses to send an
+  image to them, and earlier images of the chat stay out of their history.
+- For models outside the built-in lists, except Ollama's, Kestral cannot tell
+  whether they read images. A server that ignores an image instead of refusing
+  it can produce an answer that is not based on the image. Images have been
+  tested against scripted model servers, not against every provider.
 - Local-only content can reach a search service through model-written query
   text. The cloud attachment egress check covers artifact resources, not the
   text a model writes into a capability input with data scope `none`, so a

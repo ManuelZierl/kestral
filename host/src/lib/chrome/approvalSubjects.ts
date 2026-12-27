@@ -44,6 +44,7 @@ const HOST_ACTIONS: Record<string, string> = {
   "com.ma-zierl.host.permissions/permissions.list_active": "List the permissions that are in force",
   "com.ma-zierl.host.permissions/permissions.list_requestable": "List the permissions that can be asked for",
   "llm-provider/llm.generate": "Send a request to a model",
+  "llm-provider/llm.generate-with-images": "Send images to a model",
   "chat/chat.inject_user_context": "Add text to your next chat message",
   "chat/chat.propose_draft": "Suggest a draft in a chat",
   "chat/chat.list_threads": "List your chats",

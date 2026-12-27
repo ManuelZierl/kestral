@@ -498,6 +498,10 @@ fn collect_export_entries(root: &Path) -> Result<BTreeMap<String, Vec<u8>>, Stri
             entries.insert(archive_name, bytes);
         }
     }
+    let images = root.join("chat-images");
+    if images.exists() {
+        collect_tree(&images, &images, "secure/chat-images", &mut entries)?;
+    }
     let data_root = root.join("apps/.data");
     if data_root.exists() {
         collect_tree(&data_root, &data_root, "apps/.data", &mut entries)?;

@@ -268,6 +268,7 @@ fn inventory_assigns_each_required_store_exactly_one_owner() {
         "secret-reference index and vault identities",
         "kernel state",
         "chat threads",
+        "chat images",
         "installed-app registry and payload records",
         "app update journal",
         "app-data revision index and backups",
@@ -298,6 +299,7 @@ fn inventory_assigns_each_required_store_exactly_one_owner() {
         ),
         ("kernel state", "v1"),
         ("chat threads", "v4"),
+        ("chat images", "files named by SHA-256"),
         (
             "installed-app registry and payload records",
             "registry v4 / package format 1",

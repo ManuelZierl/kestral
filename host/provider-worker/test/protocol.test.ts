@@ -109,3 +109,18 @@ test("rejects unsafe or malformed OAuth credentials", () => {
   customArray.extra = "unsafe";
   assert.throws(() => generate({ ...valid, metadata: customArray }), /invalid array fields/);
 });
+
+test("only user messages carry images, and only well-formed ones", () => {
+  const generate = (message: unknown) => parseCommand({ command: "generate", request_id: "1", provider: { kind: "ollama" }, model: "m", messages: [message] });
+  const image = { media_type: "image/jpeg", data: "/9j/4A==" };
+  const parsed = generate({ role: "user", content: "", images: [image] });
+  assert(parsed.command === "generate");
+  assert.deepEqual(parsed.messages, [{ role: "user", content: "", images: [image] }]);
+  for (const message of [
+    { role: "system", content: "x", images: [image] },
+    { role: "user", content: "x", images: image },
+    { role: "user", content: "x", images: [{ ...image, media_type: "image/svg+xml" }] },
+    { role: "user", content: "x", images: [{ ...image, data: "https://example.com/cat.jpg" }] },
+    { role: "user", content: "x", images: [{ ...image, url: "https://example.com" }] },
+  ]) assert.throws(() => generate(message), ProtocolError);
+});

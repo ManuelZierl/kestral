@@ -1,5 +1,10 @@
 import type { LedgerRecord } from "$lib/api";
 
+/** Chat calls these itself; they are never offered to the model as tools. */
+export function isModelRequest(capability: string): boolean {
+  return ["llm.generate", "llm.generate-with-images", "agent.run"].includes(capability);
+}
+
 /** Where a person can act on a failed reply, read from what the runs recorded. */
 export type ChatRemedy = "providers" | "permissions" | "engine";
 
@@ -18,12 +23,12 @@ export function chatRemedy(records: LedgerRecord[], runId: string): ChatRemedy |
     if (!runs.has(event.run_id)) continue;
     if (event.kind !== "capability-failed" && event.kind !== "invocation-refused") continue;
     const { capability } = event.capability;
-    if (capability !== "llm.generate" && capability !== "agent.run") continue;
+    if (!isModelRequest(capability)) continue;
     if (event.kind === "capability-failed") {
-      remedy = capability === "llm.generate" ? "providers" : "engine";
+      remedy = capability === "agent.run" ? "engine" : "providers";
     } else {
       // Without a model to name, there is no permission to review yet.
-      remedy = capability === "llm.generate" && event.reason === "no-grant" && event.data_scope.kind === "none"
+      remedy = capability !== "agent.run" && event.reason === "no-grant" && event.data_scope.kind === "none"
         ? "providers"
         : "permissions";
     }

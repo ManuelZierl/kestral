@@ -12,7 +12,7 @@ nav_order: 5
 {:toc}
 
 A Kestral profile is a separate host data and runtime root. It contains host
-settings, credential references, chat threads, durable kernel state, trusted
+settings, credential references, chat threads and their images, durable kernel state, trusted
 notices, registered files, publisher trust, installed apps, and app data.
 Profile separation is not an OS sandbox for native app processes. Model-provider
 profiles are different: they live inside one Kestral profile.
@@ -68,7 +68,8 @@ change while it was read, writes a manifest-first archive through a temporary
 file, and reports the final SHA-256 digest. The save path must be a full path;
 an existing file is replaced only after you confirm it.
 
-Portable archives include durable kernel state, configuration, Chat threads,
+Portable archives include durable kernel state, configuration, Chat threads
+and their images,
 trusted notices, publisher trust, gateway audit history, and bytes under
 `apps/.data`. They deliberately exclude OS-vault secret values, remote-owner
 passkeys, app package binaries, external file contents and absolute paths,

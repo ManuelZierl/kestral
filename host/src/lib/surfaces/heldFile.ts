@@ -7,7 +7,7 @@ import type {
   SurfaceActionOutcome,
   SurfaceFileRequest,
   SurfaceFileResource,
-  SurfaceFileStatus,
+  HeldFileStatus,
 } from "$lib/api";
 import { sizeLabel } from "$lib/chrome/approvalSubjects";
 
@@ -17,7 +17,7 @@ export interface HeldFile {
   name: string | null;
 }
 
-export function heldFromPage(status: SurfaceFileStatus): HeldFile | null {
+export function heldFromPage(status: HeldFileStatus): HeldFile | null {
   return status.sha256 === null
     ? null
     : { sha256: status.sha256, bytes: status.total_bytes, name: null };

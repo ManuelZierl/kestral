@@ -72,6 +72,10 @@ fn chat_drives_real_work_through_the_public_api_with_fake_llm() {
                 make_fake_handler(|| llm_reply("Hello from Chat!")),
             ),
             (
+                CapabilityName::new("llm.generate-with-images"),
+                make_fake_handler(|| llm_reply("unused")),
+            ),
+            (
                 CapabilityName::new("llm.models.list"),
                 make_fake_handler(|| json!({"models": [], "refreshed": false})),
             ),

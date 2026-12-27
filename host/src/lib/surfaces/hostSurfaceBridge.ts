@@ -27,10 +27,10 @@ import type {
   SurfaceStateEntry,
   SurfaceActionOutcome,
   SurfaceBinding,
-  SurfaceFilePart,
+  FilePart,
   SurfaceFileRequest,
   SurfaceFileResource,
-  SurfaceFileStatus,
+  HeldFileStatus,
 } from "$lib/api";
 import {
   errorResponse,
@@ -65,7 +65,7 @@ export interface SurfaceBridgeActions {
   /// Only resources the app already holds a File Broker grant for.
   listFileResources(): Promise<SurfaceFileResource[]>;
   /// Collects a file for a later action; it is not an action itself.
-  putFilePart(part: SurfaceFilePart): Promise<SurfaceFileStatus>;
+  putFilePart(part: FilePart): Promise<HeldFileStatus>;
   /// One File Broker action; the content stays with the host.
   readFile(request: SurfaceFileRequest): Promise<SurfaceActionOutcome>;
   listArtifacts(): Promise<Artifact[]>;
