@@ -1,6 +1,6 @@
 [package]
 name = "host"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 description = "Agentic App Host — Tauri shell embedding the kernel"
 default-run = "host"
 authors = ["Manuel Zierl"]

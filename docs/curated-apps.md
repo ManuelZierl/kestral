@@ -50,7 +50,7 @@ contains local paths: [Documents](https://github.com/ManuelZierl/kestral/tree/ma
 [Antigravity](https://github.com/ManuelZierl/kestral/tree/main/apps/antigravity)
 (see [Agent workers]({{ internal_link_prefix }}{% link agent-workers.md %})).
 
-The first five apps were tested for `v0.1.0-alpha.1`. The
+The first five apps were tested for `v0.1.0-alpha.2`. The
 alpha compatibility record applies only to the exact source commits and package
 digests retained with the release. Compatibility evidence proves the recorded
 package and lifecycle checks; it is not a security endorsement or a promise

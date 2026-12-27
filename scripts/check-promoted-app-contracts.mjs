@@ -83,6 +83,20 @@ function validateContribution(contribution, label, contracts) {
   }
 }
 
+/** Orders the versions check-release-version.mjs allows: alpha, beta, final. */
+function releaseOrder(version, label) {
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:-(alpha|beta)\.(\d+))?$/.exec(version);
+  if (!match) throw new Error(`${label} is not a Kestral release version: ${version}`);
+  const [, major, minor, patch, stage, number] = match;
+  return [major, minor, patch, ["alpha", "beta", undefined].indexOf(stage), number ?? 0].map(Number);
+}
+
+function isNewer(left, right, label) {
+  const [a, b] = [releaseOrder(left, label), releaseOrder(right, label)];
+  const index = a.findIndex((value, position) => value !== b[position]);
+  return index >= 0 && a[index] > b[index];
+}
+
 export function validatePromotionDocument(document, contractDocument, hostVersion, { requireEvidence = false } = {}) {
   exactKeys(document, ["format_version", "host_version", "tested_core_commit", "apps"], "promoted apps");
   if (document.format_version !== 1) throw new Error("unsupported promoted-app record format");
@@ -117,8 +131,11 @@ export function validatePromotionDocument(document, contractDocument, hostVersio
     if (!GITHUB_REPOSITORY.test(app.repository)) throw new Error(`${label}.repository must be a canonical HTTPS GitHub repository URL`);
     if (!COMMIT.test(app.source_commit)) throw new Error(`${label}.source_commit must be a lowercase full Git commit`);
     if (!SHA256.test(app.package_digest)) throw new Error(`${label}.package_digest must be a sha256 digest`);
-    if (app.minimum_host_version !== hostVersion || app.tested_host_version !== hostVersion) {
-      throw new Error(`${label} must declare and test exact host version ${hostVersion}`);
+    if (app.tested_host_version !== hostVersion) {
+      throw new Error(`${label} must be tested with exact host version ${hostVersion}`);
+    }
+    if (isNewer(app.minimum_host_version, hostVersion, `${label}.minimum_host_version`)) {
+      throw new Error(`${label} needs host version ${app.minimum_host_version}, newer than ${hostVersion}`);
     }
     if (!Array.isArray(app.extension_contributions)) throw new Error(`${label}.extension_contributions must be an array`);
     const contributionKeys = new Set();

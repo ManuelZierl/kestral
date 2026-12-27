@@ -42,11 +42,25 @@ test("contract drift fails closed", () => {
 
 test("a different tested host release fails closed", () => {
   const changed = clone(promotion);
-  changed.apps[0].tested_host_version = "0.1.0-alpha.2";
+  changed.apps[0].tested_host_version = "0.0.1";
   assert.throws(
     () => validatePromotionDocument(changed, contracts, hostVersion),
-    /exact host version 0\.1\.0-alpha\.1/,
+    /tested with exact host version/,
   );
+});
+
+test("an app may support older hosts but not need a newer one", () => {
+  const changed = clone(promotion);
+  for (const minimum of ["0.1.0-alpha.1", hostVersion]) {
+    changed.apps[0].minimum_host_version = minimum;
+    assert.doesNotThrow(() => validatePromotionDocument(changed, contracts, hostVersion));
+  }
+  for (const minimum of ["0.1.0-alpha.99", "0.1.0-beta.1", "0.1.0", "0.2.0-alpha.1"]) {
+    changed.apps[0].minimum_host_version = minimum;
+    assert.throws(() => validatePromotionDocument(changed, contracts, "0.1.0-alpha.9"), /host version/);
+  }
+  changed.apps[0].minimum_host_version = "latest";
+  assert.throws(() => validatePromotionDocument(changed, contracts, hostVersion), /not a Kestral release version/);
 });
 
 test("release mode refuses missing lifecycle evidence", () => {
@@ -71,7 +85,7 @@ test("the post-evidence release commit can change only release metadata", () => 
     /changed tested core files/,
   );
   assert.throws(
-    () => validateReleaseChangedPaths([evidencePath], "0.1.0-alpha.2"),
+    () => validateReleaseChangedPaths([evidencePath], "0.0.1"),
     /changed tested core files/,
   );
 });

@@ -13,9 +13,9 @@ nav_order: 2
 1. TOC
 {:toc}
 
-Version `0.1.0-alpha.1` is the current pre-publication testing baseline. All
-earlier development state is disposable test data and has no compatibility
-path. Current documents must contain the complete current shape, including
+Version `0.1.0-alpha.2` is the current public testing release. It opens profiles
+written by `0.1.0-alpha.1`, the first public release. All state from development
+builds before that is disposable test data and has no compatibility path. Current documents must contain the complete current shape, including
 explicit `null` values for nullable persisted fields. Unknown versions, missing
 or unknown fields, invalid checksums, and inconsistent identities fail visibly;
 Kestral does not guess or silently downgrade development data. The one explicit
@@ -130,7 +130,7 @@ new candidate and new external evidence.
 
 ## Persisted stores
 
-| Store | alpha.1 format |
+| Store | Current format |
 |---|---|
 | Host config storage envelope | v3 (config document v2) |
 | Secret reference index | v2 |

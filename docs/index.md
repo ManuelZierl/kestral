@@ -22,8 +22,7 @@ provides the shared host capabilities: installation and updates, provider and
 credential mediation, permissions, Runs, artifacts, and provenance. Chat is the
 default starting app, not the canonical interface for all AI work.
 
-Version `0.1.0-alpha.1` is the planned first public testing release and has not
-been published. The candidate supports a native Windows or Linux desktop and a
+Version `0.1.0-alpha.2` is a public testing release. It supports a native Windows or Linux desktop and a
 split deployment with an Ubuntu backend and a static browser-based trusted owner
 console. It is intended for technical testers and contributors, not production
 use. Read the

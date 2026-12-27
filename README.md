@@ -41,10 +41,8 @@ trusted chrome, including for the app's own actions.
 Release CI also enforces explicit size ceilings for the shipping Linux and
 Windows artifacts.
 
-> **Status: preparing v0.1.0-alpha.1.** This planned first public testing release
-> has not been published. It is for developers, early technical testers, and
-> contributors. It is not
-> production-ready. See the [alpha release notice](docs/alpha-release.md),
+> **Status: v0.1.0-alpha.2, a public testing release.** It is for developers,
+> early technical testers, and contributors. It is not production-ready. See the [alpha release notice](docs/alpha-release.md),
 > [Getting started](docs/getting-started.md), and
 > [alpha limitations](docs/honest-gaps.md).
 
@@ -78,7 +76,7 @@ The self-contained 0.1 series documentation lives under [`docs/`](docs/):
 - [Architecture](docs/architecture.md)
 - [Trust model](docs/trust-model.md)
 - [Operations](docs/operations.md)
-- [v0.1.0-alpha.1 release notice](docs/alpha-release.md)
+- [v0.1.0-alpha.2 release notice](docs/alpha-release.md)
 - [Security policy](SECURITY.md)
 - [Alpha limitations](docs/honest-gaps.md)
 - [Contributing](docs/contributing.md)
