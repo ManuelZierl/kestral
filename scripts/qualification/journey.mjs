@@ -123,9 +123,14 @@ async function chat(app, text, reply, { newProvider = false } = {}) {
     return true;
   })()`, "the Chat composer");
   await app.click("send message");
-  // Chat asks once per provider. A later question would leave the reply waiting.
-  if (newProvider) await app.click("Grant permission", ".chrome-dialog button");
-  await app.waitForText(reply, 60_000);
+  await app.waitFor(`(() => {
+    if (document.body.innerText.includes(${JSON.stringify(reply)})) return true;
+    // Since alpha.2 Chat asks once per provider. A later question is a failure,
+    // so it stays open and the reply never comes.
+    if (${newProvider}) [...document.querySelectorAll(".chrome-dialog button")]
+      .find((button) => button.innerText.trim() === "Grant permission")?.click();
+    return false;
+  })()`, JSON.stringify(reply), 60_000);
   // Credential changes are refused while the Run is still being finalized.
   await app.waitFor("!document.querySelector('.cancel-run')", "the Chat Run to finish");
 }
@@ -149,11 +154,11 @@ try {
     await writeFile(join(dirname(output), "first-launch.png"), await app.screenshot());
 
     await app.click("Apps", ".nav button");
-    // Bundled apps stay folded away below the owner's own apps.
+    // Since alpha.2 bundled apps are folded away below the owner's own apps.
     await app.waitFor(`(() => {
-      const bundled = document.querySelector("details.bundled-apps");
-      if (bundled && !bundled.open) bundled.querySelector("summary").click();
-      return bundled?.open;
+      const bundled = document.querySelector("details.bundled-apps:not([open]) summary");
+      bundled?.click();
+      return document.body.innerText.includes(${JSON.stringify(BUNDLED_APPS[1])});
     })()`, "the bundled apps");
     for (const name of BUNDLED_APPS) await app.waitForText(name);
     record("bundled apps are installed", BUNDLED_APPS);
@@ -165,7 +170,10 @@ try {
 
     await openProviders(app);
     await app.click("Add another provider");
-    await app.fill("Name", "qualification");
+    // Alpha.1 asks for the whole profile id instead of a name.
+    const named = await app.waitFor(`["Name", "Profile id"].find((label) =>
+      [...document.querySelectorAll("label")].some((node) => node.innerText.trim().startsWith(label)))`, "the provider form");
+    await app.fill(named, named === "Name" ? "qualification" : "llm-provider/qualification");
     await app.fill("Kind", "open-ai-compatible");
     await app.fill("Base URL", `http://127.0.0.1:${provider.port}/v1`);
     await app.fill("Default model", MODEL);
