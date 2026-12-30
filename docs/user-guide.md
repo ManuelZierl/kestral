@@ -336,6 +336,14 @@ This presentation belongs only to Chat: external app surfaces keep their own
 sandboxed HTML and do not inherit Markdown rendering unless the app implements
 it itself.
 
+Chat draws LaTeX formulas in replies: `$x$` and `\(x\)` within a sentence,
+`$$x$$` and `\[x\]` on lines of their own, and the environments `equation`,
+`align` and `gather`. Amounts such as $5 stay text, and so do formulas in code.
+Wide formulas scroll inside the reply. While a formula is still being written, or if it cannot be drawn, you see
+its source. Copying a reply or a selection gives the source too. Formulas are drawn
+on your device without loading anything from the internet; commands that link, load
+images or change styles are refused. Screen readers receive them as MathML.
+
 The **Tools** disclosure shows capabilities active for the current model
 profile. Which tools can appear depends on installed apps and active grants, not
 merely on what an app advertises. It shows one row per tool with a short
@@ -526,8 +534,8 @@ install the app through **Apps → Install an app → Public Git URL** with
 unsandboxed authority and grant Chat the permission it asks for.
 
 - **Read aloud** starts with the first sentences while the rest is prepared.
-  Headings, lists and tables are read as sentences, links by their name. Code is
-  left out, and the player says so.
+  Headings, lists and tables are read as sentences, links by their name. Code
+  and formulas on lines of their own are left out, and the player says so.
 - Above the message box you can pause, move to another part, change the speed or
   stop. Opening another chat or leaving **Chat** stops it too.
 - With Piper, the app picks an installed voice in the language of the message. It

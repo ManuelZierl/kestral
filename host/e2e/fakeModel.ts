@@ -87,6 +87,8 @@ export async function startFakeModel(replies: Record<string, string>) {
     systemPrompts,
     /** The images sent with each of them, as data URLs. */
     images,
+    /** Answers, by a part of the prompt. */
+    replies,
     /** Tool calls to make, by a part of the prompt. */
     toolUses,
     say(text: string) {

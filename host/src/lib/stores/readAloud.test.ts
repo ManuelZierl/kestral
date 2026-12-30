@@ -121,6 +121,6 @@ it("waits for another tap when the browser wants one, and says when it cannot pl
 
 it("says so when a message has nothing to read", () => {
   readAloud("voice", "t1", { id: "m1", text: "```\nlet a;\n```" });
-  expect(get(reading)).toMatchObject({ phase: "failed", count: 0, withoutCode: true });
+  expect(get(reading)).toMatchObject({ phase: "failed", count: 0, without: "Code" });
   expect(api.synthesizeChatSpeech).not.toHaveBeenCalled();
 });

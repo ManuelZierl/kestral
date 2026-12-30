@@ -13,11 +13,17 @@ describe("speakable", () => {
   });
 
   it("reads tables by row and leaves code out", () => {
-    const { parts, withoutCode } = speakable("| Quay | Tonnes |\n|---|---|\n| North | 702 |\n\n```js\nlet a = 1;\n```\n\nDone.");
+    const { parts, without } = speakable("| Quay | Tonnes |\n|---|---|\n| North | 702 |\n\n```js\nlet a = 1;\n```\n\nDone.");
     expect(parts.join(" ")).toBe("Quay, Tonnes. North, 702. Done.");
-    expect(withoutCode).toBe(true);
+    expect(without).toBe("Code");
     expect(speakable("```\nonly code\n```").parts).toEqual([]);
     expect(speakable("---\n\n***").parts).toEqual([]);
+  });
+
+  it("reads short formulas in a sentence and leaves the others out", () => {
+    const { parts, without } = speakable("Here $E = mc^2$ holds:\n\n$$\n\\frac{a}{b}\n$$\n\nand \\(\\alpha\\) too.");
+    expect(parts.join(" ")).toBe("Here E = mc^2 holds: and alpha too.");
+    expect(without).toBe("Formulas");
   });
 
   it("starts with a short part and never exceeds the limit", () => {

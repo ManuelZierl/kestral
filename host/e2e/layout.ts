@@ -1,7 +1,7 @@
 import { expect, type Page } from "@playwright/test";
 
-/** Regions that scroll sideways on purpose: code and data tables. */
-export const SIDEWAYS = "pre, .table-wrap, .markdown-table";
+/** Regions that scroll sideways on purpose: code, data tables and wide formulas. */
+export const SIDEWAYS = "pre, .table-wrap, .markdown-table, chat-formula";
 
 /**
  * Read layout defects from the rendered page, so failures name the element.

@@ -1,5 +1,5 @@
 import { cancelChatSpeech, synthesizeChatSpeech } from "$lib/api";
-import { speakable } from "$lib/chat/speakable";
+import { speakable, type Speakable } from "$lib/chat/speakable";
 import { get, writable } from "svelte/store";
 
 export const SPEECH_RATES = [0.75, 1, 1.25, 1.5, 1.75, 2];
@@ -16,7 +16,7 @@ export interface Reading {
   count: number;
   phase: "loading" | "playing" | "paused" | "failed";
   error: string | null;
-  withoutCode: boolean;
+  without: Speakable["without"];
 }
 
 /** The one message that is read aloud. */
@@ -47,12 +47,12 @@ function savedRate(): number {
 /** Call it directly from a click. */
 export function readAloud(provider: string, threadId: string, message: { id: string; text: string }) {
   stopReading();
-  const { parts, sample, withoutCode } = speakable(message.text);
+  const { parts, sample, without } = speakable(message.text);
   const audio = new Audio();
   const current: Session = { provider, parts, sample, audio, prepared: new Map(), loaded: null };
   session = current;
   reading.set({
-    threadId, messageId: message.id, index: 0, count: parts.length, withoutCode,
+    threadId, messageId: message.id, index: 0, count: parts.length, without,
     phase: parts.length ? "loading" : "failed",
     error: parts.length ? null : "This message has no text to read aloud.",
   });

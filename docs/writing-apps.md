@@ -1045,7 +1045,8 @@ parts. Ranges inside a group must be continuous in rendered reading order.
 Strictly overlapping groups belong to one group; exactly adjacent groups remain
 separate because they represent separate user actions. Chat validates the
 groups, then highlights them on the canonical message text without splitting a
-Markdown list into separately rendered items. Native text selection remains
+Markdown list into separately rendered items. In the readable text, a LaTeX
+formula counts as its source with delimiters. Native text selection remains
 passive so users can copy normally.
 After a pointer or keyboard selection, Chat shows the app-provided mark or
 unmark label in a viewport-fixed action tray, so the action remains reachable

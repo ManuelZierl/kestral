@@ -28,8 +28,8 @@
   {/if}
   {#if reading.error}
     <p role="alert">{reading.error}</p>
-  {:else if reading.withoutCode}
-    <p>Code is left out.</p>
+  {:else if reading.without}
+    <p>{reading.without} left out.</p>
   {/if}
 </section>
 

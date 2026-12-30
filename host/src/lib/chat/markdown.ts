@@ -10,6 +10,9 @@
 // tags this module itself emits appear in the output. Links are restricted to
 // an http/https/mailto scheme allowlist; anything else renders as inert text.
 // The unit tests exercise the standard injection vectors.
+//
+// LaTeX formulas are only found here. They leave as escaped source text inside
+// <chat-formula>, which `formula.ts` draws.
 
 import { matchListItem } from "./listSyntax";
 
@@ -37,14 +40,47 @@ const RESTORE = new RegExp(`${SENTINEL}(\\d+)${SENTINEL}`, "g");
 // URLs reach this already HTML-escaped; we only inspect the scheme.
 const SAFE_SCHEME = /^(https?:|mailto:)/i;
 
+// Code, an escaped dollar sign and formulas, whichever begins first. A single
+// dollar sign follows the rules of Pandoc: no space inside the delimiters and no
+// digit behind the closing one, so that "$5 and $10" stays money.
+const VERBATIM =
+  /`([^`]+)`|\\\$|\$\$(?:\\.|[^$\\])+\$\$|\\\[.{1,4000}?\\\]|\\\(.{1,2000}?\\\)|(?<![\p{L}\d$])\$(?![\s$])((?:\\.|[^$\\`])*[^\s\\$`]|(?:\\.|[^$\\`])*\\[^\s])\$(?![\d$\p{Lu}])/uy;
+
+const START = /[`$\\]/g;
+
+/** Whether text that begins like an amount goes on like a sentence. */
+function isAmount(content: string): boolean {
+  return /^\d/.test(content)
+    && /[\s/]\p{Ll}{2,}(?=[\s.,;:!?)]|$)/u.test(content.replace(/\\(?:text|mathrm|operatorname)\{[^}]*\}|\\[a-zA-Z]+/g, ""));
+}
+
+const formula = (source: string, attributes = "") => `<chat-formula${attributes}>${source}</chat-formula>`;
+
 /** Render inline spans within a single already-escaped line of text. */
 function renderInline(escaped: string): string {
-  // Pull code spans out first so their contents are never re-formatted.
-  const codes: string[] = [];
-  let text = escaped.replace(/`([^`]+)`/g, (_match, code: string) => {
-    codes.push(`<code>${code}</code>`);
-    return `${SENTINEL}${codes.length - 1}${SENTINEL}`;
-  });
+  // Pull these out first so their contents are never re-formatted.
+  const kept: string[] = [];
+  let text = "";
+  for (let index = 0; index < escaped.length;) {
+    START.lastIndex = index;
+    const next = START.exec(escaped)?.index ?? escaped.length;
+    text += escaped.slice(index, next);
+    index = next;
+    if (index === escaped.length) break;
+    VERBATIM.lastIndex = index;
+    const match = VERBATIM.exec(escaped);
+    if (!match || (match[2] !== undefined && isAmount(match[2]))) {
+      text += escaped[index];
+      index += 1;
+      continue;
+    }
+    const [found, code] = match;
+    if (code !== undefined) kept.push(`<code>${code}</code>`);
+    else if (found === "\\$") kept.push("$");
+    else kept.push(formula(found, /^(?:\$\$|\\\[)/.test(found) ? " data-display" : ""));
+    text += `${SENTINEL}${kept.length - 1}${SENTINEL}`;
+    index += found.length;
+  }
 
   // Images are never loaded; one is offered as a link, without its "!".
   text = text.replace(/(!?)\[([^\]]*)\]\(([^)\s]+)\)/g, (match, image: string, label: string, url: string) => {
@@ -59,7 +95,7 @@ function renderInline(escaped: string): string {
   text = text.replace(/(^|[^*])\*([^*\s][^*]*)\*(?!\*)/g, "$1<em>$2</em>");
   text = text.replace(/(^|[^\w])_([^_\s][^_]*)_(?![\w])/g, "$1<em>$2</em>");
 
-  return text.replace(RESTORE, (_match, position: string) => codes[Number(position)]);
+  return text.replace(RESTORE, (_match, position: string) => kept[Number(position)]);
 }
 
 /** Split one pipe table row without treating escaped or inline-code pipes as separators. */
@@ -121,6 +157,28 @@ function tableCell(tag: "th" | "td", value: string, alignment: TableAlignment): 
   return `<${tag}${className}>${renderInline(value)}</${tag}>`;
 }
 
+const FORMULA_BLOCK = /^\s*(\$\$|\\\[|\\begin\{((?:equation|align|gather)\*?)\})/;
+
+/**
+ * A formula in lines of its own. While a reply is being written the end can be
+ * missing. One that is followed by an empty line instead is no formula.
+ */
+function formulaBlock(lines: string[], start: number): { source: string; end: number; open: boolean } | null {
+  const opening = FORMULA_BLOCK.exec(lines[start]);
+  if (!opening) return null;
+  const closing = opening[2] ? `\\end{${opening[2]}}` : opening[1] === "$$" ? "$$" : "\\]";
+  for (let index = start; index < lines.length; index += 1) {
+    if (lines[index].trim() === "") return null;
+    const at = lines[index].indexOf(closing, index === start ? opening[0].length : 0);
+    if (at < 0) continue;
+    // Text behind it makes the line an ordinary one.
+    const rest = lines[index].slice(at + closing.length).trim();
+    if (rest !== "" && !/^[.,;]$/.test(rest)) return null;
+    return { source: lines.slice(start, index + 1).join("\n").trim().replace(/[.,;]$/, ""), end: index + 1, open: false };
+  }
+  return { source: lines.slice(start).join("\n").trim(), end: lines.length, open: true };
+}
+
 /** Render a safe Markdown subset to an HTML string. */
 export function renderMarkdown(source: string): string {
   const input = source.split(SENTINEL).join("").replace(/\r\n?/g, "\n");
@@ -163,6 +221,16 @@ export function renderMarkdown(source: string): string {
       out.push(
         `<pre><button type="button" class="copy-code" aria-label="Copy code"></button><code>${body.join("\n")}</code></pre>`,
       );
+      continue;
+    }
+
+    const block = formulaBlock(lines, index);
+    if (block) {
+      flushParagraph();
+      // One that is indented below a list item belongs to it.
+      if (line.length - line.trimStart().length < 2) closeList();
+      out.push(formula(block.source, ` data-display${block.open ? " data-open" : ""}`));
+      index = block.end;
       continue;
     }
 

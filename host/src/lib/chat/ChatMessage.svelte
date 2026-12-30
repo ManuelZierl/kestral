@@ -8,6 +8,7 @@
   import { documentsOf, filesOf, imagesOf } from "$lib/chat/documents";
   import ArtifactInlineCard from "$lib/chat/ArtifactInlineCard.svelte";
   import PermissionProposalCard from "$lib/chat/PermissionProposalCard.svelte";
+  import { copiedText } from "$lib/chat/formula";
   import { renderMarkdown } from "$lib/chat/markdown";
   import { chatRemedy } from "$lib/chat/chatRemedy";
   import { openAppPermissions, openAppSettings } from "$lib/stores/navigation";
@@ -151,6 +152,13 @@
   async function copyMessage() {
     copyState = (await copyText(message.text)) ? "copied" : "failed";
     setTimeout(() => (copyState = "idle"), 2000);
+  }
+
+  function copySelection(event: ClipboardEvent) {
+    const text = copiedText(window.getSelection());
+    if (text === null || !event.clipboardData) return;
+    event.clipboardData.setData("text/plain", text);
+    event.preventDefault();
   }
 
   /** The renderer puts a copy button in every code block. */
@@ -534,7 +542,7 @@
     {/if}
 
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-    <div class="bubble" onclick={(event) => void copyCode(event)}>
+    <div class="bubble" onclick={(event) => void copyCode(event)} oncopy={copySelection}>
       {#if message.status === "pending" && message.role !== "user" && !message.text && !message.reasoning}
         <div class="status status-pending" role="status" aria-live="polite">Thinking</div>
       {:else if message.status === "failed" || message.status === "interrupted" || message.status === "cancelled"}
@@ -1002,6 +1010,20 @@
     padding: 0.1rem 0.35rem;
     border-radius: 6px;
     overflow-wrap: anywhere;
+  }
+  /* Until it is drawn, and if it cannot be, a formula shows its source. */
+  .markdown :global(chat-formula) {
+    font-family: Consolas, "SF Mono", monospace;
+    font-size: 0.9em;
+    overflow-wrap: anywhere;
+  }
+  .markdown :global(chat-formula[data-display]) {
+    display: block;
+    margin: 0 0 0.7rem;
+    white-space: pre-wrap;
+  }
+  .markdown :global(chat-formula:has(mark)) {
+    background: var(--color-success-soft);
   }
   .markdown :global(pre) {
     margin: 0 0 0.7rem;

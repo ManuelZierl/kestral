@@ -1,3 +1,4 @@
+import { formulaSource } from "./formula";
 import { renderMarkdown } from "./markdown";
 
 /** Short, so that the voice starts soon. */
@@ -10,8 +11,8 @@ export interface Speakable {
   parts: string[];
   /** A longer piece, so that a provider can tell the language. */
   sample: string;
-  /** Whether code was left out, which nobody wants to hear. */
-  withoutCode: boolean;
+  /** What was left out, because nobody wants to hear it. */
+  without: "Code" | "Formulas" | "Code and formulas" | null;
 }
 
 /** What a reply sounds like: its words, without the marks that format them. */
@@ -19,6 +20,12 @@ export function speakable(markdown: string): Speakable {
   const page = new DOMParser().parseFromString(renderMarkdown(markdown.replace(/ ?\[src:[0-9a-f]{16}\]/g, "")), "text/html").body;
   const code = page.querySelectorAll("pre");
   for (const block of code) block.remove();
+  const formulas = page.querySelectorAll("chat-formula[data-display]");
+  for (const formula of formulas) formula.remove();
+  // A short one belongs to its sentence.
+  for (const formula of page.querySelectorAll("chat-formula")) {
+    formula.replaceWith(formulaSource(formula.textContent ?? "").replace(/\\([a-zA-Z]+)|[{}\\]/g, " $1 "));
+  }
   for (const row of page.querySelectorAll("tr")) {
     const cells = [...row.children].map((cell) => cell.textContent?.trim()).filter(Boolean);
     row.replaceChildren(cells.join(", "));
@@ -49,7 +56,7 @@ export function speakable(markdown: string): Speakable {
       parts.push(sentence);
     }
   }
-  return { parts, sample: sentences.join(" ").slice(0, SAMPLE), withoutCode: code.length > 0 };
+  return { parts, sample: sentences.join(" ").slice(0, SAMPLE), without: code.length ? (formulas.length ? "Code and formulas" : "Code") : formulas.length ? "Formulas" : null };
 }
 
 const segmenter = typeof Intl.Segmenter === "function" ? new Intl.Segmenter(undefined, { granularity: "sentence" }) : null;

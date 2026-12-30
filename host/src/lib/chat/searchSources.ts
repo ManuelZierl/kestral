@@ -118,7 +118,7 @@ export function linkSources(html: string, sources: Source[]): string {
   const nodes: Text[] = [];
   while (walker.nextNode()) nodes.push(walker.currentNode as Text);
   for (const node of nodes) {
-    if (node.parentElement?.closest("a, pre, code")) continue;
+    if (node.parentElement?.closest("a, pre, code, chat-formula")) continue;
     let offset = 0;
     const fragment = document.createDocumentFragment();
     for (const match of node.data.matchAll(MARKER)) {
