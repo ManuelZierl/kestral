@@ -7,7 +7,7 @@ use app_host_kernel::ids::{AppId, CapabilityName, GrantId};
 use app_host_kernel::invocation::{InvocationRequest, InvocationResult};
 use app_host_kernel::kernel::Kernel;
 use app_host_kernel::primitives::capability::CapabilityRef;
-use app_host_kernel::primitives::grant::{GrantCondition, GrantStatus};
+use app_host_kernel::primitives::grant::{DataScope, GrantCondition, GrantStatus};
 use app_host_kernel::primitives::run::{Initiator, RunTerminalState};
 use app_host_kernel::JsonObject;
 use serde_json::Value;
@@ -73,6 +73,21 @@ impl AppCall<'_> {
         host: &Arc<ChatHost>,
         input: JsonObject,
     ) -> (Option<String>, Answered) {
+        match memory_contract::scope(self.capability, &input) {
+            Some(scope) => self.run_with_scope(host, input, scope).await,
+            None => (
+                None,
+                Answered::Failed("the namespace has an invalid name".into()),
+            ),
+        }
+    }
+
+    pub(crate) async fn run_with_scope(
+        self,
+        host: &Arc<ChatHost>,
+        input: JsonObject,
+        data_scope: DataScope,
+    ) -> (Option<String>, Answered) {
         if self.time_left.is_zero() {
             return (None, Answered::TimedOut);
         }
@@ -92,18 +107,14 @@ impl AppCall<'_> {
                 let run_id = kernel
                     .start_run(initiator, &goal)
                     .map_err(|error| error.to_string())?;
-                let data_scope = memory_contract::scope(target.capability.as_str(), &input)
-                    .ok_or_else(|| "the namespace has an invalid name".to_string());
-                let prepared = data_scope.and_then(|data_scope| {
-                    kernel
-                        .prepare_invocation_with_timeout(
-                            &run_id,
-                            &target,
-                            InvocationRequest { input, data_scope },
-                            time_left,
-                        )
-                        .map_err(|error| error.to_string())
-                });
+                let prepared = kernel
+                    .prepare_invocation_with_timeout(
+                        &run_id,
+                        &target,
+                        InvocationRequest { input, data_scope },
+                        time_left,
+                    )
+                    .map_err(|error| error.to_string());
                 Ok((run_id, prepared))
             }
         })

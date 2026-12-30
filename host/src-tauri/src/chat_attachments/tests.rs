@@ -147,10 +147,10 @@ fn the_newest_images_stay_in_the_request() {
     assert_eq!(within_budget(&transcript, &current), [0, 0, 0, 2]);
 
     let history = crate::chat_app::conversation_history(&transcript, &current);
-    assert!(history[1].images.is_empty());
-    assert!(history[1].content.contains("no longer sent: big"));
-    assert_eq!(history[3].images.len(), 2);
-    assert!(history[3].images[0].data.starts_with(REFERENCE));
+    assert!(history[1].message.images.is_empty());
+    assert!(history[1].message.content.contains("no longer sent: big"));
+    assert_eq!(history[3].message.images.len(), 2);
+    assert!(history[3].message.images[0].data.starts_with(REFERENCE));
 }
 
 #[test]

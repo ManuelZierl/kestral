@@ -293,6 +293,10 @@ An imported thread stores its source, source ID, file name, import ID and what w
 left out, and each of its messages the source ID and the names of files that stayed
 behind. Both are left out for all other threads, with the same effect on older
 versions as an attachment list.
+A thread may store how it handles older messages, its pinned messages, the summary
+with its last covered message, model, Run and time, and why the last summary
+failed. A composition receipt may state which earlier messages went along. Both
+are left out while there is nothing to say, with the same effect on older versions.
 A composition receipt may also list what memory and document apps contributed to
 the message; the list is left out while it is empty, with the same effect on
 older versions.

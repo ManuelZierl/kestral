@@ -8,7 +8,9 @@ import {
   renameChatThread,
   removeChatContribution,
   setChatThreadProfile,
+  changeChatHistory,
   setChatModelProfile,
+  type ChatHistoryChange,
   setChatAgentEngine,
   sendChatMessage,
   attachChatArtifact,
@@ -52,6 +54,8 @@ export interface StreamingChatReply {
   reasoning: string;
   /** The ID of the app the model waits for. */
   workingApp?: string | null;
+  /** Earlier messages are being summarized. */
+  summarizing?: boolean;
 }
 export const streamingChatReplies = writable<ReadonlyMap<string, StreamingChatReply>>(new Map());
 export interface ChatDraft {
@@ -534,7 +538,7 @@ async function followSend(
       if (status.state === "completed" || status.state === "interrupted") return await getChatThread(threadId);
       if (status.state === "running") {
         unknown = 0;
-        options.onRunning({ text: status.text, reasoning: status.reasoning, workingApp: status.working_app });
+        options.onRunning({ text: status.text, reasoning: status.reasoning, workingApp: status.working_app, summarizing: status.summarizing });
       } else if (options.unreceived((unknown += 1))) {
         throw unreceivedSend(true);
       }
@@ -572,6 +576,8 @@ async function sendAndFollow(
         if (finished || following) return;
         onReply((reply) => event.kind === "app-call"
           ? { ...reply, workingApp: event.content }
+          : event.kind === "summarizing"
+          ? { ...reply, summarizing: true }
           : event.kind === "llm-stream-start"
           ? { text: "", reasoning: "" }
           : { text: reply.text + event.content, reasoning: reply.reasoning + event.reasoning });
@@ -756,6 +762,10 @@ export async function selectAssistantProfile(threadId: string, appId: string, pr
 
 export async function selectModelProfile(threadId: string, profileRef: string | null) {
   await mutateThread(threadId, false, () => setChatModelProfile(threadId, profileRef));
+}
+
+export async function changeHistory(threadId: string, change: ChatHistoryChange) {
+  await mutateThread(threadId, false, () => changeChatHistory(threadId, change));
 }
 
 export async function selectChatAgentEngine(threadId: string, appId: string | null) {

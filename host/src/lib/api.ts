@@ -40,6 +40,11 @@ import type {
   ChatImportSource,
   ChatImportUndone,
   ChatImportView,
+  ChatContextView,
+  ChatHistoryChange,
+  ChatHistoryReceipt,
+  ChatHistoryState,
+  LongChats,
   ChatMessageOrigin,
 } from "./hostContract";
 
@@ -81,6 +86,11 @@ export type {
   ChatImportSource,
   ChatImportUndone,
   ChatImportView,
+  ChatContextView,
+  ChatHistoryChange,
+  ChatHistoryReceipt,
+  ChatHistoryState,
+  LongChats,
   ChatMessageOrigin,
 } from "./hostContract";
 
@@ -1328,6 +1338,8 @@ export interface ChatThread {
   updated_at: string;
   /** Set for a thread taken over from another assistant. */
   imported?: ChatImportOrigin;
+  /** Left out while the owner changed nothing and no summary exists. */
+  history?: ChatHistoryState;
   messages: ChatMessageView[];
   prompt_receipts?: Record<string, ChatCompositionReceipt>;
   contributions?: ChatContribution[];
@@ -1425,6 +1437,7 @@ export interface ChatCompositionReceipt {
   system_prompt: string;
   layers: { id: string; kind: string; title: string; source: string | null; content: string }[];
   injected_context: ChatInjectedContextReceipt | null;
+  history?: ChatHistoryReceipt;
   recalls?: ChatRecallReceipt[];
 }
 
@@ -1563,7 +1576,7 @@ export interface SendChatMessageResult {
 
 export interface ChatStreamEvent {
   /** `app-call`: the model waits for the app whose ID is the content. */
-  kind: "llm-stream-start" | "llm-stream-delta" | "app-call";
+  kind: "llm-stream-start" | "llm-stream-delta" | "app-call" | "summarizing";
   content: string;
   reasoning: string;
 }
@@ -1637,7 +1650,7 @@ export const sendChatMessage = (
   onStream,
 );
 export type ChatRequestStatus =
-  | { state: "running"; text: string; reasoning: string; working_app: string | null }
+  | { state: "running"; text: string; reasoning: string; working_app: string | null; summarizing: boolean }
   | { state: "completed" }
   | { state: "interrupted" }
   | { state: "unknown" };
@@ -1666,6 +1679,10 @@ export const cancelChatDocument = (uploadId: string) =>
 /** The app that a file with this name would go to. */
 export const getChatDocumentApp = (threadId: string, name: string) =>
   invoke<ChatDocumentApp | null>("get_chat_document_app", { threadId, name });
+export const getChatContext = (threadId: string) =>
+  invoke<ChatContextView>("get_chat_context", { threadId });
+export const changeChatHistory = (threadId: string, change: ChatHistoryChange) =>
+  invoke<ChatThread>("change_chat_history", { threadId, change });
 export const getChatImageInput = (threadId: string) =>
   invoke<ChatImageInput>("get_chat_image_input", { threadId });
 export const transcribeChatAudio = (provider: string, requestId: string, recording: {

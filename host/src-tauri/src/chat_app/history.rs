@@ -1,65 +1,49 @@
-//! Convert persisted turns into bounded, provenance-aware model history.
-use super::{
-    truncate_chars, ChatAttachment, ChatMessage, ChatMessageRole, ChatMessageStatus,
-    LlmChatMessage, MAX_HISTORY_CHARS, MAX_HISTORY_MESSAGES,
-};
+//! Convert persisted turns into provenance-aware model history.
+use super::{ChatAttachment, ChatMessage, ChatMessageRole, ChatMessageStatus, LlmChatMessage};
 use crate::chat_attachments;
+
+/// One stored message as the model reads it.
+#[derive(Debug, Clone)]
+pub(crate) struct HistoryTurn {
+    /// Its position in the transcript.
+    pub(crate) index: usize,
+    pub(crate) message: LlmChatMessage,
+}
 
 /// Convert a persisted thread transcript into LLM conversation history.
 ///
 /// Host-generated tool provenance and failed/refused assistant turns are
 /// replayed so later questions can distinguish tool-supported answers from
 /// unsupported claims. Raw tool output remains out of cross-turn history.
-/// History is capped to the most recent [`MAX_HISTORY_MESSAGES`].
+/// `context_budget` chooses how much of it a request carries.
 ///
 /// Images stay attached as references, newest first, within what one request
 /// can carry besides those of the new message (`current`).
-pub fn conversation_history(
+pub(crate) fn conversation_history(
     transcript: &[ChatMessage],
     current: &[ChatAttachment],
-) -> Vec<LlmChatMessage> {
+) -> Vec<HistoryTurn> {
     let kept = chat_attachments::within_budget(transcript, current);
-    let mut history = transcript
+    transcript
         .iter()
         .enumerate()
         .filter_map(|(index, view)| {
             let message = history_message(view, is_partial_reply(transcript, index))?;
-            let message = LlmChatMessage {
+            let mut message = LlmChatMessage {
                 content: chat_attachments::with_document_names(&message.content, &view.attachments),
                 ..message
             };
-            Some(if !view.attachments.iter().any(ChatAttachment::is_image) {
-                message
-            } else if kept[index] == 0 {
-                let note = chat_attachments::omitted_note(&view.attachments);
-                LlmChatMessage {
-                    content: format!("{}\n\n{note}", message.content).trim_start().into(),
-                    ..message
+            if view.attachments.iter().any(ChatAttachment::is_image) {
+                if kept[index] == 0 {
+                    let note = chat_attachments::omitted_note(&view.attachments);
+                    message.content = format!("{}\n\n{note}", message.content).trim_start().into();
+                } else {
+                    message.images = chat_attachments::references(&view.attachments);
                 }
-            } else {
-                LlmChatMessage {
-                    images: chat_attachments::references(&view.attachments),
-                    ..message
-                }
-            })
+            }
+            Some(HistoryTurn { index, message })
         })
-        .collect::<Vec<_>>();
-    if history.len() > MAX_HISTORY_MESSAGES {
-        history.drain(..history.len() - MAX_HISTORY_MESSAGES);
-    }
-    while history.len() > 1
-        && history
-            .iter()
-            .map(|message| message.content.chars().count())
-            .sum::<usize>()
-            > MAX_HISTORY_CHARS
-    {
-        history.remove(0);
-    }
-    if let Some(message) = history.first_mut() {
-        message.content = truncate_chars(&message.content, MAX_HISTORY_CHARS);
-    }
-    history
+        .collect()
 }
 
 /// Marks text the host wrote into an assistant turn, so the model does not read

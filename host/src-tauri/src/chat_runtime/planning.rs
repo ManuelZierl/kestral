@@ -1,13 +1,16 @@
 //! Planning one Chat send: which model, engine, assistant profile, tools and
 //! context it uses. This runs before the message is stored, so an error here
 //! leaves no message behind.
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
 
 use app_host_kernel::ids::AppId;
 
+use super::long_chats::{self, Sending, SentHistory};
 use super::{authorize_injected_contexts, receipt_for_contributions, ChatHost};
 use crate::chat_app;
+use crate::chat_app::context_budget::{estimate_tokens, message_tokens};
 use crate::chat_attachments;
 use crate::chat_model_profiles::{ChatModelProfilePrompt, ChatModelProfileReceipt};
 use crate::chat_store::{
@@ -28,7 +31,7 @@ pub(super) struct SendPlan {
 
 /// The inputs of one Chat session, ready to start once the message is stored.
 pub(super) struct SessionPlan {
-    history: Vec<llm_client::ChatMessage>,
+    history: Vec<chat_app::HistoryTurn>,
     images: Vec<llm_client::ChatImage>,
     model_contributions: Vec<ChatContribution>,
     assistant_profile_ref: String,
@@ -272,12 +275,47 @@ impl SessionPlan {
         self.consumer_app_id.clone()
     }
 
+    /// The earlier messages this request carries. `recalled` and `message` take
+    /// their room first.
+    pub(super) async fn earlier_messages(
+        &self,
+        host: &Arc<ChatHost>,
+        thread_id: &str,
+        message: &str,
+        recalled: &[AuthorizedChatInjectedContext],
+        cancelled: &AtomicBool,
+        on_summary: impl FnOnce(),
+    ) -> Result<SentHistory, String> {
+        let new = llm_client::ChatMessage {
+            images: self.images.clone(),
+            ..llm_client::ChatMessage::user(message)
+        };
+        let recalled: usize = recalled
+            .iter()
+            .map(|recalled| estimate_tokens(&recalled.context.content))
+            .sum();
+        long_chats::earlier_messages(
+            host,
+            Sending {
+                thread_id,
+                holder: &self.consumer_app_id,
+                model: &self.model_settings,
+                turns: self.history.clone(),
+                new_tokens: message_tokens(&new) + recalled,
+                cancelled,
+            },
+            on_summary,
+        )
+        .await
+    }
+
     /// Open the parent Run and prepare the first step.
     pub(super) async fn start(
         self,
         host: &Arc<ChatHost>,
         thread_id: &str,
         message: &str,
+        history: Vec<llm_client::ChatMessage>,
         recalled: Vec<AuthorizedChatInjectedContext>,
     ) -> Result<chat_app::ChatStart, String> {
         let contexts = [self.injected_contexts, recalled].concat();
@@ -292,7 +330,7 @@ impl SessionPlan {
         with_kernel_blocking(host.kernel.clone(), move |kernel| {
             chat_app::prepare_chat_message_with_prompt_for_consumer(
                 kernel,
-                &self.history,
+                &history,
                 &message,
                 self.images,
                 &thread_id,

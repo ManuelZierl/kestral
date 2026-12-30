@@ -13,15 +13,17 @@
 //! and drives a tool-use loop through the LLM provider app. Every LLM call
 //! and every tool call is a kernel-mediated child run.
 
+pub(crate) mod context_budget;
 mod history;
 mod planning;
 mod prompt;
 mod selection;
 mod session;
-pub use history::conversation_history;
-pub(crate) use history::INCOMPLETE_REPLY_PREFIX;
+pub(crate) use history::{conversation_history, HistoryTurn, INCOMPLETE_REPLY_PREFIX};
 pub use planning::{prepare_chat_message, ChatStart};
-pub(crate) use planning::{prepare_chat_message_with_prompt_for_consumer, ChatExecutionEngine};
+pub(crate) use planning::{
+    prepare_chat_message_with_prompt_for_consumer, tool_tokens, ChatExecutionEngine,
+};
 use prompt::compose_prompt;
 pub(crate) use prompt::current_prompt_preview_for;
 pub(crate) use prompt::hash_skill;
@@ -79,11 +81,6 @@ use crate::tool_mapping;
 use std::sync::{Arc, Mutex};
 
 pub const DEFAULT_MAX_LLM_ITERATIONS: usize = 10;
-/// Cap on replayed conversation turns so long threads do not grow the
-/// prompt without bound. Intra-turn tool transcripts are not persisted,
-/// so only user/assistant text is replayed.
-pub const MAX_HISTORY_MESSAGES: usize = 40;
-pub const MAX_HISTORY_CHARS: usize = 64 * 1024;
 const FALLBACK_LLM_TIMEOUT: Duration = crate::llm_client::INVOCATION_TIMEOUT;
 const AGENT_RUN: &str = "agent.run";
 const LLM_PROVIDER: &str = "llm-provider";
@@ -219,6 +216,9 @@ impl ChatPromptConfig {
             "max_iterations",
             "show_metadata",
             "show_thinking",
+            "long_chats",
+            "history_tokens",
+            "reply_tokens",
         ];
         for key in value.keys() {
             if !allowed.contains(&key.as_str()) {
@@ -781,6 +781,23 @@ fn chat_manifest() -> AppManifest {
                         "minimum": 1,
                         "maximum": 50
                     },
+                    "long_chats": {
+                        "type": "string",
+                        "title": "Long chats",
+                        "enum": ["newest", "summary", "everything"]
+                    },
+                    "history_tokens": {
+                        "type": "integer",
+                        "title": "Earlier messages per request, in tokens",
+                        "minimum": 1000,
+                        "maximum": 10_000_000
+                    },
+                    "reply_tokens": {
+                        "type": "integer",
+                        "title": "Room kept for the reply, in tokens",
+                        "minimum": 100,
+                        "maximum": 1_000_000
+                    },
                     "enabled_skills": {
                         "type": "array",
                         "maxItems": 32,
@@ -1216,17 +1233,6 @@ fn rejected_tool_call_note(label: &str, detail: &str, run_id: RunId) -> ChatMess
         created_at: chrono::Utc::now().to_rfc3339(),
         completed_at: None,
     }
-}
-
-fn truncate_chars(value: &str, limit: usize) -> String {
-    if value.chars().count() <= limit {
-        return value.to_string();
-    }
-    const SUFFIX: &str = "\n[truncated by Chat]";
-    let retained = limit.saturating_sub(SUFFIX.chars().count());
-    let mut truncated = value.chars().take(retained).collect::<String>();
-    truncated.push_str(SUFFIX);
-    truncated
 }
 
 #[cfg(test)]

@@ -59,6 +59,7 @@ pub mod mcp_export;
 pub mod mcp_gateway;
 mod memory_contract;
 mod microphone;
+mod model_facts;
 mod node_worker;
 mod startup;
 use startup::Startup;
@@ -242,6 +243,8 @@ enum ChatStreamEventKind {
     LlmStreamDelta,
     /// The model waits for an app; `content` is the app's ID.
     AppCall,
+    /// Earlier messages are being summarized before the reply starts.
+    Summarizing,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -2041,12 +2044,30 @@ async fn get_chat_document_app(
     chat_documents::app_for(&host.chat, &thread_id, &name).await
 }
 
+/// How much of the conversation the next request of a thread carries.
+#[tauri::command]
+async fn get_chat_context(
+    host: HostState<'_>,
+    thread_id: String,
+) -> Result<chat_runtime::long_chats::ChatContextView, String> {
+    chat_runtime::long_chats::view(&host.chat, thread_id).await
+}
+
+#[tauri::command]
+async fn change_chat_history(
+    host: HostState<'_>,
+    thread_id: String,
+    change: chat_runtime::long_chats::ChatHistoryChange,
+) -> Result<ChatThread, String> {
+    chat_runtime::long_chats::change(&host.chat, thread_id, change).await
+}
+
 #[tauri::command]
 async fn get_chat_image_input(
     host: HostState<'_>,
     thread_id: String,
-) -> Result<chat_attachments::ChatImageInput, String> {
-    chat_attachments::image_input(&host.chat, thread_id).await
+) -> Result<model_facts::ChatImageInput, String> {
+    model_facts::image_input(&host.chat, thread_id).await
 }
 
 /// Called by the desktop shell when the owner presses Dictate, right before it
@@ -2733,7 +2754,7 @@ fn build_host_with_lock(
             files,
             image_uploads: Default::default(),
             chat_imports: Default::default(),
-            model_images: Default::default(),
+            known_models: Default::default(),
             app_files: surface_files.clone(),
         }),
         routines: routines.clone(),
@@ -2961,6 +2982,8 @@ pub fn run() {
             restore_chat_attachments,
             get_chat_attachment,
             get_chat_image_input,
+            get_chat_context,
+            change_chat_history,
             put_chat_document_part,
             add_chat_document,
             get_chat_document_progress,

@@ -213,6 +213,40 @@ This differs from importing an export into
 [Hindsight Memory]({{ internal_link_prefix }}{% link hindsight-memory.md %}), which
 learns facts from it and creates no chats.
 
+### Long chats
+
+A model takes only so much text at once, and everything sent costs tokens, a
+token being about four letters. Kestral therefore sends the newest messages in
+full, up to about 32,000 tokens, or 16,000 if it does not know how much the model
+takes. Your messages always stay in the chat. A line in the conversation shows
+from where on the model gets them word for word.
+
+**Settings → Chat → Long chats** decides what happens to the older ones, and
+**Model context** in the chat decides it for one chat:
+
+- **Newest messages only**: older messages are not sent.
+- **Newest messages and a summary**: before it answers, the selected model writes
+  a summary of the older messages and extends it as the chat grows. This is
+  an extra request to the same provider, recorded as its own activity. If it
+  fails, the reply comes without the summary and the line says why.
+- **As much as the model takes**: only what no longer fits stays behind.
+
+**Pin** under a message sends it along word for word every time, whatever its age.
+The button appears once a chat is too long; you can pin up to 20 messages.
+Pinned messages take at most a quarter of the space, the newest first.
+
+**Model context** shows about how many tokens the next message brings along, how
+many the model takes, how many messages are sent, the summary with its date and
+model, and the pinned messages. A summary can be incomplete or wrong. **Delete
+summary** removes it, and the next message has a new one written. Expand
+**App context used** or **System prompt used** under a sent message to see what
+went along with that message.
+
+A message that is too long for the model is pointed out before you send it. All
+sizes are estimates. If the provider still refuses a request as too long, Chat
+says so; nothing is lost, and you can shorten the message, choose another model or
+set a smaller number under **Long chats**.
+
 ### Images in a message
 
 The **+** button beside the message box attaches images; on a phone it offers

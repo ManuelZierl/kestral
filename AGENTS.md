@@ -257,7 +257,8 @@ kernel/
 │   │   │   ├── file_resources.rs   # host file-broker app: user-registered file/dir resources behind data-scoped grants
 │   │   │   ├── chat_app.rs      # Chat app: manifest, contracts; chat_app/planning.rs plans a request, session.rs executes it
 │   │   │   ├── approval_inbox.rs  # durable approvals for steps nested below an unattended routine Run
-│   │   │   ├── chat_runtime.rs  # drives a chat send through the phased action path off the kernel lock; planning.rs plans it first, recall.rs and documents.rs ask apps for context
+│   │   │   ├── chat_runtime.rs  # drives a chat send through the phased action path off the kernel lock; planning.rs plans it first, recall.rs and documents.rs ask apps for context; long_chats.rs fits and summarizes earlier messages, sizes from chat_app/context_budget.rs
+│   │   │   ├── model_facts.rs   # what a model takes: context window, reply length, images; asked once per run
 │   │   │   ├── chat_threads.rs  # changes to stored threads (attach, profile, engine, delete) + their change events
 │   │   │   ├── chat_search.rs   # finds messages by their words, without an index
 │   │   │   ├── chat_import.rs   # chats taken over from ChatGPT and Claude; the page reads the export file

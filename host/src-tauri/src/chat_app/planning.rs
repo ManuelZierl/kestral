@@ -1,5 +1,6 @@
 //! Planning one Chat request: tools, engine, prompt and transcript, fixed
 //! before the first child invocation runs.
+use super::context_budget::estimate_tokens;
 use super::session::{ChatInvocationKind, ChatMode, ChatSession, PlainChatState};
 use super::{
     chat_app_id, compatible_granted_agent_engines, compose_prompt, json, tool_mapping, AppId,
@@ -151,18 +152,7 @@ pub(crate) fn prepare_chat_message_with_prompt_for_consumer(
         }));
     }
 
-    let mut available = kernel
-        .available_capabilities_for(&consumer_app_id)
-        .map_err(|error| format!("capability introspection failed: {error}"))?;
-    // Dictation and reading aloud belong to the owner, never to generated arguments.
-    // Recall and attached documents are handled by Chat itself.
-    available.retain(|view| {
-        !crate::owner_calls::only_for_owner(view.capability.as_str())
-            && !crate::memory_contract::only_for_chat(view.capability.as_str())
-    });
-    crate::permissions_app::contextualize_tools(kernel, &consumer_app_id, &mut available)?;
-    crate::artifacts_app::contextualize_tools(kernel, &mut available);
-    crate::file_resources::name_tool_resources(file_resources, &mut available);
+    let available = usable_capabilities(kernel, &consumer_app_id, file_resources)?;
     let compatible_agent_engines = compatible_granted_agent_engines(kernel, &available);
     let has_granted_agent_engine = !compatible_agent_engines.is_empty();
     let agent_capability = match execution_engine {
@@ -479,6 +469,45 @@ pub(super) fn invocation_input(
         },
         input,
     )
+}
+
+/// What a model may be told about, before the owner's choice of tools.
+fn usable_capabilities(
+    kernel: &Kernel,
+    consumer_app_id: &AppId,
+    file_resources: Option<&crate::file_resources::SharedFileResources>,
+) -> Result<Vec<app_host_kernel::kernel::CapabilityUseView>, String> {
+    let mut available = kernel
+        .available_capabilities_for(consumer_app_id)
+        .map_err(|error| format!("capability introspection failed: {error}"))?;
+    // Dictation and reading aloud belong to the owner, never to generated arguments.
+    // Recall and attached documents are handled by Chat itself.
+    available.retain(|view| {
+        !crate::owner_calls::only_for_owner(view.capability.as_str())
+            && !crate::memory_contract::only_for_chat(view.capability.as_str())
+    });
+    crate::permissions_app::contextualize_tools(kernel, consumer_app_id, &mut available)?;
+    crate::artifacts_app::contextualize_tools(kernel, &mut available);
+    crate::file_resources::name_tool_resources(file_resources, &mut available);
+    Ok(available)
+}
+
+/// About how much the descriptions of all tools take in one request.
+pub(crate) fn tool_tokens(
+    kernel: &Kernel,
+    consumer_app_id: &AppId,
+    thread_id: &str,
+    allowed_tool_refs: Option<&BTreeSet<String>>,
+    file_resources: Option<&crate::file_resources::SharedFileResources>,
+) -> Result<usize, String> {
+    let available = usable_capabilities(kernel, consumer_app_id, file_resources)?;
+    let (_, tools) = plain_chat_tools(&available, thread_id, allowed_tool_refs)?;
+    if tools.is_empty() {
+        return Ok(0);
+    }
+    serde_json::to_string(&tools)
+        .map(|text| estimate_tokens(&text))
+        .map_err(|error| error.to_string())
 }
 
 fn plain_chat_tools(

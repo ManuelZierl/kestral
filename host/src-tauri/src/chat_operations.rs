@@ -24,6 +24,8 @@ pub(crate) struct StreamedReply {
     reasoning: String,
     /// The app the model waits for, by its ID.
     working_app: Option<String>,
+    /// Earlier messages are being summarized.
+    summarizing: bool,
 }
 
 /// What the host knows about one client request. Reading it never starts,
@@ -165,6 +167,10 @@ impl ChatOperations {
                 match event.kind {
                     ChatStreamEventKind::AppCall => {
                         send.reply.working_app = Some(event.content.clone());
+                        return;
+                    }
+                    ChatStreamEventKind::Summarizing => {
+                        send.reply.summarizing = true;
                         return;
                     }
                     ChatStreamEventKind::LlmStreamStart => send.reply = StreamedReply::default(),

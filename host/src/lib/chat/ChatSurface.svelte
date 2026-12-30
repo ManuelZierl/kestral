@@ -11,6 +11,8 @@
     type CapabilityUseView,
     type ChatCompositionReceipt,
     type ChatInjectedContext,
+    getChatContext,
+    type ChatContextView,
     type ChatPromptPreview,
     type ChatSearchMatch,
     type ChatMessageView,
@@ -56,6 +58,9 @@
   import { openAppPermissions, openAppSettings } from "$lib/stores/navigation";
   import { grantsRevision } from "$lib/stores/grants";
   import { omissionText, SOURCE_NAMES } from "$lib/chat/import/origin";
+  import ConversationContext from "$lib/chat/ConversationContext.svelte";
+  import LongChatNote from "$lib/chat/LongChatNote.svelte";
+  import { tooLongText } from "$lib/chat/longChats";
   import { foldText } from "$lib/textFold";
   import ChatSearchResults from "$lib/chat/ChatSearchResults.svelte";
   import { clearSearchMarks, markWords } from "$lib/chat/searchMarks";
@@ -65,6 +70,7 @@
   import {
     activeChatThread,
     chatDrafts,
+    changeHistory,
     chatSendNotices,
     chatThreads,
     cancelMessageForActiveThread,
@@ -155,6 +161,8 @@
     },
   };
   let promptPreview = $state<ChatPromptPreview | null>(null);
+  /** How the next request of the open thread is put together. */
+  let chatContext = $state<{ threadId: string; view: ChatContextView } | null>(null);
   let promptPreviewError = $state<string | null>(null);
   let promptPreviewStatus = $state<"idle" | "loading" | "error" | "ready">("idle");
   const promptPreviewRequest = latestRequest();
@@ -342,6 +350,8 @@
   const replyPhase = $derived(
     waitingForApproval
       ? "Waiting for approval"
+      : streamingReply?.summarizing && !streamingReply.text
+        ? "Summarizing earlier messages"
       : streamingReply?.workingApp
         ? `Using ${appName(streamingReply.workingApp)}`
       : streamingReply?.text
@@ -528,6 +538,39 @@
     // trigger it, or it would restart itself forever.
     if (modelContextOpen) untrack(() => void loadPromptPreview());
   });
+
+  $effect(() => {
+    promptInputs;
+    const thread = untrack(() => $activeChatThread);
+    if (!thread?.messages.length || activeThreadWorking) return;
+    let current = true;
+    getChatContext(thread.id).then(
+      (view) => { if (current) chatContext = { threadId: thread.id, view }; },
+      // Only this overview is missing; the host fits the request in any case.
+      (error) => console.error("Could not read the size of the conversation", error),
+    );
+    return () => { current = false; };
+  });
+  const context = $derived(chatContext && chatContext.threadId === $activeChatThread?.id ? chatContext.view : null);
+  const pinnedMessages = $derived(new Set($activeChatThread?.history?.pinned));
+
+  async function togglePin(messageId: string) {
+    if (!$activeChatThread) return;
+    pinError = "";
+    try {
+      await changeHistory($activeChatThread.id, { kind: pinnedMessages.has(messageId) ? "unpin" : "pin", message_id: messageId });
+    } catch (error) {
+      pinError = String(error);
+    }
+  }
+  let pinError = $state("");
+  const tooLong = $derived(tooLongText(activeDraft.text, context));
+
+  function showModelContext() {
+    modelContextOpen = true;
+    toolsOpen = false;
+    void tick().then(() => document.getElementById("chat-model-context-inspector")?.focus());
+  }
 
   async function loadChatConfiguration() {
     const current = configuration.begin();
@@ -1509,8 +1552,12 @@
         id="chat-model-context-inspector"
         class="tools-inspector"
         aria-labelledby="chat-model-context-title"
+        tabindex="-1"
       >
         <h3 id="chat-model-context-title">Model context</h3>
+        {#if context && $activeChatThread}
+          <ConversationContext thread={$activeChatThread} {context} />
+        {/if}
         <p class="tools-empty">Stored app context is revalidated against its original Run and grant before every send. Tools remain independently grant-controlled.</p>
         <p class="tools-empty">The selected provider or delegated agent may apply behavior outside the payload Kestral sends.</p>
         {#if promptPreviewStatus === "loading"}<p role="status">Refreshing prompt context…</p>{/if}
@@ -1605,6 +1652,9 @@
                 {@const note = incompleteReplyNote($activeChatThread?.messages ?? [], messageIndex)}
                 {@const unfinished = !activeThreadWorking && chatInstalled
                   && isUnfinishedReply($activeChatThread?.messages ?? [], messageIndex, note !== null)}
+                {#if context?.history?.first_message_id === message.id && $activeChatThread && !activeThreadWorking}
+                  <LongChatNote thread={$activeChatThread} {context} showContext={showModelContext} />
+                {/if}
                 <div class="message-stack" data-message={message.id} tabindex="-1">
                   <ChatMessage
                     message={message}
@@ -1635,6 +1685,10 @@
                       && messageIndex === ($activeChatThread?.messages.length ?? 0) - 1
                       ? () => void sendAgain("Continue from where you stopped.")
                       : undefined}
+                    pinned={pinnedMessages.has(message.id)}
+                    onPin={(context?.history || pinnedMessages.has(message.id)) && message.role !== "tool-status" && message.status === "completed" && message.text.trim()
+                      ? () => void togglePin(message.id)
+                      : undefined}
                     beingRead={$reading?.messageId === message.id}
                     onReadAloud={$reading?.messageId === message.id
                       ? stopReading
@@ -1657,6 +1711,12 @@
                           {/if}
                         </summary>
                         <p class="receipt-meta"><time datetime={receipt.created_at}>{localTime(receipt.created_at)}</time></p>
+                        {#if receipt.history}
+                          <p class="receipt-meta">
+                            Earlier messages: {receipt.history.sent} word for word, {receipt.history.pinned.length} pinned,
+                            {receipt.history.summarized} in the summary, {receipt.history.left_out} not sent.
+                          </p>
+                        {/if}
                         <details class="receipt-hash">
                           <summary>Details</summary>
                           <code>{receipt.system_prompt_digest}</code>
@@ -1789,6 +1849,8 @@
           modelKey={JSON.stringify([$activeChatThread.identity_id, $activeChatThread.model_profile_receipt, $hostConfig?.host.default_llm_profile, $hostConfig?.connectors])}
           bind:blocked={imagesBlocked}
         />
+        {#if tooLong}<p class="composer-warning" role="status">{tooLong}</p>{/if}
+        {#if pinError}<p class="send-error" role="alert">{pinError}</p>{/if}
         <ComposerDocuments thread={$activeChatThread} permissionHolder={threadPrincipal()} />
       {/if}
       {#if chatChoicesError && !$hostUnreachable}
@@ -2503,6 +2565,13 @@
     overflow-y: auto;
     display: flex;
     flex-direction: column;
+  }
+  .composer-warning {
+    width: 100%;
+    max-width: 46rem;
+    margin: 0;
+    font-size: 0.85rem;
+    color: var(--color-warning-text);
   }
   .import-note {
     margin: 0;

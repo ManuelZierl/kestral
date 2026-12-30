@@ -25,6 +25,7 @@ interface OpenReply {
 // stays open until `finish` when the prompt asks for "slow" work.
 export async function startFakeModel(replies: Record<string, string>) {
   const prompts: string[] = [];
+  const requests: string[] = [];
   const systemPrompts: string[] = [];
   const images: string[][] = [];
   const toolUses: Record<string, ToolUse> = {};
@@ -32,7 +33,7 @@ export async function startFakeModel(replies: Record<string, string>) {
   const server = createServer(async (request, response) => {
     if (request.url !== "/v1/chat/completions") {
       response.writeHead(200, { "content-type": "application/json" });
-      response.end(JSON.stringify({ data: [{ id: "scripted" }] }));
+      response.end(JSON.stringify({ data: [{ id: "scripted", context_length: 128_000 }] }));
       return;
     }
     let body = "";
@@ -45,6 +46,7 @@ export async function startFakeModel(replies: Record<string, string>) {
     const parts: ContentPart[] = typeof content === "string" ? [{ type: "text", text: content }] : content;
     const prompt = parts.map((part) => part.text ?? "").join("");
     prompts.push(prompt);
+    requests.push(messages.flatMap(({ content }) => typeof content === "string" ? content : content?.map((part) => part.text ?? "") ?? []).join("\n\n"));
     images.push(messages.flatMap((message) => Array.isArray(message.content) ? message.content : [])
       .flatMap((part) => part.image_url?.url ?? []));
     systemPrompts.push(messages.filter((message) => message.role === "system").map((message) => message.content).join("\n"));
@@ -83,6 +85,8 @@ export async function startFakeModel(replies: Record<string, string>) {
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
     // Every request the model received, to prove that work ran once.
     prompts,
+    /** All text of each request. */
+    requests,
     /** The instructions sent with each of them. */
     systemPrompts,
     /** The images sent with each of them, as data URLs. */

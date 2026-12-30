@@ -170,16 +170,20 @@ pub(crate) async fn prompt_preview(
     candidate_config: Option<app_host_kernel::JsonObject>,
     thread_id: Option<String>,
 ) -> Result<ChatPromptPreview, String> {
-    let (model_profile_receipt, identity_id) = match thread_id {
+    let (model_profile_receipt, identity_id, assistant_profile) = match thread_id {
         Some(thread_id) => {
             let thread = host
                 .chat_store
                 .lock()
                 .map_err(|_| "chat store lock poisoned".to_string())?
                 .get_thread(&thread_id)?;
-            (thread.model_profile_receipt, thread.identity_id)
+            (
+                thread.model_profile_receipt,
+                thread.identity_id,
+                thread.assistant_profile_ref,
+            )
         }
-        None => (None, None),
+        None => (None, None, None),
     };
     // A bound thread sends its identity's pinned model and instructions.
     let identity = identity_id
@@ -249,12 +253,18 @@ pub(crate) async fn prompt_preview(
             .unwrap_or_default(),
     };
     with_kernel_blocking(host.kernel.clone(), move |kernel| {
+        // A profile that is gone falls back to the standard one, without skills.
+        let profile_skills = assistant_profile
+            .and_then(|profile| chat_app::resolve_profile_selection(kernel, &profile).ok())
+            .map(|(_, skills)| skills)
+            .unwrap_or_default();
         chat_app::current_prompt_preview_for(
             kernel,
             &config,
             &runtime,
             selected_prompt.as_ref(),
             identity.as_ref(),
+            profile_skills,
         )
     })
     .await

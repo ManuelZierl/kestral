@@ -621,6 +621,12 @@ messages of the person and the assistant, never system instructions or tool
 results, and adds no grant, Run or artifact. Their text does reach the model as
 history once the owner continues such a chat, like any earlier message.
 
+A summary of older messages is written by the model that answers, under the same
+grant and data scope, so it reaches no provider that would not have received the
+messages themselves. It is text without authority. Text inside the chat can still
+influence it, for example a quoted web page, and it then lasts longer than the
+message it came from. The owner can read and delete it under **Model context**.
+
 Authorized text is supplemental user-level input in a late, attributed message.
 The next visible user message wins conflicts. It cannot override the immutable
 host protocol, grant tools or permissions, or prove side effects, but it can

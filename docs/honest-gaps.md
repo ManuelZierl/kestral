@@ -392,6 +392,13 @@ These limits apply to the optional Analysis app (`apps/analysis`).
 - An approved routine step must finish before the deadline shown in the inbox.
   A step allowed shortly before it can be cut off, and an external effect
   already started cannot be undone.
+- **Long chats**: all sizes are estimates, and for many own servers Kestral does not
+  know what the model takes. Older messages are not searched for what fits a question;
+  they are summarized, pinned or left out. In one measurement with a local 2B model
+  and a made-up chat of 38 messages, the model knew none of eight early facts without
+  older messages, seven with a summary (11 % more tokens sent) and eight with the whole chat (57 %
+  more). No larger or paid model was measured. A chat with an agent engine is
+  fitted by the tools of Chat; what the agent adds is not counted.
 - **Chat import** was tried with made-up conversations in the shape of ChatGPT and
   Claude exports, not with a real export. The providers do not document the format
   and can change it; a chat that cannot be read is named, not guessed. Search and

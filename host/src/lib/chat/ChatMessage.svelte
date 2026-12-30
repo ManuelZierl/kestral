@@ -80,6 +80,9 @@
     onContinue?: () => void;
     /** Starts or stops reading this message aloud. */
     onReadAloud?: () => void;
+    /** Keeps the message in every request, or stops that. */
+    onPin?: () => void;
+    pinned?: boolean;
     beingRead?: boolean;
     /// Chat's single observation controller. A message registers its rendered
     /// body and forwards the aggregates it receives to the asking extension;
@@ -114,6 +117,8 @@
     onEdit,
     onContinue,
     onReadAloud,
+    onPin,
+    pinned = false,
     beingRead = false,
     incompleteNote = null,
     readingObservation,
@@ -809,7 +814,7 @@
         <button type="button" class="artifact-link" onclick={() => openActivity(runId)}>View activity in System</button>
       {/if}
 
-      {#if copyable || onRetry || onEdit || onContinue || onReadAloud}
+      {#if copyable || onRetry || onEdit || onContinue || onReadAloud || onPin}
         <div class="message-actions">
           {#if onRetry}
             <button type="button" title="Sends your message again. Actions the earlier attempt already ran are not undone." onclick={onRetry}>Retry</button>
@@ -827,6 +832,9 @@
           {/if}
           {#if onReadAloud}
             <button type="button" onclick={onReadAloud}>{beingRead ? "Stop reading" : "Read aloud"}</button>
+          {/if}
+          {#if onPin}
+            <button type="button" title="A pinned message goes to the model even when the chat is too long for it" aria-pressed={pinned} onclick={onPin}>{pinned ? "Pinned" : "Pin"}</button>
           {/if}
         </div>
       {/if}

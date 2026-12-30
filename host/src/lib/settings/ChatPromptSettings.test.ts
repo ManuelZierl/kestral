@@ -119,6 +119,23 @@ describe("ChatPromptSettings", () => {
     })));
   });
 
+  it("stores sizes for long chats only when they are chosen", async () => {
+    render(ChatPromptSettings);
+    const earlier = await screen.findByRole("spinbutton", { name: /Earlier messages, in tokens/, hidden: true }) as HTMLInputElement;
+    const save = async () => {
+      updateAppConfig.mockClear();
+      await fireEvent.click(screen.getByRole("button", { name: "Save Chat settings" }));
+      await waitFor(() => expect(updateAppConfig).toHaveBeenCalled());
+      return updateAppConfig.mock.calls[0][1] as Record<string, unknown>;
+    };
+    await fireEvent.click(screen.getByRole("radio", { name: /Newest messages and a summary/, hidden: true }));
+    expect(await save()).toMatchObject({ long_chats: "summary" });
+    expect(updateAppConfig.mock.calls[0][1]).not.toHaveProperty("history_tokens");
+    await fireEvent.input(earlier, { target: { value: "2000" } });
+    expect(await save()).toMatchObject({ history_tokens: 2000 });
+    expect(updateAppConfig.mock.calls[0][1]).not.toHaveProperty("reply_tokens");
+  });
+
   it("keeps secondary settings and the long-form prompt preview collapsed by default", async () => {
     render(ChatPromptSettings);
     await waitFor(() => expect(getChatPromptPreview).toHaveBeenCalled());

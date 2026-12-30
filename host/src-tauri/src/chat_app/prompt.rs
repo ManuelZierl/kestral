@@ -300,7 +300,7 @@ pub fn current_prompt_preview(
     app_config: &JsonObject,
     runtime: &ChatPromptRuntimeInput,
 ) -> Result<ChatPromptPreview, String> {
-    current_prompt_preview_for(kernel, app_config, runtime, None, None)
+    current_prompt_preview_for(kernel, app_config, runtime, None, None, vec![])
 }
 
 pub(crate) fn current_prompt_preview_for(
@@ -309,6 +309,7 @@ pub(crate) fn current_prompt_preview_for(
     runtime: &ChatPromptRuntimeInput,
     prompt_override: Option<&crate::chat_model_profiles::ChatModelProfilePrompt>,
     identity: Option<&crate::identities::Identity>,
+    profile_skills: Vec<ChatSkillSelection>,
 ) -> Result<ChatPromptPreview, String> {
     let config = ChatPromptConfig::parse(app_config)?;
     let (config, holder) = match identity {
@@ -328,5 +329,6 @@ pub(crate) fn current_prompt_preview_for(
         "plain-llm"
     }
     .into();
+    let config = config.with_profile_skills(profile_skills)?;
     compose_prompt(&config, &runtime, kernel, prompt_override)
 }

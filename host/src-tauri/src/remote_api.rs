@@ -677,6 +677,17 @@ async fn dispatch(
             )
             .await
         ),
+        "get_chat_context" => {
+            done!(crate::get_chat_context(state!(), argument(&arguments, "threadId")?).await)
+        }
+        "change_chat_history" => done!(
+            crate::change_chat_history(
+                state!(),
+                argument(&arguments, "threadId")?,
+                argument(&arguments, "change")?,
+            )
+            .await
+        ),
         "get_chat_image_input" => {
             done!(crate::get_chat_image_input(state!(), argument(&arguments, "threadId")?).await)
         }
@@ -1286,6 +1297,7 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "rename_chat_thread"
         | "delete_chat_thread"
         | "finish_chat_import"
+        | "change_chat_history"
         | "undo_chat_import"
         | "attach_chat_artifact"
         | "set_chat_model_profile"
@@ -1371,6 +1383,7 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "get_active_kestral_profile"
         | "get_app_config"
         | "get_chat_image_input"
+        | "get_chat_context"
         | "cancel_chat_image_upload"
         | "put_chat_document_part"
         | "get_chat_document_progress"

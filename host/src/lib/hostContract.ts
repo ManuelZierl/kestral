@@ -93,6 +93,11 @@ export interface HostCommands {
     result: void;
     refreshes: ["system-reset"];
   };
+  change_chat_history: {
+    args: { threadId: string; change: ChatHistoryChange };
+    result: ChatThread;
+    refreshes: ["chat"];
+  };
   check_credential_store: {
     args: {};
     result: string | null;
@@ -234,6 +239,10 @@ export interface HostCommands {
   get_chat_attachment: {
     args: { threadId: string; sha256: string };
     result: ChatAttachmentContent;
+  };
+  get_chat_context: {
+    args: { threadId: string };
+    result: ChatContextView;
   };
   get_chat_document_app: {
     args: { threadId: string; name: string };
@@ -1117,6 +1126,18 @@ export interface ChatCompositionReceipt {
   layers: ChatPromptReceiptLayer[];
   injected_context: ChatInjectedContextReceipt | null;
   recalls?: ChatRecallReceipt[];
+  history?: ChatHistoryReceipt;
+}
+
+export interface ChatContextView {
+  model: string;
+  mode: LongChats;
+  context_window: number;
+  reply_tokens: number;
+  other_tokens: number;
+  history_tokens: number;
+  messages: number;
+  history: ChatHistoryReceipt | null;
 }
 
 export interface ChatContribution {
@@ -1180,6 +1201,37 @@ export interface ChatDocumentProgress {
   done: number;
   total: number;
   unit: string;
+}
+
+export type ChatHistoryChange =
+  | { kind: "set-mode"; mode?: LongChats | null }
+  | { kind: "pin"; message_id: string }
+  | { kind: "unpin"; message_id: string }
+  | { kind: "delete-summary" };
+
+export interface ChatHistoryReceipt {
+  first_message_id: string;
+  sent: number;
+  pinned: string[];
+  summarized: number;
+  summary_digest: string | null;
+  left_out: number;
+}
+
+export interface ChatHistoryState {
+  mode: LongChats | null;
+  pinned: string[];
+  summary: ChatHistorySummary | null;
+  problem: string | null;
+}
+
+export interface ChatHistorySummary {
+  text: string;
+  through_message_id: string;
+  messages: number;
+  model: string;
+  run_id: string;
+  created_at: string;
 }
 
 export interface ChatImageInput {
@@ -1481,7 +1533,7 @@ export interface ChatRecalledMemory {
 }
 
 export type ChatRequestStatus =
-  | { state: "running"; text: string; reasoning: string; working_app: string | null }
+  | { state: "running"; text: string; reasoning: string; working_app: string | null; summarizing: boolean }
   | { state: "completed" }
   | { state: "interrupted" }
   | { state: "unknown" };
@@ -1530,7 +1582,8 @@ export interface ChatStreamEvent {
 export type ChatStreamEventKind =
   | "llm-stream-start"
   | "llm-stream-delta"
-  | "app-call";
+  | "app-call"
+  | "summarizing";
 
 export interface ChatThread {
   id: string;
@@ -1541,6 +1594,7 @@ export interface ChatThread {
   updated_at: string;
   identity_id: string | null;
   imported?: ChatImportOrigin;
+  history?: ChatHistoryState;
   messages: ChatMessage[];
   prompt_receipts: Record<string, ChatCompositionReceipt>;
   contributions: ChatContribution[];
@@ -1950,6 +2004,11 @@ export interface LedgerRecord {
   recorded_at: string;
   event: LedgerEvent;
 }
+
+export type LongChats =
+  | "newest"
+  | "summary"
+  | "everything";
 
 export interface ManagedAppDataTransition {
   source_format_version: number | null;
@@ -2586,6 +2645,7 @@ export interface StreamedReply {
   text: string;
   reasoning: string;
   working_app: string | null;
+  summarizing: boolean;
 }
 
 export interface SurfaceActionOutcome {

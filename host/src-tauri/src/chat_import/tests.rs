@@ -123,10 +123,10 @@ fn imported_chats_are_ordinary_threads_that_survive_a_restart() {
     // The model gets the words, and learns that the file is missing.
     let history = chat_app::conversation_history(&messages, &[]);
     assert_eq!(
-        history[0].content,
+        history[0].message.content,
         "Frage 😀\n\n[Files that are no longer available: plan.pdf]"
     );
-    assert_eq!(history[1].content, "Antwort");
+    assert_eq!(history[1].message.content, "Antwort");
 }
 
 #[test]

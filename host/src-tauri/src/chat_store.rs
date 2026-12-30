@@ -315,6 +315,69 @@ pub struct ChatImportOmissions {
     pub other: usize,
 }
 
+/// What a request does with messages that do not fit into it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LongChats {
+    /// The newest messages within the owner's limit.
+    #[default]
+    Newest,
+    /// The same, with a summary of the older ones.
+    Summary,
+    /// As many as the model takes.
+    Everything,
+}
+
+/// How a thread's earlier messages reach the model. The messages themselves
+/// never change.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatHistoryState {
+    /// The owner's choice for this thread, or none to follow the setting.
+    pub mode: Option<LongChats>,
+    /// Messages that always go along.
+    pub pinned: Vec<String>,
+    pub summary: Option<ChatHistorySummary>,
+    /// Why the summary could not be brought up to date.
+    pub problem: Option<String>,
+}
+
+impl ChatHistoryState {
+    fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+/// Written by a model from the beginning of a thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatHistorySummary {
+    pub text: String,
+    /// The last message it covers.
+    pub through_message_id: String,
+    /// How many messages it covers.
+    pub messages: usize,
+    pub model: String,
+    pub run_id: String,
+    pub created_at: String,
+}
+
+/// What a request carried of the earlier messages, if that was not all.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatHistoryReceipt {
+    /// The first message sent word for word.
+    pub first_message_id: String,
+    /// Sent word for word.
+    pub sent: usize,
+    pub pinned: Vec<String>,
+    /// Older ones the summary stood for.
+    pub summarized: usize,
+    pub summary_digest: Option<String>,
+    /// Older ones the model did not get at all.
+    pub left_out: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ChatThreadRef {
@@ -415,6 +478,9 @@ pub struct ChatCompositionReceipt {
     /// What apps were asked to remember for this message, and what they said.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recalls: Vec<ChatRecallReceipt>,
+    /// Left out when all earlier messages went along.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<ChatHistoryReceipt>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -525,6 +591,8 @@ pub struct ChatThread {
     pub identity_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub imported: Option<ChatImportOrigin>,
+    #[serde(default, skip_serializing_if = "ChatHistoryState::is_default")]
+    pub history: ChatHistoryState,
     messages: Vec<ChatMessage>,
     pub prompt_receipts: BTreeMap<String, ChatCompositionReceipt>,
     pub contributions: Vec<ChatContribution>,
@@ -903,6 +971,7 @@ impl ChatStore {
             updated_at: now,
             identity_id: None,
             imported: None,
+            history: ChatHistoryState::default(),
             messages: vec![],
             prompt_receipts: BTreeMap::new(),
             contributions: vec![],
@@ -1060,6 +1129,30 @@ impl ChatStore {
             thread.revision += 1;
             thread.clone()
         };
+        self.commit(candidate)?;
+        Ok(snapshot)
+    }
+
+    pub(crate) fn change_history(
+        &mut self,
+        thread_id: &str,
+        change: impl FnOnce(&mut ChatHistoryState, &[ChatMessage]) -> Result<(), String>,
+    ) -> Result<ChatThread, String> {
+        let current = self.get_thread(thread_id)?;
+        let mut history = current.history.clone();
+        change(&mut history, &current.messages)?;
+        if history == current.history {
+            return Ok(current);
+        }
+        let mut candidate = self.document.clone();
+        let thread = candidate
+            .threads
+            .iter_mut()
+            .find(|thread| thread.id == thread_id)
+            .ok_or_else(|| format!("unknown chat thread: {thread_id}"))?;
+        thread.history = history;
+        thread.revision += 1;
+        let snapshot = thread.clone();
         self.commit(candidate)?;
         Ok(snapshot)
     }

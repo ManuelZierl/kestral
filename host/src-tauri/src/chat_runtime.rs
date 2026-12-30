@@ -1,5 +1,6 @@
 pub(crate) mod app_call;
 mod documents;
+pub(crate) mod long_chats;
 mod planning;
 mod recall;
 
@@ -19,7 +20,7 @@ use sha2::Digest;
 
 use crate::agent_worker::KernelInvokerClient;
 use crate::chat_app;
-use crate::chat_attachments::{ImageUploads, ModelImages};
+use crate::chat_attachments::ImageUploads;
 use crate::chat_import::ImportUploads;
 use crate::chat_operations::{Admission, ChatOperations};
 use crate::chat_store::{
@@ -47,7 +48,7 @@ pub(crate) struct ChatHost {
     pub(crate) files: StoredFiles,
     pub(crate) image_uploads: ImageUploads,
     pub(crate) chat_imports: ImportUploads,
-    pub(crate) model_images: ModelImages,
+    pub(crate) known_models: crate::model_facts::KnownModels,
     pub(crate) app_files: Arc<SurfaceFiles>,
 }
 
@@ -147,13 +148,42 @@ pub(crate) async fn send_chat_message_with_progress(
         Ok::<_, String>(added)
     }
     .await;
+    let mut history_receipt = None;
     let (prepared_chat, recalls) = match added {
-        Ok(added) => (
-            session
-                .start(&host, &thread_id, &model_message, added.contexts)
-                .await,
-            added.receipts,
-        ),
+        Ok(added) => {
+            let earlier = session
+                .earlier_messages(
+                    &host,
+                    &thread_id,
+                    &model_message,
+                    &added.contexts,
+                    &cancelled,
+                    || {
+                        on_event(ChatStreamEvent {
+                            kind: ChatStreamEventKind::Summarizing,
+                            content: String::new(),
+                            reasoning: String::new(),
+                        })
+                    },
+                )
+                .await;
+            let prepared = match earlier {
+                Ok(earlier) => {
+                    history_receipt = earlier.receipt;
+                    session
+                        .start(
+                            &host,
+                            &thread_id,
+                            &model_message,
+                            earlier.messages,
+                            added.contexts,
+                        )
+                        .await
+                }
+                Err(error) => Err(error),
+            };
+            (prepared, added.receipts)
+        }
         Err(error) => (Err(error), vec![]),
     };
 
@@ -224,6 +254,7 @@ pub(crate) async fn send_chat_message_with_progress(
                             .chain(attachment_receipt)
                             .collect();
                         receipt.recalls = recalls;
+                        receipt.history = history_receipt;
                         receipt
                     }),
                     &identities,
@@ -301,7 +332,10 @@ impl PartialReply {
         if event.kind == ChatStreamEventKind::LlmStreamStart {
             *self = Self::default();
         }
-        if event.kind == ChatStreamEventKind::AppCall {
+        if matches!(
+            event.kind,
+            ChatStreamEventKind::AppCall | ChatStreamEventKind::Summarizing
+        ) {
             return;
         }
         self.text.push_str(&event.content);
@@ -672,6 +706,7 @@ fn prompt_receipt(session: &chat_app::ChatSession) -> ChatCompositionReceipt {
             .collect(),
         injected_context: session.injected_context_receipt(),
         recalls: vec![],
+        history: None,
     }
 }
 
@@ -1115,6 +1150,7 @@ fn provider_failure_sentence(error: &str) -> &'static str {
         "provider_rate_limit" => "The model provider is limiting requests (rate limit or quota). Wait before sending again, or check your plan with the provider.",
         "provider_server" => "The model provider had an internal error. Try again later.",
         crate::chat_attachments::MODEL_WITHOUT_IMAGES => crate::chat_attachments::MODEL_WITHOUT_IMAGES_SENTENCE,
+        "provider_context_overflow" => "This request is longer than the model accepts. Under Model context, choose fewer earlier messages or a summary, shorten your message, or use a model that takes more.",
         "provider_rejected" => "The model provider rejected the request. Check the model and address in Settings -> Model providers.",
         "provider_redirect" => "The provider address redirects elsewhere, which Kestral does not follow. Enter the final address in Settings -> Model providers.",
         "provider_unreachable" => "Kestral could not reach the model provider. Check the address in Settings -> Model providers and that the server is running.",

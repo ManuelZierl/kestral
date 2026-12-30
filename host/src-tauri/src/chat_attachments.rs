@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::chat_documents::MAX_MESSAGE_DOCUMENTS;
 use crate::chat_runtime::ChatHost;
 use crate::chat_store::{ChatAttachment, ChatMessage, ChatThread};
-use crate::llm_client::{ChatImage, ChatMessage as LlmChatMessage, ImageInput};
+use crate::llm_client::{ChatImage, ChatMessage as LlmChatMessage};
 use crate::stored_files::StoredFiles;
 
 /// What every provider that accepts images can read.
@@ -71,14 +71,6 @@ pub(crate) struct ChatImageUpload {
 pub(crate) struct ChatAttachmentContent {
     pub(crate) mime_type: String,
     pub(crate) content_base64: String,
-}
-
-/// Whether the model a thread uses next accepts images.
-#[derive(Debug, Clone, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ChatImageInput {
-    pub(crate) model: String,
-    pub(crate) image_input: ImageInput,
 }
 
 struct Upload {
@@ -539,72 +531,6 @@ pub(crate) fn require_no_references(messages: &[LlmChatMessage]) -> Result<(), S
     }
     Ok(())
 }
-
-/// Whether the model this thread uses next accepts images.
-pub(crate) async fn image_input(
-    host: &Arc<ChatHost>,
-    thread_id: String,
-) -> Result<ChatImageInput, String> {
-    let (receipt, identity_id) = {
-        let thread = host.store()?.get_thread(&thread_id)?;
-        (thread.model_profile_receipt, thread.identity_id)
-    };
-    let (profile, model) = match identity_id {
-        Some(id) => {
-            let identity = crate::identities::get(&host.identities, &id)?;
-            let profile = host
-                .config
-                .lock()
-                .map_err(|_| "config lock poisoned".to_string())?
-                .llm_profile(&identity.spec.profile_id)?;
-            let model = profile.default_model.clone();
-            (Some(profile), model)
-        }
-        None => {
-            let (profile, model, _) =
-                crate::chat_threads::thread_model_selection(host, receipt).await?;
-            (profile, model)
-        }
-    };
-    let Some(profile) = profile else {
-        return Ok(ChatImageInput {
-            model,
-            image_input: ImageInput::Unknown,
-        });
-    };
-    let key = (profile.kind, profile.base_url.clone(), model.clone());
-    let known = host.model_images.lock().ok().and_then(|known| {
-        known
-            .iter()
-            .find(|(described, _)| described == &key)
-            .map(|(_, image_input)| *image_input)
-    });
-    let image_input = match known {
-        Some(image_input) => image_input,
-        None => {
-            let (kind, base_url, described) = key.clone();
-            let image_input = blocking(host, move |_| {
-                Ok(
-                    crate::llm_client::describe_image_input(kind, base_url, &described)
-                        .unwrap_or_default(),
-                )
-            })
-            .await?;
-            // A server that did not answer may do so next time.
-            if image_input != ImageInput::Unknown {
-                if let Ok(mut known) = host.model_images.lock() {
-                    known.push((key, image_input));
-                }
-            }
-            image_input
-        }
-    };
-    Ok(ChatImageInput { model, image_input })
-}
-
-/// Models whose image support is already known, by kind, address and name.
-pub(crate) type ModelImages =
-    Mutex<Vec<((crate::config::ConnectorKind, String, String), ImageInput)>>;
 
 #[cfg(test)]
 mod tests;

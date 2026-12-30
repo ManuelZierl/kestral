@@ -206,6 +206,15 @@ pub struct NormalizedModel {
     pub max_output_tokens: u64,
 }
 
+/// What a provider or its server says about a model; zero is unknown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub struct ModelFacts {
+    pub image_input: ImageInput,
+    /// Tokens one request may hold together with its reply.
+    pub context_window: u64,
+    pub max_output_tokens: u64,
+}
+
 pub trait LlmBackend: Send + Sync {
     fn complete(&self, request: &CompletionRequest) -> Result<LlmResponse, LlmProviderError>;
 
@@ -536,7 +545,8 @@ enum WorkerEvent {
     },
     ModelInfo {
         request_id: String,
-        image_input: ImageInput,
+        #[serde(flatten)]
+        facts: ModelFacts,
     },
     Failed {
         request_id: String,
@@ -800,7 +810,7 @@ impl PiAiWorkerBackend {
         })
     }
 
-    fn image_input(&self, model: &str) -> Result<ImageInput, LlmProviderError> {
+    fn describe_model(&self, model: &str) -> Result<ModelFacts, LlmProviderError> {
         self.with_worker(|worker| {
             let request_id = Uuid::new_v4().to_string();
             worker.send(&WorkerCommand::ModelInfo {
@@ -811,8 +821,8 @@ impl PiAiWorkerBackend {
             match worker.recv(RESPONSE_TIMEOUT)? {
                 WorkerEvent::ModelInfo {
                     request_id: event_request_id,
-                    image_input,
-                } if event_request_id == request_id => Ok(image_input),
+                    facts,
+                } if event_request_id == request_id => Ok(facts),
                 WorkerEvent::Failed { code, message, .. } => {
                     Err(LlmProviderError(format!("{code}: {message}")))
                 }
@@ -1318,15 +1328,15 @@ pub fn models_from_config(
         .map_err(|error| error.to_string())
 }
 
-/// Ask whether a model accepts images. This needs no credential: the answer
-/// comes from the worker's model catalog, or from a local Ollama server.
-pub(crate) fn describe_image_input(
+/// Ask what is known of a model. This needs no credential: the answer comes
+/// from the worker's model catalog, or from the server that runs the model.
+pub(crate) fn describe_model(
     kind: ConnectorKind,
     base_url: String,
     model: &str,
-) -> Result<ImageInput, String> {
+) -> Result<ModelFacts, String> {
     PiAiWorkerBackend::new(kind, base_url, None, None)?
-        .image_input(model)
+        .describe_model(model)
         .map_err(|error| error.to_string())
 }
 

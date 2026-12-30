@@ -545,6 +545,30 @@ only the ones it uses: Chat, routines, dictation, identities, and the managed-ap
 lifecycle each have their own handle, and the smaller operations take their
 stores as arguments. Only the command adapters and startup see the whole `Host`.
 
+## What a model gets of a long chat
+
+`chat_runtime/long_chats.rs` runs before every send. It estimates the size of the
+system prompt, tools, attached context and new message, subtracts them and the room
+for the reply from the model's context window, and fills the rest with the newest
+messages, at most the configured amount. Tokens are estimated from the text
+(`chat_app/context_budget.rs`), since each model counts differently. The window
+comes from the provider worker (`model_facts.rs` keeps it for the running host):
+from its model catalog, or from what an Ollama or OpenAI-compatible server says.
+An unknown size stays unknown.
+
+The rolling summary is an ordinary `llm.generate` invocation by the app or identity
+that answers, with the same model profile and data scope, in its own Run. The model
+writes notes of the next part of the chat, which are added to the notes so far.
+Letting it write all notes anew loses the first decisions, above all with small
+models. Only when the notes take more than a quarter of the room are they shortened.
+The first message sent moves on in steps rather than with every message, so that
+providers can reuse their cached beginning of the request. The thread stores the text with the last message it covers,
+its model and Run. The transcript is never changed. Failure or a missing permission
+leaves the older messages out and is stored as the thread's problem; a cancelled
+send ends without a reply. The model receives summary and pinned messages in one
+message marked as coming from the host. The composition receipt records the first
+message sent in full and how many were pinned, summarized and left out.
+
 ## Provider and agent runtimes
 
 The bundled provider worker replaces provider-specific HTTP and stream parsing

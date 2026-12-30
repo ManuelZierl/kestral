@@ -1705,7 +1705,7 @@ fn conversation_history_replays_prior_turns_to_the_llm() {
 }
 
 #[test]
-fn conversation_history_filters_ui_records_and_caps_length() {
+fn conversation_history_filters_ui_records() {
     use crate::chat_store::{ChatMessage, ChatMessageRole, ChatMessageStatus};
 
     let message = |role: ChatMessageRole, status: ChatMessageStatus, text: &str| ChatMessage {
@@ -1723,7 +1723,7 @@ fn conversation_history_filters_ui_records_and_caps_length() {
         completed_at: None,
     };
 
-    let mut transcript = vec![
+    let transcript = vec![
         message(ChatMessageRole::User, ChatMessageStatus::Completed, "hi"),
         // Completed status notices without a tool run stay out of the prompt.
         message(
@@ -1753,34 +1753,20 @@ fn conversation_history_filters_ui_records_and_caps_length() {
 
     let history = conversation_history(&transcript, &[]);
     assert_eq!(history.len(), 4);
-    assert_eq!(history[0].role, "user");
-    assert_eq!(history[0].content, "hi");
-    assert_eq!(history[1].role, "assistant");
+    assert_eq!(history[0].message.role, "user");
+    assert_eq!(history[0].message.content, "hi");
+    assert_eq!(history[1].message.role, "assistant");
     assert_eq!(
-        history[1].content,
+        history[1].message.content,
         "[tool error] notes / write failed: disk full"
     );
-    assert_eq!(history[2].role, "assistant");
+    assert_eq!(history[2].message.role, "assistant");
     assert_eq!(
-        history[2].content,
+        history[2].message.content,
         "[host status, not a model reply] Sorry, something went wrong"
     );
-    assert_eq!(history[3].role, "assistant");
-    assert_eq!(history[3].content, "hello!");
-
-    for index in 0..(MAX_HISTORY_MESSAGES * 2) {
-        transcript.push(message(
-            ChatMessageRole::User,
-            ChatMessageStatus::Completed,
-            &format!("turn {index}"),
-        ));
-    }
-    let capped = conversation_history(&transcript, &[]);
-    assert_eq!(capped.len(), MAX_HISTORY_MESSAGES);
-    assert_eq!(
-        capped.last().unwrap().content,
-        format!("turn {}", MAX_HISTORY_MESSAGES * 2 - 1)
-    );
+    assert_eq!(history[3].message.role, "assistant");
+    assert_eq!(history[3].message.content, "hello!");
 
     let stopped = vec![
         message(
@@ -1795,20 +1781,11 @@ fn conversation_history_filters_ui_records_and_caps_length() {
         ),
     ];
     let replayed = conversation_history(&stopped, &[]);
-    assert_eq!(replayed[0].content, "tok0 tok1");
+    assert_eq!(replayed[0].message.content, "tok0 tok1");
     assert_eq!(
-        replayed[1].content,
+        replayed[1].message.content,
         "[host status, not a model reply] The reply above is incomplete. Request cancelled."
     );
-
-    let oversized = vec![message(
-        ChatMessageRole::User,
-        ChatMessageStatus::Completed,
-        &"x".repeat(MAX_HISTORY_CHARS + 10),
-    )];
-    let capped = conversation_history(&oversized, &[]);
-    assert!(capped[0].content.chars().count() <= MAX_HISTORY_CHARS);
-    assert!(capped[0].content.ends_with("[truncated by Chat]"));
 }
 
 #[test]
@@ -1848,10 +1825,13 @@ fn conversation_history_replays_successful_tool_provenance() {
 
     assert_eq!(history.len(), 2);
     assert_eq!(
-        history[0].content,
+        history[0].message.content,
         "[tool success] Used com.example.thread-index / query."
     );
-    assert_eq!(history[1].content, "You read only the marked sentence.");
+    assert_eq!(
+        history[1].message.content,
+        "You read only the marked sentence."
+    );
 }
 
 #[test]
@@ -3222,6 +3202,7 @@ fn prompt_preview_includes_selected_profile_layers_and_custom_text() {
             custom_texts: vec!["Extra prompt text".into()],
         }),
         None,
+        vec![],
     )
     .unwrap();
     assert!(prompt.layers.iter().any(|layer| layer.id == "protocol"));

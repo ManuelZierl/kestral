@@ -32,7 +32,7 @@ test("streams a pi-ai OpenAI-compatible completion and normalizes usage", async 
     request.on("end", () => {
       const payload = JSON.parse(body) as Record<string, unknown>;
       assert.equal(payload.stream, true);
-      assert.equal(payload.stream_options, undefined);
+      assert.deepEqual(payload.stream_options, { include_usage: true });
       response.writeHead(200, { "content-type": "text/event-stream" });
       response.write('data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"Hello"},"finish_reason":null}]}\n\n');
       response.write('data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4,"prompt_tokens_details":{"cached_tokens":2}}}\n\n');
@@ -60,7 +60,6 @@ test("streams a pi-ai OpenAI-compatible completion and normalizes usage", async 
       total_tokens: 4,
       cache_read_tokens: 2,
       cache_write_tokens: 0,
-      cost: 0,
     });
     const metrics = response.provider_metrics as Record<string, unknown>;
     assert.equal(typeof metrics.time_to_first_token_ms, "number");
@@ -68,6 +67,41 @@ test("streams a pi-ai OpenAI-compatible completion and normalizes usage", async 
     assert.ok(Number.isInteger(metrics.time_to_first_token_ms));
     assert.ok(Number.isInteger(metrics.total_latency_ms));
     assert.ok((metrics.total_latency_ms as number) >= (metrics.time_to_first_token_ms as number));
+  });
+});
+
+test("asks again without the usage option when a server refuses it", async () => {
+  const asked: unknown[] = [];
+  await withServer((request, response) => {
+    let body = "";
+    request.on("data", (chunk) => body += chunk);
+    request.on("end", () => {
+      const { stream_options: option } = JSON.parse(body) as Record<string, unknown>;
+      asked.push(option);
+      if (option) {
+        response.writeHead(422, { "content-type": "application/json" });
+        response.end('{"error":{"message":"extra fields not permitted: stream_options"}}');
+        return;
+      }
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.write('data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"Hello"},"finish_reason":"stop"}]}\n\n');
+      response.end("data: [DONE]\n\n");
+    });
+  }, async (baseUrl) => {
+    const events: Record<string, unknown>[] = [];
+    await new WorkerService().handle({
+      command: "generate",
+      request_id: "generate-1",
+      provider: { kind: "open-ai-compatible", base_url: baseUrl },
+      model: "fixture-model",
+      messages: [{ role: "user", content: "hello" }],
+      timeout_ms: 5_000,
+    }, (event) => events.push(event));
+    const completed = events.find((event) => event.type === "completed");
+    assert(completed, JSON.stringify(events));
+    // Nobody counted, so there is no number.
+    assert.equal((completed.response as Record<string, unknown>).usage, undefined);
+    assert.deepEqual(asked, [{ include_usage: true }, undefined]);
   });
 });
 
@@ -156,6 +190,48 @@ test("asks Ollama whether a model sees images and sends nothing if it does not",
     await service.handle({ command: "generate", request_id: "text", provider, model: "blind", messages: [{ role: "user", content: "hi" }] }, () => undefined);
     assert.deepEqual(requests, ["/v1/chat/completions"]);
   });
+});
+
+test("learns how much a model takes from the server that runs it", async () => {
+  const answers: Record<string, unknown> = {
+    "/api/show": { parameters: "stop \"x\"\nnum_ctx                        8192", model_info: { "llama.context_length": 131072 } },
+    "/api/ps": { models: [{ name: "loaded:latest", model: "loaded:latest", context_length: 32768 }] },
+    "/v1/models": { data: [{ id: "llama-cpp", meta: { n_ctx: 16384, n_ctx_train: 262144 } }, { id: "vllm", max_model_len: 40960 }, { id: "gateway", context_length: 200000 }, { id: "silent" }, null] },
+  };
+  await withServer((request, response) => {
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify(answers[request.url ?? ""]));
+  }, async (baseUrl) => {
+    const size = async (kind: "ollama" | "open-ai-compatible" | "openai", model: string, base_url?: string) => {
+      const events: Record<string, unknown>[] = [];
+      await new WorkerService().handle({ command: "model-info", request_id: "info", provider: { kind, base_url }, model }, (event) => events.push(event));
+      return events[0]?.context_window;
+    };
+    // The size it is loaded with, then the configured one, never the trained one.
+    assert.equal(await size("ollama", "loaded", baseUrl), 32768);
+    assert.equal(await size("ollama", "resting", baseUrl), 8192);
+    const sizes = [];
+    for (const model of ["llama-cpp", "vllm", "gateway", "silent", "missing"]) sizes.push(await size("open-ai-compatible", model, baseUrl));
+    assert.deepEqual(sizes, [16384, 40960, 200000, 0, 0]);
+    assert.equal(await size("open-ai-compatible", "any", "http://127.0.0.1:1/v1"), 0);
+    assert.equal(await size("openai", "gpt-4o"), 128000);
+  });
+});
+
+test("names a request that is too long, but not every refusal", async () => {
+  const cause = async (body: string) => {
+    const events: Record<string, unknown>[] = [];
+    await withServer((_request, response) => {
+      response.writeHead(400, { "content-type": "application/json" });
+      response.end(body);
+    }, async (baseUrl) => {
+      await new WorkerService().handle({ command: "generate", request_id: "long", provider: { kind: "open-ai-compatible", base_url: baseUrl }, model: "m", messages: [{ role: "user", content: "hi" }] }, (event) => events.push(event));
+    });
+    return events.at(-1)?.code;
+  };
+  assert.equal(await cause(JSON.stringify({ error: { message: "the request exceeds the available context size, try increasing it" } })), "provider_context_overflow");
+  assert.equal(await cause(JSON.stringify({ error: { message: "unknown model" } })), "provider_error");
+  assert.equal(await cause(""), "provider_error");
 });
 
 test("knows image support of catalog models without credentials", async () => {
