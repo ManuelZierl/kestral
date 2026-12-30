@@ -984,7 +984,10 @@ pub(crate) fn structural_error(document: &PackageDocument) -> Option<String> {
         ));
     }
     for capability in &document.manifest.capabilities {
-        let refused = crate::surface_files::declaration_error(capability);
+        let refused = crate::surface_files::declaration_error(capability).or_else(|| {
+            let has_artifact_type = !document.manifest.artifact_types.is_empty();
+            crate::app_files::declaration_error(capability, has_artifact_type)
+        });
         if let Some(error) = refused {
             return Some(format!("capability '{}': {error}", capability.name));
         }

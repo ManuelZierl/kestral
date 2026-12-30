@@ -527,16 +527,20 @@ fn shutdown(worker: &mut NodeWorkerProcess<AgentWorkerEvent>) -> Result<(), Stri
 }
 
 pub(crate) fn resolve_package_agent_worker_paths(worker: PathBuf) -> Result<WorkerPaths, String> {
-    let node = match env::var_os("KESTRAL_AGENT_NODE") {
-        Some(node) => PathBuf::from(node),
+    crate::node_worker::validate_worker_paths(package_node()?, worker, "agent app worker")
+}
+
+/// The Node runtime that comes with Kestral, for the code of packages.
+pub(crate) fn package_node() -> Result<PathBuf, String> {
+    match env::var_os("KESTRAL_AGENT_NODE") {
+        Some(node) => Ok(PathBuf::from(node)),
         None => resolve_agent_node(
             Path::new(env!("CARGO_MANIFEST_DIR")),
             env::current_exe()
                 .map_err(|error| format!("failed to resolve current executable: {error}"))?,
             env::var_os("KESTRAL_WORKER_RESOURCE_DIR").map(PathBuf::from),
-        )?,
-    };
-    crate::node_worker::validate_worker_paths(node, worker, "agent app worker")
+        ),
+    }
 }
 
 fn resolve_agent_node(

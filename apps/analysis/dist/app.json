@@ -1,0 +1,142 @@
+{
+  "format_version": 1,
+  "id": "com.ma-zierl.analysis",
+  "version": "0.1.0",
+  "display_name": "Analysis",
+  "description": "Calculates and creates charts, spreadsheets, PDFs and other files for Chat, in an isolated workspace without network.",
+  "license": "MIT",
+  "min_host_version": "0.1.0-alpha.2",
+  "manifest": {
+    "capabilities": [
+      {
+        "name": "analysis.run",
+        "description": "Calculate, analyze data and create files the user can download: charts, spreadsheets, PDF, Markdown, CSV, code and ZIP. Write one JavaScript program. It runs isolated: no network, modules, imports or access to other files.\nRead: files (list of {name, size}), readTable(name, {sheet}) → array of row objects from CSV, TSV, XLSX, ODS or JSON, readText(name), readBytes(name), sheetNames(name).\nCreate with save(name, data); the ending decides the format:\n.svg ← a Vega-Lite specification with data: {values: rows}.\n.xlsx ← rows, or {\"Sheet name\": rows}; a cell may be {formula: \"SUM(B2:B9)\", value: 45}.\n.pdf ← Markdown text, or a list of parts: Markdown, {chart: specification}, {table: rows}.\n.csv ← rows. .zip ← a list of saved names, or {\"name.txt\": text}. Any other text file ← text.\nconsole.log what you need for the answer. Look at the columns first when you do not know them. Never invent data: compute every number you state.",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "code"
+          ],
+          "properties": {
+            "code": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100000,
+              "description": "The JavaScript program. Top-level await and return work."
+            },
+            "files": {
+              "type": "array",
+              "maxItems": 8,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "description": "Exact names of the files attached to this chat that the program reads. Leave it out when it reads none."
+            },
+            "chat_thread_id": {
+              "type": "string",
+              "x-kestral-host-input": "current-chat-thread-id"
+            }
+          },
+          "x-kestral-attached-files-v1": true,
+          "x-kestral-file-output-v1": true
+        },
+        "effect": "local-write"
+      }
+    ],
+    "artifact_types": [
+      {
+        "name": "analysis-files",
+        "description": "Files created by a program, with the program and its inputs",
+        "json_schema": {
+          "type": "object"
+        }
+      }
+    ],
+    "config_declarations": [
+      {
+        "name": "limits",
+        "title": "Limits of a run",
+        "description": "A program that reaches a limit is stopped and leaves no files.",
+        "json_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "max_seconds",
+            "max_memory_mib"
+          ],
+          "properties": {
+            "max_seconds": {
+              "type": "integer",
+              "title": "Time limit in seconds",
+              "description": "Longest time one program may run",
+              "minimum": 5,
+              "maximum": 50
+            },
+            "max_memory_mib": {
+              "type": "integer",
+              "title": "Memory limit in MiB",
+              "description": "Most memory one program may use",
+              "minimum": 128,
+              "maximum": 1024
+            }
+          }
+        },
+        "default": {
+          "max_seconds": 30,
+          "max_memory_mib": 512
+        }
+      }
+    ]
+  },
+  "consumer_grant_requests": [
+    {
+      "holder": "chat",
+      "request": {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.analysis",
+          "capability": "analysis.run"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "notify",
+        "duration": {
+          "kind": "non-expiring"
+        },
+        "reason": "Run programs that the model writes, with the attached files it names, and keep the files they create as artifacts. The programs have no network and no access to other files."
+      }
+    }
+  ],
+  "backend": {
+    "kind": "mcp-stdio",
+    "authority_mode": "sandboxed",
+    "command": "node",
+    "args": [
+      "backend/server.mjs"
+    ]
+  },
+  "data": {
+    "kind": "none"
+  },
+  "integrity": {
+    "algorithm": "sha256",
+    "assets": {
+      "backend/THIRD-PARTY-NOTICES.txt": "sha256-e2e752ffe9ee782e0679fbcf7e6c16bd7d839718c151b71f8efcd8cf40fe8b55",
+      "backend/engine.mjs": "sha256-8a0f87a78e9357d0af0bbfbf06e09c8c27391de59d87e179e5e5539a375354f8",
+      "backend/fonts/Roboto-Italic.ttf": "sha256-0efc07ef597e416675d3bb82585d78f93558d76f7aa692f12ff1e857a81c3db4",
+      "backend/fonts/Roboto-Medium.ttf": "sha256-71f5e045584ffccfe28e89abc8b4d91841c824c9c9a8379009ef6711f22b462d",
+      "backend/fonts/Roboto-MediumItalic.ttf": "sha256-c7845496f25ccc759092aeababf7b35b288248d88380c474006b0ae2fe38fa4f",
+      "backend/fonts/Roboto-Regular.ttf": "sha256-a6ec0ffaad7339c18c90c6a9728465e9003ae725a8769401af356a8afe523690",
+      "backend/guest/chart.js": "sha256-d0812481afc2362f5993fbb77946d79bf0c46f7ec6d46c76fd55761d942dda68",
+      "backend/guest/pdf.js": "sha256-878db3387a94539ae06bc7c2aad9ffdbc1c11349d5f9457ee3a0da7865c9a6f3",
+      "backend/guest/runtime.js": "sha256-3677ccf0af770b53f7886c8c37fd47a1a3d3860735d5d57f93fafa25ae5ac6d3",
+      "backend/guest/sheet.js": "sha256-f8dc21478496bc96d377eaff90c369896a8473a8ca039beb24dce92dfb72f5e0",
+      "backend/quickjs.wasm": "sha256-105c3bed22d457e43e3d1c3c1c6959fda62a8fe06f0fc8a985303c3a2be72232",
+      "backend/server.mjs": "sha256-3f3f3495f23f1827e51e7c560670e555402e03173e313ef1f1e9e238bc9d190b"
+    }
+  }
+}

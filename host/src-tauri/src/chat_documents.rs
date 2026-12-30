@@ -1,10 +1,10 @@
 //! Documents the owner attaches to a Chat message.
 //!
 //! Chat reads no document itself. It hands the file in parts to an installed
-//! app that offers `document.add`, which extracts and keeps the text. Kestral
-//! keeps the file in memory until then, and afterwards only the app's
-//! description of it. Every reply asks that app for the passages that matter
-//! (see `chat_runtime::documents`).
+//! app that offers `document.add`, which extracts and keeps the text. Every
+//! reply asks that app for the passages that matter (see
+//! `chat_runtime::documents`). Kestral stores the file itself, so that an app
+//! that takes attached files can work with it (see `app_files`).
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -37,9 +37,13 @@ const KEPT_FOR: Duration = Duration::from_secs(10 * 60);
 const STEP_TIME: Duration = Duration::from_secs(90);
 /// An app reads a long document in steps. More than this is a mistake.
 const MAX_STEPS: usize = 2_000;
+const INTERRUPTED: &str = "The upload was interrupted. Attach the document again.";
 const MAX_PREVIEW: usize = 3;
 const MAX_GAPS: usize = 50;
+/// What an app that reads documents is asked to read.
 const FORMATS: [&str; 6] = ["pdf", "docx", "xlsx", "csv", "md", "txt"];
+/// Data that only an app that takes attached files can use.
+const DATA_FORMATS: [&str; 5] = ["json", "tsv", "ods", "xls", "xml"];
 
 /// One part of a document. The part at offset 0 starts the upload.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -60,7 +64,7 @@ pub(crate) struct ChatDocumentProgress {
     pub(crate) unit: String,
 }
 
-/// An installed app that can read documents for this chat.
+/// The installed app that works with a file attached to this chat.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ChatDocumentApp {
@@ -173,7 +177,7 @@ impl DocumentUploads {
                 && content.len() <= part.total_bytes - part.offset_bytes
         }) else {
             uploads.remove(upload_id);
-            return Err("The upload was interrupted. Attach the document again.".into());
+            return Err(INTERRUPTED.into());
         };
         Arc::make_mut(&mut upload.bytes).extend_from_slice(&content);
         upload.touched = now;
@@ -190,22 +194,32 @@ impl DocumentUploads {
         upload_id: &str,
         holder: &AppId,
         app: &AppId,
-    ) -> Result<(String, usize, String, Arc<AtomicBool>), String> {
+    ) -> Result<Arc<AtomicBool>, String> {
         let mut uploads = self.lock();
         let upload = uploads
             .get_mut(upload_id)
             .filter(|upload| upload.thread_id == thread_id && upload.parties.is_none())
-            .ok_or("The upload was interrupted. Attach the document again.")?;
-        let sha256 = upload
-            .sha256
-            .clone()
-            .ok_or("The document is not complete.")?;
+            .ok_or(INTERRUPTED)?;
         upload.parties = Some((holder.clone(), app.clone()));
+        Ok(upload.cancelled.clone())
+    }
+
+    /// The name, content and SHA-256 of a complete upload.
+    fn complete(
+        &self,
+        thread_id: &str,
+        upload_id: &str,
+    ) -> Result<(String, Arc<Vec<u8>>, String), String> {
+        let uploads = self.lock();
+        let upload = uploads
+            .get(upload_id)
+            .filter(|upload| upload.thread_id == thread_id && upload.parties.is_none())
+            .ok_or(INTERRUPTED)?;
+        let sha256 = upload.sha256.clone();
         Ok((
             upload.name.clone(),
-            upload.total,
-            sha256,
-            upload.cancelled.clone(),
+            upload.bytes.clone(),
+            sha256.ok_or("The document is not complete.")?,
         ))
     }
 
@@ -289,9 +303,11 @@ fn format(name: &str) -> Result<&'static str, String> {
     };
     FORMATS
         .into_iter()
+        .chain(DATA_FORMATS)
         .find(|format| *format == extension)
         .ok_or_else(|| {
-            "Kestral accepts images and PDF, DOCX, XLSX, CSV, Markdown and text files.".into()
+            "Kestral accepts images, PDF, DOCX, Markdown and text files, spreadsheets, and CSV, TSV, JSON and XML data."
+                .into()
         })
 }
 
@@ -345,22 +361,76 @@ fn holder(host: &ChatHost, thread_id: &str) -> Result<AppId, String> {
     })
 }
 
-pub(crate) async fn apps(
+/// Who works with a file of one format when it is attached to a message.
+enum Taker {
+    /// Reads it, so that its text is part of the chat.
+    Reader(DocumentReader),
+    /// Nobody reads it. This app can work with it when the model calls it.
+    Tool(AppId, String),
+}
+
+/// A document is read if possible. Otherwise an app that takes attached files
+/// can use it, and without one there is no point in attaching it.
+fn taker(kernel: &Kernel, holder: &AppId, format: &str) -> Option<Taker> {
+    let reader = FORMATS
+        .contains(&format)
+        .then(|| readers(kernel, holder).into_iter().next())
+        .flatten();
+    if reader
+        .as_ref()
+        .is_some_and(|reader| reader.namespace.is_some())
+    {
+        return reader.map(Taker::Reader);
+    }
+    crate::app_files::tools(kernel, holder)
+        .into_iter()
+        .next()
+        .map(|(app_id, name)| Taker::Tool(app_id, name))
+        .or(reader.map(Taker::Reader))
+}
+
+/// The app a file with this name would go to.
+pub(crate) async fn app_for(
     host: &Arc<ChatHost>,
     thread_id: &str,
-) -> Result<Vec<ChatDocumentApp>, String> {
+    name: &str,
+) -> Result<Option<ChatDocumentApp>, String> {
     let holder = holder(host, thread_id)?;
+    let format = format(name)?;
     with_kernel_blocking(host.kernel.clone(), move |kernel| {
-        Ok(readers(kernel, &holder)
-            .into_iter()
-            .map(|reader| ChatDocumentApp {
+        Ok(taker(kernel, &holder, format).map(|taker| match taker {
+            Taker::Reader(reader) => ChatDocumentApp {
                 app_id: reader.app_id.to_string(),
                 name: reader.name,
                 allowed: reader.namespace.is_some(),
-            })
-            .collect())
+            },
+            Taker::Tool(app_id, name) => ChatDocumentApp {
+                app_id: app_id.to_string(),
+                name,
+                allowed: true,
+            },
+        }))
     })
     .await
+}
+
+/// Store the file and add it to the thread's draft.
+async fn attach(
+    host: &Arc<ChatHost>,
+    thread_id: &str,
+    bytes: Arc<Vec<u8>>,
+    attachment: ChatAttachment,
+) -> Result<ChatThread, String> {
+    let (host, thread_id) = (host.clone(), thread_id.to_owned());
+    tauri::async_runtime::spawn_blocking(move || {
+        host.files.keep(&bytes, |_| {
+            host.store()?.update_draft_attachments(&thread_id, |draft| {
+                crate::chat_attachments::add_to_draft(draft, attachment)
+            })
+        })
+    })
+    .await
+    .map_err(|error| format!("attachment task failed: {error}"))?
 }
 
 pub(crate) fn put_part(
@@ -384,21 +454,41 @@ pub(crate) async fn add(
     let uploads = &host.app_files.documents;
     let _reading = Reading(uploads, &upload_id);
     let holder = holder(host, &thread_id)?;
-    let reader = with_kernel_blocking(host.kernel.clone(), {
+    let (name, bytes, sha256) = uploads.complete(&thread_id, &upload_id)?;
+    let total = bytes.len();
+    let format = format(&name)?;
+    let taker = with_kernel_blocking(host.kernel.clone(), {
         let holder = holder.clone();
-        move |kernel| Ok(readers(kernel, &holder).into_iter().next())
+        move |kernel| Ok(taker(kernel, &holder, format))
     })
     .await?
-    .ok_or("No installed app can read documents. Install one under Apps, for example Documents.")?;
+    .ok_or("No installed app can use this file. Install one under Apps, for example Documents.")?;
+    let reader = match taker {
+        Taker::Reader(reader) => reader,
+        Taker::Tool(_, app_name) => {
+            if total > crate::app_files::MAX_ATTACHED_BYTES {
+                return Err(format!(
+                    "This file is too large for {app_name}, which can use files up to {} MB.",
+                    crate::app_files::MAX_ATTACHED_BYTES / (1024 * 1024)
+                ));
+            }
+            let file = ChatAttachment::File {
+                sha256,
+                name: crate::chat_attachments::display_name(&name),
+                byte_length: total as u64,
+            };
+            let thread = attach(host, &thread_id, bytes, file).await?;
+            published(host, &thread).await;
+            return Ok(thread);
+        }
+    };
     let Some((namespace, _)) = &reader.namespace else {
         return Err(format!(
             "{} has no permission to read documents for this chat. Grant it under Settings → Permissions.",
             reader.name
         ));
     };
-    let (name, total, sha256, cancelled) =
-        uploads.begin(&thread_id, &upload_id, &holder, &reader.app_id)?;
-    let format = format(&name)?;
+    let cancelled = uploads.begin(&thread_id, &upload_id, &holder, &reader.app_id)?;
     let mut offset = 0;
     let mut last = ChatDocumentProgress::default();
     let mut idle = 0;
@@ -487,11 +577,10 @@ pub(crate) async fn add(
         }
         Err(format!("{} needed too many steps.", reader.name))
     };
-    let stored = result.and_then(|attachment| {
-        host.store()?.update_draft_attachments(&thread_id, |draft| {
-            crate::chat_attachments::add_to_draft(draft, attachment)
-        })
-    });
+    let stored = match result {
+        Ok(attachment) => attach(host, &thread_id, bytes, attachment).await,
+        Err(error) => Err(error),
+    };
     match stored {
         Ok(thread) => {
             let attached = thread.draft_attachments.iter().any(|attachment| {
@@ -501,13 +590,7 @@ pub(crate) async fn add(
                 // The same file was attached before; that copy stays.
                 forget(host, holder, reader.app_id, upload_id.clone()).await;
             }
-            crate::chat_threads::publish_chat_thread_change(
-                host,
-                thread.resource_id.clone(),
-                thread.revision,
-                AppDataChangeKind::Updated,
-            )
-            .await;
+            published(host, &thread).await;
             Ok(thread)
         }
         Err(error) => {
@@ -515,6 +598,16 @@ pub(crate) async fn add(
             Err(error)
         }
     }
+}
+
+async fn published(host: &Arc<ChatHost>, thread: &ChatThread) {
+    crate::chat_threads::publish_chat_thread_change(
+        host,
+        thread.resource_id.clone(),
+        thread.revision,
+        AppDataChangeKind::Updated,
+    )
+    .await;
 }
 
 /// Ask the app to delete what it kept of documents no message shows any more.

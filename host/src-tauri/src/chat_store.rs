@@ -157,7 +157,7 @@ pub enum ChatAttachment {
         width: u32,
         height: u32,
     },
-    /// Read by an app, which keeps the text. Kestral does not keep the file.
+    /// Read by an app, which keeps the text.
     Document {
         sha256: String,
         name: String,
@@ -172,6 +172,12 @@ pub enum ChatAttachment {
         /// What the app could not read, so nobody assumes it was seen.
         unread: Vec<ChatDocumentGap>,
         unread_omitted: u64,
+    },
+    /// Not read by anyone. An app that takes attached files can work with it.
+    File {
+        sha256: String,
+        name: String,
+        byte_length: u64,
     },
 }
 
@@ -218,19 +224,25 @@ impl ChatAttachment {
 
     pub fn sha256(&self) -> &str {
         match self {
-            Self::Image { sha256, .. } | Self::Document { sha256, .. } => sha256,
+            Self::Image { sha256, .. }
+            | Self::Document { sha256, .. }
+            | Self::File { sha256, .. } => sha256,
         }
     }
 
     pub fn name(&self) -> &str {
         match self {
-            Self::Image { name, .. } | Self::Document { name, .. } => name,
+            Self::Image { name, .. } | Self::Document { name, .. } | Self::File { name, .. } => {
+                name
+            }
         }
     }
 
     pub fn byte_length(&self) -> u64 {
         match self {
-            Self::Image { byte_length, .. } | Self::Document { byte_length, .. } => *byte_length,
+            Self::Image { byte_length, .. }
+            | Self::Document { byte_length, .. }
+            | Self::File { byte_length, .. } => *byte_length,
         }
     }
 }
@@ -1091,7 +1103,6 @@ impl ChatStore {
             .threads
             .iter()
             .flat_map(ChatThread::attachments)
-            .filter(|attachment| attachment.is_image())
             .map(|attachment| attachment.sha256().to_string())
             .collect()
     }

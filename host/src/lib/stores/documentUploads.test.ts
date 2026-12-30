@@ -10,7 +10,7 @@ vi.mock("$lib/api", () => ({
   cancelChatDocument: vi.fn(),
   getChatDocumentProgress: vi.fn(),
   getChatThread: vi.fn(),
-  listChatDocumentApps: vi.fn(),
+  getChatDocumentApp: vi.fn(),
   putChatDocumentPart: vi.fn(),
 }));
 vi.mock("$lib/stores/chatThreads", () => ({ updateDraftAttachments: vi.fn() }));
@@ -23,7 +23,7 @@ describe("documentUploads", () => {
     vi.resetAllMocks();
     vi.useRealTimers();
     resetDocumentUploads();
-    host.listChatDocumentApps.mockResolvedValue([{ app_id: "documents", name: "Documents", allowed: true }]);
+    host.getChatDocumentApp.mockResolvedValue({ app_id: "documents", name: "Documents", allowed: true });
     host.cancelChatDocument.mockResolvedValue(undefined);
     host.addChatDocument.mockResolvedValue({} as never);
   });
@@ -41,8 +41,8 @@ describe("documentUploads", () => {
   });
 
   it("sends nothing without an app that may read it, and says where to fix that", async () => {
-    host.listChatDocumentApps.mockResolvedValueOnce([]);
-    host.listChatDocumentApps.mockResolvedValueOnce([{ app_id: "documents", name: "Documents", allowed: false }]);
+    host.getChatDocumentApp.mockResolvedValueOnce(null);
+    host.getChatDocumentApp.mockResolvedValueOnce({ app_id: "documents", name: "Documents", allowed: false });
     await attachDocuments("thread", [new File(["a"], "a.pdf"), new File(["b"], "b.pdf")]);
     expect(uploads().map((upload) => upload.remedy)).toEqual(["apps", "permissions"]);
     expect(host.putChatDocumentPart).not.toHaveBeenCalled();

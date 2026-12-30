@@ -113,6 +113,7 @@ pub(crate) async fn send_chat_message_with_progress(
         .map(|attachment| match attachment {
             ChatAttachment::Image { sha256, .. } => format!("image/{sha256}"),
             ChatAttachment::Document { sha256, .. } => format!("document/{sha256}"),
+            ChatAttachment::File { sha256, .. } => format!("file/{sha256}"),
         })
         .collect();
     let earlier = host.store()?.get_thread(&thread_id)?.messages();

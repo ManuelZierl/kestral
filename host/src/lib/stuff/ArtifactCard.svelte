@@ -3,6 +3,8 @@
   import { purgePayload } from "$lib/stores/artifacts";
   import ArtifactRenderer from "$lib/stuff/ArtifactRenderer.svelte";
   import { artifactPreview, artifactTitle } from "$lib/stuff/artifactRenderer";
+  import CreatedFiles from "$lib/stuff/CreatedFiles.svelte";
+  import { createdFiles } from "$lib/stuff/createdFiles";
   import ProvenanceLine from "$lib/stuff/ProvenanceLine.svelte";
 
   interface Props {
@@ -29,6 +31,7 @@
     highlighted = false,
   }: Props = $props();
 
+  const created = $derived(createdFiles(artifact));
   let copied = $state(false);
   let confirming = $state(false);
   let purging = $state(false);
@@ -138,7 +141,11 @@
       {/if}
     </div>
   </div>
-  <p class="preview">{artifactPreview(artifact)}</p>
+  {#if created}
+    <CreatedFiles {created} />
+  {:else}
+    <p class="preview">{artifactPreview(artifact)}</p>
+  {/if}
   {#if !artifact.purge}
     {#each memory.filter((provider) => provider.allowed) as provider (provider.id)}
       <p class="memory-hint">

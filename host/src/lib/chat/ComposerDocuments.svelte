@@ -1,7 +1,8 @@
 <script lang="ts">
   import type { ChatThread } from "$lib/api";
   import AttachedDocument from "$lib/chat/AttachedDocument.svelte";
-  import { documentsOf } from "$lib/chat/documents";
+  import AttachedFile from "$lib/chat/AttachedFile.svelte";
+  import { documentsOf, filesOf } from "$lib/chat/documents";
   import { removeAttachmentFromThread } from "$lib/stores/chatThreads";
   import { dismissDocumentUpload, documentUploads, type DocumentUpload } from "$lib/stores/documentUploads";
   import { currentTab } from "$lib/stores/hostState";
@@ -15,6 +16,7 @@
   let { thread, permissionHolder }: Props = $props();
 
   const documents = $derived(documentsOf(thread.draft_attachments));
+  const files = $derived(filesOf(thread.draft_attachments));
   const uploads = $derived($documentUploads.filter((upload) => upload.threadId === thread.id));
   let removeError = $state("");
 
@@ -39,12 +41,18 @@
   }
 </script>
 
-{#if documents.length || uploads.length}
+{#if documents.length || files.length || uploads.length}
   <ul aria-label="Attached documents">
     {#each documents as document (document.document_id)}
       <li>
         <AttachedDocument {document} />
         <button type="button" class="remove" aria-label={`Remove ${document.name}`} onclick={() => void remove(document.sha256)}>×</button>
+      </li>
+    {/each}
+    {#each files as file (file.sha256)}
+      <li>
+        <AttachedFile {file} />
+        <button type="button" class="remove" aria-label={`Remove ${file.name}`} onclick={() => void remove(file.sha256)}>×</button>
       </li>
     {/each}
     {#each uploads as upload (upload.id)}

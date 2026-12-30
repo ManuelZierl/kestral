@@ -4,7 +4,8 @@
   import type { ChatMessageView, JsonObject } from "$lib/api";
   import AttachedDocument from "$lib/chat/AttachedDocument.svelte";
   import AttachedImage from "$lib/chat/AttachedImage.svelte";
-  import { documentsOf, imagesOf } from "$lib/chat/documents";
+  import AttachedFile from "$lib/chat/AttachedFile.svelte";
+  import { documentsOf, filesOf, imagesOf } from "$lib/chat/documents";
   import ArtifactInlineCard from "$lib/chat/ArtifactInlineCard.svelte";
   import PermissionProposalCard from "$lib/chat/PermissionProposalCard.svelte";
   import { renderMarkdown } from "$lib/chat/markdown";
@@ -53,6 +54,8 @@
     isRunAvailable,
   } from "$lib/provenance/sessionReferences";
   import { artifacts, artifactsLoaded } from "$lib/stores/artifacts";
+  import CreatedFiles from "$lib/stuff/CreatedFiles.svelte";
+  import { createdFiles } from "$lib/stuff/createdFiles";
   import { openActivity, openArtifact } from "$lib/stores/navigation";
   import { currentTab, records, recordsLoaded } from "$lib/stores/hostState";
 
@@ -119,8 +122,12 @@
   const unread = $derived($artifactsLoaded ? unreadSources(message, $artifacts) : []);
   const withSources = (html: string) => (sources ? linkSources(html, sources) : html);
   const documents = $derived($artifactsLoaded ? documentSources(message, $artifacts) : []);
+  const created = $derived($artifacts
+    .filter((artifact) => message.artifact_ids.includes(artifact.artifact_id))
+    .flatMap((artifact) => createdFiles(artifact) ?? []));
   const artifactCards = $derived(
-    chatArtifactCards(message, $artifactsLoaded, $artifacts, showMetadata),
+    chatArtifactCards(message, $artifactsLoaded, $artifacts, showMetadata)
+      .filter((card) => !created.some(({ artifactId }) => artifactId === card.id)),
   );
   const permissionProposals = $derived(
     chatPermissionProposals(message, $artifactsLoaded, $artifacts),
@@ -623,6 +630,9 @@
             {#each documentsOf(message.attachments) as document (document.document_id)}
               <AttachedDocument {document} />
             {/each}
+            {#each filesOf(message.attachments) as file (file.sha256)}
+              <AttachedFile {file} />
+            {/each}
           </div>
         {/if}
         {#if message.text}<p class="text">{message.text}</p>{/if}
@@ -763,6 +773,9 @@
         />
       {/if}
 
+      {#each created as files (files.artifactId)}
+        <CreatedFiles created={files} openArtifact={() => openArtifact(files.artifactId)} />
+      {/each}
       {#each artifactCards as artifact (artifact.id)}
         <ArtifactInlineCard {artifact} openArtifacts={() => openArtifact(artifact.id)} />
       {/each}

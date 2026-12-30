@@ -196,8 +196,9 @@ message, not its images.
 With a document app installed, for example
 [Documents](#search-local-documents), the same **+** button, pasting and
 dropping also attach documents: PDF, DOCX, XLSX, CSV, Markdown and text, up to
-32 MB each and eight per message. Without such an app, Chat says so and opens
-**Apps**.
+32 MB each and eight per message. Without an app that can use the file, Chat says
+so and opens **Apps**. For files that no app reads as text, such as JSON, see
+[Analysis and files](#optional-analysis-and-files).
 
 - The app reads the file while Chat shows the progress. **×** cancels. You can
   send once every document is read or removed.
@@ -211,10 +212,9 @@ dropping also attach documents: PDF, DOCX, XLSX, CSV, Markdown and text, up to
 - If the app is missing, may not answer or takes longer than 20 seconds, Chat
   answers without the documents and says so under the message.
 
-Kestral does not keep the file. The document app keeps the text until you delete
-the chat or remove the document from an unsent message. While the app is not
-installed or not running, it cannot be told to delete it; use its own list
-later.
+Kestral keeps the file and the document app its text until you delete the chat or
+remove the document from an unsent message. While the app is not installed or not
+running, it cannot be told to delete the text; use its own list later.
 
 ### Sending and replies
 
@@ -634,6 +634,39 @@ not be read, with the reason. A citation does not establish that the source
 supports the statement: open the text and check. Search and page artifacts
 persist with the workspace.
 
+### Optional analysis and files
+
+The [Analysis app](https://github.com/ManuelZierl/kestral/tree/main/apps/analysis)
+lets Chat calculate with the files you attach and create new ones: charts,
+spreadsheets, PDF documents, CSV, Markdown, text and ZIP archives. In **Apps →
+Install an app → Public Git URL**, enter
+`https://github.com/ManuelZierl/kestral/tree/main/apps/analysis`. It runs in
+Kestral's backend sandbox and needs nothing else on the host.
+
+Attach a file and ask, for example "Compare the months and make a chart" or "Give
+me this as an Excel file with totals". Besides the document formats, you can
+attach JSON, TSV, ODS, XLS and XML. The card then says that the model does not see
+the content: it writes a program, and only what the program prints reaches the
+model.
+
+The files appear below the reply. Pictures show at once, **Preview** opens text,
+and **Download** saves a file. **How these files were made** shows the program and
+the files it read, so you can check a calculation. The model can still ask the
+wrong question of your data.
+
+- Nothing in the app can use the network or reach other files on the host. Chat
+  hands over only the files that the program names, and only from this chat.
+- One run ends after 30 seconds or at 512 MiB of memory. You can change both under
+  **Settings → Apps → Analysis**. It reads up to 6 MB and creates up to 20 files
+  with 5 MB together.
+- Created files belong to an artifact. They stay when you delete the chat;
+  **Purge content** on its card in **Artifacts** deletes them.
+- Each run shows a notice. Choose another behavior under **Settings →
+  Permissions**.
+
+It does not create Word or PowerPoint files, PNG pictures or charts that Excel can
+edit, and its PDF fonts have no Chinese, Japanese or Korean characters.
+
 ### Search local documents
 
 The optional [Documents app](https://github.com/ManuelZierl/kestral/tree/main/apps/documents)
@@ -835,6 +868,10 @@ Enter 1–36500 days since production and choose **Apply retention**. This
 immediately purges expired content of that type across **all** apps, even
 when other filters hide it. Kestral checks again at host startup, not
 continuously. Leave the field blank and apply to disable the rule.
+
+Files that an app created, such as those of the
+[Analysis app](#optional-analysis-and-files), can be previewed and saved on the
+card. Purging deletes them from the workspace as well.
 
 Purging doesn't remove existing copies in Chat, derived artifacts, app
 stores, in-flight reads, backups or exports. Restoring an older backup

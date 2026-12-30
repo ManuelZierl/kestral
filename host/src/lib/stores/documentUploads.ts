@@ -3,7 +3,7 @@ import {
   cancelChatDocument,
   getChatDocumentProgress,
   getChatThread,
-  listChatDocumentApps,
+  getChatDocumentApp,
   putChatDocumentPart,
   type ChatDocumentProgress,
 } from "$lib/api";
@@ -84,14 +84,14 @@ export async function attachDocuments(threadId: string, files: File[]) {
 }
 
 /** Ask before sending the file, so nothing is uploaded in vain. */
-async function requireReader(threadId: string) {
-  const [app] = await listChatDocumentApps(threadId);
-  if (!app) throw new DocumentAppMissing("No installed app can read documents. Install one, for example Documents.", "apps");
+async function requireApp(threadId: string, name: string) {
+  const app = await getChatDocumentApp(threadId, name);
+  if (!app) throw new DocumentAppMissing("No installed app can use this file. Install one, for example Documents.", "apps");
   if (!app.allowed) throw new DocumentAppMissing(`${app.name} has no permission to read documents for this chat.`, "permissions");
 }
 
 async function attachDocument(threadId: string, id: string, file: File) {
-  await requireReader(threadId);
+  await requireApp(threadId, file.name);
   for (let start = 0; start === 0 || start < file.size; start += PART_BYTES) {
     if (!isActive(id)) return;
     const bytes = new Uint8Array(await file.slice(start, start + PART_BYTES).arrayBuffer());
@@ -124,7 +124,8 @@ async function read(threadId: string, id: string) {
     if (reading) change(id, { reading });
     if (reading === null && responseLost) {
       const thread = await getChatThread(threadId);
-      const attached = thread.draft_attachments?.some((entry) => entry.kind === "document" && entry.document_id === id);
+      const upload = get(documentUploads).find((entry) => entry.id === id);
+      const attached = thread.draft_attachments?.some((entry) => entry.kind === "file" ? entry.name === upload?.name : entry.kind === "document" && entry.document_id === id);
       if (!attached) throw new Error("The connection was lost and the document could not be attached. Attach it again.");
       return;
     }

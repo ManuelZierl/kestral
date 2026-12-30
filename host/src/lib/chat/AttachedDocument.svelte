@@ -26,7 +26,7 @@
       <blockquote>{passage.text}<cite>{passage.location}</cite></blockquote>
     {/each}
     <p class="source">
-      {byteSize(document.byte_length)}. {document.app_name} keeps the text for this chat; Kestral does not keep the file.
+      {byteSize(document.byte_length)}. {document.app_name} keeps the text and Kestral the file, until you delete this chat.
     </p>
   </div>
 </details>

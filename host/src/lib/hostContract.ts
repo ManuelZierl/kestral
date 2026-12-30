@@ -217,9 +217,17 @@ export interface HostCommands {
     args: { requestId: number };
     result: string | null;
   };
+  get_artifact_file: {
+    args: { artifactId: string; sha256: string };
+    result: ArtifactFileContent;
+  };
   get_chat_attachment: {
     args: { threadId: string; sha256: string };
     result: ChatAttachmentContent;
+  };
+  get_chat_document_app: {
+    args: { threadId: string; name: string };
+    result: ChatDocumentApp | null;
   };
   get_chat_document_progress: {
     args: { uploadId: string };
@@ -333,10 +341,6 @@ export interface HostCommands {
   list_chat_agent_engines: {
     args: {};
     result: ChatAgentEngineView[];
-  };
-  list_chat_document_apps: {
-    args: { threadId: string };
-    result: ChatDocumentApp[];
   };
   list_chat_model_profiles: {
     args: {};
@@ -908,6 +912,12 @@ export type ArtifactDataClass =
   | "local-only"
   | "standard";
 
+export interface ArtifactFileContent {
+  name: string;
+  mime_type: string;
+  content_base64: string;
+}
+
 export type ArtifactPurge =
   | { version: "1"; at: string; content_sha256: string };
 
@@ -1035,7 +1045,8 @@ export interface ChatAgentEngineView {
 
 export type ChatAttachment =
   | { kind: "image"; sha256: string; name: string; mime_type: string; byte_length: number; width: number; height: number }
-  | { kind: "document"; sha256: string; name: string; byte_length: number; app_id: string; app_name: string; document_id: string; size: number; unit: string; preview: ChatDocumentPassage[]; unread: ChatDocumentGap[]; unread_omitted: number };
+  | { kind: "document"; sha256: string; name: string; byte_length: number; app_id: string; app_name: string; document_id: string; size: number; unit: string; preview: ChatDocumentPassage[]; unread: ChatDocumentGap[]; unread_omitted: number }
+  | { kind: "file"; sha256: string; name: string; byte_length: number };
 
 export interface ChatAttachmentContent {
   mime_type: string;

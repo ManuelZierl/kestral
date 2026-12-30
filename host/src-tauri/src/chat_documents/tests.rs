@@ -299,9 +299,12 @@ fn a_document_reaches_the_app_in_parts_and_every_reply_uses_its_passages() {
         .unwrap()
         .contains("What was the revenue?"));
 
-    // The app is told to delete the text with the chat.
+    // The app is told to delete the text with the chat, which kept the file.
+    let sha256 = drafted.draft_attachments[0].sha256();
+    assert_eq!(setup.host.chat.files.read(sha256).unwrap(), content);
     tauri::async_runtime::block_on(crate::chat_threads::delete_thread(&setup.host.chat, thread))
         .unwrap();
+    assert!(setup.host.chat.files.read(sha256).is_err());
     assert_eq!(setup.called(DOCUMENT_REMOVE)[0]["document_id"], "doc-1");
 }
 
@@ -370,11 +373,11 @@ fn an_app_that_would_ask_each_time_is_not_used() {
         vec![],
     );
     let thread = setup.thread();
-    let apps = tauri::async_runtime::block_on(apps(&setup.host.chat, &thread)).unwrap();
-    assert_eq!(
-        (apps.len(), apps[0].allowed, apps[0].name.as_str()),
-        (1, false, "Test documents")
-    );
+    let asked = |name| tauri::async_runtime::block_on(app_for(&setup.host.chat, &thread, name));
+    let app = asked("report.pdf").unwrap().unwrap();
+    assert_eq!((app.allowed, app.name.as_str()), (false, "Test documents"));
+    assert_eq!(asked("data.json").unwrap(), None, "nobody can use it");
+    assert!(asked("photo.exe").is_err());
     let error = setup.attach(&thread, "doc-1", b"%PDF").unwrap_err();
     assert!(error.contains("has no permission"), "{error}");
     assert!(setup.called(DOCUMENT_ADD).is_empty());
@@ -411,4 +414,76 @@ fn uploads_are_bounded_and_kept_apart() {
     uploads
         .append("t", "more", &part("a.md", 0, 1, b"a"), now + KEPT_FOR)
         .unwrap();
+}
+
+#[test]
+fn a_file_nobody_reads_is_attached_for_an_app_that_can_use_it() {
+    let setup = setup("documents-data", GrantCondition::Silent, vec![]);
+    let thread = setup.thread();
+    let mut app = crate::llm_provider::llm_provider_manifest();
+    app.app_id = AppId::new("test-tool");
+    app.display_name = "Test tool".into();
+    app.connectors.clear();
+    app.config_declarations.clear();
+    app.capabilities.truncate(1);
+    app.capabilities[0].name = CapabilityName::new("work");
+    app.capabilities[0].input_schema = object(json!({
+        "type": "object", "x-kestral-attached-files-v1": true,
+    }));
+    let handler: CapabilityHandler = Box::new(|_, _| Err(HandlerFailure("unused".into())));
+    let mut kernel = setup.host.kernel.lock().unwrap();
+    let prepared = kernel
+        .prepare_install(
+            seal(app),
+            BTreeMap::from([(CapabilityName::new("work"), handler)]),
+        )
+        .unwrap();
+    kernel.commit_install(prepared.await_approval()).unwrap();
+    kernel
+        .issue_grant(
+            &crate::chat_app::chat_app_id(),
+            &GrantRequest {
+                scope: GrantScope::ExactCapability {
+                    provider: AppId::new("test-tool"),
+                    capability: CapabilityName::new("work"),
+                },
+                data_scope: DataScope::None,
+                condition: GrantCondition::Notify,
+                reason: "files".into(),
+                duration: GrantDuration::NonExpiring,
+            },
+        )
+        .unwrap();
+    drop(kernel);
+
+    let app = |name| {
+        tauri::async_runtime::block_on(app_for(&setup.host.chat, &thread, name))
+            .unwrap()
+            .unwrap()
+            .name
+    };
+    assert_eq!(app("data.json"), "Test tool");
+    assert_eq!(app("table.csv"), "Test documents", "reading comes first");
+
+    let chat = &setup.host.chat;
+    let attach = |upload: &str, content: &[u8]| {
+        for (index, chunk) in content.chunks(MAX_PART_BYTES).enumerate() {
+            let part = part("data.json", index * MAX_PART_BYTES, content.len(), chunk);
+            put_part(chat, &thread, upload, &part).unwrap();
+        }
+        tauri::async_runtime::block_on(add(chat, thread.clone(), upload.into()))
+    };
+    let error = attach("big", &vec![0; crate::app_files::MAX_ATTACHED_BYTES + 1]).unwrap_err();
+    assert!(error.contains("too large for Test tool"), "{error}");
+    let drafted = attach("small", b"{}").unwrap();
+    let ChatAttachment::File { sha256, name, .. } = &drafted.draft_attachments[0] else {
+        panic!("{:?}", drafted.draft_attachments);
+    };
+    assert_eq!(name, "data.json");
+    assert_eq!(chat.files.read(sha256).unwrap(), b"{}");
+    assert!(setup.called(DOCUMENT_ADD).is_empty());
+
+    setup.send(&thread, "Count the entries");
+    assert!(setup.last_prompt().contains("[attached files: data.json. "));
+    assert!(setup.called(DOCUMENT_EXCERPTS).is_empty());
 }

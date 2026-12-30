@@ -18,6 +18,7 @@ compile_error!("the dev-mcp feature must not be enabled in production builds");
 mod agent_worker;
 mod agent_worker_protocol;
 mod app_data;
+mod app_files;
 mod app_lifecycle;
 pub mod app_manager;
 mod approval_facts;
@@ -1246,22 +1247,55 @@ async fn set_artifact_retention(
     kind: String,
     days: Option<u32>,
 ) -> Result<(), String> {
+    let files = host.surface_files.clone();
     with_kernel_blocking(host.kernel.clone(), move |kernel| {
         kernel
             .apply_artifact_retention(Some((kind, days)))
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        collect_artifact_files(&files, kernel);
+        Ok(())
     })
     .await
 }
 
 #[tauri::command]
 async fn purge_artifact(host: HostState<'_>, artifact_id: ArtifactId) -> Result<Artifact, String> {
+    let files = host.surface_files.clone();
     with_kernel_blocking(host.kernel.clone(), move |kernel| {
-        kernel
+        let purged = kernel
             .purge_artifact(&artifact_id)
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        collect_artifact_files(&files, kernel);
+        Ok(purged)
     })
     .await
+}
+
+/// A failure only delays this to the next change or start.
+fn collect_artifact_files(files: &surface_files::SurfaceFiles, kernel: &Kernel) {
+    if let Err(error) = files.app_files.collect(kernel) {
+        eprintln!("could not delete the files of removed artifacts: {error}");
+    }
+}
+
+/// One file an app created, for a preview or a download.
+#[tauri::command]
+async fn get_artifact_file(
+    host: HostState<'_>,
+    artifact_id: ArtifactId,
+    sha256: String,
+) -> Result<app_files::ArtifactFileContent, String> {
+    let artifact = with_kernel_blocking(host.kernel.clone(), move |kernel| {
+        kernel
+            .artifact(&artifact_id)
+            .cloned()
+            .map_err(|error| error.to_string())
+    })
+    .await?;
+    let files = host.surface_files.clone();
+    tauri::async_runtime::spawn_blocking(move || files.app_files.read(&artifact, &sha256))
+        .await
+        .map_err(|error| format!("file task failed: {error}"))?
 }
 
 #[tauri::command]
@@ -1905,11 +1939,12 @@ fn cancel_chat_document(host: HostState<'_>, upload_id: String) {
 }
 
 #[tauri::command]
-async fn list_chat_document_apps(
+async fn get_chat_document_app(
     host: HostState<'_>,
     thread_id: String,
-) -> Result<Vec<chat_documents::ChatDocumentApp>, String> {
-    chat_documents::apps(&host.chat, &thread_id).await
+    name: String,
+) -> Result<Option<chat_documents::ChatDocumentApp>, String> {
+    chat_documents::app_for(&host.chat, &thread_id, &name).await
 }
 
 #[tauri::command]
@@ -2556,6 +2591,17 @@ fn build_host_with_lock(
         eprintln!("could not delete unused stored files: {error}");
     }
     let chat_store = Arc::new(Mutex::new(chat_store));
+    surface_files.app_files.connect(
+        chat_store.clone(),
+        files.clone(),
+        stored_files::StoredFiles::of_artifacts(paths.root()),
+    );
+    collect_artifact_files(
+        &surface_files,
+        &*kernel
+            .lock()
+            .map_err(|_| "kernel lock poisoned".to_string())?,
+    );
     let identity_store = Arc::new(Mutex::new(identities));
     let chat_operations = Arc::<chat_operations::ChatOperations>::default();
     let app_manager = Arc::new(Mutex::new(app_manager));
@@ -2813,7 +2859,7 @@ pub fn run() {
             add_chat_document,
             get_chat_document_progress,
             cancel_chat_document,
-            list_chat_document_apps,
+            get_chat_document_app,
             cancel_chat_audio,
             synthesize_chat_speech,
             cancel_chat_speech,
@@ -2865,6 +2911,7 @@ pub fn run() {
             ledger_records,
             list_artifacts,
             purge_artifact,
+            get_artifact_file,
             artifact_retention,
             set_artifact_retention,
             list_app_artifacts,

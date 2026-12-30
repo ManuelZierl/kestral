@@ -145,14 +145,26 @@ authority. A sandboxed app surface does not sandbox its backend.
   sends them to that cloud provider. Text inside an image can try to instruct the
   model like any other content; what the model may do is still limited by grants.
 - **Documents in Chat:** only the owner attaches a document. The host checks its
-  size and file name extension, keeps the bytes in memory for at most ten
-  minutes, and hands them only to the app the owner's permission names, in a call
-  that states the file's SHA-256. The ledger records that hash, not the content.
+  size and file name extension and hands the bytes to the document app the owner's
+  permission names, in a call
+  that states the file's SHA-256. It keeps the file with the chat. The ledger records that hash, not the content.
   The host does not parse documents; the app does, and a hostile file meets
   whatever isolation that app has. Its text reaches the model as supplemental
   context for one message, so a document can try to instruct the model like any
   other content. Models and agents are never offered these capabilities. Kestral
   asks the app to delete the text with the chat, but cannot verify that it did.
+- **Files an app works with:** a tool that declares it can be given the files of a
+  chat by name. The model chooses the names. The host looks them up only in the
+  chat of the current turn, and only when Chat or that chat's identity is the
+  caller, so a model cannot name another chat and another app cannot ask for the
+  files. A permission for the tool therefore includes every file attached to a
+  chat that uses it. The Run records the names, not the content.
+- **Files an app creates:** the host checks name, type, count and size, stores each
+  file under its SHA-256, and records name and hash in the artifact, which has the
+  usual provenance. The caller learns names and sizes. Previews show only pictures
+  through an image element, which runs no scripts, and plain text; everything else
+  can only be downloaded. A created file can still be harmful once it is opened in
+  another program, like any download.
 - **Artifact snapshots:** handlers receive only a read-only snapshot resolver
   scoped to the exact artifact resource IDs authorized for that invocation.
   Query can list only metadata and provenance; read returns bounded content for

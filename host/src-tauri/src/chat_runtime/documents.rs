@@ -86,9 +86,11 @@ pub(super) async fn excerpts_for_message(
         let reader = with_kernel_blocking(host.kernel.clone(), {
             let (holder, app_id) = (holder.clone(), app_id.clone());
             move |kernel| {
-                Ok(readers(kernel, &holder)
+                let reader = readers(kernel, &holder)
                     .into_iter()
-                    .find(|reader| reader.app_id == app_id))
+                    .find(|reader| reader.app_id == app_id);
+                let usable_by_tool = !crate::app_files::tools(kernel, &holder).is_empty();
+                Ok(reader.map(|reader| (reader, usable_by_tool)))
             }
         })
         .await?;
@@ -99,7 +101,7 @@ pub(super) async fn excerpts_for_message(
             content_hash: content_hash.into(),
             namespaces: vec![],
         };
-        let Some(reader) = reader else {
+        let Some((reader, usable_by_tool)) = reader else {
             let outcome = ChatRecallOutcome::Failed {
                 reason: "it is not installed or not running, so the model did not see the attached documents".into(),
             };
@@ -144,6 +146,11 @@ pub(super) async fn excerpts_for_message(
                     if let Some(run_id) = &run_id {
                         let heading = if complete && memories.len() == sent {
                             "The complete readable text of the documents attached to this chat."
+                        } else if usable_by_tool {
+                            "The passages of the attached documents that best match this message. \
+                             The documents contain more text than this. If the answer is not here, or \
+                             needs a whole table, use a tool that takes attached files, or say that \
+                             these passages do not contain it."
                         } else {
                             "The passages of the attached documents that best match this message. \
                              The documents contain more text than this. If the answer is not here, say \

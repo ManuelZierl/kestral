@@ -754,7 +754,7 @@ or the only way to build a Kestral app.
 ### Current-conversation tool input
 
 A Chat tool that must be scoped to the active conversation can declare a
-required top-level string property with the host annotation:
+top-level string property with the host annotation:
 
 ```json
 {
@@ -766,12 +766,12 @@ required top-level string property with the host annotation:
 }
 ```
 
-The property must also appear in the capability schema's `required` array.
 Chat removes it from the model-visible tool schema and injects the active
 thread ID immediately before kernel input validation. A model-supplied value
 cannot override it. Delegated agent runs receive the same binding; callers
-without a current Chat conversation are not offered a capability that requires
-this input. The annotation is context binding, not authority: Chat still needs
+without a current Chat conversation, such as a routine, are not offered a
+capability that lists the property as `required`. When it is optional, they are
+offered the capability and the property is left out. The annotation is context binding, not authority: Chat still needs
 an approved grant for the capability.
 
 Extension contributions may be installed before their target app. They remain
@@ -1435,6 +1435,61 @@ and never offers them to a model or agent.
 Kestral accepts `.pdf`, `.docx`, `.xlsx`, `.csv`, `.md`, `.markdown` and `.txt`
 up to 32 MB. An error message is shown to the owner next to the file.
 
+### Files as input and output
+
+A capability of a package's own backend can work with files without a bridge of
+its own. Both markers go at the root of its input schema.
+
+```json
+{
+  "name": "convert",
+  "effect": "local-write",
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "files": {"type": "array", "maxItems": 4, "items": {"type": "string"},
+                "description": "Exact names of the files attached to this chat."},
+      "chat_thread_id": {"type": "string",
+                         "x-kestral-host-input": "current-chat-thread-id"}
+    },
+    "x-kestral-attached-files-v1": true,
+    "x-kestral-file-output-v1": true
+  }
+}
+```
+
+**`x-kestral-attached-files-v1`** hands over files the owner attached to the chat.
+
+- Declare `files` as an array of strings and `chat_thread_id` as shown. The model
+  gives the names it was told; if two files share one, it gets the newer.
+- Kestral removes `chat_thread_id` and adds the content as `_kestral.files`:
+  `[{"name": "…", "size_bytes": 3, "content_base64": "…"}]`, in the order of
+  `files`, up to 20 files and 6 MiB together. Wrong names and too many bytes fail the
+  call with a message for the model, before your backend runs.
+- Only Chat and the identity of that chat can hand over files. A call without
+  `files` works for any caller with a permission.
+- While Chat may call such a tool, owners can also attach JSON, TSV, ODS, XLS and
+  XML files, which no document app reads.
+
+**`x-kestral-file-output-v1`** turns files in the answer into an artifact.
+
+- Declare an artifact type; its schema has to accept your answer with `files` and
+  `record`. The artifact is named after the files.
+- Answer with a JSON object that has
+  `files: [{"name": "report.pdf", "mime_type": "application/pdf",
+  "content_base64": "…"}]`, up to 20 files and, because one answer carries them
+  all, about 6 MiB together. An empty list is fine. Names are file names without a path, and each only once.
+- An optional object `record` says how the files were made, such as a program or
+  the checksums of the input. The owner sees it; the caller does not.
+- The caller gets your answer with name, type and size of each file, but not the
+  content. Put what a model needs to know into other fields.
+- Chat and **Artifacts** show pictures, preview text and offer every file as a
+  download. Purging the artifact deletes the files.
+
+The [Analysis app](https://github.com/ManuelZierl/kestral/tree/main/apps/analysis)
+uses both.
+
 ### The Scoped Memory app
 
 Its SQLite FTS5 index stores a copy per namespace and artifact.
@@ -1489,8 +1544,9 @@ start child processes with `stdio: "inherit"`, because a piped call does not
 return and an ignored stream prevents the start. A payload or app-data directory
 that contains a symbolic link or junction is refused there.
 
-Kestral supplies the Node.js runtime for a sandboxed `agent-worker`. Bundle the
-worker's dependencies in the payload.
+Kestral supplies the Node.js runtime for a sandboxed `agent-worker` and for a
+sandboxed `mcp-stdio` backend with the command `node`, so owners need no Node.js of
+their own. It is version 22. Bundle all dependencies in the payload.
 
 If the sandbox is not available, activation or launch is refused with the
 reason; there is no fallback. Production packages using `"unsandboxed"` still

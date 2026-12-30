@@ -3,7 +3,11 @@ import type { ChatAttachment } from "$lib/api";
 export type AttachedDocument = Extract<ChatAttachment, { kind: "document" }>;
 export type AttachedImage = Extract<ChatAttachment, { kind: "image" }>;
 
-export const DOCUMENT_EXTENSIONS = [".pdf", ".docx", ".xlsx", ".csv", ".md", ".markdown", ".txt"];
+export type AttachedFile = Extract<ChatAttachment, { kind: "file" }>;
+
+export const DOCUMENT_EXTENSIONS = [
+  ".pdf", ".docx", ".xlsx", ".csv", ".md", ".markdown", ".txt", ".json", ".tsv", ".ods", ".xls", ".xml",
+];
 
 export function documentsOf(attachments: ChatAttachment[] = []): AttachedDocument[] {
   return attachments.filter((attachment) => attachment.kind === "document");
@@ -11,6 +15,10 @@ export function documentsOf(attachments: ChatAttachment[] = []): AttachedDocumen
 
 export function imagesOf(attachments: ChatAttachment[] = []): AttachedImage[] {
   return attachments.filter((attachment) => attachment.kind === "image");
+}
+
+export function filesOf(attachments: ChatAttachment[] = []): AttachedFile[] {
+  return attachments.filter((attachment) => attachment.kind === "file");
 }
 
 export function byteSize(bytes: number): string {

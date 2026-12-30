@@ -82,6 +82,8 @@ pub(crate) struct SurfaceFiles {
     held: Mutex<BTreeMap<SurfaceBinding, HeldFile>>,
     /// Documents on their way from Chat to the app that reads them.
     pub(crate) documents: crate::chat_documents::DocumentUploads,
+    /// Files attached to chats, and files that apps create.
+    pub(crate) app_files: crate::app_files::AppFiles,
 }
 
 impl SurfaceFiles {

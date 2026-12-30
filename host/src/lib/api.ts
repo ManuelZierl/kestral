@@ -11,6 +11,7 @@ import {
 } from "$lib/hostTransport";
 import type {
   ChatAttachment,
+  ArtifactFileContent,
   ChatAttachmentContent,
   ChatDocumentApp,
   ChatDocumentPart,
@@ -1629,8 +1630,9 @@ export const getChatDocumentProgress = (uploadId: string) =>
   invoke<ChatDocumentProgress | null>("get_chat_document_progress", { uploadId });
 export const cancelChatDocument = (uploadId: string) =>
   invoke<void>("cancel_chat_document", { uploadId });
-export const listChatDocumentApps = (threadId: string) =>
-  invoke<ChatDocumentApp[]>("list_chat_document_apps", { threadId });
+/** The app that a file with this name would go to. */
+export const getChatDocumentApp = (threadId: string, name: string) =>
+  invoke<ChatDocumentApp | null>("get_chat_document_app", { threadId, name });
 export const getChatImageInput = (threadId: string) =>
   invoke<ChatImageInput>("get_chat_image_input", { threadId });
 export const transcribeChatAudio = (provider: string, requestId: string, recording: {
@@ -1794,6 +1796,8 @@ export const validateExtensionContext = (
 export const listGrants = () => invoke<GrantView[]>("list_grants");
 export const ledgerRecords = () => invoke<LedgerRecord[]>("ledger_records");
 export const listArtifacts = () => invoke<Artifact[]>("list_artifacts");
+export const getArtifactFile = (artifactId: string, sha256: string) =>
+  invoke<ArtifactFileContent>("get_artifact_file", { artifactId, sha256 });
 export const purgeArtifact = (artifactId: string) => invoke<Artifact>("purge_artifact", { artifactId });
 export const artifactRetention = () => invoke<Record<string, number>>("artifact_retention");
 export const setArtifactRetention = (kind: string, days: number | null) =>

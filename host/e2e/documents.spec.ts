@@ -17,7 +17,7 @@ const shot = async (page: Page, name: string) => {
 
 test("documents are read by an app, sent with every question, and forgotten when removed", async ({ chat: page, kestral }) => {
   await attach(page, text("early.pdf", "x"));
-  await expect(attached(page).getByRole("alert")).toContainText("No installed app can read documents");
+  await expect(attached(page).getByRole("alert")).toContainText("No installed app can use this file");
   await expect(attached(page).getByRole("button", { name: "Open Apps" })).toBeVisible();
   await page.getByRole("button", { name: "Dismiss early.pdf" }).click();
 

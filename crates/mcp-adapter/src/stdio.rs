@@ -262,9 +262,9 @@ impl StdioTransport {
         payload_dir: &Path,
         data_dir: &Path,
     ) -> Result<Self, McpError> {
-        // Linux resolves commands from the mounted system runtime directories
-        // only. Elsewhere interpreters normally live outside the system
-        // directories, so the resolved executable itself becomes readable.
+        // Interpreters often live outside the system directories, so the
+        // resolved executable itself becomes readable. The Linux launcher does
+        // this where it is needed.
         let readable_files = if cfg!(target_os = "linux") {
             Vec::new()
         } else {

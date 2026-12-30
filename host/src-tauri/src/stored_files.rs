@@ -30,6 +30,14 @@ impl StoredFiles {
         }
     }
 
+    /// Files that apps created, which belong to artifacts.
+    pub(crate) fn of_artifacts(profile_root: &Path) -> Self {
+        Self {
+            root: Arc::new(profile_root.join(DIRECTORY).join("artifacts")),
+            changing: Arc::default(),
+        }
+    }
+
     fn change(&self) -> MutexGuard<'_, ()> {
         self.changing
             .lock()

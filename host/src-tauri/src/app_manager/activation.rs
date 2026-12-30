@@ -263,6 +263,14 @@ fn resolve_sandboxed_command(command: &str, payload_dir: &Path) -> Result<String
         }
     }
 
+    // Kestral ships Node, so a sandboxed app needs no installation of its own.
+    if command == "node" {
+        let node = crate::agent_worker_protocol::package_node()?;
+        if node.is_file() {
+            return Ok(node.to_string_lossy().to_string());
+        }
+    }
+
     for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
         for name in &probe_names {
             let resolved = dir.join(name);
@@ -441,6 +449,8 @@ fn handlers_for_capabilities(
             let name = &declaration.name;
             let memory = crate::memory_contract::enabled(&declaration.input_schema);
             let takes_file = crate::surface_files::enabled(&declaration.input_schema);
+            let takes_attached = crate::app_files::takes_attached(&declaration.input_schema);
+            let creates_files = crate::app_files::creates_files(&declaration.input_schema);
             let files = files.clone();
             let tool = name.to_string();
             let call = call.clone();
@@ -463,15 +473,24 @@ fn handlers_for_capabilities(
                 } else if takes_file {
                     bound = files.bind(&app_id, input, context)?;
                     &bound
+                } else if takes_attached {
+                    bound = files.app_files.bind(input, context)?;
+                    &bound
                 } else {
                     input
                 };
                 let result = call(&tool, arguments, context).map_err(HandlerFailure)?;
+                let (result, title, content) = if creates_files {
+                    let created = files.app_files.keep(result, context)?;
+                    (created.result, created.title, created.content)
+                } else {
+                    (result.clone(), None, result)
+                };
                 let artifacts = match &artifact_type {
                     Some(kind) => vec![ArtifactDraft {
                         artifact_type: kind.clone(),
-                        title: format!("{tool} result"),
-                        content: result.clone(),
+                        title: title.unwrap_or_else(|| format!("{tool} result")),
+                        content,
                     }],
                     None => Vec::new(),
                 };

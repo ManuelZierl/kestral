@@ -662,9 +662,14 @@ async fn dispatch(
             crate::cancel_chat_document(state!(), argument(&arguments, "uploadId")?);
             Ok(Value::Null)
         }
-        "list_chat_document_apps" => {
-            done!(crate::list_chat_document_apps(state!(), argument(&arguments, "threadId")?).await)
-        }
+        "get_chat_document_app" => done!(
+            crate::get_chat_document_app(
+                state!(),
+                argument(&arguments, "threadId")?,
+                argument(&arguments, "name")?,
+            )
+            .await
+        ),
         "cancel_chat_audio" => {
             done!(crate::cancel_chat_audio(state!(), argument(&arguments, "requestId")?).await)
         }
@@ -1000,6 +1005,14 @@ async fn dispatch(
         "purge_artifact" => {
             done!(crate::purge_artifact(state!(), argument(&arguments, "artifactId")?).await)
         }
+        "get_artifact_file" => done!(
+            crate::get_artifact_file(
+                state!(),
+                argument(&arguments, "artifactId")?,
+                argument(&arguments, "sha256")?,
+            )
+            .await
+        ),
         "list_app_artifacts" => done!(crate::list_app_artifacts(
             state!(),
             argument(&arguments, "appId")?
@@ -1317,8 +1330,9 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "put_chat_document_part"
         | "get_chat_document_progress"
         | "cancel_chat_document"
-        | "list_chat_document_apps"
+        | "get_chat_document_app"
         | "get_chat_attachment"
+        | "get_artifact_file"
         | "get_chat_prompt_preview"
         | "get_chat_request_status"
         | "get_chat_thread"

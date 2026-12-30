@@ -194,9 +194,8 @@ These limits apply to the optional Documents app (`apps/documents`).
   Documents shows only which step is running. A parser that has started
   cannot be cancelled; it finishes within its limits and its result is not
   indexed.
-- Chat keeps only what it needs to show an attached document, not the file. If
-  the document app is removed, its text goes with it and the file has to be
-  attached again. If that app is not running when a chat is deleted, Chat cannot
+- If the document app is removed, its text goes with it. Chat keeps the file but
+  does not hand it over again; attach it again. If that app is not running when a chat is deleted, Chat cannot
   have the text deleted; it stays in the app's own list.
 - Library search does not yet use the app settings that Kestral sends with each
   call. The excerpt-count budget therefore takes effect after the next indexing.
@@ -214,6 +213,23 @@ These limits apply to the optional Documents app (`apps/documents`).
   list them. Larger libraries, real documents and other models are untested.
   Kestral does not verify that a model quotes or attributes an excerpt
   correctly.
+
+## Created files
+
+These limits apply to the optional Analysis app (`apps/analysis`).
+
+- Programs are JavaScript. There is no Python and no library beyond charts, tables
+  and PDF. Whether a program answers the question depends on the model, and no
+  comparison of models was made.
+- Charts are SVG. There is no PNG, DOCX or PPTX output and no chart that a
+  spreadsheet program can edit. PDF fonts cover Latin, Greek and Cyrillic.
+- A program reads files attached to the current chat, not files from the File
+  Broker, attached images' text, or files that an earlier run created. Download
+  and attach those.
+- All files of one run travel through one message of the backend, so they are
+  limited to 5 MiB, and Kestral does not accept more than 6 MiB from any app.
+- Created files leave the workspace only through **Download**; there is no way to
+  write them to a folder on the host.
 
 ## Protocols and remote access
 

@@ -196,6 +196,16 @@ fn prepare(launch: &SandboxLaunch<'_>) -> Result<Command, McpError> {
             .map_err(|error| McpError::Transport(format!("resolve sandbox file: {error}")))?;
         cmd.arg("--ro-bind").arg(source).arg(file);
     }
+    // An interpreter outside the system directories is readable on its own.
+    let command = relocate(launch.command);
+    let elsewhere = command.is_absolute()
+        && command == Path::new(launch.command)
+        && !RUNTIME_DIRS.iter().any(|dir| command.starts_with(dir));
+    if elsewhere && !launch.readable_files.contains(&command) {
+        let source = fs::canonicalize(&command)
+            .map_err(|error| McpError::Transport(format!("resolve sandbox command: {error}")))?;
+        cmd.arg("--ro-bind").arg(source).arg(&command);
+    }
     if let Some(payload) = &payload {
         cmd.arg("--ro-bind").arg(payload).arg(PAYLOAD).args([
             "--setenv",
@@ -216,7 +226,7 @@ fn prepare(launch: &SandboxLaunch<'_>) -> Result<Command, McpError> {
         "/",
         "--",
     ])
-    .arg(relocate(launch.command))
+    .arg(command)
     .args(launch.args.iter().map(|arg| relocate(arg)));
     Ok(cmd)
 }

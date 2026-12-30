@@ -429,28 +429,34 @@ pub(crate) fn references(attachments: &[ChatAttachment]) -> Vec<ChatImage> {
                 mime_type: mime_type.clone(),
                 data: format!("{REFERENCE}{sha256}"),
             }),
-            ChatAttachment::Document { .. } => None,
+            ChatAttachment::Document { .. } | ChatAttachment::File { .. } => None,
         })
         .collect()
 }
 
 /// The text of a message as the model reads it. It names the documents, whose
-/// passages arrive separately.
+/// passages arrive separately, and the files that only a tool can use.
 pub(crate) fn with_document_names(text: &str, attachments: &[ChatAttachment]) -> String {
-    let names: Vec<_> = attachments
-        .iter()
-        .filter(|attachment| !attachment.is_image())
-        .map(ChatAttachment::name)
-        .collect();
-    if names.is_empty() {
-        return text.to_owned();
+    let names = |wanted: fn(&ChatAttachment) -> bool| {
+        let names: Vec<_> = attachments
+            .iter()
+            .filter(|attachment| wanted(attachment))
+            .map(ChatAttachment::name)
+            .collect();
+        (!names.is_empty()).then(|| names.join(", "))
+    };
+    let mut text = text.to_owned();
+    if let Some(names) = names(|attachment| matches!(attachment, ChatAttachment::Document { .. })) {
+        text += &format!(
+            "\n\n[attached documents: {names}. The host supplies their text; no tool is needed to read them.]"
+        );
     }
-    format!(
-        "{text}\n\n[attached documents: {}. The host supplies their text; no tool is needed to read them.]",
-        names.join(", ")
-    )
-        .trim_start()
-        .to_owned()
+    if let Some(names) = names(|attachment| matches!(attachment, ChatAttachment::File { .. })) {
+        text += &format!(
+            "\n\n[attached files: {names}. You do not see their content. A tool that takes attached files gets them by these names.]"
+        );
+    }
+    text.trim_start().to_owned()
 }
 
 /// Told to the model, which would otherwise answer as if it still saw them.

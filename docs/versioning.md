@@ -282,7 +282,10 @@ deleted. A missing file does not make a chat unreadable: the image is shown as
 unavailable, and the model is told that it could not be sent.
 An attached document is stored as SHA-256, name, size, the app that keeps its
 text with that app's document ID, a short preview and the parts it could not
-read. The document itself is not in the profile's Chat files.
+read. Any other attached file is stored as SHA-256, name and size.
+Files that apps created are in `stored-files/artifacts/`, named the same way. The
+artifact holds name, type, size and SHA-256. A file that no artifact and no active
+Run refers to is deleted at startup and after a purge.
 A composition receipt may also list what memory and document apps contributed to
 the message; the list is left out while it is empty, with the same effect on
 older versions.

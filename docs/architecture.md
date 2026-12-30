@@ -399,6 +399,11 @@ interface and separately expose capabilities that Chat or other granted callers
 can use. Extension points add contextual presentation; they do not turn Chat
 into the host's product ontology.
 
+Calculations and file creation are external app concerns too. A tool can declare
+that it takes files attached to the current chat, or that its result contains
+files. The host moves the bytes between its file store and the app's backend; Runs
+and artifacts carry names and hashes. Kestral itself runs no model-written code.
+
 Transcription and speech synthesis are external app concerns. Chat's composer
 offers optional dictation: after an explicit **Dictate**, it records one bounded
 clip and sends it as ordinary capability input to a granted `speech.transcribe`
