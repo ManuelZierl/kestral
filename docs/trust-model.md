@@ -212,6 +212,13 @@ authority. A sandboxed app surface does not sandbox its backend.
   again before then without another press. App frames have an opaque origin and
   an empty `allow` attribute, and the webviews refused them even while the
   shell's permission was armed. In a browser, the browser owns the permission.
+- **Reading aloud:** pressing **Read aloud** sends the text of that reply, in
+  parts, to the app that holds `speech.synthesize`, and a longer piece of the same
+  reply so that it can tell the language. The app's own setting decides where the
+  text goes from there. Only the owner's press starts it: Chat never offers the
+  capability to a model or an agent, and nothing is read automatically. The audio
+  stays in the memory of the page until its part is over, and the Run keeps only
+  the input's and the result's digest.
 - **Chat message presenters:** a `message-presentation` surface renders
   app-authored content *in place of* the assistant answer. Kestral does not
   check that this content faithfully represents the answer: a presenter can

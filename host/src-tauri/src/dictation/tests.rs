@@ -1,18 +1,21 @@
 use super::*;
+use crate::chat_app::chat_app_id;
 use crate::chat_app::install_chat_app;
 use crate::tests::{
     build_test_host, failing_kernel, install_counted_provider, install_holder, startup_test_dir,
     FailAt, FailingStore, INJECTED_FAILURE,
 };
 use crate::Host;
+use app_host_kernel::ids::CapabilityName;
 use app_host_kernel::invocation::{CapabilityHandler, CapabilityOutcome, HandlerFailure};
 use app_host_kernel::manifest::{seal, AppManifest, GrantRequest};
 use app_host_kernel::primitives::capability::{CapabilityDeclaration, CapabilityEffect};
-use app_host_kernel::primitives::grant::{GrantCondition, GrantDuration, GrantScope};
+use app_host_kernel::primitives::grant::{DataScope, GrantCondition, GrantDuration, GrantScope};
+use app_host_kernel::primitives::run::{Initiator, RunTerminalState};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
-use std::sync::{mpsc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 
 const PROVIDER: &str = "com.example.speech";
@@ -105,7 +108,7 @@ fn transcribe_with(
     recording: Recording,
 ) -> Result<String, String> {
     transcribe(
-        host.dictation.clone(),
+        &host.dictation,
         AppId::new(PROVIDER),
         request_id.into(),
         recording,
@@ -179,10 +182,10 @@ fn invalid_recordings_and_request_ids_never_reach_the_provider() {
     for request_id in [String::new(), "x".repeat(129)] {
         assert_eq!(
             transcribe_with(&host, &request_id, recording()).unwrap_err(),
-            "Invalid dictation request ID"
+            "Invalid request ID"
         );
     }
-    assert!(host.dictation.active.lock().unwrap().is_none());
+    assert!(host.dictation.active().is_empty());
 }
 
 #[test]
@@ -194,7 +197,7 @@ fn completed_transcript_is_trimmed_and_releases_the_active_slot() {
         transcribe_with(&host, "clip", recording()).unwrap(),
         "hello world"
     );
-    assert!(host.dictation.active.lock().unwrap().is_none());
+    assert!(host.dictation.active().is_empty());
     assert_eq!(
         transcribe_with(&host, "next", recording()).unwrap(),
         "hello world"
@@ -233,14 +236,14 @@ fn a_second_transcription_is_refused_while_one_is_active() {
             )
             .unwrap()
     };
-    *host.dictation.active.lock().unwrap() = Some(("first".into(), run.clone()));
+    host.dictation.occupy("first", run.clone());
     assert_eq!(
         transcribe_with(&host, "second", recording()).unwrap_err(),
         "Another transcription is already running"
     );
     assert_eq!(
-        host.dictation.active.lock().unwrap().as_ref(),
-        Some(&("first".to_string(), run))
+        host.dictation.active(),
+        std::collections::HashMap::from([("first".to_string(), run)])
     );
 }
 
@@ -253,7 +256,7 @@ fn missing_grant_maps_to_a_refusal() {
         transcribe_with(&host, "clip", recording()).unwrap_err(),
         "Transcription was refused or cancelled"
     );
-    assert!(host.dictation.active.lock().unwrap().is_none());
+    assert!(host.dictation.active().is_empty());
 }
 
 #[test]
@@ -263,7 +266,7 @@ fn provider_failure_is_returned_and_releases_the_active_slot() {
     });
     let error = transcribe_with(&host, "clip", recording()).unwrap_err();
     assert!(error.contains("speech server unavailable"), "{error}");
-    assert!(host.dictation.active.lock().unwrap().is_none());
+    assert!(host.dictation.active().is_empty());
 }
 
 #[test]
@@ -283,24 +286,13 @@ fn cancel_stops_only_the_matching_request() {
             thread::spawn(move || transcribe_with(&host, "clip", recording()))
         };
         wait_started.recv().unwrap();
-        let run = host
-            .dictation
-            .active
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .1
-            .clone();
-        cancel(
-            &host.dictation,
-            &mut host.kernel.lock().unwrap(),
-            request_id,
-        )
-        .unwrap();
+        let run = host.dictation.active()["clip"].clone();
+        host.dictation
+            .cancel(&mut host.kernel.lock().unwrap(), request_id)
+            .unwrap();
         release.send(()).unwrap();
         let result = worker.join().unwrap();
-        assert!(host.dictation.active.lock().unwrap().is_none());
+        assert!(host.dictation.active().is_empty());
         let terminal = host
             .kernel
             .lock()
@@ -351,18 +343,13 @@ fn recording_failure_says_whether_audio_reached_the_provider() {
         }))
         .unwrap();
 
-        let error = transcribe(
-            host.dictation.clone(),
-            provider,
-            "request-1".into(),
-            recording,
-        )
-        .unwrap_err();
+        let error =
+            transcribe(&host.dictation, provider, "request-1".into(), recording).unwrap_err();
 
         assert!(error.contains(INJECTED_FAILURE), "{error}");
         assert_eq!(error.contains("may have executed"), dispatched, "{error}");
         assert_eq!(calls.load(Ordering::SeqCst), usize::from(dispatched));
-        assert!(host.dictation.active.lock().unwrap().is_none());
+        assert!(host.dictation.active().is_empty());
         assert!(host.kernel.try_lock().is_ok());
         drop(host);
         let _ = std::fs::remove_dir_all(path);

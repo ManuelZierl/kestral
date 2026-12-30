@@ -402,8 +402,11 @@ into the host's product ontology.
 Transcription and speech synthesis are external app concerns. Chat's composer
 offers optional dictation: after an explicit **Dictate**, it records one bounded
 clip and sends it as ordinary capability input to a granted `speech.transcribe`
-provider through the action path, as a Chat-initiated Run. Kestral bundles no
-transcription or Media app, and app surfaces receive no microphone access. A
+provider through the action path, as a Chat-initiated Run. **Read aloud** on a
+reply works the same way: Chat turns the reply into short plain-text parts, sends
+them one after the other to a granted `speech.synthesize` provider and plays the
+returned audio, which nothing stores. No model or agent can call either
+capability. Kestral bundles no transcription, speech or Media app, and app surfaces receive no microphone access. A
 future external Media app must own its capture and processing flow through
 explicit app contracts; it cannot inherit device authority from Chat or bypass
 the sandbox and capability boundaries.
@@ -602,7 +605,7 @@ was consumed also requires restart. The previous durable snapshot remains
 authoritative, but Kestral cannot safely replay the external effect or user
 decision merely to recreate its missing terminal record.
 
-Chat, agent tool calls, surface actions, dictation, and the MCP gateway run
+Chat, agent tool calls, surface actions, dictation, reading aloud, and the MCP gateway run
 invocations through one host executor and report recording failures the same
 way. A failure before dispatch is an ordinary error: provider code did not run.
 A failure after dispatch, including a failure to close the Run, says the action

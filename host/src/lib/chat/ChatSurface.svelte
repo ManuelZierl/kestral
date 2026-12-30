@@ -27,6 +27,8 @@
   import { DOCUMENT_EXTENSIONS } from "$lib/chat/documents";
   import { IMAGE_TYPES, isImageFile } from "$lib/chat/images";
   import Dictation from "$lib/chat/Dictation.svelte";
+  import ReadAloudBar from "$lib/chat/ReadAloudBar.svelte";
+  import { readAloud, reading, stopReading } from "$lib/stores/readAloud";
   import { newChatEngine, setNewChatEngine } from "$lib/stores/newChatEngine";
   import {
     attachChatReadingObserver,
@@ -101,6 +103,8 @@
   let sendErrorIdentity = $state<string | null>(null);
   let availableTools = $state<CapabilityUseView[]>([]);
   let speechProviders = $state<CapabilityUseView[]>([]);
+  /** The app that reads messages aloud. */
+  let voiceProvider = $state<string>();
   let toolsError = $state<string | null>(null);
   let toolsOpen = $state(false);
   let modelContextOpen = $state(false);
@@ -165,6 +169,12 @@
     choices.invalidate();
     tools.invalidate();
   }
+  // Leaving the chat ends it, so there is never a voice without its controls.
+  onDestroy(stopReading);
+  $effect(() => {
+    if ($reading && $reading.threadId !== $activeChatThread?.id) stopReading();
+  });
+
   onDestroy(() => {
     invalidateConfiguration();
     promptPreviewRequest.invalidate();
@@ -484,6 +494,7 @@
     } else {
       availableTools = [];
       speechProviders = [];
+      voiceProvider = undefined;
       availableProfiles = [];
       availableModelProfiles = [];
       availableAgentEngines = [];
@@ -576,9 +587,11 @@
       const chatTools =
         holder === "chat" ? result : await retryKernelBusy(() => availableCapabilitiesFor("chat"), current);
       if (!current() || holder !== threadPrincipal()) return;
-      speechProviders = chatTools.filter(tool => tool.capability === "speech.transcribe" &&
+      const speech = (capability: string) => chatTools.filter(tool => tool.capability === capability &&
         tool.authorizations.some(grant => grant.data_scope.kind === "none"));
-      availableTools = result.filter(tool => tool.capability !== "speech.transcribe");
+      speechProviders = speech("speech.transcribe");
+      voiceProvider = speech("speech.synthesize")[0]?.provider_app_id;
+      availableTools = result.filter(tool => !["speech.transcribe", "speech.synthesize"].includes(tool.capability));
       toolsError = null;
     } catch (error) {
       if (!current()) return;
@@ -1567,6 +1580,12 @@
                       && messageIndex === ($activeChatThread?.messages.length ?? 0) - 1
                       ? () => void sendAgain("Continue from where you stopped.")
                       : undefined}
+                    beingRead={$reading?.messageId === message.id}
+                    onReadAloud={$reading?.messageId === message.id
+                      ? stopReading
+                      : voiceProvider && message.role === "assistant" && message.status === "completed" && message.text.trim()
+                        ? () => readAloud(voiceProvider!, $activeChatThread?.id ?? "", message)
+                        : undefined}
                   />
                   {#if message.role === "user"}
                     {@const receipt = receiptFor(message)}
@@ -1708,6 +1727,7 @@
           {/each}
         </div>
       {/if}
+      {#if $reading}<ReadAloudBar reading={$reading} />{/if}
       {#if composerThreadId && $activeChatThread}
         <ComposerImages
           thread={$activeChatThread}

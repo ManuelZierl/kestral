@@ -1143,6 +1143,21 @@ audio: `speech.transcribe` is never offered to Chat's model or a delegated
 agent as a tool. Request `requires-approval` and describe in the capability
 where audio is sent.
 
+### Speech synthesis providers
+
+Chat shows **Read aloud** on completed replies when it holds an app's
+`speech.synthesize` capability under a grant with data scope `none`; with several
+such apps it uses the first. For each part of the reply the host invokes it as
+Chat with exactly `text` (plain text, at most 1,000 characters) and `sample` (up
+to 2,000 characters of the same reply, for detecting its language). The result
+must contain exactly `mime_type` (`audio/wav`, `audio/mpeg`, `audio/ogg`,
+`audio/flac` or `audio/mp4`) and `audio_base64` (standard base64, at most 7 MiB).
+At most two parts are requested ahead, each within 90 seconds, and a part the
+owner no longer wants is cancelled. The capability is never offered to a model or
+agent. The press on **Read aloud** is the owner's decision, so request `silent`:
+any other condition interrupts every part. State in the capability's description
+or settings where the text is sent.
+
 ### Search source citations
 
 Chat renders **Retrieved sources** from `web-sources` artifacts attached to an

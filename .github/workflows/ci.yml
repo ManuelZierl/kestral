@@ -68,7 +68,7 @@ jobs:
           - os: ubuntu-22.04
             apps: ""
           - os: windows-latest
-            apps: antigravity daily-review dictation documents goal-chat hindsight-memory scoped-memory web-search
+            apps: antigravity daily-review dictation documents goal-chat hindsight-memory read-aloud scoped-memory web-search
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6

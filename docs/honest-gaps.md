@@ -307,7 +307,7 @@ These limits apply to the optional Documents app (`apps/documents`).
   `small`) and synthetic German and English speech, not with a human voice.
 - Chat dictation records a bounded clip only after **Dictate** and sends it to
   a granted `speech.transcribe` provider app; Kestral bundles no transcription
-  engine, speech synthesis, or playback. Capture is checked automatically in
+  or speech engine. Capture is checked automatically in
   Chromium, WebView2 and WebKitGTK, but only with synthetic microphones and a
   fake speech server: no physical microphone, no iOS Safari or Android Chrome,
   and no Firefox or macOS. WebKitGTK also offers AAC in MP4 but recorded empty
@@ -318,6 +318,12 @@ These limits apply to the optional Documents app (`apps/documents`).
   surfaces have no microphone authority. A future device contract must preserve
   visible activation, cancellation, attribution, bounded retention, and
   explicit provider egress rather than widening Chat's path.
+- **Read aloud** was tried with Piper 1.9.3 and one German and one English voice,
+  whose output a speech recognizer understood, and in Chromium only. The
+  OpenAI-compatible path was checked against a fake server. Playback on an
+  iPhone, with a locked screen or in the background, was not checked, nor in the
+  desktop webviews. The language is guessed from frequent words, so a very short
+  message can get the wrong voice.
 - Reading-opportunity observation is a coarse upper bound and has real blind
   spots. It cannot observe a response reached through a screen reader, a
   reader-mode view, or any path that does not scroll it through Chat's own log,

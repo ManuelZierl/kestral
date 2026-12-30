@@ -154,10 +154,10 @@ pub(crate) fn prepare_chat_message_with_prompt_for_consumer(
     let mut available = kernel
         .available_capabilities_for(&consumer_app_id)
         .map_err(|error| format!("capability introspection failed: {error}"))?;
-    // Audio comes only from the owner's composer, never model-generated arguments.
+    // Dictation and reading aloud belong to the owner, never to generated arguments.
     // Recall and attached documents are handled by Chat itself.
     available.retain(|view| {
-        view.capability.as_str() != crate::dictation::CAPABILITY
+        !crate::owner_calls::only_for_owner(view.capability.as_str())
             && !crate::memory_contract::only_for_chat(view.capability.as_str())
     });
     crate::permissions_app::contextualize_tools(kernel, &consumer_app_id, &mut available)?;

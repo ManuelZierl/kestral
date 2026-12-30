@@ -73,6 +73,9 @@
     onRetry?: () => void;
     onEdit?: () => void;
     onContinue?: () => void;
+    /** Starts or stops reading this message aloud. */
+    onReadAloud?: () => void;
+    beingRead?: boolean;
     /// Chat's single observation controller. A message registers its rendered
     /// body and forwards the aggregates it receives to the asking extension;
     /// it never observes anything itself.
@@ -105,6 +108,8 @@
     onRetry,
     onEdit,
     onContinue,
+    onReadAloud,
+    beingRead = false,
     incompleteNote = null,
     readingObservation,
   }: Props = $props();
@@ -788,7 +793,7 @@
         <button type="button" class="artifact-link" onclick={() => openActivity(runId)}>View activity in System</button>
       {/if}
 
-      {#if copyable || onRetry || onEdit || onContinue}
+      {#if copyable || onRetry || onEdit || onContinue || onReadAloud}
         <div class="message-actions">
           {#if onRetry}
             <button type="button" title="Sends your message again. Actions the earlier attempt already ran are not undone." onclick={onRetry}>Retry</button>
@@ -803,6 +808,9 @@
             <button type="button" aria-label="Copy message" onclick={() => void copyMessage()}>
               {copyState === "copied" ? "Copied" : copyState === "failed" ? "Copy failed" : "Copy"}
             </button>
+          {/if}
+          {#if onReadAloud}
+            <button type="button" onclick={onReadAloud}>{beingRead ? "Stop reading" : "Read aloud"}</button>
           {/if}
         </div>
       {/if}

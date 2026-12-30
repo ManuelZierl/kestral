@@ -59,6 +59,7 @@ mod microphone;
 mod node_worker;
 mod startup;
 use startup::Startup;
+mod owner_calls;
 mod permissions_app;
 mod portable;
 mod profile_migration;
@@ -67,6 +68,7 @@ pub mod package;
 pub(crate) mod profiles;
 mod provider_settings;
 pub mod publisher_trust;
+mod read_aloud;
 pub mod remote_api;
 mod remote_auth;
 mod routines;
@@ -155,7 +157,8 @@ pub(crate) struct Host {
     /// and startup see the whole Host.
     chat: Arc<chat_runtime::ChatHost>,
     routines: Arc<routines::RoutineHost>,
-    dictation: Arc<dictation::DictationHost>,
+    dictation: Arc<owner_calls::OwnerCalls>,
+    read_aloud: Arc<owner_calls::OwnerCalls>,
     pub(crate) identities: Arc<identities::IdentityHost>,
     lifecycle: Arc<app_lifecycle::LifecycleHost>,
     kernel: Arc<Mutex<Kernel>>,
@@ -1931,7 +1934,7 @@ async fn transcribe_chat_audio(
 ) -> Result<String, String> {
     let host = host.dictation.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        dictation::transcribe(host, provider, request_id, recording)
+        dictation::transcribe(&host, provider, request_id, recording)
     })
     .await
     .map_err(|error| format!("Transcription task failed: {error}"))?
@@ -1941,7 +1944,31 @@ async fn transcribe_chat_audio(
 async fn cancel_chat_audio(host: HostState<'_>, request_id: String) -> Result<(), String> {
     let owner = host.dictation.clone();
     with_kernel_blocking(host.kernel.clone(), move |kernel| {
-        dictation::cancel(&owner, kernel, &request_id)
+        owner.cancel(kernel, &request_id)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn synthesize_chat_speech(
+    host: HostState<'_>,
+    provider: AppId,
+    request_id: String,
+    part: read_aloud::SpeechPart,
+) -> Result<read_aloud::SpeechAudio, String> {
+    let calls = host.read_aloud.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        read_aloud::synthesize(&calls, provider, request_id, part)
+    })
+    .await
+    .map_err(|error| format!("Reading aloud failed: {error}"))?
+}
+
+#[tauri::command]
+async fn cancel_chat_speech(host: HostState<'_>, request_id: String) -> Result<(), String> {
+    let calls = host.read_aloud.clone();
+    with_kernel_blocking(host.kernel.clone(), move |kernel| {
+        calls.cancel(kernel, &request_id)
     })
     .await
 }
@@ -2566,10 +2593,11 @@ fn build_host_with_lock(
             app_files: surface_files.clone(),
         }),
         routines: routines.clone(),
-        dictation: Arc::new(dictation::DictationHost {
-            kernel: kernel.clone(),
-            active: Mutex::new(None),
-        }),
+        dictation: Arc::new(owner_calls::OwnerCalls::new(kernel.clone(), 1)),
+        read_aloud: Arc::new(owner_calls::OwnerCalls::new(
+            kernel.clone(),
+            read_aloud::MAX_PARTS,
+        )),
         lifecycle: Arc::new(app_lifecycle::LifecycleHost {
             kernel: kernel.clone(),
             kernel_invoker,
@@ -2785,6 +2813,8 @@ pub fn run() {
             cancel_chat_document,
             list_chat_document_apps,
             cancel_chat_audio,
+            synthesize_chat_speech,
+            cancel_chat_speech,
             cancel_llm_oauth,
             cancel_surface_action,
             compare_and_update_app_config,

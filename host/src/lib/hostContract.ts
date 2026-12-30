@@ -65,6 +65,11 @@ export interface HostCommands {
     result: void;
     refreshes: ["artifacts", "chat", "records"];
   };
+  cancel_chat_speech: {
+    args: { requestId: string };
+    result: void;
+    refreshes: ["artifacts", "records"];
+  };
   cancel_llm_oauth: {
     args: { sessionId: string };
     result: void;
@@ -645,6 +650,11 @@ export interface HostCommands {
     args: { artifactId: string };
     result: PermissionProposalSubmission;
     refreshes: ["grants", "records"];
+  };
+  synthesize_chat_speech: {
+    args: { provider: string; requestId: string; part: SpeechPart };
+    result: SpeechAudio;
+    refreshes: ["artifacts", "records"];
   };
   test_connector_config: {
     args: { connectorId: string };
@@ -2340,6 +2350,16 @@ export interface SkillDeclaration {
   name: string;
   description: string;
   instructions: string;
+}
+
+export interface SpeechAudio {
+  mime_type: string;
+  audio_base64: string;
+}
+
+export interface SpeechPart {
+  text: string;
+  sample: string;
 }
 
 export type StoredEntry =

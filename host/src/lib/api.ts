@@ -15,6 +15,7 @@ import type {
   ChatDocumentApp,
   ChatDocumentPart,
   ChatDocumentProgress,
+  SpeechAudio,
   ChatImageInput,
   ChatImagePart,
   ChatImageUpload,
@@ -39,6 +40,7 @@ export { invoke };
 export type {
   ChatAttachment,
   ChatDocumentProgress,
+  SpeechAudio,
   ChatImageInput,
   ChatRecallReceipt,
   FileReadFacts,
@@ -1634,6 +1636,9 @@ export const transcribeChatAudio = (provider: string, requestId: string, recordi
   audio_base64: string; mime_type: string; language: string;
 }) => invoke<string>("transcribe_chat_audio", { provider, requestId, recording });
 export const cancelChatAudio = (requestId: string) => invoke<void>("cancel_chat_audio", { requestId });
+export const synthesizeChatSpeech = (provider: string, requestId: string, part: { text: string; sample: string }) =>
+  invoke<SpeechAudio>("synthesize_chat_speech", { provider, requestId, part });
+export const cancelChatSpeech = (requestId: string) => invoke<void>("cancel_chat_speech", { requestId });
 export const cancelChatMessage = (threadId: string) =>
   invoke<void>("cancel_chat_message", { threadId });
 export const listApps = () => invoke<InstalledApp[]>("list_apps");

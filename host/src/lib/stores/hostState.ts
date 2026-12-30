@@ -1,3 +1,4 @@
+import { stopReading } from "$lib/stores/readAloud";
 import { HostUnreachableError, isKernelBusy } from "$lib/commandError";
 import type { HostStateChanged } from "$lib/hostContract";
 import { get, writable } from "svelte/store";
@@ -265,6 +266,7 @@ export function disconnectWorkspace() {
   resetChatThreads();
   resetDocumentUploads();
   resetImageUploads();
+  stopReading();
   resetApps();
   resetArtifacts();
   resetGrants();

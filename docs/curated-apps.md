@@ -41,6 +41,7 @@ the full authority of your operating-system account outside Kestral's grants.
 | Daily Review | Keep daily notes and nested tasks, with optional AI suggestions to review. | [apps/daily-review](https://github.com/ManuelZierl/kestral/tree/main/apps/daily-review) |
 | Web Search | Search Wikipedia, Stack Overflow or your own SearXNG instance from Chat. | [apps/web-search](https://github.com/ManuelZierl/kestral/tree/main/apps/web-search) |
 | Local Dictation | Turn recordings from Chat into text with a speech server on the same host. | [apps/dictation](https://github.com/ManuelZierl/kestral/tree/main/apps/dictation) |
+| Read Aloud | Listen to replies in Chat through a speech server you run or choose. | [apps/read-aloud](https://github.com/ManuelZierl/kestral/tree/main/apps/read-aloud) |
 | Scoped Memory | Recall artifact copies that you approved one by one. | [apps/scoped-memory](https://github.com/ManuelZierl/kestral/tree/main/apps/scoped-memory) |
 | Hindsight Memory | Durable memory for Chat through a [Hindsight](https://github.com/hindsightai/hindsight) server you run. | [apps/hindsight-memory](https://github.com/ManuelZierl/kestral/tree/main/apps/hindsight-memory) |
 

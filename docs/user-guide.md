@@ -507,6 +507,41 @@ threads discards the clip. Cancellation cannot undo already transmitted
 audio. The host records the Run and input digest; trusted approval may show
 a bounded preview of encoded audio.
 
+### Listen to a message
+
+The [Read Aloud app](https://github.com/ManuelZierl/kestral/tree/main/apps/read-aloud)
+adds **Read aloud** to completed replies. It needs Node.js 22 on the Kestral host
+and a speech server. The default is [Piper](https://github.com/OHF-Voice/piper1-gpl),
+which runs on an ordinary CPU. Set it up once on the host:
+
+```sh
+pip install "piper-tts[http]"
+python -m piper.download_voices en_US-lessac-medium de_DE-thorsten-medium
+python -m piper.http_server --host 127.0.0.1 --port 5000 -m en_US-lessac-medium
+```
+
+Keep `--host 127.0.0.1`: without it Piper answers everyone on your network. Then
+install the app through **Apps → Install an app → Public Git URL** with
+`https://github.com/ManuelZierl/kestral/tree/main/apps/read-aloud`, review its
+unsandboxed authority and grant Chat the permission it asks for.
+
+- **Read aloud** starts with the first sentences while the rest is prepared.
+  Headings, lists and tables are read as sentences, links by their name. Code is
+  left out, and the player says so.
+- Above the message box you can pause, move to another part, change the speed or
+  stop. Opening another chat or leaving **Chat** stops it too.
+- With Piper, the app picks an installed voice in the language of the message. It
+  recognizes German, English, French, Spanish, Italian, Portuguese and Dutch;
+  otherwise it uses the server's default voice. Enter a **Voice** in the app's
+  settings to always use that one.
+- Nothing is read automatically, and Kestral stores no audio.
+
+The app's settings also accept any server that offers the OpenAI-compatible
+`/audio/speech`, with its address, voice, model and API key. For an address that
+is not the Kestral host you must turn on **Send messages to another computer** and
+use `https://`: the text of every reply you listen to then leaves your device, and
+that provider's terms decide what happens to it.
+
 ### Optional web search
 
 The [Web Search app](https://github.com/ManuelZierl/kestral/tree/main/apps/web-search)

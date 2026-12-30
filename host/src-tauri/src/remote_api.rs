@@ -588,6 +588,18 @@ async fn dispatch(
             )
             .await
         ),
+        "synthesize_chat_speech" => done!(
+            crate::synthesize_chat_speech(
+                state!(),
+                argument(&arguments, "provider")?,
+                argument(&arguments, "requestId")?,
+                argument(&arguments, "part")?
+            )
+            .await
+        ),
+        "cancel_chat_speech" => {
+            done!(crate::cancel_chat_speech(state!(), argument(&arguments, "requestId")?).await)
+        }
         "put_chat_image_part" => done!(
             crate::put_chat_image_part(
                 state!(),
@@ -1240,7 +1252,10 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         "delete_routine" => Some(&["records", "routines"]),
         "set_routine_paused" => Some(&["routines"]),
         "test_routine" | "resolve_routine_approval" => Some(&["artifacts", "records", "routines"]),
-        "transcribe_chat_audio" | "cancel_chat_audio" => Some(&["artifacts", "records"]),
+        "transcribe_chat_audio"
+        | "cancel_chat_audio"
+        | "synthesize_chat_speech"
+        | "cancel_chat_speech" => Some(&["artifacts", "records"]),
         "update_host_config"
         | "update_app_config"
         | "compare_and_update_app_config"
@@ -1888,6 +1903,7 @@ async fn route_request(
             | "resolve_install_approval"
             | "cancel_chat_message"
             | "cancel_chat_audio"
+            | "cancel_chat_speech"
             | "resolve_llm_oauth_prompt"
             | "cancel_llm_oauth"
             | "cancel_mcp_connect"
