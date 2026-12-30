@@ -9,21 +9,26 @@
   }
   let { recalls, permissionHolder }: Props = $props();
 
-  function summary({ app_name, outcome }: ChatRecallReceipt): string {
+  function summary({ app_name, outcome, documents }: ChatRecallReceipt): string {
     switch (outcome.kind) {
       case "used": {
         const count = outcome.memories.length;
+        if (documents) return `${count} ${count === 1 ? "passage" : "passages"} from your documents used`;
         if (count === 0) return `${app_name} found no related memories`;
         return `${count} ${count === 1 ? "memory" : "memories"} from ${app_name} used`;
       }
       case "skipped":
         return `${app_name} was not used: ${outcome.reason}`;
       case "not-allowed":
-        return `Answered without ${app_name}: it has no permission for automatic recall here`;
+        return documents
+          ? `Answered without your documents: ${app_name} has no permission for this chat`
+          : `Answered without ${app_name}: it has no permission for automatic recall here`;
       case "timed-out":
-        return `Answered without ${app_name}: it did not answer in time`;
+        return `Answered without ${documents ? "your documents" : app_name}: ${documents ? app_name : "it"} did not answer in time`;
       case "failed":
-        return `Answered without ${app_name}: ${outcome.reason}`;
+        return documents
+          ? `Answered without your documents. ${app_name}: ${outcome.reason}`
+          : `Answered without ${app_name}: ${outcome.reason}`;
     }
   }
 
@@ -38,7 +43,7 @@
 {/snippet}
 
 <div class="recalls">
-  {#each recalls as receipt (`${receipt.app_id}/${receipt.namespace}`)}
+  {#each recalls as receipt (`${receipt.app_id}/${receipt.namespace}/${receipt.documents}`)}
     {#if receipt.outcome.kind === "used" && receipt.outcome.memories.length > 0}
       <details>
         <summary>{summary(receipt)}</summary>
@@ -48,7 +53,8 @@
           {/each}
         </ul>
         <p class="source">
-          The model received these with your message. To correct or forget one, open {receipt.app_name}.
+          The model received these with your message.
+          {#if !receipt.documents}To correct or forget one, open {receipt.app_name}.{/if}
         </p>
         {@render run(receipt.run_id)}
       </details>
@@ -91,6 +97,8 @@
   }
   ul {
     display: grid;
+    max-height: min(24rem, 50dvh);
+    overflow-y: auto;
     gap: 0.4rem;
     margin: 0.3rem 0;
     padding-inline-start: 1.1rem;

@@ -24,7 +24,11 @@ pub fn conversation_history(
         .enumerate()
         .filter_map(|(index, view)| {
             let message = history_message(view, is_partial_reply(transcript, index))?;
-            Some(if view.attachments.is_empty() {
+            let message = LlmChatMessage {
+                content: chat_attachments::with_document_names(&message.content, &view.attachments),
+                ..message
+            };
+            Some(if !view.attachments.iter().any(ChatAttachment::is_image) {
                 message
             } else if kept[index] == 0 {
                 let note = chat_attachments::omitted_note(&view.attachments);

@@ -440,8 +440,8 @@ fn handlers_for_capabilities(
         .map(|declaration| {
             let name = &declaration.name;
             let memory = crate::memory_contract::enabled(&declaration.input_schema);
-            let files =
-                crate::surface_files::enabled(&declaration.input_schema).then(|| files.clone());
+            let takes_file = crate::surface_files::enabled(&declaration.input_schema);
+            let files = files.clone();
             let tool = name.to_string();
             let call = call.clone();
             let artifact_type = artifact_type.clone();
@@ -452,9 +452,15 @@ fn handlers_for_capabilities(
                 }
                 let bound;
                 let arguments = if memory {
-                    bound = crate::memory_contract::bind(&tool, input, context)?;
+                    let mut with_receipt = crate::memory_contract::bind(&tool, input, context)?;
+                    if tool == crate::memory_contract::DOCUMENT_ADD {
+                        files
+                            .documents
+                            .bind(&app_id, input, context, &mut with_receipt)?;
+                    }
+                    bound = with_receipt;
                     &bound
-                } else if let Some(files) = &files {
+                } else if takes_file {
                     bound = files.bind(&app_id, input, context)?;
                     &bound
                 } else {

@@ -29,6 +29,14 @@ describe("RecallNote", () => {
     expect(screen.getByText(/found no related memories/)).toBeTruthy();
   });
 
+  it("tells documents apart from memories", () => {
+    const documents = { ...receipt({ kind: "used", memories: [{ text: "Revenue 4.7", source: "report.pdf, page 2" }] }), documents: true };
+    render(RecallNote, { recalls: [documents, receipt({ kind: "timed-out" })], permissionHolder: "chat" });
+    expect(screen.getByText("1 passage from your documents used")).toBeTruthy();
+    expect(screen.getByText("report.pdf, page 2")).toBeTruthy();
+    expect(screen.getByText(/Answered without Memory/)).toBeTruthy();
+  });
+
   it("offers the permission of the conversation's own identity", () => {
     show({ kind: "not-allowed" });
     screen.getByRole("button", { name: "Open Permissions" }).click();

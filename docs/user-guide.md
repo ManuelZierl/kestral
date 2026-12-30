@@ -191,6 +191,31 @@ Kestral keeps the scaled images in the profile until you delete the chat or
 remove them from an unsent message. Apps that may read chats see the text of a
 message, not its images.
 
+### Documents in a message
+
+With a document app installed, for example
+[Documents](#search-local-documents), the same **+** button, pasting and
+dropping also attach documents: PDF, DOCX, XLSX, CSV, Markdown and text, up to
+32 MB each and eight per message. Without such an app, Chat says so and opens
+**Apps**.
+
+- The app reads the file while Chat shows the progress. **×** cancels. You can
+  send once every document is read or removed.
+- Open the card to check how the text begins and which parts the app could not
+  read, for example a picture on a page. The model does not know what is there.
+- For this and every later question in the chat, the app selects the passages
+  that fit the question. Only those go to the model, with their page, row or
+  line. With a cloud profile they leave your device like the text does.
+- **… passages from your documents used** under your message lists exactly what
+  the model received. The model can still leave out or misquote a source.
+- If the app is missing, may not answer or takes longer than 20 seconds, Chat
+  answers without the documents and says so under the message.
+
+Kestral does not keep the file. The document app keeps the text until you delete
+the chat or remove the document from an unsent message. While the app is not
+installed or not running, it cannot be told to delete it; use its own list
+later.
+
 ### Sending and replies
 
 Enter sends a message; use Shift+Enter for a line break. A running send can be cancelled, although
@@ -446,7 +471,10 @@ To check a phone, open Kestral through its HTTPS address, then:
 The [Local Dictation app](https://github.com/ManuelZierl/kestral/tree/main/apps/dictation)
 requires Node.js 22 on the host. Run a trusted Whisper-compatible server
 that accepts multipart `file`, `model=whisper-1` and optional `language`
-and returns JSON with a `text` field. The app posts to
+and returns JSON with a `text` field. The server must also be able to read
+WebM, Ogg and MP4 audio, which is what browsers record. For whisper.cpp's
+`whisper-server`, install FFmpeg and add `--convert`. Mozilla's `whisperfile`
+reads none of the three and always returns an empty result. The app posts to
 `http://127.0.0.1:8080/v1/audio/transcriptions`. For another loopback port
 or path, rebuild the package before installing it, for example
 `node apps/dictation/build.mjs --endpoint http://127.0.0.1:9000/inference`.
@@ -454,8 +482,7 @@ The address is shown in the package review, in the permission Chat asks for
 and in the backend arguments. Only `http`
 or `https` URLs on `127.0.0.1` or `[::1]` are accepted; the build and the
 backend refuse any other host, credentials or fragments. To change it later,
-uninstall the app and install the rebuilt package. Choose a server that
-accepts WebM, MP4 or Ogg audio, as listed above. Install the app's `dist`
+uninstall the app and install the rebuilt package. Install the app's `dist`
 directory under **Apps → Install an app**.
 It requires the unsafe native backend opt-in. Review its unsandboxed authority
 and grant Chat the requested approval-required transcription permission.
@@ -578,6 +605,11 @@ curl -fL https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/874164186
 "$envdir/bin/python" build.py chat "$envdir/eng.traineddata"
 ```
 
+Scans in other languages need their own model. `deu`, `fra`, `ita` and `spa` are
+accepted from the same address; download the ones you need and add each file to
+the last command. An English model alone reads German scans without their
+umlauts.
+
 On macOS, start with your own `python3.13` instead of `/usr/bin/python3`. In
 PowerShell on Windows:
 
@@ -588,6 +620,10 @@ py -3.13 -m venv $envdir
 curl.exe -fL https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416418657359cb625c412a48b6e1d6d41c29bd/eng.traineddata -o "$envdir\eng.traineddata"
 & "$envdir\Scripts\python.exe" build.py chat "$envdir\eng.traineddata"
 ```
+
+To ask about a document in one chat, attach it to a message as described under
+[Documents in a message](#documents-in-a-message). To keep documents for all
+chats, use the library:
 
 1. Use `chat` for ordinary Chat threads or replace it with a named identity's
    exact `identity.…` app ID. Install `dist` from **Apps**. Keep the
@@ -644,6 +680,18 @@ of memory. Kestral
 holds the chosen file in memory until you leave Documents, choose another file
 or ten minutes pass; the library streams parser output to disk.
 
+For attached documents, **Attached documents per message (characters)** limits
+how much of their text one question may send to the model (4,000–24,000, default
+16,000).
+Attached files may have 32 MB and 40,000 text parts, and long PDFs are read in
+several parser runs, so the page limit above does not apply to them.
+
+Search compares words, including other forms of a word that the documents do not
+contain literally. On Linux it can also find passages by meaning: enter the
+address and model of an embedding server on this computer, for example Ollama,
+under **Embeddings server** and **Embeddings model**. Documents accepts only
+loopback addresses. If the server does not answer, it falls back to word search.
+
 Documents reports regions it did not read instead of guessing them. The preview
 lists them under **Not read (needs vision)**, up to 256 per file. Each search
 returns up to eight for every matched file, those at the cited locations first,
@@ -651,8 +699,8 @@ with a count of the rest, so the model can say what is missing. Preview and
 index files again if you indexed them with version 0.1.0; it did not record
 unread regions. They cover image
 regions on PDF pages that have a text layer (PDF text takes precedence, so
-those images skip OCR), OCR-only pages and PNG/JPEG files (printed English text
-only; figures, charts, photos and handwriting are not interpreted), embedded
+those images skip OCR), OCR-only pages and PNG/JPEG files (printed text in the
+bundled languages only; figures, charts, photos and handwriting are not interpreted), embedded
 DOCX images and objects, and XLSX charts, images or drawings. Vector drawings
 and table layout in PDFs are not detected. OCR can misread values. UTF-8 text
 and Markdown use line numbers, DOCX uses paragraph order and table rows, CSV and

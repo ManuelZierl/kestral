@@ -1375,6 +1375,48 @@ Chat keeps at most 25 memories and 12,000 characters per answer, and gives all
 apps together 10 seconds. A failure or a late answer never stops the reply. It is
 shown with the message, so return errors the owner can act on.
 
+### Documents attached in Chat
+
+An app that declares all three capabilities below can read the documents an
+owner attaches to a message. All three carry `"x-kestral-memory-v1": true`,
+accept the host's memory fields and return JSON objects. Chat calls them itself
+and never offers them to a model or agent.
+
+| Capability | Input | Answer |
+|---|---|---|
+| `document.add` | `namespace`, `document_id`, `name`, `format`, `file`, `offset_bytes` | progress or the finished document |
+| `document.excerpts` | `namespace`, `document_ids`, `query`, `recent`, `max_chars` | passages for one question |
+| `document.remove` | `namespace`, `document_id` | any object |
+
+- `format` is `pdf`, `docx`, `xlsx`, `csv`, `md` or `txt`, taken from the file
+  name; check the content yourself. `file` is the SHA-256 of the whole file.
+- Kestral adds the content to `document.add` as `_kestral.file`:
+  `{"size_bytes": …, "content_base64": "…"}`. A file above 6 MiB arrives in
+  several calls, in order. Each part starts at `offset_bytes`, and `size_bytes` is
+  the size of the whole file. The Run records the checksum, not the content.
+- Until the document is finished, answer
+  `{"status": "reading", "done": 3, "total": 12, "unit": "pages"}`. Chat shows
+  that and calls again. Once all parts were sent, `offset_bytes` equals
+  `size_bytes` and the content is empty. One call may
+  take 90 seconds, so split long work. Chat gives up when calls stop making
+  progress.
+- Finish with `{"status": "ready", "size": 12, "unit": "pages", "preview":
+  [{"location": "page 1", "text": "…"}], "unread": [{"location": "page 4",
+  "reason": "a picture"}]}`. List every part you could not read; the owner sees
+  it before sending.
+- `document.excerpts` answers `{"complete": false, "excerpts": [{"text": "…",
+  "source": "report.pdf, page 2"}]}` within 20 seconds and `max_chars`.
+  `complete` says that the passages are the whole text; otherwise Chat tells the
+  model that more exists.
+- `document.remove` deletes the text. Chat calls it when the owner removes the
+  attachment or deletes the chat, and when reading failed or was cancelled.
+- Request `memory-ns:chat` for `chat` in `consumer_grant_requests` with condition
+  `silent`. A permission that asks every time is not used, because every question
+  would ask again.
+
+Kestral accepts `.pdf`, `.docx`, `.xlsx`, `.csv`, `.md`, `.markdown` and `.txt`
+up to 32 MB. An error message is shown to the owner next to the file.
+
 ### The Scoped Memory app
 
 Its SQLite FTS5 index stores a copy per namespace and artifact.

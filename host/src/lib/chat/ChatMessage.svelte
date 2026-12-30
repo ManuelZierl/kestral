@@ -2,7 +2,9 @@
   import { onDestroy, tick } from "svelte";
   import { commentOperation } from "./commentOperation";
   import type { ChatMessageView, JsonObject } from "$lib/api";
+  import AttachedDocument from "$lib/chat/AttachedDocument.svelte";
   import AttachedImage from "$lib/chat/AttachedImage.svelte";
+  import { documentsOf, imagesOf } from "$lib/chat/documents";
   import ArtifactInlineCard from "$lib/chat/ArtifactInlineCard.svelte";
   import PermissionProposalCard from "$lib/chat/PermissionProposalCard.svelte";
   import { renderMarkdown } from "$lib/chat/markdown";
@@ -617,9 +619,12 @@
         {/if}
       {:else}
         {#if message.attachments?.length}
-          <div class="images">
-            {#each message.attachments as image (image.sha256)}
+          <div class="attachments">
+            {#each imagesOf(message.attachments) as image (image.sha256)}
               <AttachedImage {threadId} {image} />
+            {/each}
+            {#each documentsOf(message.attachments) as document (document.document_id)}
+              <AttachedDocument {document} />
             {/each}
           </div>
         {/if}
@@ -818,12 +823,12 @@
 </article>
 
 <style>
-  .images {
+  .attachments {
     display: flex;
     flex-wrap: wrap;
     gap: 0.5rem;
   }
-  .images + .text {
+  .attachments + .text {
     margin-top: 0.6rem;
   }
   .search-sources {

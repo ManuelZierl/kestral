@@ -19,8 +19,6 @@ use app_host_kernel::services::chrome::{
     ApprovalDecision, CapabilityApprovalPrompt, ChromeNotice, ChromeNoticeError,
     EventSubscriptionPrompt, GrantIssuancePrompt, TrustedChrome,
 };
-use base64::engine::general_purpose::STANDARD;
-use base64::Engine;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -1266,7 +1264,7 @@ fn plain_llm_chat_writes_only_to_a_granted_file_resource() {
             json!({
                 "resource_id": resource_id,
                 "relative_path": "plain.txt",
-                "content_base64": STANDARD.encode("plain file broker works")
+                "content_text": "plain file broker works"
             }),
             "Created the file.",
         ),
@@ -2109,7 +2107,7 @@ fn agent_run_writes_only_to_a_granted_file_resource() {
             tool_arguments: json!({
                 "resource_id": resource_id,
                 "relative_path": "agent.txt",
-                "content_base64": STANDARD.encode("agent file broker works")
+                "content_text": "agent file broker works"
             }),
             expected: ToolOutcomeExpectation::Completed,
             reply_text: "Created the file through the agent.",

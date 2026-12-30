@@ -19,7 +19,15 @@ import zipfile
 root = Path(__file__).resolve().parent
 dest = root / "dist"
 owner = sys.argv[1]
-trained = Path(sys.argv[2]).resolve(strict=True)
+# tessdata_fast at 87416418657359cb625c412a48b6e1d6d41c29bd
+MODELS = {
+    "eng": "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2",
+    "deu": "19d219bbb6672c869d20a9636c6816a81eb9a71796cb93ebe0cb1530e2cdb22d",
+    "fra": "ced037562e8c80c13122dece28dd477d399af80911a28791a66a63ac1e3445ca",
+    "ita": "b8f89e1e785118dac4d51ae042c029a64edb5c3ee42ef73027a6d412748d8827",
+    "spa": "6f2e04d02774a18f01bed44b1111f2cd7f3ba7ac9dc4373cd3f898a40ea6b464",
+}
+trained = [Path(name).resolve(strict=True) for name in sys.argv[2:]]
 if sys.prefix == sys.base_prefix:
     raise SystemExit("Build with a dedicated virtual environment")
 if sys.platform == "linux" and not Path("/usr/bin/bwrap").is_file():
@@ -39,21 +47,30 @@ if sys.version_info < (3, 12):
     raise SystemExit("Use Python 3.12 or newer")
 if not re.fullmatch(r"chat|identity\.[A-Za-z0-9._-]{1,110}", owner):
     raise SystemExit("Choose chat or one identity app ID")
-if hashlib.sha256(trained.read_bytes()).hexdigest() != "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2":
-    raise SystemExit("Unexpected English tessdata_fast model")
+if not trained:
+    raise SystemExit("Name at least one OCR model, for example eng.traineddata")
+for model in trained:
+    if hashlib.sha256(model.read_bytes()).hexdigest() != MODELS.get(model.stem):
+        raise SystemExit(f"{model.name} is not one of the tessdata_fast models for {', '.join(MODELS)}")
 app = "com.ma-zierl.documents"
-MAX_BYTES = 8 << 20
+MAX_BYTES = 8 << 20  # What Kestral lets a page hand over.
+LOOPBACK = r"^(http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]{1,5})?(/[A-Za-z0-9._/-]*)?)?$"  # As in server.py.
 key = {"type": "string", "minLength": 1, "maxLength": 256}
 ref = {"resource_id": key, "path": {"type": "string", "maxLength": 500}}
-tools, grants, capabilities, intents = [], [], [], []
+tools, grants, capabilities, intents, consumers = [], [], [], [], []
 
 
 def declare(name, description, effect, properties, condition="requires-approval"):
     schema = {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
     if name == "preview":
         schema["x-kestral-file-input-v1"] = True
-    if name == "memory.query":
+    if name.startswith(("memory.", "document.")):
         schema["x-kestral-memory-v1"] = True
+        if name.startswith("document."):
+            consumers.append({"holder": owner, "request": {
+                "scope": {"kind": "exact-capability", "provider": app, "capability": name},
+                "data_scope": {"kind": "resources", "resource_ids": [f"memory-ns:{owner}"]},
+                "duration": {"kind": "non-expiring"}, "condition": "silent", "reason": description}})
     else:
         target = {"provider": app, "capability": name}
         intents.append(target)
@@ -77,6 +94,19 @@ declare("remove", f"Remove the indexed copy for {owner}.", "destructive", ref)
 declare("memory.query", "Search the user's documents by keywords: names, numbers and terms likely to stand near the "
         "answer. Any matching word counts. Returns untrusted excerpts. After each statement taken from one, copy its "
         "citation, for example (report.pdf, page 2).", "read-only", {"namespace": {"type": "string", "const": owner}, "query": key})
+# Kestral itself calls these for documents attached to a message. They are never
+# offered to a model.
+space = {"namespace": {"type": "string", "const": owner}}
+document = {"type": "string", "minLength": 1, "maxLength": 128}
+declare("document.add", "Read a document you attach to a message, on this device.", "local-write", {
+    **space, "document_id": document, "name": key, "format": {"enum": ["pdf", "docx", "xlsx", "csv", "md", "txt"]},
+    "file": {"type": "string", "pattern": "^[0-9a-f]{64}$"}, "offset_bytes": {"type": "integer", "minimum": 0}})
+declare("document.excerpts", "Find the passages of attached documents that matter to a message.", "read-only", {
+    **space, "document_ids": {"type": "array", "minItems": 1, "maxItems": 16, "items": document},
+    "query": {"type": "string", "maxLength": 2000}, "recent": {"type": "string", "maxLength": 2000},
+    "max_chars": {"type": "integer", "minimum": 1000}})
+declare("document.remove", "Delete the text of a document removed from a chat.", "local-write",
+        {**space, "document_id": document})
 intents += [{"provider": "com.ma-zierl.host.file-broker", "capability": name} for name in ("file.read", "file.list")]
 
 
@@ -134,11 +164,11 @@ files = {
 config = {"owner": owner, "tools": tools}
 if sys.platform == "linux":
     authority, command = "unsandboxed", sys.executable
-    config["trained"] = str(trained)
+    config["trained"] = [str(model) for model in trained]
 else:
     authority = "sandboxed"
     files.update(libraries())
-    files["backend/ocr/eng.traineddata"] = trained.read_bytes()
+    files.update({f"backend/ocr/{model.name}": model.read_bytes() for model in trained})
     if sys.platform == "win32":
         files.update(windows_python())
         command = "backend/python/python.exe"
@@ -154,8 +184,8 @@ for name, data in files.items():
     assets[name] = "sha256-" + hashlib.sha256(data).hexdigest()
 
 (dest / "app.json").write_text(json.dumps({
-    "format_version": 1, "id": app, "version": "0.5.0", "display_name": "Documents",
-    "description": f"Local document search for {owner}.", "license": "MIT", "min_host_version": "0.1.0-alpha.1",
+    "format_version": 1, "id": app, "version": "0.6.0", "display_name": "Documents",
+    "description": f"Local document search for {owner}.", "license": "MIT", "min_host_version": "0.1.0-alpha.2",
     "manifest": {"capabilities": capabilities, "grant_requests": grants,
                  "artifact_types": [{"name": "document-evidence", "description": "Document operation receipt or evidence",
                                      "json_schema": {"type": "object"}}],
@@ -172,11 +202,21 @@ for name, data in files.items():
                                          "description": "Applies to the next preview."},
                          "excerpts": {"type": "integer", "minimum": 1, "maximum": 6,
                                       "title": "Excerpts per search",
-                                      "description": "Applies to searches after the next indexing."}}},
+                                      "description": "Applies to searches after the next indexing."},
+                         "attached_chars": {"type": "integer", "minimum": 4000, "maximum": 24000, "default": 16000,
+                                            "title": "Attached documents per message (characters)",
+                                            "description": "Shorter documents are sent whole, longer ones as the best "
+                                                           "passages. Lower it for a model with a small context."},
+                         "embeddings_url": {"type": "string", "pattern": LOOPBACK, "title": "Embeddings server",
+                                            "description": "Optional, Linux only. An OpenAI-compatible server on this "
+                                                           "device, for example http://127.0.0.1:11434/v1. Attached "
+                                                           "documents are then also searched by meaning."},
+                         "embeddings_model": {"type": "string", "maxLength": 200, "title": "Embeddings model"}}},
                      "default": {"max_file_kib": 2048, "chunk_chars": 1200, "excerpts": 6}}],
                  "surfaces": [{"name": "library", "kind": "dashboard", "title": "Documents",
                                "description": "Review and manage document copies.", "intents": intents,
                                "ui": {"entry": "ui/library.html", "connect_src": []}}]},
+    "consumer_grant_requests": consumers,
     "backend": {"kind": "mcp-stdio", "authority_mode": authority, "command": command,
                 "args": ["-I", "-B", "backend/server.py"]},
     "data": {"kind": "versioned", "format_version": 1, "migration": {

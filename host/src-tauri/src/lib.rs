@@ -26,6 +26,7 @@ mod artifacts_app;
 mod atomic_json;
 pub mod chat_app;
 mod chat_attachments;
+mod chat_documents;
 pub mod chat_model_profiles;
 mod chat_operations;
 mod chat_runtime;
@@ -1864,6 +1865,48 @@ async fn get_chat_attachment(
     chat_attachments::read(&host.chat, thread_id, sha256).await
 }
 
+/// Hand over one part of a document. Returns the bytes received so far.
+#[tauri::command]
+fn put_chat_document_part(
+    host: HostState<'_>,
+    thread_id: String,
+    upload_id: String,
+    part: chat_documents::ChatDocumentPart,
+) -> Result<usize, String> {
+    chat_documents::put_part(&host.chat, &thread_id, &upload_id, &part)
+}
+
+/// Let the app that reads documents add a complete upload to the draft.
+#[tauri::command]
+async fn add_chat_document(
+    host: HostState<'_>,
+    thread_id: String,
+    upload_id: String,
+) -> Result<ChatThread, String> {
+    chat_documents::add(&host.chat, thread_id, upload_id).await
+}
+
+#[tauri::command]
+fn get_chat_document_progress(
+    host: HostState<'_>,
+    upload_id: String,
+) -> Option<chat_documents::ChatDocumentProgress> {
+    host.surface_files.documents.progress(&upload_id)
+}
+
+#[tauri::command]
+fn cancel_chat_document(host: HostState<'_>, upload_id: String) {
+    host.surface_files.documents.cancel(&upload_id);
+}
+
+#[tauri::command]
+async fn list_chat_document_apps(
+    host: HostState<'_>,
+    thread_id: String,
+) -> Result<Vec<chat_documents::ChatDocumentApp>, String> {
+    chat_documents::apps(&host.chat, &thread_id).await
+}
+
 #[tauri::command]
 async fn get_chat_image_input(
     host: HostState<'_>,
@@ -2520,6 +2563,7 @@ fn build_host_with_lock(
             files,
             image_uploads: Default::default(),
             model_images: Default::default(),
+            app_files: surface_files.clone(),
         }),
         routines: routines.clone(),
         dictation: Arc::new(dictation::DictationHost {
@@ -2735,6 +2779,11 @@ pub fn run() {
             restore_chat_attachments,
             get_chat_attachment,
             get_chat_image_input,
+            put_chat_document_part,
+            add_chat_document,
+            get_chat_document_progress,
+            cancel_chat_document,
+            list_chat_document_apps,
             cancel_chat_audio,
             cancel_llm_oauth,
             cancel_surface_action,

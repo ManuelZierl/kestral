@@ -628,6 +628,31 @@ async fn dispatch(
         "get_chat_image_input" => {
             done!(crate::get_chat_image_input(state!(), argument(&arguments, "threadId")?).await)
         }
+        "put_chat_document_part" => done!(crate::put_chat_document_part(
+            state!(),
+            argument(&arguments, "threadId")?,
+            argument(&arguments, "uploadId")?,
+            argument(&arguments, "part")?
+        )),
+        "add_chat_document" => done!(
+            crate::add_chat_document(
+                state!(),
+                argument(&arguments, "threadId")?,
+                argument(&arguments, "uploadId")?
+            )
+            .await
+        ),
+        "get_chat_document_progress" => done!(Ok::<_, String>(crate::get_chat_document_progress(
+            state!(),
+            argument(&arguments, "uploadId")?
+        ))),
+        "cancel_chat_document" => {
+            crate::cancel_chat_document(state!(), argument(&arguments, "uploadId")?);
+            Ok(Value::Null)
+        }
+        "list_chat_document_apps" => {
+            done!(crate::list_chat_document_apps(state!(), argument(&arguments, "threadId")?).await)
+        }
         "cancel_chat_audio" => {
             done!(crate::cancel_chat_audio(state!(), argument(&arguments, "requestId")?).await)
         }
@@ -1200,6 +1225,7 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "set_chat_thread_profile"
         | "set_chat_agent_engine"
         | "put_chat_image_part"
+        | "add_chat_document"
         | "remove_chat_attachment"
         | "restore_chat_attachments"
         | "remove_chat_contribution" => Some(&["chat"]),
@@ -1273,6 +1299,10 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "get_app_config"
         | "get_chat_image_input"
         | "cancel_chat_image_upload"
+        | "put_chat_document_part"
+        | "get_chat_document_progress"
+        | "cancel_chat_document"
+        | "list_chat_document_apps"
         | "get_chat_attachment"
         | "get_chat_prompt_preview"
         | "get_chat_request_status"

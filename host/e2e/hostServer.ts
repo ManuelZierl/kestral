@@ -13,6 +13,9 @@ export function hostServer(executable: string, dataDir: string, origin: string) 
     HOST_REMOTE_BIND: "127.0.0.1:0",
     HOST_REMOTE_ORIGIN: origin,
     KESTRAL_DATA_DIR: dataDir,
+    // Tests install apps from this repository; a release build runs their
+    // backends only with this.
+    KESTRAL_ALLOW_UNSAFE_NATIVE_BACKENDS: "1",
     // Only a debug build looks for the packaged worker in the checkout.
     KESTRAL_PROVIDER_NODE: providerWorker(`runtime/${process.platform === "win32" ? "node.exe" : "node"}`),
     KESTRAL_PROVIDER_WORKER: providerWorker("dist/worker.mjs"),

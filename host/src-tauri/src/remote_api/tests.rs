@@ -825,6 +825,8 @@ fn commands_without_refresh_scopes_are_reads_or_deliberate_exceptions() {
         "cancel_llm_oauth",
         // The composer that uploads it knows.
         "cancel_chat_image_upload",
+        "put_chat_document_part",
+        "cancel_chat_document",
         "resolve_approval",
         "resolve_install_approval",
         "resolve_llm_oauth_prompt",

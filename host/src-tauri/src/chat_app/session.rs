@@ -700,7 +700,11 @@ impl ChatSession {
                 state.transcript.push(LlmChatMessage {
                     images: vec![],
                     role: "tool".into(),
-                    content: crate::agent_worker::bounded_tool_result(&pending.tool_name, &result),
+                    content: crate::tool_mapping::result_for_model(
+                        &pending.capability,
+                        &pending.tool_name,
+                        result,
+                    ),
                     tool_calls: None,
                     tool_call_id: Some(pending.tool_call_id),
                     name: Some(pending.tool_name),

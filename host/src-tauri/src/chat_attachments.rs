@@ -13,6 +13,7 @@ use app_host_kernel::services::router::AppDataChangeKind;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 
+use crate::chat_documents::MAX_MESSAGE_DOCUMENTS;
 use crate::chat_runtime::ChatHost;
 use crate::chat_store::{ChatAttachment, ChatMessage, ChatThread};
 use crate::llm_client::{ChatImage, ChatMessage as LlmChatMessage, ImageInput};
@@ -189,7 +190,7 @@ fn inspect(bytes: &[u8]) -> Result<(&'static str, u32, u32), String> {
     Ok((mime_type, size.width as u32, size.height as u32))
 }
 
-fn display_name(name: &str) -> String {
+pub(crate) fn display_name(name: &str) -> String {
     let name: String = name
         .chars()
         .filter(|character| !character.is_control())
@@ -201,7 +202,10 @@ fn display_name(name: &str) -> String {
     }
 }
 
-fn add_to_draft(draft: &mut Vec<ChatAttachment>, attachment: ChatAttachment) -> Result<(), String> {
+pub(crate) fn add_to_draft(
+    draft: &mut Vec<ChatAttachment>,
+    attachment: ChatAttachment,
+) -> Result<(), String> {
     if draft
         .iter()
         .any(|existing| existing.sha256() == attachment.sha256())
@@ -209,12 +213,18 @@ fn add_to_draft(draft: &mut Vec<ChatAttachment>, attachment: ChatAttachment) -> 
         return Ok(());
     }
     draft.push(attachment);
-    if draft.len() > MAX_MESSAGE_IMAGES {
+    let images = || draft.iter().filter(|attachment| attachment.is_image());
+    if images().count() > MAX_MESSAGE_IMAGES {
         return Err(format!(
             "A message can hold up to {MAX_MESSAGE_IMAGES} images."
         ));
     }
-    if draft.iter().map(ChatAttachment::byte_length).sum::<u64>() > MAX_REQUEST_IMAGE_BYTES {
+    if draft.len() - images().count() > MAX_MESSAGE_DOCUMENTS {
+        return Err(format!(
+            "A message can hold up to {MAX_MESSAGE_DOCUMENTS} documents."
+        ));
+    }
+    if images().map(ChatAttachment::byte_length).sum::<u64>() > MAX_REQUEST_IMAGE_BYTES {
         return Err(format!(
             "The images of one message can be up to {} MB together.",
             MAX_REQUEST_IMAGE_BYTES / (1024 * 1024)
@@ -292,15 +302,21 @@ pub(crate) async fn remove(
     thread_id: String,
     sha256: String,
 ) -> Result<ChatThread, String> {
-    let thread = blocking(host, move |host| {
-        host.store()?.update_draft_attachments(&thread_id, |draft| {
-            draft.retain(|attachment| attachment.sha256() != sha256);
-            Ok(())
-        })
+    let holder = crate::chat_documents::holder_id(host, &thread_id)?;
+    let (thread, removed) = blocking(host, move |host| {
+        let mut removed = vec![];
+        let thread = host
+            .store()?
+            .update_draft_attachments(&thread_id, |draft| {
+                removed.extend(draft.extract_if(.., |attachment| attachment.sha256() == sha256));
+                Ok(())
+            })?;
+        Ok((thread, removed))
     })
     .await?;
     changed(host, &thread).await;
     collect_unused(host).await;
+    crate::chat_documents::forget_unused(host, &holder, removed).await;
     Ok(thread)
 }
 
@@ -342,9 +358,13 @@ pub(crate) async fn read(
         let thread = host.store()?.get_thread(&thread_id)?;
         let mime_type = thread
             .attachments()
-            .find(|attachment| attachment.sha256() == sha256)
-            .map(|attachment| match attachment {
-                ChatAttachment::Image { mime_type, .. } => mime_type.clone(),
+            .find_map(|attachment| match attachment {
+                ChatAttachment::Image {
+                    sha256: stored,
+                    mime_type,
+                    ..
+                } if *stored == sha256 => Some(mime_type.clone()),
+                _ => None,
             })
             .ok_or("This chat has no such attachment.")?;
         Ok(ChatAttachmentContent {
@@ -370,21 +390,31 @@ pub(crate) async fn collect_unused(host: &Arc<ChatHost>) {
 /// How many attachments of each message the next request still carries: the
 /// newest ones first, within what is left after `current`.
 pub(crate) fn within_budget(transcript: &[ChatMessage], current: &[ChatAttachment]) -> Vec<usize> {
-    let mut count = MAX_REQUEST_IMAGES.saturating_sub(current.len());
-    let mut bytes = MAX_REQUEST_IMAGE_BYTES
-        .saturating_sub(current.iter().map(ChatAttachment::byte_length).sum());
+    let size = |attachments: &[ChatAttachment]| {
+        let images = || {
+            attachments
+                .iter()
+                .filter(|attachment| attachment.is_image())
+        };
+        (
+            images().count(),
+            images().map(ChatAttachment::byte_length).sum::<u64>(),
+        )
+    };
+    let (used, used_bytes) = size(current);
+    let mut count = MAX_REQUEST_IMAGES.saturating_sub(used);
+    let mut bytes = MAX_REQUEST_IMAGE_BYTES.saturating_sub(used_bytes);
     let mut kept = vec![0; transcript.len()];
     for (index, message) in transcript.iter().enumerate().rev() {
-        let size = message.attachments.iter().map(ChatAttachment::byte_length);
-        let size: u64 = size.sum();
+        let (images, image_bytes) = size(&message.attachments);
         // A message keeps all of its images or none, so "the first picture"
         // never means another one than before.
-        if message.attachments.len() > count || size > bytes {
+        if images > count || image_bytes > bytes {
             break;
         }
-        count -= message.attachments.len();
-        bytes -= size;
-        kept[index] = message.attachments.len();
+        count -= images;
+        bytes -= image_bytes;
+        kept[index] = images;
     }
     kept
 }
@@ -392,20 +422,44 @@ pub(crate) fn within_budget(transcript: &[ChatMessage], current: &[ChatAttachmen
 pub(crate) fn references(attachments: &[ChatAttachment]) -> Vec<ChatImage> {
     attachments
         .iter()
-        .map(|attachment| match attachment {
+        .filter_map(|attachment| match attachment {
             ChatAttachment::Image {
                 sha256, mime_type, ..
-            } => ChatImage {
+            } => Some(ChatImage {
                 mime_type: mime_type.clone(),
                 data: format!("{REFERENCE}{sha256}"),
-            },
+            }),
+            ChatAttachment::Document { .. } => None,
         })
         .collect()
 }
 
+/// The text of a message as the model reads it. It names the documents, whose
+/// passages arrive separately.
+pub(crate) fn with_document_names(text: &str, attachments: &[ChatAttachment]) -> String {
+    let names: Vec<_> = attachments
+        .iter()
+        .filter(|attachment| !attachment.is_image())
+        .map(ChatAttachment::name)
+        .collect();
+    if names.is_empty() {
+        return text.to_owned();
+    }
+    format!(
+        "{text}\n\n[attached documents: {}. The host supplies their text; no tool is needed to read them.]",
+        names.join(", ")
+    )
+        .trim_start()
+        .to_owned()
+}
+
 /// Told to the model, which would otherwise answer as if it still saw them.
 pub(crate) fn omitted_note(attachments: &[ChatAttachment]) -> String {
-    let names: Vec<_> = attachments.iter().map(ChatAttachment::name).collect();
+    let names: Vec<_> = attachments
+        .iter()
+        .filter(|attachment| attachment.is_image())
+        .map(ChatAttachment::name)
+        .collect();
     format!(
         "[host status: images attached here earlier are no longer sent: {}]",
         names.join(", ")

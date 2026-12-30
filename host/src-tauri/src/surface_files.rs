@@ -80,6 +80,8 @@ struct HeldFile {
 #[derive(Default)]
 pub(crate) struct SurfaceFiles {
     held: Mutex<BTreeMap<SurfaceBinding, HeldFile>>,
+    /// Documents on their way from Chat to the app that reads them.
+    pub(crate) documents: crate::chat_documents::DocumentUploads,
 }
 
 impl SurfaceFiles {

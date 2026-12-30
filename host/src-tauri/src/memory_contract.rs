@@ -12,6 +12,16 @@ const MARKER: &str = "x-kestral-memory-v1";
 const RECALL_SETTING: &str = "x-kestral-recall-setting";
 /// Chat calls this before it answers. It is never offered to a model.
 pub const RECALL: &str = "memory.recall";
+/// Together these let the owner attach documents to a Chat message. Only Chat
+/// calls them, for a file the owner chose.
+pub const DOCUMENT_ADD: &str = "document.add";
+pub const DOCUMENT_EXCERPTS: &str = "document.excerpts";
+pub const DOCUMENT_REMOVE: &str = "document.remove";
+
+/// Whether a capability of this name is for Chat itself and not for a model.
+pub fn only_for_chat(capability: &str) -> bool {
+    [RECALL, DOCUMENT_ADD, DOCUMENT_EXCERPTS, DOCUMENT_REMOVE].contains(&capability)
+}
 
 pub fn enabled(schema: &JsonObject) -> bool {
     schema.get(MARKER) == Some(&Value::Bool(true))
@@ -47,7 +57,8 @@ pub fn scope(tool: &str, input: &JsonObject) -> Option<DataScope> {
     let mut ids = vec![ResourceId::new(format!("memory-ns:{namespace}"))];
     match tool {
         "memory.put" => ids.push(ResourceId::new(input.get("artifact_id")?.as_str()?)),
-        RECALL | "memory.query" | "memory.summarize" | "memory.delete" => (),
+        RECALL | DOCUMENT_ADD | DOCUMENT_EXCERPTS | DOCUMENT_REMOVE | "memory.query"
+        | "memory.summarize" | "memory.delete" => (),
         _ => return None,
     }
     DataScope::resources(ids).ok()

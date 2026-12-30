@@ -640,7 +640,7 @@ fn reject_composer_only(capability: &CapabilityRef) -> Result<(), String> {
             capability.qualified_name()
         ));
     }
-    if capability.capability.as_str() == crate::memory_contract::RECALL {
+    if crate::memory_contract::only_for_chat(capability.capability.as_str()) {
         return Err(format!(
             "{} is called by Chat before it answers, not by agents",
             capability.qualified_name()
@@ -1020,9 +1020,9 @@ impl AgentHostBridge for JobBridge {
             _ => None,
         };
         let outcome = match result {
-            InvocationResult::Completed { result, .. } => {
-                ToolInvocationOutcome::Completed(bounded_tool_result(tool_name, &result))
-            }
+            InvocationResult::Completed { result, .. } => ToolInvocationOutcome::Completed(
+                tool_mapping::result_for_model(&binding.capability, tool_name, result),
+            ),
             InvocationResult::Refused { reason } => {
                 ToolInvocationOutcome::Refused(format!("tool refused: {reason:?}"))
             }

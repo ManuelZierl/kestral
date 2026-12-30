@@ -155,12 +155,10 @@ pub(crate) fn prepare_chat_message_with_prompt_for_consumer(
         .available_capabilities_for(&consumer_app_id)
         .map_err(|error| format!("capability introspection failed: {error}"))?;
     // Audio comes only from the owner's composer, never model-generated arguments.
-    // Recall is called by Chat itself, with the message the owner sent.
+    // Recall and attached documents are handled by Chat itself.
     available.retain(|view| {
-        !matches!(
-            view.capability.as_str(),
-            crate::dictation::CAPABILITY | crate::memory_contract::RECALL
-        )
+        view.capability.as_str() != crate::dictation::CAPABILITY
+            && !crate::memory_contract::only_for_chat(view.capability.as_str())
     });
     crate::permissions_app::contextualize_tools(kernel, &consumer_app_id, &mut available)?;
     crate::artifacts_app::contextualize_tools(kernel, &mut available);

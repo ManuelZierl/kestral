@@ -1,3 +1,5 @@
+pub(crate) mod app_call;
+mod documents;
 mod planning;
 mod recall;
 
@@ -20,14 +22,15 @@ use crate::chat_app;
 use crate::chat_attachments::{ImageUploads, ModelImages};
 use crate::chat_operations::{Admission, ChatOperations};
 use crate::chat_store::{
-    AuthorizedChatInjectedContext, ChatCompositionReceipt, ChatContribution, ChatInjectedContext,
-    ChatMessage, ChatMessageRole, ChatMessageStatus, ChatPromptReceiptLayer, ChatStore,
-    ContributionIdentity,
+    AuthorizedChatInjectedContext, ChatAttachment, ChatCompositionReceipt, ChatContribution,
+    ChatInjectedContext, ChatMessage, ChatMessageRole, ChatMessageStatus, ChatPromptReceiptLayer,
+    ChatStore, ContributionIdentity,
 };
 use crate::config::HostConfigService;
 use crate::file_resources::SharedFileResources;
 use crate::kernel_access::with_kernel_blocking;
 use crate::stored_files::StoredFiles;
+use crate::surface_files::SurfaceFiles;
 use crate::{identities, ChatStreamEvent, ChatStreamEventKind, SendChatMessageResult};
 use planning::{plan_send, SendPlan};
 
@@ -43,6 +46,7 @@ pub(crate) struct ChatHost {
     pub(crate) files: StoredFiles,
     pub(crate) image_uploads: ImageUploads,
     pub(crate) model_images: ModelImages,
+    pub(crate) app_files: Arc<SurfaceFiles>,
 }
 
 impl ChatHost {
@@ -106,30 +110,46 @@ pub(crate) async fn send_chat_message_with_progress(
     } = plan_send(&host, &thread_id).await?;
     let attachment_receipt: Vec<_> = attachments
         .iter()
-        .map(|attachment| format!("image/{}", attachment.sha256()))
+        .map(|attachment| match attachment {
+            ChatAttachment::Image { sha256, .. } => format!("image/{sha256}"),
+            ChatAttachment::Document { sha256, .. } => format!("document/{sha256}"),
+        })
         .collect();
-    let recent = recall::last_exchange(&host.store()?.get_thread(&thread_id)?.messages());
+    let earlier = host.store()?.get_thread(&thread_id)?.messages();
+    let recent = recall::last_exchange(&earlier);
+    let model_message = crate::chat_attachments::with_document_names(&trimmed, &attachments);
     host.store()?.append_user_message_with(
         &thread_id,
         trimmed.clone(),
-        attachments,
+        attachments.clone(),
         request_id.clone(),
     )?;
-    let recalled = recall::recall_for_message(
-        &host,
-        &thread_id,
-        &trimmed,
-        &recent,
-        session.consumer_app_id(),
-        &cancelled,
-    )
+    let holder = session.consumer_app_id();
+    let added = async {
+        let mut added = documents::excerpts_for_message(
+            &host,
+            &thread_id,
+            &trimmed,
+            &recent,
+            holder.clone(),
+            (&earlier, &attachments),
+            &cancelled,
+        )
+        .await?;
+        let recalled =
+            recall::recall_for_message(&host, &thread_id, &trimmed, &recent, holder, &cancelled)
+                .await?;
+        added.contexts.extend(recalled.contexts);
+        added.receipts.extend(recalled.receipts);
+        Ok::<_, String>(added)
+    }
     .await;
-    let (prepared_chat, recalls) = match recalled {
-        Ok(recalled) => (
+    let (prepared_chat, recalls) = match added {
+        Ok(added) => (
             session
-                .start(&host, &thread_id, &trimmed, recalled.contexts)
+                .start(&host, &thread_id, &model_message, added.contexts)
                 .await,
-            recalled.receipts,
+            added.receipts,
         ),
         Err(error) => (Err(error), vec![]),
     };

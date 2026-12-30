@@ -12,6 +12,9 @@ import {
 import type {
   ChatAttachment,
   ChatAttachmentContent,
+  ChatDocumentApp,
+  ChatDocumentPart,
+  ChatDocumentProgress,
   ChatImageInput,
   ChatImagePart,
   ChatImageUpload,
@@ -35,6 +38,7 @@ export { invoke };
 // generated from Rust. New types need no copy here; re-export them like these.
 export type {
   ChatAttachment,
+  ChatDocumentProgress,
   ChatImageInput,
   ChatRecallReceipt,
   FileReadFacts,
@@ -1613,6 +1617,17 @@ export const restoreChatAttachments = (threadId: string, messageId: string) =>
   invoke<ChatThread>("restore_chat_attachments", { threadId, messageId });
 export const getChatAttachment = (threadId: string, sha256: string) =>
   invoke<ChatAttachmentContent>("get_chat_attachment", { threadId, sha256 });
+export const putChatDocumentPart = (threadId: string, uploadId: string, part: ChatDocumentPart) =>
+  invoke<number>("put_chat_document_part", { threadId, uploadId, part });
+/** Resolves once an app has read the whole document. */
+export const addChatDocument = (threadId: string, uploadId: string) =>
+  invoke<ChatThread>("add_chat_document", { threadId, uploadId });
+export const getChatDocumentProgress = (uploadId: string) =>
+  invoke<ChatDocumentProgress | null>("get_chat_document_progress", { uploadId });
+export const cancelChatDocument = (uploadId: string) =>
+  invoke<void>("cancel_chat_document", { uploadId });
+export const listChatDocumentApps = (threadId: string) =>
+  invoke<ChatDocumentApp[]>("list_chat_document_apps", { threadId });
 export const getChatImageInput = (threadId: string) =>
   invoke<ChatImageInput>("get_chat_image_input", { threadId });
 export const transcribeChatAudio = (provider: string, requestId: string, recording: {

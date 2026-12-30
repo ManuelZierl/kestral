@@ -119,8 +119,19 @@ impl ChatToolBinding {
         for (name, value) in &self.injected_input {
             arguments.insert(name.clone(), value.clone());
         }
+        crate::file_resources::as_text::tool_input(&self.capability, &mut arguments);
         arguments
     }
+}
+
+/// What the model is told that the tool returned.
+pub(crate) fn result_for_model(
+    capability: &CapabilityRef,
+    tool_name: &str,
+    result: Value,
+) -> String {
+    let result = crate::file_resources::as_text::tool_result(capability, result);
+    crate::agent_worker::bounded_tool_result(tool_name, &result)
 }
 
 pub(crate) struct ChatTool {
@@ -147,6 +158,7 @@ pub fn capability_view_to_tool_def_named(view: &CapabilityUseView, name: String)
         &data_scopes,
     );
     crate::memory_contract::constrain(&mut parameters, &data_scopes);
+    crate::file_resources::as_text::tool_schema(&capability, &mut parameters);
     ToolDefinition {
         type_: "function".into(),
         function: ToolFunction {

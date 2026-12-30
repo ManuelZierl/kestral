@@ -2,10 +2,14 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+use app_host_kernel::ids::CapabilityName;
 use app_host_kernel::invocation::{CapabilityHandler, CapabilityOutcome, HandlerFailure};
 use app_host_kernel::manifest::{seal, GrantRequest};
 use app_host_kernel::primitives::capability::CapabilityDeclaration;
-use app_host_kernel::primitives::grant::{DataScope, GrantDuration, GrantOrigin, GrantScope};
+use app_host_kernel::primitives::grant::{
+    DataScope, GrantCondition, GrantDuration, GrantOrigin, GrantScope,
+};
+use app_host_kernel::primitives::run::RunTerminalState;
 
 use super::super::send_chat_message_with_progress;
 use super::*;
@@ -435,11 +439,11 @@ fn recalled_text_is_bounded_and_keeps_the_best_matches() {
             source: "s".repeat(1_000),
         })
         .collect();
-    let kept = bounded(memories);
+    let kept = bounded(memories, LIMITS);
     assert!(kept[0].text.starts_with("0 "));
     let size: usize = kept
         .iter()
         .map(|memory| memory.text.len() + memory.source.len())
         .sum();
-    assert!(size <= MAX_CONTEXT_CHARS && kept.len() > 1);
+    assert!(size <= LIMITS.chars && kept.len() > 1);
 }

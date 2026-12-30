@@ -3,6 +3,7 @@ import type { HostStateChanged } from "$lib/hostContract";
 import { get, writable } from "svelte/store";
 import { bootstrapStartupApps, getActiveKestralProfile, ledgerRecords, type LedgerRecord } from "$lib/api";
 import { isRemoteTransport, listenHostEvent, reconnectRemoteEvents, remoteUrlDefault } from "$lib/hostTransport";
+import { resetDocumentUploads } from "$lib/stores/documentUploads";
 import { resetImageUploads } from "$lib/stores/imageUploads";
 import { chatDrafts, ensureChatThread, reconcileSends, refreshChatThreads, resetChatThreads } from "$lib/stores/chatThreads";
 import { holdDrafts } from "$lib/stores/tabDrafts";
@@ -262,6 +263,7 @@ export function disconnectWorkspace() {
   records.set([]);
   recordsLoaded.set(false);
   resetChatThreads();
+  resetDocumentUploads();
   resetImageUploads();
   resetApps();
   resetArtifacts();

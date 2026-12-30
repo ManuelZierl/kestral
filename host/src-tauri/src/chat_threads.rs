@@ -567,13 +567,15 @@ pub(crate) async fn create_thread(
 
 pub(crate) async fn delete_thread(host: &Arc<ChatHost>, thread_id: String) -> Result<(), String> {
     let _reservation = host.chat_operations.reserve_delete(&thread_id)?;
-    let (resource_id, revision) = {
+    let holder = crate::chat_documents::holder_id(host, &thread_id)?;
+    let (resource_id, revision, attachments) = {
         let store = host
             .chat_store
             .lock()
             .map_err(|_| "chat store lock poisoned".to_string())?;
         let thread = store.get_thread(&thread_id)?;
-        (thread.resource_id, thread.revision)
+        let attachments = thread.attachments().cloned().collect();
+        (thread.resource_id, thread.revision, attachments)
     };
     let resource_id_for_kernel = resource_id.clone();
     with_kernel_blocking(host.kernel.clone(), move |kernel| {
@@ -591,5 +593,6 @@ pub(crate) async fn delete_thread(host: &Arc<ChatHost>, thread_id: String) -> Re
     }
     crate::chat_attachments::collect_unused(host).await;
     publish_chat_thread_change(host, resource_id, revision, AppDataChangeKind::Deleted).await;
+    crate::chat_documents::forget_unused(host, &holder, attachments).await;
     Ok(())
 }

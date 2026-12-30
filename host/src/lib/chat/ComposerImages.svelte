@@ -1,5 +1,6 @@
 <script lang="ts">
   import { getChatImageInput, type ChatImageInput, type ChatThread } from "$lib/api";
+  import { imagesOf } from "$lib/chat/documents";
   import { attachedImage } from "$lib/chat/images";
   import { removeAttachmentFromThread } from "$lib/stores/chatThreads";
   import { dismissImageUpload, imageUploads } from "$lib/stores/imageUploads";
@@ -13,7 +14,7 @@
   }
   let { thread, modelKey, blocked = $bindable() }: Props = $props();
 
-  const images = $derived(thread.draft_attachments ?? []);
+  const images = $derived(imagesOf(thread.draft_attachments));
   const uploads = $derived($imageUploads.filter((upload) => upload.threadId === thread.id));
   let model = $state<ChatImageInput | null>(null);
   let removeError = $state("");

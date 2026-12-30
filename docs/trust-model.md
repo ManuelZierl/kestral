@@ -144,6 +144,15 @@ authority. A sandboxed app surface does not sandbox its backend.
   request, not the image. Images follow the message: a cloud model permission
   sends them to that cloud provider. Text inside an image can try to instruct the
   model like any other content; what the model may do is still limited by grants.
+- **Documents in Chat:** only the owner attaches a document. The host checks its
+  size and file name extension, keeps the bytes in memory for at most ten
+  minutes, and hands them only to the app the owner's permission names, in a call
+  that states the file's SHA-256. The ledger records that hash, not the content.
+  The host does not parse documents; the app does, and a hostile file meets
+  whatever isolation that app has. Its text reaches the model as supplemental
+  context for one message, so a document can try to instruct the model like any
+  other content. Models and agents are never offered these capabilities. Kestral
+  asks the app to delete the text with the chat, but cannot verify that it did.
 - **Artifact snapshots:** handlers receive only a read-only snapshot resolver
   scoped to the exact artifact resource IDs authorized for that invocation.
   Query can list only metadata and provenance; read returns bounded content for

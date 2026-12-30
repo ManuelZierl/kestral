@@ -1,8 +1,8 @@
 <script lang="ts">
-  import type { ChatAttachment } from "$lib/api";
+  import type { AttachedImage } from "$lib/chat/documents";
   import { attachedImage } from "$lib/chat/images";
 
-  let { threadId, image }: { threadId: string; image: ChatAttachment } = $props();
+  let { threadId, image }: { threadId: string; image: AttachedImage } = $props();
   let dialog = $state<HTMLDialogElement>();
   let source = $derived(attachedImage(threadId, image.sha256));
 </script>

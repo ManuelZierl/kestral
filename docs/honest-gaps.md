@@ -148,7 +148,8 @@ These limits apply to the optional Documents app (`apps/documents`).
   other files or the network. macOS does not enforce a memory limit: the parser
   checks its own use twenty times a second and stops above 768 MiB, which a
   taken-over parser could disable.
-- Files are limited to the configured budget and an 8 MiB ceiling. A registered
+- Library files are limited to the configured budget and an 8 MiB ceiling,
+  files attached to a message to 32 MB. A registered
   file needs two separate answers, one for reading it from the File Broker and
   one for sending it to the Documents backend; a file chosen on the device needs
   only the latter. In browser-host mode that file is on the browser's machine.
@@ -163,8 +164,13 @@ These limits apply to the optional Documents app (`apps/documents`).
   Ollama, from the server. Other servers do not say, so Chat can only report the
   provider's refusal. Image input through the desktop webviews and phone cameras
   has not been checked on physical devices.
-- Retrieval is keyword FTS5 search with English OCR. There is no semantic
-  search, visual reasoning, or language detection. Documents reports image
+- Retrieval compares words. Search by meaning needs an embedding server on the
+  same computer and works only for attached documents on Linux. Text recognition
+  covers printed text in the bundled languages. There is no visual reasoning.
+  In measurements on a 474-page German and a 2,067-page English PDF made from
+  public question sets, the right page was among the selected passages for 97 %
+  and 98 % of the questions; real scans, tables and layouts were not measured.
+  Documents reports image
   regions on PDF text pages, OCR-only pages and images, embedded DOCX images
   and objects, and XLSX charts or drawings as unread regions in previews and
   search results. Vector drawings and PDF table layout are not detected, and
@@ -173,8 +179,18 @@ These limits apply to the optional Documents app (`apps/documents`).
   Documents shows only which step is running. A parser that has started
   cannot be cancelled; it finishes within its limits and its result is not
   indexed.
-- Documents does not yet use the app settings that Kestral sends with each
+- Chat keeps only what it needs to show an attached document, not the file. If
+  the document app is removed, its text goes with it and the file has to be
+  attached again. If that app is not running when a chat is deleted, Chat cannot
+  have the text deleted; it stays in the app's own list.
+- Library search does not yet use the app settings that Kestral sends with each
   call. The excerpt-count budget therefore takes effect after the next indexing.
+- Attached documents were tried in the real Chat page with one 2B model on four
+  CPU cores, once per question: a scan, a Word table, a spreadsheet and a German
+  question were answered correctly with the right file, a value from a PDF table
+  came from the wrong column. In another run the same model called unrelated
+  tools until Chat's step limit instead of answering; Chat now tells the model
+  that no tool is needed.
 - Grounded Chat answers were qualified only with small local text models, nine
   questions and five short synthetic documents. The facts they gave were right,
   but they left the source out of some answers and one model never finished the
@@ -279,9 +295,16 @@ These limits apply to the optional Documents app (`apps/documents`).
   traffic never follows HTTP redirects, so a provider that relies on one fails
   instead of working. Local or cloud classification reads the configured host
   name; it does not pin DNS resolution or network routing.
+- `npm run qualify:provider` has so far been run only with a local 2B model
+  (Qwen3.5, Q8) on four CPU cores. German, a table, reading an approved file
+  with a tool, cancelling and continuing worked; simple arithmetic was right in one
+  of four runs. The first text appeared after 1 to 3 seconds. No paid API and no
+  subscription was tested this way.
 - Kestral does not display remaining ChatGPT Codex subscription quota. OpenAI
   controls account eligibility, model access, quota limits, and revocation;
   exhausted or ineligible accounts fail as provider errors.
+- Local Dictation was also tried with a real Whisper model (faster-whisper,
+  `small`) and synthetic German and English speech, not with a human voice.
 - Chat dictation records a bounded clip only after **Dictate** and sends it to
   a granted `speech.transcribe` provider app; Kestral bundles no transcription
   engine, speech synthesis, or playback. Capture is checked automatically in

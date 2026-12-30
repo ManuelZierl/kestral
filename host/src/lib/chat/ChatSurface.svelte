@@ -22,7 +22,9 @@
   import { actionTitle } from "$lib/chrome/approvalSubjects";
   import ChatMessage from "$lib/chat/ChatMessage.svelte";
   import RecallNote from "$lib/chat/RecallNote.svelte";
+  import ComposerDocuments from "$lib/chat/ComposerDocuments.svelte";
   import ComposerImages from "$lib/chat/ComposerImages.svelte";
+  import { DOCUMENT_EXTENSIONS } from "$lib/chat/documents";
   import { IMAGE_TYPES, isImageFile } from "$lib/chat/images";
   import Dictation from "$lib/chat/Dictation.svelte";
   import { newChatEngine, setNewChatEngine } from "$lib/stores/newChatEngine";
@@ -79,6 +81,7 @@
     sendingChatThreadIds,
     streamingChatReplies,
   } from "$lib/stores/chatThreads";
+  import { attachDocuments, readingThreadIds } from "$lib/stores/documentUploads";
   import { attachImages, uploadingThreadIds } from "$lib/stores/imageUploads";
   import { CONDITION_NAMES } from "$lib/chrome/approvalLanguage";
 
@@ -685,7 +688,7 @@
     // otherwise a slow reply in one thread would block sending in every other.
     if (!threadId || $sendingChatThreadIds.has(threadId) || !chatInstalled || identityDeleted) return;
     const submittedDraft = activeDraft;
-    if (composerIsEmpty || imagesBlocked || $uploadingThreadIds.has(threadId)) return;
+    if (composerIsEmpty || imagesBlocked || filesPending(threadId)) return;
     forceScrollToBottom = true;
     sendError = null;
     sendErrorIdentity = null;
@@ -744,20 +747,20 @@
     }
   }
 
-  /** Send a message of this conversation again, with the images it had. */
+  /** Send a message of this conversation again, with the attachments it had. */
   async function resend(message: ChatMessageView | undefined) {
     const thread = $activeChatThread;
     if (!thread || !message) return;
-    if (message.attachments?.length && !(await restoreImages(thread.id, message))) return;
+    if (message.attachments?.length && !(await restoreAttachments(thread.id, message))) return;
     await sendAgain(message.text);
   }
 
-  async function restoreImages(threadId: string, message: ChatMessageView): Promise<boolean> {
+  async function restoreAttachments(threadId: string, message: ChatMessageView): Promise<boolean> {
     try {
       await restoreMessageAttachments(threadId, message);
       return true;
     } catch (error) {
-      sendError = `The images of that message could not be attached again. ${String(error)}`;
+      sendError = `The attachments of that message could not be attached again. ${String(error)}`;
       return false;
     }
   }
@@ -765,6 +768,7 @@
   let fileInput = $state<HTMLInputElement | null>(null);
   let imagesBlocked = $state(false);
   let draggingFiles = $state(false);
+  const filesPending = (threadId: string) => $uploadingThreadIds.has(threadId) || $readingThreadIds.has(threadId);
   const composerIsEmpty = $derived(
     activeDraft.text.trim() === ""
       && activeDraft.contributions.length === 0
@@ -774,16 +778,17 @@
   function attachFiles(files: File[]) {
     const threadId = composerThreadId;
     if (!threadId || files.length === 0) return;
-    void attachImages(threadId, files);
+    void attachImages(threadId, files.filter(isImageFile));
+    void attachDocuments(threadId, files.filter((file) => !isImageFile(file)));
     composer?.focus();
   }
 
-  function pasteImages(event: ClipboardEvent) {
-    const images = [...(event.clipboardData?.files ?? [])].filter(isImageFile);
+  function pasteFiles(event: ClipboardEvent) {
+    const files = [...(event.clipboardData?.files ?? [])];
     // Copied text can come with a picture of itself.
-    if (images.length === 0 || event.clipboardData?.types.includes("text/plain")) return;
+    if (files.length === 0 || event.clipboardData?.types.includes("text/plain")) return;
     event.preventDefault();
-    attachFiles(images);
+    attachFiles(files);
   }
 
   function dragFiles(event: DragEvent) {
@@ -797,7 +802,7 @@
     const thread = $activeChatThread;
     const message = thread?.messages[lastUserMessageIndex];
     if (!thread || !message) return;
-    if (message.attachments?.length && !(await restoreImages(thread.id, message))) return;
+    if (message.attachments?.length && !(await restoreAttachments(thread.id, message))) return;
     // What is already typed stays, after the message being edited.
     updateDraftText([message.text, activeDraft.text].filter((text) => text !== "").join("\n\n"));
     composer?.focus();
@@ -1709,6 +1714,7 @@
           modelKey={JSON.stringify([$activeChatThread.identity_id, $activeChatThread.model_profile_receipt, $hostConfig?.host.default_llm_profile, $hostConfig?.connectors])}
           bind:blocked={imagesBlocked}
         />
+        <ComposerDocuments thread={$activeChatThread} permissionHolder={threadPrincipal()} />
       {/if}
       {#if chatChoicesError && !$hostUnreachable}
         <p class="send-error" role="alert">
@@ -1868,7 +1874,7 @@
           <input
             bind:this={fileInput}
             type="file"
-            accept={IMAGE_TYPES.join(",")}
+            accept={[...IMAGE_TYPES, ...DOCUMENT_EXTENSIONS].join(",")}
             multiple
             hidden
             onchange={(event) => {
@@ -1880,8 +1886,8 @@
             type="button"
             class="attach-btn"
             disabled={!composerThreadId || !chatInstalled || identityDeleted}
-            aria-label="Attach images"
-            title="Attach images"
+            aria-label="Attach images or documents"
+            title="Attach images or documents"
             onclick={() => fileInput?.click()}
           >
             <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
@@ -1894,7 +1900,7 @@
             placeholder="Message Chat…"
             aria-label="chat message"
             onkeydown={handleComposerKeydown}
-            onpaste={pasteImages}
+            onpaste={pasteFiles}
             oninput={(event) => {
               updateDraftText(event.currentTarget.value);
               resizeComposer();
@@ -1904,7 +1910,7 @@
           <button
             type="submit"
             class="send-btn"
-            disabled={activeThreadWorking || !chatInstalled || identityDeleted || !composerThreadId || composerIsEmpty || imagesBlocked || $uploadingThreadIds.has(composerThreadId) || activeDraft.contributions.some((contribution) => contribution.completeness === "unavailable" || (contribution.kind === "resource-ref" && contribution.lifecycle !== "accepted"))}
+            disabled={activeThreadWorking || !chatInstalled || identityDeleted || !composerThreadId || composerIsEmpty || imagesBlocked || filesPending(composerThreadId) || activeDraft.contributions.some((contribution) => contribution.completeness === "unavailable" || (contribution.kind === "resource-ref" && contribution.lifecycle !== "accepted"))}
             aria-label="send message"
           >
             <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">

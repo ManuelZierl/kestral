@@ -6,6 +6,11 @@ import type { JsonObject, JsonValue } from "./api";
 export type HostStateScope = "apps" | "artifacts" | "chat" | "config" | "grants" | "mcp-export" | "profiles" | "publisher-trust" | "records" | "routines" | "system-reset";
 
 export interface HostCommands {
+  add_chat_document: {
+    args: { threadId: string; uploadId: string };
+    result: ChatThread;
+    refreshes: ["chat"];
+  };
   app_surface_events: {
     args: { appId: string };
     result: AppEventEnvelope[];
@@ -46,6 +51,10 @@ export interface HostCommands {
     args: { requestId: string };
     result: void;
     refreshes: ["artifacts", "records"];
+  };
+  cancel_chat_document: {
+    args: { uploadId: string };
+    result: void;
   };
   cancel_chat_image_upload: {
     args: { uploadId: string };
@@ -207,6 +216,10 @@ export interface HostCommands {
     args: { threadId: string; sha256: string };
     result: ChatAttachmentContent;
   };
+  get_chat_document_progress: {
+    args: { uploadId: string };
+    result: ChatDocumentProgress | null;
+  };
   get_chat_image_input: {
     args: { threadId: string };
     result: ChatImageInput;
@@ -315,6 +328,10 @@ export interface HostCommands {
   list_chat_agent_engines: {
     args: {};
     result: ChatAgentEngineView[];
+  };
+  list_chat_document_apps: {
+    args: { threadId: string };
+    result: ChatDocumentApp[];
   };
   list_chat_model_profiles: {
     args: {};
@@ -428,6 +445,10 @@ export interface HostCommands {
     args: { artifactId: string };
     result: Artifact;
     refreshes: ["artifacts"];
+  };
+  put_chat_document_part: {
+    args: { threadId: string; uploadId: string; part: ChatDocumentPart };
+    result: number;
   };
   put_chat_image_part: {
     args: { threadId: string; uploadId: string; part: ChatImagePart };
@@ -1003,7 +1024,8 @@ export interface ChatAgentEngineView {
 }
 
 export type ChatAttachment =
-  | { kind: "image"; sha256: string; name: string; mime_type: string; byte_length: number; width: number; height: number };
+  | { kind: "image"; sha256: string; name: string; mime_type: string; byte_length: number; width: number; height: number }
+  | { kind: "document"; sha256: string; name: string; byte_length: number; app_id: string; app_name: string; document_id: string; size: number; unit: string; preview: ChatDocumentPassage[]; unread: ChatDocumentGap[]; unread_omitted: number };
 
 export interface ChatAttachmentContent {
   mime_type: string;
@@ -1064,6 +1086,35 @@ export type ChatContributionLifecycle =
   | "removed"
   | "stale"
   | "failed";
+
+export interface ChatDocumentApp {
+  app_id: string;
+  name: string;
+  allowed: boolean;
+}
+
+export interface ChatDocumentGap {
+  location: string;
+  reason: string;
+}
+
+export interface ChatDocumentPart {
+  name: string;
+  offsetBytes: number;
+  totalBytes: number;
+  contentBase64: string;
+}
+
+export interface ChatDocumentPassage {
+  location: string;
+  text: string;
+}
+
+export interface ChatDocumentProgress {
+  done: number;
+  total: number;
+  unit: string;
+}
 
 export interface ChatImageInput {
   model: string;
@@ -1297,6 +1348,7 @@ export interface ChatRecallReceipt {
   namespace: string | null;
   run_id: string | null;
   outcome: ChatRecallOutcome;
+  documents?: boolean;
 }
 
 export interface ChatRecalledMemory {

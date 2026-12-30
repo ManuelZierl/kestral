@@ -1,7 +1,8 @@
 """Runs only inside an OS sandbox (see server.py); no paths from documents.
 
-Streams one JSON line per chunk, then one per region that needs vision and was
-not read, so the library never buffers a whole extraction.
+Streams one JSON line per chunk, then one per region that was not read, so the
+library never buffers a whole extraction. A long PDF is read in several runs:
+the last line then says at which page the next run starts.
 """
 import csv
 import io
@@ -13,7 +14,8 @@ import threading
 import time
 import zipfile
 
-MEMORY, CPU_SECONDS, OUTPUT = 768 << 20, 30, 128 << 20
+MEMORY, CPU_SECONDS, OUTPUT = 768 << 20, 60, 128 << 20
+PDF_RUN_SECONDS, TABLE_SECONDS = 8, 40  # CPU time after which a run stops by itself
 
 
 def limit_windows():
@@ -79,8 +81,10 @@ from PIL import Image
 from defusedxml.ElementTree import fromstring
 
 Image.MAX_IMAGE_PIXELS = 8_000_000
-MAX_BYTES = 8 << 20
-MAX_CHUNKS = 8192
+MAX_BYTES = 32 << 20
+MAX_CHUNKS = 40_000
+MAX_ROWS = 100_000
+LANGUAGES = "+".join(sorted((name.removesuffix(".traineddata") for name in os.listdir(OCR)), key=lambda name: name != "eng"))
 OCR_ONLY = "OCR text only: figures, charts, photos and handwriting are not interpreted"
 gaps = []
 
@@ -94,11 +98,11 @@ def gap(location, reason):
 
 def ocr(image, location):
     import tesserocr
-    with tesserocr.PyTessBaseAPI(path=OCR, lang="eng") as api:
+    with tesserocr.PyTessBaseAPI(path=OCR, lang=LANGUAGES) as api:
         api.SetImage(image.convert("RGB"))
         text = api.GetUTF8Text()
         if not text.strip():
-            raise ValueError("No readable text (English OCR only; no visual reasoning)")
+            raise ValueError(f"No readable text (OCR for {LANGUAGES}; no visual reasoning)")
         gap(location, OCR_ONLY)
         return text
 
@@ -106,20 +110,21 @@ def ocr(image, location):
 def office(data, kind):
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         entries = archive.infolist()
-        if len(entries) > 512 or sum(item.file_size for item in entries) > 16 << 20:
+        if len(entries) > 4096 or sum(item.file_size for item in entries) > 64 << 20:
             raise ValueError("Office expansion limit exceeded")
         if any(item.filename.lower().endswith(".bin") for item in entries):
             raise ValueError("Embedded binaries and macros are unsupported")
         if kind == "docx":
-            yield from word(fromstring(archive.read("word/document.xml")))
+            text = archive.read("word/document.xml")
+            if len(text) > 32 << 20:
+                raise ValueError("This Word document is too large. Save it as a PDF")
+            yield from word(fromstring(text))
             return
         if any(item.filename.startswith(("xl/drawings/", "xl/charts/", "xl/media/")) for item in entries):
             gap("workbook", "Charts, images or drawings not read; only cached cell values")
     from openpyxl import load_workbook
     book = load_workbook(io.BytesIO(data), read_only=True, data_only=True, keep_links=False)
     for sheet in book:
-        if (sheet.max_column or 0) > 256 or (sheet.max_row or 0) > 20000:
-            raise ValueError("Sheet dimensions exceed budget")
         yield from rows(sheet.iter_rows(values_only=True), sheet.title + " · ")
 
 
@@ -168,66 +173,124 @@ def record_text(cells, header):
 def rows(records, prefix):
     header = {}
     for number, values in enumerate(records, 1):
-        if number > 20000 or len(values) > 256:
-            raise ValueError("Table exceeds row or column budget")
+        if number > MAX_ROWS or time.process_time() > TABLE_SECONDS:
+            gap(f"{prefix}row {number}", "This row and all later ones were not read")
+            return
+        if len(values) > 256:
+            gap(f"{prefix}row {number}", "Columns after 256 were not read")
+            values = values[:256]
         yield f"{prefix}row {number}", "table", record_text(values, header)
         if number == 1:
             header = labels(values)
 
 
-def extract(kind, data, pages):
+def decoded(data):
+    """Office programs in Germany and elsewhere still save Windows-1252."""
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16")
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return data.decode("cp1252")
+
+
+def table(text):
+    first = re.sub(r'"[^"]*"', "", text.split("\n", 1)[0])
+    delimiter = max(",;\t|", key=first.count)
+    return csv.reader(io.StringIO(text), delimiter=delimiter, strict=True)
+
+
+def pdf_page(page, location):
+    import pypdfium2 as pdf
+    text = page.get_textpage().get_text_bounded().replace("\r\n", "\n")
+    if text.strip():
+        images = sum(1 for _ in page.get_objects(filter=[pdf.raw.FPDF_PAGEOBJ_IMAGE]))
+        if images:
+            gap(location, f"{images} image region(s) not read: the page has a text layer, so OCR was skipped")
+        return "pdf-text", text
+    if next(page.get_objects(), None) is None:
+        return "pdf-text", ""  # A blank page.
+    scale = min(2, (7_900_000 / (page.get_width() * page.get_height())) ** 0.5)
+    return OCR_METHOD, ocr(page.render(scale=scale).to_pil(), location)
+
+
+OCR_METHOD = "ocr-" + LANGUAGES
+resume = None
+
+
+def extract(kind, data, pages, start):
+    global resume
     if kind in ("txt", "md"):
-        for i, line in enumerate(data.decode("utf-8-sig").splitlines(), 1):
+        for i, line in enumerate(decoded(data).splitlines(), 1):
             yield f"line {i}", "utf8", line
     elif kind == "csv":
-        yield from rows(csv.reader(io.StringIO(data.decode("utf-8-sig")), strict=True), "")
+        yield from rows(table(decoded(data)), "")
     elif kind in ("xlsx", "docx"):
         yield from office(data, kind)
     elif kind in ("jpeg", "jpg", "png"):
         with Image.open(io.BytesIO(data), formats=["JPEG", "PNG"]) as image:
             if image.width * image.height > 8_000_000 or getattr(image, "is_animated", False):
                 raise ValueError("Oversized or animated image")
-            yield "image 1", "ocr-eng", ocr(image, "image 1")
+            yield "image 1", OCR_METHOD, ocr(image, "image 1")
     elif kind == "pdf":
         import pypdfium2 as pdf
         with pdf.PdfDocument(data) as document:
             if len(document) > pages:
                 raise ValueError("PDF exceeds page budget")
-            for i in range(len(document)):
-                page, location = document[i], f"page {i+1}"
-                text = page.get_textpage().get_text_bounded()
-                if text.strip():
-                    images = sum(1 for _ in page.get_objects(filter=[pdf.raw.FPDF_PAGEOBJ_IMAGE]))
-                    if images:
-                        gap(location, f"{images} image region(s) not read: the page has a text layer, so OCR was skipped")
-                    yield location, "pdf-text", text
+            total = len(document)
+            for i in range(start, total):
+                location = f"page {i+1}"
+                try:
+                    page = document[i]
+                    method, text = pdf_page(page, location)
+                    page.close()
+                except (ValueError, pdf.PdfiumError) as error:
+                    if total == 1:
+                        raise
+                    gap(location, f"Page not read: {error}"[:300])
                 else:
-                    if page.get_width() * page.get_height() * 4 > 8_000_000:
-                        raise ValueError("PDF page exceeds raster budget")
-                    yield location, "ocr-eng", ocr(page.render(scale=2).to_pil(), location)
-                page.close()
+                    yield location, method, text
+                if i + 1 < total and time.process_time() > PDF_RUN_SECONDS:
+                    resume = i + 1, total
+                    return
+            resume = total, total
     else:
         raise ValueError("Unsupported format")
 
 
+def parts(text, size):
+    """Pieces of at most `size` characters that end between words if possible."""
+    offset = 0
+    while offset < len(text):
+        end = offset + size
+        if end < len(text):
+            end = max((text.rfind(mark, offset + size // 2, end) + len(mark) for mark in ("\n", ". ", " ")
+                       if text.rfind(mark, offset + size // 2, end) >= 0), default=end)
+        yield offset, text[offset:end].strip()
+        offset = end
+
+
 try:
-    kind, pages, size = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+    kind, pages, size, start = sys.argv[1], *map(int, sys.argv[2:5])
     data = sys.stdin.buffer.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
-        raise ValueError("File exceeds 8 MiB")
+        raise ValueError("File exceeds 32 MiB")
     count = 0
-    for location, method, text in extract(kind, data, pages):
-        for offset in range(0, len(text), size):
-            part = text[offset:offset+size].strip()
-            if part:
-                count += 1
-                if count > MAX_CHUNKS:
-                    raise ValueError(f"More than {MAX_CHUNKS} chunks; use longer excerpts or split the file")
+    for location, method, text in extract(kind, data, pages, start):
+        for offset, part in parts(text, size):
+            count += bool(part)
+            if part and count <= MAX_CHUNKS:
                 print(json.dumps(["chunk", location, method, offset, part]))
-    if not count:
-        raise ValueError("Empty document")
+        if count > MAX_CHUNKS:
+            gap(location, "The text after this point was not read")
+            resume = None
+            break
+    if not count and not (resume and (start or resume[0] < resume[1])):
+        raise ValueError("No readable text" if gaps else "Empty document")
     for record in gaps:
         print(json.dumps(record))
+    if resume:
+        print(json.dumps(["pages", *resume]))
 except Exception as error:
     print(str(error) if type(error) is ValueError else "Malformed or unsupported document", file=sys.stderr)
     sys.exit(1)

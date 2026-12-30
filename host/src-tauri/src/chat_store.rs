@@ -157,24 +157,80 @@ pub enum ChatAttachment {
         width: u32,
         height: u32,
     },
+    /// Read by an app, which keeps the text. Kestral does not keep the file.
+    Document {
+        sha256: String,
+        name: String,
+        byte_length: u64,
+        app_id: String,
+        app_name: String,
+        document_id: String,
+        /// How long it is, counted in `unit`, for example pages.
+        size: u64,
+        unit: String,
+        preview: Vec<ChatDocumentPassage>,
+        /// What the app could not read, so nobody assumes it was seen.
+        unread: Vec<ChatDocumentGap>,
+        unread_omitted: u64,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChatDocumentPassage {
+    pub location: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChatDocumentGap {
+    pub location: String,
+    pub reason: String,
+}
+
+fn clipped(text: &str, limit: usize) -> String {
+    text.trim().chars().take(limit).collect()
+}
+
+impl ChatDocumentPassage {
+    pub(crate) fn clipped(self) -> Self {
+        Self {
+            location: clipped(&self.location, 100),
+            text: clipped(&self.text, 400),
+        }
+    }
+}
+
+impl ChatDocumentGap {
+    pub(crate) fn clipped(self) -> Self {
+        Self {
+            location: clipped(&self.location, 100),
+            reason: clipped(&self.reason, 200),
+        }
+    }
 }
 
 impl ChatAttachment {
+    pub fn is_image(&self) -> bool {
+        matches!(self, Self::Image { .. })
+    }
+
     pub fn sha256(&self) -> &str {
         match self {
-            Self::Image { sha256, .. } => sha256,
+            Self::Image { sha256, .. } | Self::Document { sha256, .. } => sha256,
         }
     }
 
     pub fn name(&self) -> &str {
         match self {
-            Self::Image { name, .. } => name,
+            Self::Image { name, .. } | Self::Document { name, .. } => name,
         }
     }
 
     pub fn byte_length(&self) -> u64 {
         match self {
-            Self::Image { byte_length, .. } => *byte_length,
+            Self::Image { byte_length, .. } | Self::Document { byte_length, .. } => *byte_length,
         }
     }
 }
@@ -312,6 +368,9 @@ pub struct ChatRecallReceipt {
     pub namespace: Option<String>,
     pub run_id: Option<String>,
     pub outcome: ChatRecallOutcome,
+    /// Passages of attached documents instead of memories.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub documents: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1032,8 +1091,17 @@ impl ChatStore {
             .threads
             .iter()
             .flat_map(ChatThread::attachments)
+            .filter(|attachment| attachment.is_image())
             .map(|attachment| attachment.sha256().to_string())
             .collect()
+    }
+
+    pub(crate) fn shows_document(&self, id: &str) -> bool {
+        self.document
+            .threads
+            .iter()
+            .flat_map(ChatThread::attachments)
+            .any(|attachment| matches!(attachment, ChatAttachment::Document { document_id, .. } if document_id == id))
     }
 
     pub fn remove_contribution(
