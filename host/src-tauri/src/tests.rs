@@ -510,7 +510,7 @@ fn restored_chat_is_asked_later_for_a_lost_grant_when_it_upgrades() {
                 .unwrap()
                 .manifest
                 .version,
-            "0.5.0"
+            "0.6.0"
         );
         assert_eq!(
             kernel.installed_app(&chat).unwrap().manifest.version,
@@ -1170,6 +1170,7 @@ fn build_assistant_messages_prepends_tool_status_hint() {
         truncated: false,
     };
     let hint = crate::chat_store::ChatMessage {
+        attachments: vec![],
         message_id: String::new(),
         role: ChatMessageRole::ToolStatus,
         text: "restore permission".into(),

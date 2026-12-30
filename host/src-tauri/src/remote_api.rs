@@ -588,6 +588,46 @@ async fn dispatch(
             )
             .await
         ),
+        "put_chat_image_part" => done!(
+            crate::put_chat_image_part(
+                state!(),
+                argument(&arguments, "threadId")?,
+                argument(&arguments, "uploadId")?,
+                argument(&arguments, "part")?
+            )
+            .await
+        ),
+        "cancel_chat_image_upload" => {
+            crate::cancel_chat_image_upload(state!(), argument(&arguments, "uploadId")?);
+            Ok(Value::Null)
+        }
+        "remove_chat_attachment" => done!(
+            crate::remove_chat_attachment(
+                state!(),
+                argument(&arguments, "threadId")?,
+                argument(&arguments, "sha256")?
+            )
+            .await
+        ),
+        "restore_chat_attachments" => done!(
+            crate::restore_chat_attachments(
+                state!(),
+                argument(&arguments, "threadId")?,
+                argument(&arguments, "messageId")?
+            )
+            .await
+        ),
+        "get_chat_attachment" => done!(
+            crate::get_chat_attachment(
+                state!(),
+                argument(&arguments, "threadId")?,
+                argument(&arguments, "sha256")?
+            )
+            .await
+        ),
+        "get_chat_image_input" => {
+            done!(crate::get_chat_image_input(state!(), argument(&arguments, "threadId")?).await)
+        }
         "cancel_chat_audio" => {
             done!(crate::cancel_chat_audio(state!(), argument(&arguments, "requestId")?).await)
         }
@@ -1159,6 +1199,9 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "set_chat_model_profile"
         | "set_chat_thread_profile"
         | "set_chat_agent_engine"
+        | "put_chat_image_part"
+        | "remove_chat_attachment"
+        | "restore_chat_attachments"
         | "remove_chat_contribution" => Some(&["chat"]),
         "create_identity" | "update_identity" | "delete_identity" | "bind_thread_identity" => {
             Some(&["apps", "chat", "config", "grants", "records"])
@@ -1228,6 +1271,9 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "export_portable_profile"
         | "get_active_kestral_profile"
         | "get_app_config"
+        | "get_chat_image_input"
+        | "cancel_chat_image_upload"
+        | "get_chat_attachment"
         | "get_chat_prompt_preview"
         | "get_chat_request_status"
         | "get_chat_thread"

@@ -129,6 +129,15 @@ authority. A sandboxed app surface does not sandbox its backend.
   other apps, bridged tool servers or native backends that can reach the
   network do not, so a holder with only local model access can still pass
   local-only content to such a capability under its ordinary grant.
+- **Images in Chat:** only the owner attaches an image. The host decides its type
+  from the content, bounds its size, and stores it under its SHA-256. A message
+  refers to it by that hash, and so does everything an agent engine receives.
+  The host puts the bytes into the request of the granted `llm.generate`
+  call and only for images of the same conversation, so a worker can neither
+  read them nor name an image of another chat. The ledger records a hash of the
+  request, not the image. Images follow the message: a cloud model permission
+  sends them to that cloud provider. Text inside an image can try to instruct the
+  model like any other content; what the model may do is still limited by grants.
 - **Artifact snapshots:** handlers receive only a read-only snapshot resolver
   scoped to the exact artifact resource IDs authorized for that invocation.
   Query can list only metadata and provenance; read returns bounded content for

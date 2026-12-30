@@ -20,6 +20,8 @@ use crate::llm_client::{ChatMessage, LlmResponse, ToolDefinition};
 use crate::node_worker::{NodeWorkerProcess, WorkerPaths};
 
 const PROTOCOL_VERSION: u32 = 1;
+/// An engine that would silently answer without the images is not started.
+pub(crate) const IMAGES_UNSUPPORTED: &str = "agent worker cannot read images";
 const READY_TIMEOUT: Duration = Duration::from_secs(10);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 const CANCEL_GRACE: Duration = Duration::from_secs(1);
@@ -198,6 +200,9 @@ enum AgentWorkerEvent {
         protocol_version: u32,
         #[serde(default)]
         tool_contracts: bool,
+        /// The worker passes `images` of user messages on to its model calls.
+        #[serde(default)]
+        images: bool,
     },
     LlmRequest {
         request_id: String,
@@ -262,11 +267,12 @@ pub(crate) fn run_agent_job_with_paths(
     let started = Instant::now();
     let deadline = || started + job.max_duration + bridge.approval_wait();
     let mut worker = spawn_worker(paths, isolation)?;
-    let wants_contracts = match worker.recv(READY_TIMEOUT)? {
+    let (wants_contracts, reads_images) = match worker.recv(READY_TIMEOUT)? {
         AgentWorkerEvent::Ready {
             protocol_version: PROTOCOL_VERSION,
             tool_contracts,
-        } => tool_contracts,
+            images,
+        } => (tool_contracts, images),
         AgentWorkerEvent::Ready {
             protocol_version, ..
         } => {
@@ -276,6 +282,14 @@ pub(crate) fn run_agent_job_with_paths(
         }
         _ => return Err("agent worker did not emit ready first".into()),
     };
+    if !reads_images
+        && job
+            .messages
+            .iter()
+            .any(|message| !message.images.is_empty())
+    {
+        return Err(IMAGES_UNSUPPORTED.into());
+    }
 
     let request_id = Uuid::new_v4().to_string();
     send_until(

@@ -13,10 +13,13 @@ import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
 import { anthropicOAuth } from "../../node_modules/@earendil-works/pi-ai/dist/utils/oauth/anthropic.js";
 import { githubCopilotOAuth } from "../../node_modules/@earendil-works/pi-ai/dist/utils/oauth/github-copilot.js";
 import { openaiCodexOAuth } from "../../node_modules/@earendil-works/pi-ai/dist/utils/oauth/openai-codex.js";
-import { validateOAuthCredential, type OAuthProviderConfig, type ProviderConfig, type TextVerbosity } from "./protocol.ts";
+import { validateOAuthCredential, type OAuthProviderConfig, type ImageInput, type ProviderConfig, type TextVerbosity } from "./protocol.ts";
 
 const NO_AMBIENT_AUTH: AuthContext = { env: async () => undefined, fileExists: async () => false };
 const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+// pi-ai replaces images with a text note for models without "image". For a model
+// nobody described, the provider has to answer whether it accepts them.
+const UNDESCRIBED_INPUT: Model<Api>["input"] = ["text", "image"];
 const DISCOVERY_MODEL = "__kestral_discovery__";
 const TEXT_VERBOSITY_LEVELS: TextVerbosity[] = ["low", "medium", "high"];
 
@@ -25,7 +28,7 @@ function conservativeModel(provider: Provider, id: string, baseUrl?: string): Mo
   if (!template) throw new Error(`provider ${provider.id} has no known API for custom model ${id}`);
   // Leave contextWindow as 0 when the model's real window is unknown so pi-ai does not
   // clamp max_tokens down against a guessed 16k limit (which shrinks to 1 token around 12k).
-  return { id, name: id, api: template.api, provider: provider.id, baseUrl: baseUrl ?? provider.baseUrl ?? template.baseUrl, reasoning: false, input: ["text"], cost: ZERO_COST, contextWindow: 0, maxTokens: 4_096 };
+  return { id, name: id, api: template.api, provider: provider.id, baseUrl: baseUrl ?? provider.baseUrl ?? template.baseUrl, reasoning: false, input: UNDESCRIBED_INPUT, cost: ZERO_COST, contextWindow: 0, maxTokens: 4_096 };
 }
 
 // Local servers such as Ollama need no key, but pi-ai refuses to send a request
@@ -37,7 +40,7 @@ function customOpenAiProvider(config: ProviderConfig, modelId: string): Provider
   if (!baseUrl) throw new Error("open-ai-compatible requires provider.base_url");
   // Leave contextWindow as 0 when the server's real window is unknown so pi-ai does not
   // clamp max_tokens down against a guessed 16k limit (which shrinks to 1 token around 12k).
-  const model: Model<"openai-completions"> = { id: modelId, name: modelId, api: "openai-completions", provider: config.kind, baseUrl, reasoning: false, input: ["text"], cost: ZERO_COST, contextWindow: 0, maxTokens: 4_096, compat: { supportsStore: false, supportsDeveloperRole: false, supportsReasoningEffort: false, supportsUsageInStreaming: false, maxTokensField: "max_tokens" } };
+  const model: Model<"openai-completions"> = { id: modelId, name: modelId, api: "openai-completions", provider: config.kind, baseUrl, reasoning: false, input: UNDESCRIBED_INPUT, cost: ZERO_COST, contextWindow: 0, maxTokens: 4_096, compat: { supportsStore: false, supportsDeveloperRole: false, supportsReasoningEffort: false, supportsUsageInStreaming: false, maxTokensField: "max_tokens" } };
   return createProvider({
     id: config.kind,
     name: config.kind,
@@ -59,7 +62,7 @@ async function discoverOpenAiCompatibleModels(
 ): Promise<Model<"openai-completions">[]> {
   const configuredBase = config.base_url ?? "http://127.0.0.1:11434";
   const url = config.kind === "ollama"
-    ? `${configuredBase.replace(/\/v1\/?$/, "").replace(/\/$/, "")}/api/tags`
+    ? `${ollamaRoot(config)}/api/tags`
     : `${configuredBase.replace(/\/$/, "")}/models`;
   const headers = new Headers({ accept: "application/json" });
   if (config.api_key) headers.set("authorization", `Bearer ${config.api_key}`);
@@ -222,6 +225,39 @@ export function normalizedModels(scope: ProviderScope) {
     variants: getSupportedThinkingLevels(model).filter((level): level is ThinkingLevel => level !== "off"),
     text_verbosity: model.api === "openai-codex-responses" ? TEXT_VERBOSITY_LEVELS : [],
     context_window: model.contextWindow,
+    image_input: catalogImageInput(model),
     max_output_tokens: model.maxTokens,
   }));
+}
+
+function catalogImageInput(model: Model<Api>): ImageInput {
+  if (model.input === UNDESCRIBED_INPUT) return "unknown";
+  return model.input.includes("image") ? "supported" : "unsupported";
+}
+
+/** Whether a model accepts images: from pi-ai's catalog, or from Ollama itself. */
+export async function imageInput(config: ProviderConfig, modelId: string, signal?: AbortSignal): Promise<ImageInput> {
+  if (config.kind === "ollama") return ollamaImageInput(config, modelId, signal);
+  if (config.kind === "open-ai-compatible") return "unknown";
+  const model = builtinProvider(config).getModels().find((entry) => entry.id === modelId);
+  return model ? catalogImageInput(model) : "unknown";
+}
+
+async function ollamaImageInput(config: ProviderConfig, model: string, signal?: AbortSignal): Promise<ImageInput> {
+  const headers = new Headers({ "content-type": "application/json" });
+  if (config.api_key) headers.set("authorization", `Bearer ${config.api_key}`);
+  const timeout = AbortSignal.timeout(5_000);
+  try {
+    const response = await fetch(`${ollamaRoot(config)}/api/show`, { method: "POST", headers, body: JSON.stringify({ model }), redirect: "error", signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+    const body = response.ok ? await response.json() as { capabilities?: unknown } | null : null;
+    // Servers before Ollama 0.6 do not report capabilities.
+    if (!Array.isArray(body?.capabilities)) return "unknown";
+    return body.capabilities.includes("vision") ? "supported" : "unsupported";
+  } catch {
+    return "unknown";
+  }
+}
+
+function ollamaRoot(config: ProviderConfig): string {
+  return (config.base_url ?? "http://127.0.0.1:11434").replace(/\/v1\/?$/, "").replace(/\/$/, "");
 }

@@ -144,6 +144,41 @@ pub enum ChatMessageStatus {
     Cancelled,
 }
 
+/// Something the owner attached to their own message. The record holds only a
+/// description; the bytes are in the profile's stored files.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum ChatAttachment {
+    Image {
+        sha256: String,
+        name: String,
+        mime_type: String,
+        byte_length: u64,
+        width: u32,
+        height: u32,
+    },
+}
+
+impl ChatAttachment {
+    pub fn sha256(&self) -> &str {
+        match self {
+            Self::Image { sha256, .. } => sha256,
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Image { name, .. } => name,
+        }
+    }
+
+    pub fn byte_length(&self) -> u64 {
+        match self {
+            Self::Image { byte_length, .. } => *byte_length,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChatMessage {
@@ -156,6 +191,8 @@ pub struct ChatMessage {
     #[serde(deserialize_with = "deserialize_required_option")]
     pub run_id: Option<String>,
     pub artifact_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<ChatAttachment>,
     #[serde(deserialize_with = "deserialize_required_option")]
     pub status: Option<ChatMessageStatus>,
     #[serde(deserialize_with = "deserialize_required_option")]
@@ -334,6 +371,9 @@ pub struct ChatThread {
     messages: Vec<ChatMessage>,
     pub prompt_receipts: BTreeMap<String, ChatCompositionReceipt>,
     pub contributions: Vec<ChatContribution>,
+    /// Attached in the composer and not sent yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub draft_attachments: Vec<ChatAttachment>,
     pub injected_contexts: Vec<ChatInjectedContext>,
     pub injected_context_tombstones: Vec<ChatInjectedContextTombstone>,
     #[serde(deserialize_with = "deserialize_required_option")]
@@ -540,6 +580,15 @@ impl ChatStore {
                 ));
             }
             validate_loaded_injected_contexts(thread)?;
+            if !thread
+                .attachments()
+                .all(|attachment| crate::stored_files::is_sha256(attachment.sha256()))
+            {
+                return Err(format!(
+                    "chat thread {} has an invalid attachment",
+                    thread.id
+                ));
+            }
         }
         Ok(())
     }
@@ -684,6 +733,7 @@ impl ChatStore {
             messages: vec![],
             prompt_receipts: BTreeMap::new(),
             contributions: vec![],
+            draft_attachments: vec![],
             injected_contexts: vec![],
             injected_context_tombstones: vec![],
             assistant_profile_ref: Some("chat/standard".into()),
@@ -915,6 +965,38 @@ impl ChatStore {
         Ok(snapshot)
     }
 
+    /// Change the attachments of the message that is being written.
+    pub fn update_draft_attachments(
+        &mut self,
+        thread_id: &str,
+        update: impl FnOnce(&mut Vec<ChatAttachment>) -> Result<(), String>,
+    ) -> Result<ChatThread, String> {
+        let mut candidate = self.document.clone();
+        let snapshot = {
+            let thread = candidate
+                .threads
+                .iter_mut()
+                .find(|thread| thread.id == thread_id)
+                .ok_or_else(|| format!("unknown chat thread: {thread_id}"))?;
+            update(&mut thread.draft_attachments)?;
+            thread.updated_at = now_iso();
+            thread.revision += 1;
+            thread.clone()
+        };
+        self.commit(candidate)?;
+        Ok(snapshot)
+    }
+
+    /// SHA-256 of every stored file some message or draft still shows.
+    pub(crate) fn attached_files(&self) -> BTreeSet<String> {
+        self.document
+            .threads
+            .iter()
+            .flat_map(ChatThread::attachments)
+            .map(|attachment| attachment.sha256().to_string())
+            .collect()
+    }
+
     pub fn remove_contribution(
         &mut self,
         thread_id: &str,
@@ -1127,6 +1209,7 @@ impl ChatStore {
                 reasoning: None,
                 run_id,
                 artifact_ids,
+                attachments: vec![],
                 status,
                 client_request_id: None,
                 created_at: now_iso(),
@@ -1143,6 +1226,18 @@ impl ChatStore {
         text: String,
         client_request_id: String,
     ) -> Result<ChatThread, String> {
+        self.append_user_message_with(thread_id, text, vec![], client_request_id)
+    }
+
+    /// As [`Self::append_user_message`]; the attachments leave the draft in the
+    /// same step.
+    pub fn append_user_message_with(
+        &mut self,
+        thread_id: &str,
+        text: String,
+        attachments: Vec<ChatAttachment>,
+        client_request_id: String,
+    ) -> Result<ChatThread, String> {
         self.append_message_view(
             thread_id,
             ChatMessage {
@@ -1152,6 +1247,7 @@ impl ChatStore {
                 reasoning: None,
                 run_id: None,
                 artifact_ids: vec![],
+                attachments,
                 status: Some(ChatMessageStatus::Pending),
                 client_request_id: Some(client_request_id),
                 created_at: now_iso(),
@@ -1298,8 +1394,15 @@ impl ChatStore {
                 && thread.title == "New chat"
                 && matches!(message.role, ChatMessageRole::User)
             {
-                thread.title = title_from_first_message(&message.text);
+                let named_after = match message.attachments.first() {
+                    Some(attachment) if message.text.is_empty() => attachment.name(),
+                    _ => &message.text,
+                };
+                thread.title = title_from_first_message(named_after);
             }
+            thread
+                .draft_attachments
+                .retain(|draft| !message.attachments.contains(draft));
             thread.messages.push(message);
             thread.updated_at = now_iso();
             thread.revision += 1;
@@ -1331,12 +1434,21 @@ impl ChatThread {
         self.revision > 0
             || !self.messages.is_empty()
             || !self.contributions.is_empty()
+            || !self.draft_attachments.is_empty()
             || !self.injected_contexts.is_empty()
             || !self.injected_context_tombstones.is_empty()
     }
 
     pub fn messages(&self) -> Vec<ChatMessage> {
         self.messages.clone()
+    }
+
+    /// Everything attached to the messages and the draft of this thread.
+    pub fn attachments(&self) -> impl Iterator<Item = &ChatAttachment> {
+        self.messages
+            .iter()
+            .flat_map(|message| &message.attachments)
+            .chain(&self.draft_attachments)
     }
 
     fn public_messages(&self, cursor: Option<u64>, limit: usize) -> Vec<ChatMessageView> {

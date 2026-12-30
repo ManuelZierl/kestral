@@ -165,6 +165,34 @@ Create, rename, and delete threads from the thread list, which is grouped by
 date. With more than five chats, **Search chats** filters it by title. Deleting
 a chat is permanent. An untouched new chat is kept in the list; choosing **New
 chat** again while it is still empty reuses it.
+
+### Images in a message
+
+The **+** button beside the message box attaches images; on a phone it offers
+the camera and the photo library. You can also paste an image or drop files on
+the conversation. A message holds up to eight PNG, JPEG, WebP or GIF images,
+together at most 10 MB, and can consist of images alone.
+
+- The browser scales an image down to 2048 pixels per side and encodes it again
+  before the upload. That drops everything except the picture, such as the
+  place a photo was taken. An animation keeps only its first frame.
+- Images go to the model that answers the message and nowhere else. With a cloud
+  profile they leave your device like the text does.
+- Before you send, Chat says so if the selected model cannot read images. For
+  models that Kestral has no description of, for example on your own server, it
+  says that it does not know. It never sends the text without the images.
+- Later questions in the same chat include the earlier images, newest first, as
+  far as they fit into one request (16 images, 10 MB). For older ones the model
+  is told that they are no longer included.
+- **Retry**, **Edit** and **Send again** attach the images of that message again.
+- An agent engine has to support images. Agent Engine (pi) does from 0.1.5.
+
+Kestral keeps the scaled images in the profile until you delete the chat or
+remove them from an unsent message. Apps that may read chats see the text of a
+message, not its images.
+
+### Sending and replies
+
 Enter sends a message; use Shift+Enter for a line break. A running send can be cancelled, although
 blocking network work may finish before cancellation takes effect. Late results
 from a cancelled Run are not committed.

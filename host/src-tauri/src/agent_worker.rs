@@ -25,6 +25,7 @@ use crate::agent_worker_protocol::{
     ToolInvocationOutcome,
 };
 use crate::approval_inbox::{Approval, ApprovalInbox, ParkedStep};
+use crate::chat_attachments::ImageSource;
 use crate::llm_client::{ChatMessage, LlmResponse};
 use crate::node_worker::WorkerPaths;
 use crate::tool_mapping;
@@ -235,15 +236,22 @@ impl AgentEngine for PackageWorkerAgentEngine {
 pub(crate) struct KernelInvokerClient {
     sender: SyncSender<QueuedInvokerRequest>,
     capacity: Arc<InvokerCapacity>,
-    chat_threads: Arc<Mutex<HashMap<RunId, String>>>,
+    chat_threads: Arc<Mutex<HashMap<RunId, ChatRunContext>>>,
     kernel: Weak<Mutex<Kernel>>,
     approvals: Arc<ApprovalInbox>,
     file_resources: Arc<OnceLock<crate::file_resources::SharedFileResources>>,
 }
 
+/// What an agent run started by Chat may use of its conversation.
+#[derive(Clone)]
+struct ChatRunContext {
+    thread_id: String,
+    images: Option<ImageSource>,
+}
+
 pub(crate) struct ChatThreadBinding {
     run_id: RunId,
-    chat_threads: Arc<Mutex<HashMap<RunId, String>>>,
+    chat_threads: Arc<Mutex<HashMap<RunId, ChatRunContext>>>,
 }
 
 impl Drop for ChatThreadBinding {
@@ -506,6 +514,7 @@ impl KernelInvokerClient {
         &self,
         run_id: &RunId,
         thread_id: &str,
+        images: Option<ImageSource>,
     ) -> Result<ChatThreadBinding, String> {
         if thread_id.is_empty() {
             return Err("current chat thread id is required".into());
@@ -516,7 +525,10 @@ impl KernelInvokerClient {
             .map_err(|_| "chat tool context lock poisoned".to_string())?;
         match contexts.entry(run_id.clone()) {
             std::collections::hash_map::Entry::Vacant(entry) => {
-                entry.insert(thread_id.to_string());
+                entry.insert(ChatRunContext {
+                    thread_id: thread_id.to_string(),
+                    images,
+                });
             }
             std::collections::hash_map::Entry::Occupied(_) => {
                 return Err(format!("chat tool context already exists for run {run_id}"));
@@ -528,7 +540,7 @@ impl KernelInvokerClient {
         })
     }
 
-    fn chat_thread_for(&self, run_id: &RunId) -> Result<Option<String>, String> {
+    fn chat_context_for(&self, run_id: &RunId) -> Result<Option<ChatRunContext>, String> {
         self.chat_threads
             .lock()
             .map_err(|_| "chat tool context lock poisoned".to_string())
@@ -897,6 +909,7 @@ struct JobBridge {
     profile: Option<String>,
     temperature: Option<f64>,
     max_output_tokens: Option<u64>,
+    images: Option<ImageSource>,
     tools: HashMap<String, tool_mapping::ChatToolBinding>,
     progress: ProgressReporter,
     cancellation: CancellationHandle,
@@ -910,10 +923,14 @@ impl AgentHostBridge for JobBridge {
 
     fn generate(
         &self,
-        request: AgentLlmRequest,
+        mut request: AgentLlmRequest,
         timeout: Duration,
         _is_cancelled: &dyn Fn() -> bool,
     ) -> Result<LlmResponse, String> {
+        match &self.images {
+            Some(images) => images.resolve(&mut request.messages)?,
+            None => crate::chat_attachments::require_no_references(&request.messages)?,
+        }
         let mut input = JsonObject::new();
         input.insert(
             "messages".into(),
@@ -1063,9 +1080,11 @@ pub(crate) fn agent_worker_handlers(
                     })
             })
             .collect::<Vec<_>>();
-        let current_chat_thread_id = invoker
-            .chat_thread_for(&context.run_id)
-            .map_err(HandlerFailure)?;
+        let (current_chat_thread_id, images) = invoker
+            .chat_context_for(&context.run_id)
+            .map_err(HandlerFailure)?
+            .map(|context| (context.thread_id, context.images))
+            .unzip();
         let mut reverse = HashMap::new();
         let mut tools = Vec::with_capacity(views.len());
         let mut tool_contracts = BTreeMap::new();
@@ -1104,6 +1123,7 @@ pub(crate) fn agent_worker_handlers(
                 .map(str::to_string),
             temperature: input.get("temperature").and_then(Value::as_f64),
             max_output_tokens: input.get("max_output_tokens").and_then(Value::as_u64),
+            images: images.flatten(),
             tools: reverse,
             progress: context.progress.clone(),
             cancellation: context.cancellation.clone(),

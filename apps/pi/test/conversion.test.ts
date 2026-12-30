@@ -25,3 +25,12 @@ test("length responses never execute partial tool calls", () => {
 test("system messages require explicit prompt handling", () => {
   assert.throws(() => fromHostMessages([{ role: "system", content: "rules" }]), /system prompt/);
 });
+
+test("images reach every model call unchanged and in place", () => {
+  const host = [
+    { role: "user" as const, content: "What is this?", images: [{ mime_type: "image/png", data: "kestral-image:00ff" }] },
+    { role: "user" as const, content: "", images: [{ mime_type: "image/webp", data: "AAAA" }] },
+    { role: "user" as const, content: "no image" },
+  ];
+  assert.deepEqual(toHostMessages(fromHostMessages(host) as any), host);
+});

@@ -823,6 +823,8 @@ fn commands_without_refresh_scopes_are_reads_or_deliberate_exceptions() {
         "cancel_mcp_connect",
         // Reported on their own event channel.
         "cancel_llm_oauth",
+        // The composer that uploads it knows.
+        "cancel_chat_image_upload",
         "resolve_approval",
         "resolve_install_approval",
         "resolve_llm_oauth_prompt",

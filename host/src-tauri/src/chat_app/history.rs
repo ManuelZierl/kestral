@@ -1,8 +1,9 @@
 //! Convert persisted turns into bounded, provenance-aware model history.
 use super::{
-    truncate_chars, ChatMessage, ChatMessageRole, ChatMessageStatus, LlmChatMessage,
-    MAX_HISTORY_CHARS, MAX_HISTORY_MESSAGES,
+    truncate_chars, ChatAttachment, ChatMessage, ChatMessageRole, ChatMessageStatus,
+    LlmChatMessage, MAX_HISTORY_CHARS, MAX_HISTORY_MESSAGES,
 };
+use crate::chat_attachments;
 
 /// Convert a persisted thread transcript into LLM conversation history.
 ///
@@ -10,11 +11,34 @@ use super::{
 /// replayed so later questions can distinguish tool-supported answers from
 /// unsupported claims. Raw tool output remains out of cross-turn history.
 /// History is capped to the most recent [`MAX_HISTORY_MESSAGES`].
-pub fn conversation_history(transcript: &[ChatMessage]) -> Vec<LlmChatMessage> {
+///
+/// Images stay attached as references, newest first, within what one request
+/// can carry besides those of the new message (`current`).
+pub fn conversation_history(
+    transcript: &[ChatMessage],
+    current: &[ChatAttachment],
+) -> Vec<LlmChatMessage> {
+    let kept = chat_attachments::within_budget(transcript, current);
     let mut history = transcript
         .iter()
         .enumerate()
-        .filter_map(|(index, view)| history_message(view, is_partial_reply(transcript, index)))
+        .filter_map(|(index, view)| {
+            let message = history_message(view, is_partial_reply(transcript, index))?;
+            Some(if view.attachments.is_empty() {
+                message
+            } else if kept[index] == 0 {
+                let note = chat_attachments::omitted_note(&view.attachments);
+                LlmChatMessage {
+                    content: format!("{}\n\n{note}", message.content).trim_start().into(),
+                    ..message
+                }
+            } else {
+                LlmChatMessage {
+                    images: chat_attachments::references(&view.attachments),
+                    ..message
+                }
+            })
+        })
         .collect::<Vec<_>>();
     if history.len() > MAX_HISTORY_MESSAGES {
         history.drain(..history.len() - MAX_HISTORY_MESSAGES);
@@ -56,12 +80,13 @@ fn history_message(view: &ChatMessage, partial_reply: bool) -> Option<LlmChatMes
     let plain = |role: &str, content: String| LlmChatMessage {
         role: role.into(),
         content,
+        images: vec![],
         tool_calls: None,
         tool_call_id: None,
         name: None,
     };
     let text = view.text.trim();
-    if text.is_empty() {
+    if text.is_empty() && view.attachments.is_empty() {
         return None;
     }
     match view.role {

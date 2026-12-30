@@ -11,7 +11,7 @@ export interface AgentHostBridge {
 
 export type Emit = (event: WorkerEvent) => void;
 
-const modelFor = (id: string): Model<any> => ({ id, name: id, api: "kestral", provider: "kestral", baseUrl: "", reasoning: true, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 1_000_000, maxTokens: 100_000 });
+const modelFor = (id: string): Model<any> => ({ id, name: id, api: "kestral", provider: "kestral", baseUrl: "", reasoning: true, input: ["text", "image"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 1_000_000, maxTokens: 100_000 });
 
 function toolFromHost(requestId: string, tool: HostTool, bridge: AgentHostBridge): AgentTool {
   return {

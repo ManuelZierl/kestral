@@ -109,3 +109,13 @@ test("rejects unsafe or malformed OAuth credentials", () => {
   customArray.extra = "unsafe";
   assert.throws(() => generate({ ...valid, metadata: customArray }), /invalid array fields/);
 });
+
+test("accepts images only on user messages and only as base64", () => {
+  const parse = (message: Record<string, unknown>) => parseCommand({ command: "generate", request_id: "r", provider: { kind: "openai" }, model: "m", messages: [message] });
+  const image = { mime_type: "image/png", data: "iVBORw0KGgo=" };
+  assert.deepEqual((parse({ role: "user", content: "", images: [image] }) as { messages: unknown[] }).messages, [{ role: "user", content: "", images: [image] }]);
+  assert.throws(() => parse({ role: "assistant", content: "", images: [image] }), /unknown field images/);
+  assert.throws(() => parse({ role: "user", content: "", images: [{ ...image, mime_type: "image/svg+xml" }] }), /unsupported/);
+  assert.throws(() => parse({ role: "user", content: "", images: [{ ...image, data: "kestral-image:00" }] }), /base64/);
+  assert.throws(() => parse({ role: "user", content: "", images: [{ ...image, url: "https://example.com" }] }), /unknown field url/);
+});

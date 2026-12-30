@@ -259,6 +259,8 @@ kernel/
 │   │   │   ├── chat_runtime.rs  # drives a chat send through the phased action path off the kernel lock; planning.rs plans it first
 │   │   │   ├── chat_threads.rs  # changes to stored threads (attach, profile, engine, delete) + their change events
 │   │   │   ├── chat_store.rs    # persistent chat threads (JSON on disk)
+│   │   │   ├── chat_attachments.rs  # images in Chat messages: upload, checks, references, bytes for the model call
+│   │   │   ├── stored_files.rs  # files kept once by SHA-256 while a record refers to them
 │   │   │   ├── test_app.rs      # generic capability-provider fixture; test-only
 │   │   │   ├── grants.rs        # owner grant changes: prepare, trusted-chrome approval, commit
 │   │   │   ├── provider_settings.rs  # provider/credential changes admitted against running sends; OAuth login worker
@@ -755,8 +757,8 @@ and installability. Add a view here when it gets its own destination.
   `AppSurfaceFrame.svelte`); there is no headless wake-up.
 - Kernel declaration-only app upgrades preserve authority and history only when
   version/top-level presentation metadata changed, new extension points and
-  capabilities were only appended, and every other behavioral contract is
-  identical; provider-wide grants are pinned to the earlier capabilities
+  capabilities were only appended, closed input objects only gained optional
+  properties, and every other behavioral contract is identical; provider-wide grants are pinned to the earlier capabilities
   (`manifest.rs`, `services/registry.rs`). Dormant apps take that upgrade
   through `prepare_install`, which also re-requests missing manifest grants. Managed package updates remain a
   separate journaled host-level transition (`app_manager.rs`,

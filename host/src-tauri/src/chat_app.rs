@@ -61,17 +61,20 @@ use app_host_kernel::primitives::run::{Initiator, RunTerminalState};
 use app_host_kernel::primitives::surface::{SurfaceDeclaration, SurfaceKind};
 use app_host_kernel::JsonObject;
 
+use crate::chat_attachments::ImageSource;
 use crate::chat_runtime::{capability_label, tool_refusal_message};
 use crate::chat_store::{
-    AuthorizedChatInjectedContext, ChatContribution, ChatInjectedContext,
+    AuthorizedChatInjectedContext, ChatAttachment, ChatContribution, ChatInjectedContext,
     ChatInjectedContextEntryReceipt, ChatInjectedContextReceipt, ChatInjectedContextUpdate,
     ChatMessage, ChatMessageRole, ChatMessageStatus, MAX_INJECTED_CONTEXTS_PER_SOURCE,
     MAX_INJECTED_CONTEXTS_PER_THREAD, MAX_INJECTED_CONTEXT_CHARS,
     MAX_INJECTED_CONTEXT_CHARS_PER_SOURCE, MAX_INJECTED_CONTEXT_CHARS_PER_THREAD,
 };
 use crate::llm_client::{
-    ChatMessage as LlmChatMessage, LlmResponse, ToolCall, ToolCallFunction, ToolDefinition,
+    ChatImage, ChatMessage as LlmChatMessage, LlmResponse, ToolCall, ToolCallFunction,
+    ToolDefinition,
 };
+use crate::stored_files::StoredFiles;
 use crate::tool_mapping;
 use std::sync::{Arc, Mutex};
 
@@ -1120,6 +1123,7 @@ pub(crate) fn prepare_injected_context(
     };
     Ok(Some(PreparedChatInjectedContext {
         message: LlmChatMessage {
+            images: vec![],
             role: "user".into(),
             content,
             tool_calls: None,
@@ -1197,6 +1201,7 @@ fn handle_message_with_history(
 
 fn rejected_tool_call_note(label: &str, detail: &str, run_id: RunId) -> ChatMessage {
     ChatMessage {
+        attachments: vec![],
         message_id: String::new(),
         role: ChatMessageRole::ToolStatus,
         reasoning: None,

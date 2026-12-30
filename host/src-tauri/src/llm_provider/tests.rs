@@ -8,8 +8,33 @@ use crate::llm_client::LlmResponse;
 fn bundled_manifest_identity_is_pinned_for_durable_installs() {
     assert_eq!(
         seal(llm_provider_manifest()).content_hash,
-        "c8fec82c067a18c1d71beb0f7a5ecec3bc561936ff9e923620f67c816f2c651c"
+        "447fc80d8bb171a5e66a3cf0f3a3cd9556efc76cd8bee66e74d3da31b2e17412"
     );
+}
+
+/// Otherwise an update of Kestral would revoke every app's model permission.
+#[test]
+fn image_input_keeps_the_permissions_of_the_earlier_version() {
+    let current = llm_provider_manifest();
+    let mut earlier = current.clone();
+    earlier.version = "0.5.0".into();
+    let user = earlier
+        .capabilities
+        .iter_mut()
+        .find(|capability| capability.name.as_str() == "llm.generate")
+        .and_then(|capability| capability.input_schema.get_mut("properties"))
+        .and_then(|properties| properties.pointer_mut("/messages/items/oneOf"))
+        .and_then(Value::as_array_mut)
+        .unwrap()
+        .iter_mut()
+        .find(|message| message["properties"]["role"]["const"] == "user")
+        .unwrap();
+    assert!(user["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("images")
+        .is_some());
+    assert!(earlier.has_same_upgrade_contract(&current));
 }
 
 #[test]
@@ -159,6 +184,7 @@ fn output_schemas_are_strict_and_exact() {
 fn models_capability_keeps_its_sealed_output_shape() {
     let result = models_capability_result(
         vec![NormalizedModel {
+            image_input: Default::default(),
             id: "gpt-5.6-sol".into(),
             display_name: "GPT-5.6 Sol".into(),
             reasoning: true,
@@ -188,7 +214,7 @@ fn models_capability_keeps_its_sealed_output_shape() {
 #[test]
 fn llm_capability_contracts_declare_effects_and_output_schemas() {
     let manifest = llm_provider_manifest();
-    assert_eq!(manifest.version, "0.5.0");
+    assert_eq!(manifest.version, "0.6.0");
     assert_eq!(manifest.capabilities.len(), 3);
 
     let contracts = manifest
@@ -352,6 +378,7 @@ fn generation_persists_oauth_rotation_on_success_and_failure() {
     };
     let response = LlmResponse {
         message: ChatMessage {
+            images: vec![],
             role: "assistant".into(),
             content: "ok".into(),
             tool_calls: None,
@@ -816,6 +843,7 @@ fn concurrent_oauth_generations_serialize_refresh_and_reject_stale_writeback() {
             self.release.lock().unwrap().recv().unwrap();
             Ok(LlmResponse {
                 message: ChatMessage {
+                    images: vec![],
                     role: "assistant".into(),
                     content: "ok".into(),
                     tool_calls: None,

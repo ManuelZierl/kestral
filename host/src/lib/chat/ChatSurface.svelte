@@ -19,6 +19,8 @@
   import { mostInteractiveCondition } from "$lib/apps/capabilityAccess";
   import { actionTitle } from "$lib/chrome/approvalSubjects";
   import ChatMessage from "$lib/chat/ChatMessage.svelte";
+  import ComposerImages from "$lib/chat/ComposerImages.svelte";
+  import { IMAGE_TYPES, isImageFile } from "$lib/chat/images";
   import Dictation from "$lib/chat/Dictation.svelte";
   import { newChatEngine, setNewChatEngine } from "$lib/stores/newChatEngine";
   import {
@@ -61,6 +63,7 @@
     deleteExistingChatThread,
     followOpenReply,
     renameExistingChatThread,
+    restoreMessageAttachments,
     removeChatContributionFromThread,
     selectChatAgentEngine,
     selectModelProfile,
@@ -73,6 +76,7 @@
     sendingChatThreadIds,
     streamingChatReplies,
   } from "$lib/stores/chatThreads";
+  import { attachImages, uploadingThreadIds } from "$lib/stores/imageUploads";
   import { CONDITION_NAMES } from "$lib/chrome/approvalLanguage";
 
   let optionsOpen = $state(false);
@@ -671,7 +675,7 @@
     // otherwise a slow reply in one thread would block sending in every other.
     if (!threadId || $sendingChatThreadIds.has(threadId) || !chatInstalled || identityDeleted) return;
     const submittedDraft = activeDraft;
-    if (submittedDraft.text.trim() === "" && submittedDraft.contributions.length === 0) return;
+    if (composerIsEmpty || imagesBlocked || $uploadingThreadIds.has(threadId)) return;
     forceScrollToBottom = true;
     sendError = null;
     sendErrorIdentity = null;
@@ -730,18 +734,67 @@
     }
   }
 
-  function editLastMessage() {
+  /** Send a message of this conversation again, with the images it had. */
+  async function resend(message: ChatMessageView | undefined) {
+    const thread = $activeChatThread;
+    if (!thread || !message) return;
+    if (message.attachments?.length && !(await restoreImages(thread.id, message))) return;
+    await sendAgain(message.text);
+  }
+
+  async function restoreImages(threadId: string, message: ChatMessageView): Promise<boolean> {
+    try {
+      await restoreMessageAttachments(threadId, message);
+      return true;
+    } catch (error) {
+      sendError = `The images of that message could not be attached again. ${String(error)}`;
+      return false;
+    }
+  }
+
+  let fileInput = $state<HTMLInputElement | null>(null);
+  let imagesBlocked = $state(false);
+  let draggingFiles = $state(false);
+  const composerIsEmpty = $derived(
+    activeDraft.text.trim() === ""
+      && activeDraft.contributions.length === 0
+      && !(composerThreadId && $activeChatThread?.draft_attachments?.length),
+  );
+
+  function attachFiles(files: File[]) {
+    const threadId = composerThreadId;
+    if (!threadId || files.length === 0) return;
+    void attachImages(threadId, files);
+    composer?.focus();
+  }
+
+  function pasteImages(event: ClipboardEvent) {
+    const images = [...(event.clipboardData?.files ?? [])].filter(isImageFile);
+    // Copied text can come with a picture of itself.
+    if (images.length === 0 || event.clipboardData?.types.includes("text/plain")) return;
+    event.preventDefault();
+    attachFiles(images);
+  }
+
+  function dragFiles(event: DragEvent) {
+    if (!event.dataTransfer?.types.includes("Files")) return;
+    event.preventDefault();
+    draggingFiles = event.type === "dragover";
+    if (event.type === "drop") attachFiles([...event.dataTransfer.files]);
+  }
+
+  async function editLastMessage() {
     const thread = $activeChatThread;
     const message = thread?.messages[lastUserMessageIndex];
     if (!thread || !message) return;
+    if (message.attachments?.length && !(await restoreImages(thread.id, message))) return;
     // What is already typed stays, after the message being edited.
     updateDraftText([message.text, activeDraft.text].filter((text) => text !== "").join("\n\n"));
     composer?.focus();
   }
 
   function retryLastMessage() {
-    const message = $activeChatThread?.messages[lastUserMessageIndex];
-    if (message) void sendAgain(message.text);
+    void resend($activeChatThread?.messages[lastUserMessageIndex]);
   }
 
   /** Whether the reply at `index` ends the conversation by failing or being cancelled. */
@@ -764,7 +817,7 @@
       console.error(error);
       return;
     }
-    await sendAgain(message.text);
+    await resend(message);
   }
 
   async function send(event: SubmitEvent) {
@@ -1111,7 +1164,7 @@
 
 <svelte:window onkeydown={closePanelOnEscape} />
 
-<section class="chat">
+<section class="chat" role="presentation" ondragover={dragFiles} ondragleave={dragFiles} ondrop={dragFiles}>
   <aside class="threads">
     <div class="threads-header">
       <button type="button" class="new-chat" onclick={() => void handleNewChat()}>
@@ -1480,7 +1533,7 @@
                     {readingObservation}
                     incompleteNote={note}
                     onSendAgain={!activeThreadWorking && chatInstalled && messageIndex === lastUserMessageIndex
-                      ? sendAgain
+                      ? () => void resend(message)
                       : undefined}
                     permissionHolder={threadPrincipal()}
                     onRetryPlain={!activeThreadWorking
@@ -1591,7 +1644,7 @@
 
     <!-- Safari does not focus a button that is tapped. The form takes the focus
          instead, so the layout for typing stays until the click arrives. -->
-    <form class="composer" tabindex="-1" onsubmit={send}>
+    <form class="composer" class:dragging={draggingFiles} tabindex="-1" onsubmit={send}>
       {#if $hostConfig && !modelProviderConfigured}
         <div class="provider-setup" role="status">
           <span>No model provider is configured. Chat will return setup guidance until you choose one.</span>
@@ -1635,6 +1688,13 @@
             </details>
           {/each}
         </div>
+      {/if}
+      {#if composerThreadId && $activeChatThread}
+        <ComposerImages
+          thread={$activeChatThread}
+          modelKey={JSON.stringify([$activeChatThread.identity_id, $activeChatThread.model_profile_receipt, $hostConfig?.host.default_llm_profile, $hostConfig?.connectors])}
+          bind:blocked={imagesBlocked}
+        />
       {/if}
       {#if chatChoicesError && !$hostUnreachable}
         <p class="send-error" role="alert">
@@ -1791,12 +1851,36 @@
           </p>
         {/if}
         <div class="composer-entry">
+          <input
+            bind:this={fileInput}
+            type="file"
+            accept={IMAGE_TYPES.join(",")}
+            multiple
+            hidden
+            onchange={(event) => {
+              attachFiles([...(event.currentTarget.files ?? [])]);
+              event.currentTarget.value = "";
+            }}
+          />
+          <button
+            type="button"
+            class="attach-btn"
+            disabled={!composerThreadId || !chatInstalled || identityDeleted}
+            aria-label="Attach images"
+            title="Attach images"
+            onclick={() => fileInput?.click()}
+          >
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+              <path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" />
+            </svg>
+          </button>
           <textarea
             bind:this={composer}
             value={activeDraft.text}
             placeholder="Message Chat…"
             aria-label="chat message"
             onkeydown={handleComposerKeydown}
+            onpaste={pasteImages}
             oninput={(event) => {
               updateDraftText(event.currentTarget.value);
               resizeComposer();
@@ -1806,7 +1890,7 @@
           <button
             type="submit"
             class="send-btn"
-            disabled={activeThreadWorking || !chatInstalled || identityDeleted || !composerThreadId || (activeDraft.text.trim() === "" && activeDraft.contributions.length === 0) || activeDraft.contributions.some((contribution) => contribution.completeness === "unavailable" || (contribution.kind === "resource-ref" && contribution.lifecycle !== "accepted"))}
+            disabled={activeThreadWorking || !chatInstalled || identityDeleted || !composerThreadId || composerIsEmpty || imagesBlocked || $uploadingThreadIds.has(composerThreadId) || activeDraft.contributions.some((contribution) => contribution.completeness === "unavailable" || (contribution.kind === "resource-ref" && contribution.lifecycle !== "accepted"))}
             aria-label="send message"
           >
             <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
@@ -2481,6 +2565,32 @@
     align-items: flex-end;
     gap: 0.5rem;
   }
+  .attach-btn {
+    flex-shrink: 0;
+    width: 2.5rem;
+    height: 2.5rem;
+    display: grid;
+    place-items: center;
+    margin-inline-start: -0.6rem;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--color-text-muted);
+    cursor: pointer;
+  }
+  .attach-btn:hover:not(:disabled) {
+    background: var(--color-accent-soft);
+    color: var(--color-accent-text);
+  }
+  .attach-btn:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+  .dragging .composer-box {
+    border-color: var(--color-accent);
+    background: var(--color-accent-soft);
+  }
   .provider-setup {
     width: 100%;
     max-width: 46rem;
@@ -2707,6 +2817,7 @@
   }
   textarea {
     flex: 1;
+    min-width: 0;
     border: none;
     outline: none;
     resize: none;
@@ -2877,17 +2988,6 @@
     }
     .composer-box {
       border-radius: 1rem;
-    }
-    .composer-entry {
-      flex-wrap: wrap;
-    }
-    .composer-box textarea {
-      order: 1;
-      flex-basis: calc(100% - 3rem);
-      min-width: 0;
-    }
-    .composer-box .send-btn {
-      order: 2;
     }
   }
   /* While typing above a phone keyboard, the conversation and the composer

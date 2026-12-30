@@ -14,7 +14,9 @@ export function toPiContext(messages: HostMessage[], tools: HostTool[] | undefin
     const timestamp = index;
     if (message.role === "system") return;
     if (message.role === "user") {
-      converted.push({ role: "user", content: message.content, timestamp });
+      const images = message.images?.map((image) => ({ type: "image" as const, data: image.data, mimeType: image.mime_type })) ?? [];
+      const text = message.content ? [{ type: "text" as const, text: message.content }] : [];
+      converted.push({ role: "user", content: images.length ? [...images, ...text] : message.content, timestamp });
       return;
     }
     if (message.role === "tool") {

@@ -80,6 +80,7 @@ impl AgentEngine for ToolCallingEngine {
             finish_reason: agent_worker_protocol::AgentFinishReason::Stop,
             turns: 2,
             transcript: vec![ChatMessage {
+                images: vec![],
                 role: "assistant".into(),
                 content: "finished".into(),
                 tool_calls: None,
@@ -339,7 +340,7 @@ fn trampoline_runs_tools_as_caller_attributed_grandchildren() {
         (parent, agent_run, prepared)
     };
     let _chat_context = invoker
-        .bind_chat_thread(&agent_run, "thread-agent")
+        .bind_chat_thread(&agent_run, "thread-agent", None)
         .unwrap();
     let approval = prepared.await_approval();
     let authorized = {

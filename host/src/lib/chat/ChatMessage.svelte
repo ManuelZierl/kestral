@@ -2,6 +2,7 @@
   import { onDestroy, tick } from "svelte";
   import { commentOperation } from "./commentOperation";
   import type { ChatMessageView, JsonObject } from "$lib/api";
+  import AttachedImage from "$lib/chat/AttachedImage.svelte";
   import ArtifactInlineCard from "$lib/chat/ArtifactInlineCard.svelte";
   import PermissionProposalCard from "$lib/chat/PermissionProposalCard.svelte";
   import { renderMarkdown } from "$lib/chat/markdown";
@@ -61,7 +62,7 @@
     showThinking?: boolean;
     /// Offered only for the latest turn when it was interrupted. Sending it
     /// again is the owner's explicit choice; nothing is replayed by itself.
-    onSendAgain?: (text: string) => void;
+    onSendAgain?: () => void;
     /// Who needs the permission a refused reply lacked: Chat or its identity.
     permissionHolder?: string;
     /// Offered on the latest reply an agent engine failed to produce.
@@ -615,7 +616,14 @@
           </button>
         {/if}
       {:else}
-        <p class="text">{message.text}</p>
+        {#if message.attachments?.length}
+          <div class="images">
+            {#each message.attachments as image (image.sha256)}
+              <AttachedImage {threadId} {image} />
+            {/each}
+          </div>
+        {/if}
+        {#if message.text}<p class="text">{message.text}</p>{/if}
       {/if}
 
       {#if selectionActions.length > 0 || selectionCommentActions.length > 0}
@@ -708,7 +716,7 @@
           have had effects.
         </p>
         {#if onSendAgain}
-          <button type="button" class="send-again" onclick={() => onSendAgain(message.text)}>
+          <button type="button" class="send-again" onclick={onSendAgain}>
             Send again
           </button>
         {/if}
@@ -810,6 +818,14 @@
 </article>
 
 <style>
+  .images {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+  .images + .text {
+    margin-top: 0.6rem;
+  }
   .search-sources {
     overflow-wrap: anywhere;
     margin-block: 0.75rem;

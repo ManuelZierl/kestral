@@ -3,11 +3,11 @@
 use super::session::{ChatInvocationKind, ChatMode, ChatSession, PlainChatState};
 use super::{
     chat_app_id, compatible_granted_agent_engines, compose_prompt, json, tool_mapping, AppId,
-    BTreeMap, BTreeSet, CapabilityName, CapabilityRef, ChatContribution, ChatMessage,
+    BTreeMap, BTreeSet, CapabilityName, CapabilityRef, ChatContribution, ChatImage, ChatMessage,
     ChatMessageRole, ChatMessageStatus, ChatModelSettings, ChatPromptConfig,
-    ChatPromptRuntimeInput, ChatReply, ChatSkillSelection, Duration, Initiator, JsonObject, Kernel,
-    LlmChatMessage, PreparedChatInjectedContext, ToolDefinition, Value, VecDeque, AGENT_RUN,
-    FALLBACK_LLM_TIMEOUT, LLM_GENERATE, LLM_PROVIDER,
+    ChatPromptRuntimeInput, ChatReply, ChatSkillSelection, Duration, ImageSource, Initiator,
+    JsonObject, Kernel, LlmChatMessage, PreparedChatInjectedContext, StoredFiles, ToolDefinition,
+    Value, VecDeque, AGENT_RUN, FALLBACK_LLM_TIMEOUT, LLM_GENERATE, LLM_PROVIDER,
 };
 
 pub enum ChatStart {
@@ -92,6 +92,7 @@ pub(crate) fn prepare_chat_message_with_prompt(
         kernel,
         history,
         message,
+        vec![],
         current_thread_id,
         assistant_profile_ref,
         assistant_profile_digest,
@@ -107,6 +108,7 @@ pub(crate) fn prepare_chat_message_with_prompt(
         model_settings,
         execution_engine,
         None,
+        None,
         chat_app_id(),
     )
 }
@@ -116,6 +118,7 @@ pub(crate) fn prepare_chat_message_with_prompt_for_consumer(
     kernel: &mut Kernel,
     history: &[LlmChatMessage],
     message: &str,
+    images: Vec<ChatImage>,
     current_thread_id: &str,
     assistant_profile_ref: String,
     assistant_profile_digest: String,
@@ -131,13 +134,14 @@ pub(crate) fn prepare_chat_message_with_prompt_for_consumer(
     model_settings: ChatModelSettings,
     execution_engine: ChatExecutionEngine,
     file_resources: Option<&crate::file_resources::SharedFileResources>,
+    files: Option<StoredFiles>,
     consumer_app_id: AppId,
 ) -> Result<ChatStart, String> {
     let message = message.trim();
     if current_thread_id.is_empty() {
         return Err("current chat thread id is required".into());
     }
-    if message.is_empty() || message.eq_ignore_ascii_case("help") {
+    if images.is_empty() && (message.is_empty() || message.eq_ignore_ascii_case("help")) {
         return Ok(ChatStart::Immediate(ChatReply {
             text: "I can answer questions, help draft text, and use the tools currently supplied by installed apps. Open Tools to see what is available for this conversation.".into(),
             reasoning: None,
@@ -198,7 +202,11 @@ pub(crate) fn prepare_chat_message_with_prompt_for_consumer(
                 app_id: consumer_app_id.clone(),
                 reason: "chat message".into(),
             },
-            message,
+            if message.is_empty() {
+                "Attached images"
+            } else {
+                message
+            },
         )
         .map_err(|error| error.to_string())?;
 
@@ -247,6 +255,11 @@ pub(crate) fn prepare_chat_message_with_prompt_for_consumer(
     if let Some(prepared) = injected_context {
         model_history.push(prepared.message);
     }
+    model_history.push(LlmChatMessage {
+        images,
+        ..LlmChatMessage::user(message)
+    });
+    let images = files.map(|files| ImageSource::new(files, &model_history));
     let available_tool_refs = available
         .iter()
         .filter(|view| {
@@ -264,7 +277,6 @@ pub(crate) fn prepare_chat_message_with_prompt_for_consumer(
     let session = if agent_available {
         let (capability, input) = invocation_input(
             &model_history,
-            message,
             &prompt_preview.system_prompt,
             max_iterations,
             &model_settings,
@@ -312,6 +324,7 @@ pub(crate) fn prepare_chat_message_with_prompt_for_consumer(
             preparation_error: None,
             failed: false,
             file_resources: file_resources.cloned(),
+            images,
         }
     } else {
         let available_tools = plain_chat_tools(
@@ -324,11 +337,7 @@ pub(crate) fn prepare_chat_message_with_prompt_for_consumer(
             parent_run_id,
             consumer_app_id,
             mode: ChatMode::Plain(Box::new(PlainChatState {
-                transcript: plain_llm_transcript(
-                    &model_history,
-                    message,
-                    &prompt_preview.system_prompt,
-                ),
+                transcript: plain_llm_transcript(&model_history, &prompt_preview.system_prompt),
                 tool_definitions,
                 tool_lookup,
                 pending_tool_calls: VecDeque::new(),
@@ -355,6 +364,7 @@ pub(crate) fn prepare_chat_message_with_prompt_for_consumer(
             preparation_error: None,
             failed: false,
             file_resources: file_resources.cloned(),
+            images,
         }
     };
 
@@ -394,12 +404,12 @@ fn contribution_context_message(
         tool_calls: None,
         tool_call_id: None,
         name: None,
+        images: vec![],
     }))
 }
 
 pub(super) fn invocation_input(
-    history: &[LlmChatMessage],
-    message: &str,
+    messages: &[LlmChatMessage],
     system_prompt: &str,
     max_iterations: usize,
     model_settings: &ChatModelSettings,
@@ -408,14 +418,6 @@ pub(super) fn invocation_input(
 ) -> (CapabilityRef, JsonObject) {
     let mut input = JsonObject::new();
     if agent_capability.is_some() {
-        let mut messages = history.to_vec();
-        messages.push(LlmChatMessage {
-            role: "user".into(),
-            content: message.to_string(),
-            tool_calls: None,
-            tool_call_id: None,
-            name: None,
-        });
         input.insert(
             "system_prompt".into(),
             Value::String(system_prompt.to_string()),
@@ -436,21 +438,7 @@ pub(super) fn invocation_input(
             Value::from(agent_timeout.as_secs()),
         );
     } else {
-        let mut messages = vec![LlmChatMessage {
-            role: "system".into(),
-            content: system_prompt.to_string(),
-            tool_calls: None,
-            tool_call_id: None,
-            name: None,
-        }];
-        messages.extend(history.iter().cloned());
-        messages.push(LlmChatMessage {
-            role: "user".into(),
-            content: message.to_string(),
-            tool_calls: None,
-            tool_call_id: None,
-            name: None,
-        });
+        let messages = plain_llm_transcript(messages, system_prompt);
         input.insert(
             "messages".into(),
             serde_json::to_value(messages).expect("chat messages serialize"),
@@ -534,30 +522,20 @@ fn plain_chat_tools(
 }
 
 pub(super) fn plain_llm_transcript(
-    history: &[LlmChatMessage],
-    message: &str,
+    messages: &[LlmChatMessage],
     system_prompt: &str,
 ) -> Vec<LlmChatMessage> {
     let mut transcript = vec![LlmChatMessage {
         role: "system".into(),
-        content: system_prompt.to_string(),
-        tool_calls: None,
-        tool_call_id: None,
-        name: None,
+        ..LlmChatMessage::user(system_prompt)
     }];
-    transcript.extend(history.iter().cloned());
-    transcript.push(LlmChatMessage {
-        role: "user".into(),
-        content: message.trim().to_string(),
-        tool_calls: None,
-        tool_call_id: None,
-        name: None,
-    });
+    transcript.extend(messages.iter().cloned());
     transcript
 }
 
 fn permission_hint_message() -> ChatMessage {
     ChatMessage {
+        attachments: vec![],
         message_id: String::new(),
         role: ChatMessageRole::Assistant,
         text: "An installed Agent Engine is not currently available to Chat. Review Chat's agent.run permissions in Settings -> Permissions to restore delegated chat.".into(),

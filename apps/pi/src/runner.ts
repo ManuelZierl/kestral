@@ -126,7 +126,7 @@ export async function runWorker(run: AgentRunner, input: Readable = process.stdi
     job.fail(error);
     return true;
   };
-  emit({ type: "ready", protocol_version: PROTOCOL_VERSION });
+  emit({ type: "ready", protocol_version: PROTOCOL_VERSION, images: true });
   try {
     for await (const line of readBoundedLines(input)) {
       if (!line.trim()) continue;

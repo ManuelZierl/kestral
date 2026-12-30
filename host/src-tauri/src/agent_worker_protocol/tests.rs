@@ -11,6 +11,7 @@ impl AgentHostBridge for FakeBridge {
     ) -> Result<LlmResponse, String> {
         Ok(LlmResponse {
             message: ChatMessage {
+                images: vec![],
                 role: "assistant".into(),
                 content: "hello from the real worker".into(),
                 tool_calls: None,
@@ -46,6 +47,7 @@ impl AgentHostBridge for UsageBridge {
     ) -> Result<LlmResponse, String> {
         Ok(LlmResponse {
             message: ChatMessage {
+                images: vec![],
                 role: "assistant".into(),
                 content: "usage stays host-side".into(),
                 tool_calls: None,
@@ -280,6 +282,7 @@ fn agent_worker_protocol_round_trips_model_calls_without_credentials() {
         AgentJob {
             system_prompt: Some("Reply briefly".into()),
             messages: vec![ChatMessage {
+                images: vec![],
                 role: "user".into(),
                 content: "hello".into(),
                 tool_calls: None,
@@ -312,6 +315,7 @@ fn agent_worker_protocol_does_not_receive_host_only_usage() {
         AgentJob {
             system_prompt: None,
             messages: vec![ChatMessage {
+                images: vec![],
                 role: "user".into(),
                 content: "hello".into(),
                 tool_calls: None,
@@ -396,6 +400,7 @@ fn hostile_worker_report(isolation: impl FnOnce(&Path) -> WorkerIsolation) -> se
         AgentJob {
             system_prompt: None,
             messages: vec![ChatMessage {
+                images: vec![],
                 role: "user".into(),
                 content: json!({"outside": outside, "port": port}).to_string(),
                 tool_calls: None,

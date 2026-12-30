@@ -502,6 +502,15 @@ fn collect_export_entries(root: &Path) -> Result<BTreeMap<String, Vec<u8>>, Stri
     if data_root.exists() {
         collect_tree(&data_root, &data_root, "apps/.data", &mut entries)?;
     }
+    let files_root = root.join(crate::stored_files::DIRECTORY);
+    if files_root.exists() {
+        collect_tree(
+            &files_root,
+            &files_root,
+            crate::stored_files::DIRECTORY,
+            &mut entries,
+        )?;
+    }
     Ok(entries)
 }
 

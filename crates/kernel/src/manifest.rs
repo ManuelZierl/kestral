@@ -12,6 +12,7 @@
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::errors::{KernelError, KernelResult};
@@ -188,9 +189,12 @@ impl AppManifest {
     /// Version and top-level presentation text may change. New extension
     /// points and new capabilities may be appended. Neither issues a grant or
     /// changes an existing contract: an added capability is unreachable until
-    /// someone is granted exactly that capability. Existing entries of both
-    /// lists (including their schemas, effects, and order), all other
-    /// declarations, and all authority must remain byte-for-byte equivalent.
+    /// someone is granted exactly that capability. An existing capability may
+    /// also accept additional *optional* input properties, so every input that
+    /// was valid stays valid with the same meaning. Otherwise the existing
+    /// entries of both lists (including their schemas, effects, and order), all
+    /// other declarations, and all authority must remain byte-for-byte
+    /// equivalent.
     ///
     /// Grants with provider-wide scope would reach an added capability on
     /// their own, so the kernel narrows them in the same transition; see
@@ -205,13 +209,23 @@ impl AppManifest {
         if !candidate
             .extension_points
             .starts_with(&self.extension_points)
-            || !candidate.capabilities.starts_with(&self.capabilities)
+            || candidate.capabilities.len() < self.capabilities.len()
         {
             return false;
         }
 
         let mut current = self.clone();
         let mut candidate = candidate.clone();
+        for (current, candidate) in current
+            .capabilities
+            .iter_mut()
+            .zip(&mut candidate.capabilities)
+        {
+            if !adds_only_optional_inputs(&current.input_schema, &candidate.input_schema) {
+                return false;
+            }
+            candidate.input_schema.clone_from(&current.input_schema);
+        }
         candidate
             .extension_points
             .truncate(current.extension_points.len());
@@ -399,6 +413,50 @@ impl AppManifest {
             .iter()
             .flat_map(|connector| connector.secret_prefixes.iter().cloned())
             .collect()
+    }
+}
+
+/// Whether `candidate` equals `current` apart from optional properties added to
+/// objects that were closed (`additionalProperties: false`). An open object
+/// already accepted such a property without checking it, so declaring it there
+/// could reject inputs that used to be valid.
+fn adds_only_optional_inputs(current: &JsonObject, candidate: &JsonObject) -> bool {
+    let closed = current.get("additionalProperties") == Some(&Value::Bool(false));
+    current.len() == candidate.len()
+        && current.iter().all(|(key, before)| {
+            let Some(after) = candidate.get(key) else {
+                return false;
+            };
+            // Accepting more below these keywords accepts less overall.
+            if matches!(key.as_str(), "not" | "if") {
+                return before == after;
+            }
+            let (Value::Object(before), Value::Object(after), "properties") =
+                (before, after, key.as_str())
+            else {
+                return same_or_adds_optional_inputs(before, after);
+            };
+            before.iter().all(|(name, before)| {
+                after
+                    .get(name)
+                    .is_some_and(|after| same_or_adds_optional_inputs(before, after))
+            }) && (closed || before.len() == after.len())
+        })
+}
+
+fn same_or_adds_optional_inputs(current: &Value, candidate: &Value) -> bool {
+    match (current, candidate) {
+        (Value::Object(current), Value::Object(candidate)) => {
+            adds_only_optional_inputs(current, candidate)
+        }
+        (Value::Array(current), Value::Array(candidate)) => {
+            current.len() == candidate.len()
+                && current
+                    .iter()
+                    .zip(candidate)
+                    .all(|(current, candidate)| same_or_adds_optional_inputs(current, candidate))
+        }
+        _ => current == candidate,
     }
 }
 

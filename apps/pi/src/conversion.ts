@@ -14,7 +14,10 @@ const toolCall = (call: HostToolCall): ToolCall => ({
 export function fromHostMessages(messages: HostMessage[]): AgentMessage[] {
   return messages.flatMap((message): AgentMessage[] => {
     if (message.role === "system") throw new Error("system messages must be moved to the agent system prompt");
-    if (message.role === "user") return [{ role: "user", content: message.content, timestamp: Date.now() }];
+    if (message.role === "user") return [{ role: "user", content: message.images?.length ? [
+      ...message.images.map((image) => ({ type: "image" as const, data: image.data, mimeType: image.mime_type })),
+      ...(message.content ? [{ type: "text" as const, text: message.content }] : []),
+    ] : message.content, timestamp: Date.now() }];
     if (message.role === "tool") {
       if (!message.tool_call_id || !message.name) throw new Error("tool messages require tool_call_id and name");
       return [{ role: "toolResult", toolCallId: message.tool_call_id, toolName: message.name, content: [{ type: "text", text: message.content }], isError: false, timestamp: Date.now() }];
@@ -28,7 +31,11 @@ export function fromHostMessages(messages: HostMessage[]): AgentMessage[] {
 
 export function toHostMessages(messages: Message[]): HostMessage[] {
   return messages.map((message): HostMessage => {
-    if (message.role === "user") return { role: "user", content: typeof message.content === "string" ? message.content : message.content.filter((part) => part.type === "text").map((part) => part.text).join("\n") };
+    if (message.role === "user") {
+      if (typeof message.content === "string") return { role: "user", content: message.content };
+      const images = message.content.filter((part) => part.type === "image").map((part) => ({ mime_type: part.mimeType, data: part.data }));
+      return { role: "user", content: message.content.filter((part) => part.type === "text").map((part) => part.text).join("\n"), ...(images.length ? { images } : {}) };
+    }
     if (message.role === "toolResult") return { role: "tool", content: message.content.filter((part) => part.type === "text").map((part) => part.text).join("\n"), tool_call_id: message.toolCallId, name: message.toolName };
     return { role: "assistant", content: message.content.filter((part) => part.type === "text").map((part) => part.text).join(""), tool_calls: message.content.filter((part): part is ToolCall => part.type === "toolCall").map((call) => ({ id: call.id, type: "function", function: { name: call.name, arguments: JSON.stringify(call.arguments) } })) };
   });

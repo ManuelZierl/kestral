@@ -12,6 +12,9 @@ import {
   setChatAgentEngine,
   sendChatMessage,
   attachChatArtifact,
+  removeChatAttachment,
+  restoreChatAttachments,
+  type ChatAttachment,
   type ChatThread,
   type ChatThreadSummary,
 } from "$lib/api";
@@ -330,7 +333,8 @@ function isUntouchedChatDraft(thread: ChatThread): boolean {
     && (thread.chat_agent_engine_ref ?? null) === newChatEngine()
     && thread.messages.length === 0
     && !draft?.text
-    && (draft?.contributions.length ?? 0) === 0;
+    && (draft?.contributions.length ?? 0) === 0
+    && !thread.draft_attachments?.length;
 }
 
 async function createNewChatThreadOnce(): Promise<ChatThread> {
@@ -637,6 +641,11 @@ export async function sendMessageAgain(message: string) {
   await sendMessageToActiveThread(message);
 }
 
+function attachmentsToSend(threadId: string): ChatAttachment[] {
+  const thread = get(activeChatThread);
+  return thread?.id === threadId ? (thread.draft_attachments ?? []) : [];
+}
+
 export async function sendMessageToActiveThread(
   message: string,
 ) {
@@ -648,7 +657,9 @@ export async function sendMessageToActiveThread(
   setSendNotice(threadId, null);
   const composedMessage = message;
   const session = workspaceSession();
-  const digest = await messageDigest(message);
+  const attachments = attachmentsToSend(threadId);
+  // The same words about other images are another message.
+  const digest = await messageDigest([message, ...attachments.map((item) => item.sha256)].join("\n"));
   if (session !== workspaceSession()) throw new Error("Workspace changed before sending");
   const retry = pendingSend(threadId);
   const requestId = retry?.digest === digest ? retry.requestId : crypto.randomUUID();
@@ -667,6 +678,7 @@ export async function sendMessageToActiveThread(
         thread && thread.id === threadId
           ? {
               ...thread,
+              draft_attachments: [],
               messages: [
                 ...thread.messages,
                 {
@@ -676,6 +688,7 @@ export async function sendMessageToActiveThread(
                   reasoning: null,
                   run_id: null,
                   artifact_ids: [],
+                  attachments,
                   status: "pending",
                   client_request_id: requestId,
                   created_at: new Date().toISOString(),
@@ -715,6 +728,7 @@ export async function sendMessageToActiveThread(
         thread && thread.id === threadId
           ? {
               ...thread,
+              draft_attachments: attachments,
               messages: thread.messages.filter((message) => message.id !== optimisticMessageId),
             }
           : thread,
@@ -755,6 +769,19 @@ export async function removeChatContributionFromThread(
   itemId: string,
 ) {
   await mutateThread(threadId, true, () => removeChatContribution(threadId, sourceAppId, kind, itemId));
+}
+
+export function updateDraftAttachments(threadId: string, update: () => Promise<ChatThread>) {
+  return mutateThread(threadId, false, update);
+}
+
+export function removeAttachmentFromThread(threadId: string, sha256: string) {
+  return updateDraftAttachments(threadId, () => removeChatAttachment(threadId, sha256));
+}
+
+/// Attach what a sent message had to the message being written.
+export async function restoreMessageAttachments(threadId: string, message: ChatThread["messages"][number]) {
+  await updateDraftAttachments(threadId, () => restoreChatAttachments(threadId, message.id));
 }
 
 export async function cancelMessageForActiveThread() {

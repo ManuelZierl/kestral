@@ -25,6 +25,7 @@ mod approval_inbox;
 mod artifacts_app;
 mod atomic_json;
 pub mod chat_app;
+mod chat_attachments;
 pub mod chat_model_profiles;
 mod chat_operations;
 mod chat_runtime;
@@ -69,6 +70,7 @@ pub mod remote_api;
 mod remote_auth;
 mod routines;
 mod startup_grants;
+mod stored_files;
 mod surface_actions;
 mod surface_files;
 mod surface_state;
@@ -1819,6 +1821,57 @@ async fn delete_chat_thread(host: HostState<'_>, thread_id: String) -> Result<()
     chat_threads::delete_thread(&host.chat, thread_id).await
 }
 
+/// Upload one part of an image for the message being written.
+#[tauri::command]
+async fn put_chat_image_part(
+    host: HostState<'_>,
+    thread_id: String,
+    upload_id: String,
+    part: chat_attachments::ChatImagePart,
+) -> Result<chat_attachments::ChatImageUpload, String> {
+    chat_attachments::put_image_part(&host.chat, thread_id, upload_id, part).await
+}
+
+#[tauri::command]
+fn cancel_chat_image_upload(host: HostState<'_>, upload_id: String) {
+    chat_attachments::cancel_upload(&host.chat, &upload_id);
+}
+
+#[tauri::command]
+async fn remove_chat_attachment(
+    host: HostState<'_>,
+    thread_id: String,
+    sha256: String,
+) -> Result<ChatThread, String> {
+    chat_attachments::remove(&host.chat, thread_id, sha256).await
+}
+
+#[tauri::command]
+async fn restore_chat_attachments(
+    host: HostState<'_>,
+    thread_id: String,
+    message_id: String,
+) -> Result<ChatThread, String> {
+    chat_attachments::restore(&host.chat, thread_id, message_id).await
+}
+
+#[tauri::command]
+async fn get_chat_attachment(
+    host: HostState<'_>,
+    thread_id: String,
+    sha256: String,
+) -> Result<chat_attachments::ChatAttachmentContent, String> {
+    chat_attachments::read(&host.chat, thread_id, sha256).await
+}
+
+#[tauri::command]
+async fn get_chat_image_input(
+    host: HostState<'_>,
+    thread_id: String,
+) -> Result<chat_attachments::ChatImageInput, String> {
+    chat_attachments::image_input(&host.chat, thread_id).await
+}
+
 /// Called by the desktop shell when the owner presses Dictate, right before it
 /// opens the microphone. Browser clients ask their own browser instead.
 #[tauri::command]
@@ -2426,6 +2479,10 @@ fn build_host_with_lock(
             .map_err(|_| "file resource registry lock poisoned".to_string())?
             .reconcile_with_kernel(&mut kernel_guard)?;
     }
+    let files = stored_files::StoredFiles::new(paths.root());
+    if let Err(error) = files.collect(|| Ok(chat_store.attached_files())) {
+        eprintln!("could not delete unused stored files: {error}");
+    }
     let chat_store = Arc::new(Mutex::new(chat_store));
     let identity_store = Arc::new(Mutex::new(identities));
     let chat_operations = Arc::<chat_operations::ChatOperations>::default();
@@ -2460,6 +2517,9 @@ fn build_host_with_lock(
             chat_operations: chat_operations.clone(),
             file_resources: file_resources.clone(),
             identities: identity_store,
+            files,
+            image_uploads: Default::default(),
+            model_images: Default::default(),
         }),
         routines: routines.clone(),
         dictation: Arc::new(dictation::DictationHost {
@@ -2669,6 +2729,12 @@ pub fn run() {
             cancel_chat_message,
             arm_microphone_capture,
             transcribe_chat_audio,
+            put_chat_image_part,
+            cancel_chat_image_upload,
+            remove_chat_attachment,
+            restore_chat_attachments,
+            get_chat_attachment,
+            get_chat_image_input,
             cancel_chat_audio,
             cancel_llm_oauth,
             cancel_surface_action,

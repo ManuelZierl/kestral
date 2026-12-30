@@ -8,8 +8,11 @@ use app_host_kernel::ids::AppId;
 
 use super::{authorize_injected_contexts, receipt_for_contributions, ChatHost};
 use crate::chat_app;
+use crate::chat_attachments;
 use crate::chat_model_profiles::{ChatModelProfilePrompt, ChatModelProfileReceipt};
-use crate::chat_store::{ChatAgentEngineReceipt, ChatAgentEngineState, ChatContribution};
+use crate::chat_store::{
+    ChatAgentEngineReceipt, ChatAgentEngineState, ChatAttachment, ChatContribution,
+};
 use crate::config::{HostConfigService, LlmProfileRuntime};
 use crate::identities::{self, Identity};
 use crate::kernel_access::with_kernel_blocking;
@@ -18,12 +21,14 @@ use crate::llm_client;
 pub(super) struct SendPlan {
     pub(super) contributions: Vec<ChatContribution>,
     pub(super) contribution_receipt: Vec<ChatContribution>,
+    pub(super) attachments: Vec<ChatAttachment>,
     pub(super) session: SessionPlan,
 }
 
 /// The inputs of one Chat session, ready to start once the message is stored.
 pub(super) struct SessionPlan {
     history: Vec<llm_client::ChatMessage>,
+    images: Vec<llm_client::ChatImage>,
     model_contributions: Vec<ChatContribution>,
     assistant_profile_ref: String,
     assistant_profile_digest: String,
@@ -134,7 +139,7 @@ pub(super) async fn plan_send(host: &Arc<ChatHost>, thread_id: &str) -> Result<S
             .set_model_profile(thread_id, None, None)?;
     }
 
-    let (transcript, contributions, injected_contexts, thread_resource_id) = {
+    let (transcript, contributions, attachments, injected_contexts, thread_resource_id) = {
         let store = host
             .chat_store
             .lock()
@@ -143,6 +148,7 @@ pub(super) async fn plan_send(host: &Arc<ChatHost>, thread_id: &str) -> Result<S
         (
             thread.messages(),
             thread.contributions.clone(),
+            thread.draft_attachments.clone(),
             thread.injected_contexts.clone(),
             thread.resource_id.clone(),
         )
@@ -242,7 +248,8 @@ pub(super) async fn plan_send(host: &Arc<ChatHost>, thread_id: &str) -> Result<S
     Ok(SendPlan {
         contributions,
         session: SessionPlan {
-            history: chat_app::conversation_history(&transcript),
+            history: chat_app::conversation_history(&transcript, &attachments),
+            images: chat_attachments::references(&attachments),
             model_contributions: contribution_receipt.clone(),
             assistant_profile_ref,
             assistant_profile_digest,
@@ -259,6 +266,7 @@ pub(super) async fn plan_send(host: &Arc<ChatHost>, thread_id: &str) -> Result<S
             consumer_app_id,
         },
         contribution_receipt,
+        attachments,
     })
 }
 
@@ -273,11 +281,13 @@ impl SessionPlan {
         let thread_id = thread_id.to_owned();
         let message = message.to_owned();
         let file_resources = host.file_resources.clone();
+        let files = host.files.clone();
         with_kernel_blocking(host.kernel.clone(), move |kernel| {
             chat_app::prepare_chat_message_with_prompt_for_consumer(
                 kernel,
                 &self.history,
                 &message,
+                self.images,
                 &thread_id,
                 self.assistant_profile_ref,
                 self.assistant_profile_digest,
@@ -293,6 +303,7 @@ impl SessionPlan {
                 self.model_settings,
                 self.execution_engine,
                 Some(&file_resources),
+                Some(files),
                 self.consumer_app_id,
             )
         })

@@ -47,6 +47,10 @@ export interface HostCommands {
     result: void;
     refreshes: ["artifacts", "records"];
   };
+  cancel_chat_image_upload: {
+    args: { uploadId: string };
+    result: void;
+  };
   cancel_chat_message: {
     args: { threadId: string };
     result: void;
@@ -198,6 +202,14 @@ export interface HostCommands {
   get_approval_input: {
     args: { requestId: number };
     result: string | null;
+  };
+  get_chat_attachment: {
+    args: { threadId: string; sha256: string };
+    result: ChatAttachmentContent;
+  };
+  get_chat_image_input: {
+    args: { threadId: string };
+    result: ChatImageInput;
   };
   get_chat_prompt_preview: {
     args: { candidateConfig?: JsonObject | null; threadId?: string | null };
@@ -417,6 +429,11 @@ export interface HostCommands {
     result: Artifact;
     refreshes: ["artifacts"];
   };
+  put_chat_image_part: {
+    args: { threadId: string; uploadId: string; part: ChatImagePart };
+    result: ChatImageUpload;
+    refreshes: ["chat"];
+  };
   put_mcp_http_auth_secret: {
     args: { serverId: string; value: string };
     result: void;
@@ -444,6 +461,11 @@ export interface HostCommands {
     args: { path: string };
     result: TrustedFileResourceView;
     refreshes: ["config", "grants"];
+  };
+  remove_chat_attachment: {
+    args: { threadId: string; sha256: string };
+    result: ChatThread;
+    refreshes: ["chat"];
   };
   remove_chat_contribution: {
     args: { threadId: string; sourceAppId: string; kind: ChatContributionKind; itemId: string };
@@ -501,6 +523,11 @@ export interface HostCommands {
     args: { runId: string; approved: boolean };
     result: void;
     refreshes: ["artifacts", "records", "routines"];
+  };
+  restore_chat_attachments: {
+    args: { threadId: string; messageId: string };
+    result: ChatThread;
+    refreshes: ["chat"];
   };
   revoke_grant: {
     args: { grantId: string };
@@ -975,6 +1002,14 @@ export interface ChatAgentEngineView {
   availability_reason: string | null;
 }
 
+export type ChatAttachment =
+  | { kind: "image"; sha256: string; name: string; mime_type: string; byte_length: number; width: number; height: number };
+
+export interface ChatAttachmentContent {
+  mime_type: string;
+  content_base64: string;
+}
+
 export interface ChatCompositionReceipt {
   system_prompt_digest: string;
   assistant_profile_ref: string;
@@ -1029,6 +1064,23 @@ export type ChatContributionLifecycle =
   | "stale"
   | "failed";
 
+export interface ChatImageInput {
+  model: string;
+  image_input: ImageInput;
+}
+
+export interface ChatImagePart {
+  name: string;
+  offsetBytes: number;
+  totalBytes: number;
+  contentBase64: string;
+}
+
+export interface ChatImageUpload {
+  received_bytes: number;
+  thread: ChatThread | null;
+}
+
 export interface ChatInjectedContext {
   source_app_id: string;
   source_app_version: string;
@@ -1072,6 +1124,7 @@ export interface ChatMessage {
   reasoning: string | null;
   run_id: string | null;
   artifact_ids: string[];
+  attachments?: ChatAttachment[];
   status: ChatMessageStatus | null;
   client_request_id: string | null;
   created_at: string;
@@ -1257,6 +1310,7 @@ export interface ChatThread {
   messages: ChatMessage[];
   prompt_receipts: Record<string, ChatCompositionReceipt>;
   contributions: ChatContribution[];
+  draft_attachments?: ChatAttachment[];
   injected_contexts: ChatInjectedContext[];
   injected_context_tombstones: ChatInjectedContextTombstone[];
   assistant_profile_ref: string | null;
@@ -1589,6 +1643,11 @@ export interface IdentityView {
   zone: string;
   model_access: ModelAccess;
 }
+
+export type ImageInput =
+  | "supported"
+  | "unsupported"
+  | "unknown";
 
 export type Initiator =
   | { kind: "surface-action"; app_id: string; surface: string }

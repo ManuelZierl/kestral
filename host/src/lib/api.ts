@@ -10,6 +10,11 @@ import {
   resolveHostResourceUrl,
 } from "$lib/hostTransport";
 import type {
+  ChatAttachment,
+  ChatAttachmentContent,
+  ChatImageInput,
+  ChatImagePart,
+  ChatImageUpload,
   FileReadFacts,
   GrantEditorRequest,
   ManagedAppTransitionRequest,
@@ -28,6 +33,8 @@ export { invoke };
 // The compiler compares the types below with `hostContract.ts`, which is
 // generated from Rust. New types need no copy here; re-export them like these.
 export type {
+  ChatAttachment,
+  ChatImageInput,
   FileReadFacts,
   GrantEditorRequest,
   ManagedAppTransitionRequest,
@@ -1264,6 +1271,7 @@ export interface ChatMessageView {
   reasoning?: string | null;
   run_id: string | null;
   artifact_ids: string[];
+  attachments?: ChatAttachment[];
   status: ChatMessageStatus | null;
   /** Client idempotency key; present on user messages sent by this UI. */
   client_request_id?: string | null;
@@ -1286,6 +1294,8 @@ export interface ChatThread {
   messages: ChatMessageView[];
   prompt_receipts?: Record<string, ChatCompositionReceipt>;
   contributions?: ChatContribution[];
+  /** Attached to the message being written. */
+  draft_attachments?: ChatAttachment[];
   injected_contexts: ChatInjectedContext[];
   injected_context_tombstones?: { source_app_id: string; item_id: string; revision: number }[];
   assistant_profile_ref?: string | null;
@@ -1590,6 +1600,18 @@ export type ChatRequestStatus =
 /// Reads what the host knows about a send. Never starts or repeats one.
 export const getChatRequestStatus = (threadId: string, requestId: string) =>
   invoke<ChatRequestStatus>("get_chat_request_status", { threadId, requestId });
+export const putChatImagePart = (threadId: string, uploadId: string, part: ChatImagePart) =>
+  invoke<ChatImageUpload>("put_chat_image_part", { threadId, uploadId, part });
+export const cancelChatImageUpload = (uploadId: string) =>
+  invoke<void>("cancel_chat_image_upload", { uploadId });
+export const removeChatAttachment = (threadId: string, sha256: string) =>
+  invoke<ChatThread>("remove_chat_attachment", { threadId, sha256 });
+export const restoreChatAttachments = (threadId: string, messageId: string) =>
+  invoke<ChatThread>("restore_chat_attachments", { threadId, messageId });
+export const getChatAttachment = (threadId: string, sha256: string) =>
+  invoke<ChatAttachmentContent>("get_chat_attachment", { threadId, sha256 });
+export const getChatImageInput = (threadId: string) =>
+  invoke<ChatImageInput>("get_chat_image_input", { threadId });
 export const transcribeChatAudio = (provider: string, requestId: string, recording: {
   audio_base64: string; mime_type: string; language: string;
 }) => invoke<string>("transcribe_chat_audio", { provider, requestId, recording });

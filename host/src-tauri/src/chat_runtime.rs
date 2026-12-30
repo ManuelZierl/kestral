@@ -2,7 +2,7 @@ mod planning;
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use app_host_kernel::ids::{AppId, CapabilityName, ResourceId, RunId};
 use app_host_kernel::invocation::RefusalReason;
@@ -16,6 +16,7 @@ use sha2::Digest;
 
 use crate::agent_worker::KernelInvokerClient;
 use crate::chat_app;
+use crate::chat_attachments::{ImageUploads, ModelImages};
 use crate::chat_operations::{Admission, ChatOperations};
 use crate::chat_store::{
     AuthorizedChatInjectedContext, ChatCompositionReceipt, ChatContribution, ChatInjectedContext,
@@ -25,6 +26,7 @@ use crate::chat_store::{
 use crate::config::HostConfigService;
 use crate::file_resources::SharedFileResources;
 use crate::kernel_access::with_kernel_blocking;
+use crate::stored_files::StoredFiles;
 use crate::{identities, ChatStreamEvent, ChatStreamEventKind, SendChatMessageResult};
 use planning::{plan_send, SendPlan};
 
@@ -37,6 +39,17 @@ pub(crate) struct ChatHost {
     pub(crate) chat_operations: Arc<ChatOperations>,
     pub(crate) file_resources: SharedFileResources,
     pub(crate) identities: Arc<Mutex<identities::Store>>,
+    pub(crate) files: StoredFiles,
+    pub(crate) image_uploads: ImageUploads,
+    pub(crate) model_images: ModelImages,
+}
+
+impl ChatHost {
+    pub(crate) fn store(&self) -> Result<MutexGuard<'_, ChatStore>, String> {
+        self.chat_store
+            .lock()
+            .map_err(|_| "chat store lock poisoned".to_string())
+    }
 }
 
 pub(crate) async fn send_chat_message_with_progress(
@@ -47,9 +60,6 @@ pub(crate) async fn send_chat_message_with_progress(
     on_event: Arc<dyn Fn(ChatStreamEvent) + Send + Sync>,
 ) -> Result<SendChatMessageResult, String> {
     let trimmed = message.trim().to_string();
-    if trimmed.is_empty() {
-        return Err("chat message must not be empty".into());
-    }
     if request_id.trim().is_empty() {
         return Err("chat request id must not be empty".into());
     }
@@ -68,6 +78,15 @@ pub(crate) async fn send_chat_message_with_progress(
         Admission::Started(guard) => guard,
         Admission::Completed(thread) => return Ok(SendChatMessageResult { thread: *thread }),
     };
+    if trimmed.is_empty()
+        && host
+            .store()?
+            .get_thread(&thread_id)?
+            .draft_attachments
+            .is_empty()
+    {
+        return Err("chat message must not be empty".into());
+    }
 
     let on_event: Arc<dyn Fn(ChatStreamEvent) + Send + Sync> = {
         let operations = host.chat_operations.clone();
@@ -81,12 +100,19 @@ pub(crate) async fn send_chat_message_with_progress(
     let SendPlan {
         contributions,
         contribution_receipt,
+        attachments,
         session,
     } = plan_send(&host, &thread_id).await?;
-    host.chat_store
-        .lock()
-        .map_err(|_| "chat store lock poisoned".to_string())?
-        .append_user_message(&thread_id, trimmed.clone(), request_id.clone())?;
+    let attachment_receipt: Vec<_> = attachments
+        .iter()
+        .map(|attachment| format!("image/{}", attachment.sha256()))
+        .collect();
+    host.store()?.append_user_message_with(
+        &thread_id,
+        trimmed.clone(),
+        attachments,
+        request_id.clone(),
+    )?;
     let prepared_chat = session.start(&host, &thread_id, &trimmed).await;
 
     // Kept here so a cancelled or failed reply does not lose what was shown.
@@ -153,6 +179,7 @@ pub(crate) async fn send_chat_message_with_progress(
                         receipt.attachment_refs = contribution_receipt
                             .iter()
                             .map(|item| format!("{}/{}", item.source_app_id, item.item_id))
+                            .chain(attachment_receipt)
                             .collect();
                         receipt
                     }),
@@ -185,6 +212,7 @@ pub(crate) async fn send_chat_message_with_progress(
                 None => false,
             };
             let mut responses = vec![ChatMessage {
+                attachments: vec![],
                 message_id: String::new(),
                 role: ChatMessageRole::Assistant,
                 status: Some(status),
@@ -346,6 +374,7 @@ async fn execute_chat_session(
     failed_run: &mut Option<app_host_kernel::ids::RunId>,
 ) -> Result<(Vec<ChatMessage>, Option<ChatCompositionReceipt>), String> {
     let prompt_receipt = prompt_receipt(&session);
+    let images = session.images();
     let mut prompt_was_sent = false;
     let session = Arc::new(Mutex::new(session));
     let parent_run_id = session
@@ -422,10 +451,11 @@ async fn execute_chat_session(
                 }
 
                 let _chat_tool_context = if invocation.is_agent_run() {
-                    match host
-                        .kernel_invoker
-                        .bind_chat_thread(&child_run_id, &thread_id)
-                    {
+                    match host.kernel_invoker.bind_chat_thread(
+                        &child_run_id,
+                        &thread_id,
+                        images.clone(),
+                    ) {
                         Ok(binding) => Some(binding),
                         Err(error) => {
                             // The invocation is already prepared. Dropping it
@@ -695,6 +725,7 @@ pub(crate) fn build_assistant_messages(
     let status = derive_run_status(records, run_id.as_deref());
     let truncated = reply.truncated;
     let assistant = ChatMessage {
+        attachments: vec![],
         message_id: String::new(),
         role: ChatMessageRole::Assistant,
         status: Some(status),
@@ -725,6 +756,7 @@ pub(crate) fn build_assistant_messages(
     messages.push(assistant);
     if truncated {
         messages.push(ChatMessage {
+            attachments: vec![],
             message_id: String::new(),
             role: ChatMessageRole::System,
             status: Some(ChatMessageStatus::Completed),
@@ -825,6 +857,7 @@ pub(crate) fn tool_feedback(records: &[LedgerRecord], root_run_id: &str) -> Vec<
                 if is_model_visible_tool(capability) =>
             {
                 messages.push(ChatMessage {
+                    attachments: vec![],
                     message_id: String::new(),
                     role: ChatMessageRole::ToolStatus,
                     reasoning: None,
@@ -849,6 +882,7 @@ pub(crate) fn tool_feedback(records: &[LedgerRecord], root_run_id: &str) -> Vec<
                 data_scope,
                 ..
             } if is_model_visible_tool(capability) => messages.push(ChatMessage {
+                attachments: vec![],
                 message_id: String::new(),
                 role: ChatMessageRole::ToolStatus,
                 reasoning: None,
@@ -875,6 +909,7 @@ pub(crate) fn tool_feedback(records: &[LedgerRecord], root_run_id: &str) -> Vec<
                 data_scope,
                 ..
             } if is_model_visible_tool(capability) => messages.push(ChatMessage {
+                attachments: vec![],
                 message_id: String::new(),
                 role: ChatMessageRole::ToolStatus,
                 reasoning: None,
@@ -894,6 +929,7 @@ pub(crate) fn tool_feedback(records: &[LedgerRecord], root_run_id: &str) -> Vec<
             LedgerEvent::CapabilityFailed {
                 capability, error, ..
             } if is_model_visible_tool(capability) => messages.push(ChatMessage {
+                attachments: vec![],
                 message_id: String::new(),
                 role: ChatMessageRole::ToolStatus,
                 reasoning: None,
@@ -1017,6 +1053,7 @@ fn provider_failure_sentence(error: &str) -> &'static str {
         "provider_auth" => "The model provider refused the API key or sign-in. Check it in Settings -> Model providers.",
         "provider_rate_limit" => "The model provider is limiting requests (rate limit or quota). Wait before sending again, or check your plan with the provider.",
         "provider_server" => "The model provider had an internal error. Try again later.",
+        crate::chat_attachments::MODEL_WITHOUT_IMAGES => crate::chat_attachments::MODEL_WITHOUT_IMAGES_SENTENCE,
         "provider_rejected" => "The model provider rejected the request. Check the model and address in Settings -> Model providers.",
         "provider_redirect" => "The provider address redirects elsewhere, which Kestral does not follow. Enter the final address in Settings -> Model providers.",
         "provider_unreachable" => "Kestral could not reach the model provider. Check the address in Settings -> Model providers and that the server is running.",

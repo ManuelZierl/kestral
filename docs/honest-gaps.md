@@ -159,6 +159,10 @@ These limits apply to the optional Documents app (`apps/documents`).
   timestamps; ranged reads also refuse a file modified within the last two seconds. A program
   that rewrites a file and restores all of these can go unnoticed. On Windows a
   ranged read refuses a file that another program holds open for writing.
+- Whether a model reads images comes from the bundled model catalog or, for
+  Ollama, from the server. Other servers do not say, so Chat can only report the
+  provider's refusal. Image input through the desktop webviews and phone cameras
+  has not been checked on physical devices.
 - Retrieval is keyword FTS5 search with English OCR. There is no semantic
   search, visual reasoning, or language detection. Documents reports image
   regions on PDF text pages, OCR-only pages and images, embedded DOCX images

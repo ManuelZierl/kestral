@@ -140,6 +140,7 @@ new candidate and new external evidence.
 | App-data active revision and backup index | v1 |
 | Profile migration journal | v1 |
 | Chat threads | v4 |
+| Stored files | One file per SHA-256, no version |
 | Trusted notices | v1 |
 | Declined permissions (`declined-permissions.json`) | v1 |
 | Publisher trust store | v1 |
@@ -176,6 +177,7 @@ One owner parses and evolves each durable representation:
 | Secret-reference index and derived vault account identities | `config` | Profile root and OS credential vault |
 | Checksummed kernel projection | `kernel_state` with the kernel durable types | Profile root |
 | Chat threads and pending backend send markers | `chat_store` | Profile root |
+| Stored files, such as images in Chat messages (`stored-files/`) | `stored_files` | Profile root |
 | Refused, revoked and replaced permissions; absent means none, and portable archives leave it behind | `startup_grants` | Profile root |
 | Named identities and routine state | `identities`, `routines` | Profile root |
 | Installed-app registry, revision records, payloads, and update journal | `app_manager` | Profile root |
@@ -270,7 +272,15 @@ remain runtime drafts and are omitted from the document; draft contributions
 give an otherwise message-free thread meaningful persisted content. Contributions
 are keyed by `source_app_id` plus
 `item_id`, deduplicated on that pair, and removed only through host-owned
-commands so persistence stays authoritative. A composition receipt records the
+commands so persistence stays authoritative. A message and an unsent draft may list attachments: SHA-256, name, type, size and
+pixel dimensions. The list is left out while it is empty, so v4 files without
+images are unchanged; Kestral 0.1.0-alpha.1 refuses to open a chat file that has
+one and leaves it untouched. The bytes are in `stored-files/`, one file named by
+its SHA-256 and checked against it on every read. A file that no message or
+draft refers to is deleted at startup and after a chat or draft image is
+deleted. A missing file does not make a chat unreadable: the image is shown as
+unavailable, and the model is told that it could not be sent.
+A composition receipt records the
 system-prompt digest, profile, reviewed skill digests, context and attachment
 references, available capability refs, provider profile, selected agent engine,
 agent-engine features, and creation time. Chat also retains its exact prompt and
@@ -495,7 +505,7 @@ duplicate, unmanifested, or missing entries, unsafe paths, size or digest
 mismatches, and malformed current store documents before registration or
 overwrite.
 
-The archive carries profile-owned durable stores and `apps/.data`, but not
+The archive carries profile-owned durable stores, `stored-files/` and `apps/.data`, but not
 package payloads, OS-vault values, remote-owner authentication, external file
 targets, lock files, temporary or transition trees, or live runtime state.
 Secret owner/name references become a re-entry checklist. File resources become
@@ -645,7 +655,15 @@ grant stays in the history. Surfaces, grant requests, connectors, config,
 artifacts, contributions, subscriptions, and all other behavioral declarations
 must remain identical.
 
-File Broker 0.2.0 uses this rule to add `file.read-range`. Profiles written by
+An existing capability may also gain **optional** input properties, because
+every input that was valid stays valid and means the same. The object must have
+refused unknown properties before (`additionalProperties: false`), its
+`required` list must not change, and nothing else in the schema may differ. This
+cannot be used below `not` or `if`. Existing grants on that capability remain.
+LLM Provider 0.6.0 uses it to add `images` to the user messages of
+`llm.generate`.
+
+File Broker 0.2.0 uses the rule for new capabilities to add `file.read-range`. Profiles written by
 0.1.0-alpha.1 keep their file permissions, and reading in parts needs a new one.
 An older Kestral that opens such a profile again does not know the added
 capability and replaces File Broker, which revokes every file permission.

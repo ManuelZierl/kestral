@@ -357,6 +357,7 @@ impl crate::agent_worker::AgentEngine for ToolCallingEngine {
             finish_reason: AgentFinishReason::Stop,
             turns: 2,
             transcript: vec![crate::llm_client::ChatMessage {
+                images: vec![],
                 role: "assistant".into(),
                 content: self.reply_text.into(),
                 tool_calls: None,
@@ -1666,6 +1667,7 @@ fn conversation_history_replays_prior_turns_to_the_llm() {
 
     let history = vec![
         LlmChatMessage {
+            images: vec![],
             role: "user".into(),
             content: "what is 10 + 16?".into(),
             tool_calls: None,
@@ -1673,6 +1675,7 @@ fn conversation_history_replays_prior_turns_to_the_llm() {
             name: None,
         },
         LlmChatMessage {
+            images: vec![],
             role: "assistant".into(),
             content: "10 + 16 = 26".into(),
             tool_calls: None,
@@ -1708,6 +1711,7 @@ fn conversation_history_filters_ui_records_and_caps_length() {
     use crate::chat_store::{ChatMessage, ChatMessageRole, ChatMessageStatus};
 
     let message = |role: ChatMessageRole, status: ChatMessageStatus, text: &str| ChatMessage {
+        attachments: vec![],
         message_id: String::new(),
         role,
         text: text.into(),
@@ -1748,7 +1752,7 @@ fn conversation_history_filters_ui_records_and_caps_length() {
         ),
     ];
 
-    let history = conversation_history(&transcript);
+    let history = conversation_history(&transcript, &[]);
     assert_eq!(history.len(), 4);
     assert_eq!(history[0].role, "user");
     assert_eq!(history[0].content, "hi");
@@ -1772,7 +1776,7 @@ fn conversation_history_filters_ui_records_and_caps_length() {
             &format!("turn {index}"),
         ));
     }
-    let capped = conversation_history(&transcript);
+    let capped = conversation_history(&transcript, &[]);
     assert_eq!(capped.len(), MAX_HISTORY_MESSAGES);
     assert_eq!(
         capped.last().unwrap().content,
@@ -1791,7 +1795,7 @@ fn conversation_history_filters_ui_records_and_caps_length() {
             "The reply above is incomplete. Request cancelled.",
         ),
     ];
-    let replayed = conversation_history(&stopped);
+    let replayed = conversation_history(&stopped, &[]);
     assert_eq!(replayed[0].content, "tok0 tok1");
     assert_eq!(
         replayed[1].content,
@@ -1803,7 +1807,7 @@ fn conversation_history_filters_ui_records_and_caps_length() {
         ChatMessageStatus::Completed,
         &"x".repeat(MAX_HISTORY_CHARS + 10),
     )];
-    let capped = conversation_history(&oversized);
+    let capped = conversation_history(&oversized, &[]);
     assert!(capped[0].content.chars().count() <= MAX_HISTORY_CHARS);
     assert!(capped[0].content.ends_with("[truncated by Chat]"));
 }
@@ -1812,6 +1816,7 @@ fn conversation_history_filters_ui_records_and_caps_length() {
 fn conversation_history_replays_successful_tool_provenance() {
     let transcript = vec![
         ChatMessage {
+            attachments: vec![],
             message_id: "tool-1".into(),
             role: ChatMessageRole::ToolStatus,
             text: "Used com.example.thread-index / query.".into(),
@@ -1824,6 +1829,7 @@ fn conversation_history_replays_successful_tool_provenance() {
             completed_at: None,
         },
         ChatMessage {
+            attachments: vec![],
             message_id: "assistant-1".into(),
             role: ChatMessageRole::Assistant,
             text: "You read only the marked sentence.".into(),
@@ -1837,7 +1843,7 @@ fn conversation_history_replays_successful_tool_provenance() {
         },
     ];
 
-    let history = conversation_history(&transcript);
+    let history = conversation_history(&transcript, &[]);
 
     assert_eq!(history.len(), 2);
     assert_eq!(
@@ -2528,7 +2534,7 @@ fn plain_and_delegated_inputs_use_the_exact_composed_prompt() {
     .clone();
     let preview = current_prompt_preview(&kernel, &config, &prompt_runtime()).unwrap();
 
-    let transcript = plain_llm_transcript(&[], "hello", &preview.system_prompt);
+    let transcript = plain_llm_transcript(&[LlmChatMessage::user("hello")], &preview.system_prompt);
     assert_eq!(transcript[0].role, "system");
     assert_eq!(transcript[0].content, preview.system_prompt);
 
@@ -2537,8 +2543,7 @@ fn plain_and_delegated_inputs_use_the_exact_composed_prompt() {
         capability: CapabilityName::new(AGENT_RUN),
     };
     let (_, delegated) = invocation_input(
-        &[],
-        "hello",
+        &[LlmChatMessage::user("hello")],
         &preview.system_prompt,
         3,
         &ChatModelSettings::default(),
@@ -2574,8 +2579,7 @@ fn model_settings_reach_plain_and_delegated_provider_calls() {
         capability: CapabilityName::new(AGENT_RUN),
     };
     let (_, delegated) = invocation_input(
-        &[],
-        "hello",
+        &[LlmChatMessage::user("hello")],
         "system",
         3,
         &settings,
@@ -2594,6 +2598,7 @@ fn model_settings_reach_plain_and_delegated_provider_calls() {
     );
 
     let transcript = vec![LlmChatMessage {
+        images: vec![],
         role: "user".into(),
         content: "hello".into(),
         tool_calls: None,

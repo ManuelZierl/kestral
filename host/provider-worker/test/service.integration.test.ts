@@ -95,6 +95,81 @@ test("generates through a local server that needs no API key", async () => {
   }
 });
 
+const PIXEL = { mime_type: "image/png", data: "iVBORw0KGgo=" };
+
+function answer(response: ServerResponse): void {
+  response.writeHead(200, { "content-type": "text/event-stream" });
+  response.write('data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"A cat"},"finish_reason":"stop"}]}\n\n');
+  response.end("data: [DONE]\n\n");
+}
+
+test("sends images to a model that nobody described", async () => {
+  let content: unknown;
+  await withServer((request, response) => {
+    let body = "";
+    request.setEncoding("utf8");
+    request.on("data", (chunk: string) => body += chunk);
+    request.on("end", () => {
+      content = (JSON.parse(body) as { messages: { content: unknown }[] }).messages[0]?.content;
+      answer(response);
+    });
+  }, async (baseUrl) => {
+    const events: Record<string, unknown>[] = [];
+    await new WorkerService().handle({ command: "generate", request_id: "image-1", provider: { kind: "open-ai-compatible", base_url: baseUrl }, model: "custom", messages: [{ role: "user", content: "What is this?", images: [PIXEL] }] }, (event) => events.push(event));
+    assert(events.some((event) => event.type === "completed"));
+  });
+  assert.deepEqual(content, [
+    { type: "image_url", image_url: { url: "data:image/png;base64,iVBORw0KGgo=" } },
+    { type: "text", text: "What is this?" },
+  ]);
+});
+
+test("asks Ollama whether a model sees images and sends nothing if it does not", async () => {
+  const requests: string[] = [];
+  const capabilities: Record<string, string[] | undefined> = { blind: ["completion"], seeing: ["completion", "vision"], old: undefined };
+  await withServer((request, response) => {
+    requests.push(request.url ?? "");
+    let body = "";
+    request.setEncoding("utf8");
+    request.on("data", (chunk: string) => body += chunk);
+    request.on("end", () => {
+      if (request.url !== "/api/show") return answer(response);
+      const { model } = JSON.parse(body) as { model: string };
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ capabilities: capabilities[model] }));
+    });
+  }, async (baseUrl) => {
+    const service = new WorkerService();
+    const events: Record<string, unknown>[] = [];
+    const provider = { kind: "ollama" as const, base_url: baseUrl };
+    for (const model of ["blind", "seeing", "old"]) await service.handle({ command: "model-info", request_id: model, provider, model }, (event) => events.push(event));
+    assert.deepEqual(events.map((event) => event.image_input), ["unsupported", "supported", "unknown"]);
+
+    requests.length = 0;
+    events.length = 0;
+    await service.handle({ command: "generate", request_id: "blind", provider, model: "blind", messages: [{ role: "user", content: "", images: [PIXEL] }] }, (event) => events.push(event));
+    assert.equal(events.at(-1)?.code, "provider_images_unsupported");
+    assert.deepEqual(requests, ["/api/show"]);
+
+    // A request without images does not ask at all.
+    requests.length = 0;
+    await service.handle({ command: "generate", request_id: "text", provider, model: "blind", messages: [{ role: "user", content: "hi" }] }, () => undefined);
+    assert.deepEqual(requests, ["/v1/chat/completions"]);
+  });
+});
+
+test("knows image support of catalog models without credentials", async () => {
+  const ask = async (kind: "openai" | "amazon-bedrock", model: string) => {
+    const events: Record<string, unknown>[] = [];
+    await new WorkerService().handle({ command: "model-info", request_id: "info", provider: { kind }, model }, (event) => events.push(event));
+    return events[0]?.image_input;
+  };
+  assert.equal(await ask("openai", "gpt-4o"), "supported");
+  assert.equal(await ask("openai", "o3-mini"), "unsupported");
+  assert.equal(await ask("openai", "not-listed"), "unknown");
+  assert.equal(await ask("amazon-bedrock", "not-listed"), "unknown");
+});
+
 test("refreshes Ollama models through the custom pi provider", async () => {
   await withServer((request, response) => {
     assert.equal(request.url, "/api/tags");
@@ -112,8 +187,8 @@ test("refreshes Ollama models through the custom pi provider", async () => {
       type: "models",
       request_id: "models-1",
       models: [
-        { id: "llama3.2", display_name: "llama3.2", reasoning: false, variants: [], text_verbosity: [], context_window: 0, max_output_tokens: 4_096 },
-        { id: "qwen3", display_name: "qwen3", reasoning: false, variants: [], text_verbosity: [], context_window: 0, max_output_tokens: 4_096 },
+        { id: "llama3.2", display_name: "llama3.2", reasoning: false, variants: [], text_verbosity: [], image_input: "unknown", context_window: 0, max_output_tokens: 4_096 },
+        { id: "qwen3", display_name: "qwen3", reasoning: false, variants: [], text_verbosity: [], image_input: "unknown", context_window: 0, max_output_tokens: 4_096 },
       ],
     }]);
   });

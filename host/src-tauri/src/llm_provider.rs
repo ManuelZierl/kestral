@@ -37,6 +37,7 @@ use app_host_kernel::primitives::surface::{SurfaceDeclaration, SurfaceKind};
 use app_host_kernel::JsonObject;
 use app_host_kernel::KernelResult;
 
+use crate::chat_attachments::MAX_REQUEST_IMAGES;
 use crate::config::{
     active_llm_api_key_secret, HostConfigService, LlmEgressZone, LlmProfileRuntime,
     LLM_PROFILE_SECRET_PREFIX,
@@ -295,7 +296,20 @@ fn message_schema() -> Value {
                 "type": "object",
                 "properties": {
                     "role": {"const": "user"},
-                    "content": {"type": "string"}
+                    "content": {"type": "string"},
+                    "images": {
+                        "type": "array",
+                        "maxItems": MAX_REQUEST_IMAGES,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "mime_type": {"enum": crate::chat_attachments::IMAGE_TYPES},
+                                "data": {"type": "string", "minLength": 1, "description": "Base64"}
+                            },
+                            "required": ["mime_type", "data"],
+                            "additionalProperties": false
+                        }
+                    }
                 },
                 "required": ["role", "content"],
                 "additionalProperties": false
@@ -460,7 +474,7 @@ fn connector_declaration(
 pub fn llm_provider_manifest() -> AppManifest {
     AppManifest {
         app_id: llm_provider_app_id(),
-        version: "0.5.0".into(),
+        version: "0.6.0".into(),
         display_name: "LLM Provider".into(),
         description: "Provides generation and model discovery through broker-mediated secrets"
             .into(),

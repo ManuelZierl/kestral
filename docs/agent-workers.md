@@ -122,6 +122,13 @@ Every command has a unique non-empty `request_id`.
 | `cancel` | `request_id`, `target_request_id` | Requests cancellation of an active job. |
 | `shutdown` | `request_id` | Requests orderly worker shutdown. |
 
+A worker that can pass on images adds `"images": true` to its `ready` event.
+User messages may then have `images`, a list of `{"mime_type", "data"}`. Treat
+`data` as opaque and repeat it unchanged in the `llm-request` messages: it is
+usually a reference such as `kestral-image:<sha256>`, which the host replaces by
+the image right before the model call. A worker without that field is not started
+for a conversation with images, so an answer never ignores them silently.
+
 Messages use roles `system`, `user`, `assistant`, and `tool`. Tools use the
 OpenAI-compatible function shape:
 
@@ -221,4 +228,4 @@ revalidates the Run, grant, app identity, and deadline.
 Protocol version 1 ships with the host adapter contract. Host and worker changes
 that alter this shape require a coordinated protocol-version release; there is
 no permissive fallback. An addition that a worker must request in its `ready`
-event, like `tool_contracts`, keeps version 1.
+event, like `tool_contracts` and `images`, keeps version 1.

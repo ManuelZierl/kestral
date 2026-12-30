@@ -128,6 +128,7 @@ fn generate_command_matches_worker_protocol() {
         },
         model: "model-1".into(),
         messages: vec![ChatMessage {
+            images: vec![],
             role: "user".into(),
             content: "hello".into(),
             tool_calls: None,
@@ -189,6 +190,7 @@ fn models_event_is_typed_and_strict() {
         event,
         WorkerEvent::Models { models, .. }
             if models == vec![NormalizedModel {
+                image_input: Default::default(),
                 id: "m".into(),
                 display_name: "Model".into(),
                 reasoning: true,
@@ -412,6 +414,7 @@ fn absent_usage_is_omitted_from_provider_output() {
 fn sample_response() -> LlmResponse {
     LlmResponse {
         message: ChatMessage {
+            images: vec![],
             role: "assistant".into(),
             content: "Hello".into(),
             tool_calls: Some(vec![ToolCall {
