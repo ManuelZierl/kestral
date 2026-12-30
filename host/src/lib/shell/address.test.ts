@@ -46,6 +46,19 @@ describe("page addresses", () => {
     stop();
   });
 
+  it("does not overwrite an address that was opened a moment ago", async () => {
+    hostInitialized.set(true);
+    const stop = startAddressSync();
+    await Promise.resolve();
+    location.hash = "#/apps/routines";
+    // Something else changes before the browser reports the new address.
+    settingsSection.set("files");
+    await vi.waitFor(() => expect(get(currentTab)).toBe("apps"));
+    expect(get(activeAppId)).toBe("routines");
+    expect(location.hash).toBe("#/apps/routines");
+    stop();
+  });
+
   it("ignores an address part that cannot be read", () => {
     location.hash = "#/apps/%";
     const stop = startAddressSync();

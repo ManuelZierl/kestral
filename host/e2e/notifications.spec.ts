@@ -77,12 +77,15 @@ async function deliver(session: CDPSession, origin: string, data: string) {
   await session.send("ServiceWorker.deliverPushMessage", { origin, registrationId, data });
 }
 
-test("a browser is told how routines went and leads to the run", async ({ chat: page, context, kestral }) => {
+test("a browser is told how routines went and leads to the run", async ({ page, context, kestral }) => {
   test.setTimeout(100_000);
     page.setDefaultTimeout(12_000);
   const push = await pushService();
   try {
     await context.grantPermissions(["notifications"]);
+    // Its own session, because it signs out at the end.
+    await page.goto(kestral.origin);
+    await kestral.signIn(page);
     await useService(page, push.subscription);
     await page.goto(`${kestral.origin}/#/apps/routines`);
     await page.getByRole("button", { name: "Notifications" }).click();
@@ -149,14 +152,23 @@ test("a browser is told how routines went and leads to the run", async ({ chat: 
     // The browser shows it, and a tap leads to the question in Kestral.
     await page.goto(`${kestral.origin}/#/settings`);
     const session = await context.newCDPSession(page);
-    await deliver(session, kestral.origin, push.received[1].payload);
     const worker = context.serviceWorkers()[0];
     // `self` is the service worker here, which the types of a page do not know.
+    // Asking for the list while Chromium still shows one makes it forget that one.
+    await worker.evaluate(() => {
+      const scope = self as unknown as { registration: ServiceWorkerRegistration; displayed: Promise<void> };
+      const show = scope.registration.showNotification.bind(scope.registration);
+      scope.displayed = new Promise((resolve, reject) => {
+        scope.registration.showNotification = (...options) => show(...options).then(resolve, reject);
+      });
+    });
+    await deliver(session, kestral.origin, push.received[1].payload);
+    await worker.evaluate(() => (self as unknown as { displayed: Promise<void> }).displayed);
     const shown = () => worker.evaluate(async () => {
       const { registration } = self as unknown as { registration: ServiceWorkerRegistration };
       return (await registration.getNotifications()).map(({ title, body, tag }) => ({ title, body, tag }));
     });
-    await expect.poll(shown).toEqual([{ title: "Kestral", body: "A routine needs your approval.", tag: asked.id }]);
+    expect(await shown()).toEqual([{ title: "Kestral", body: "A routine needs your approval.", tag: asked.id }]);
     await worker.evaluate(async () => {
       const scope = self as unknown as { registration: ServiceWorkerRegistration; NotificationEvent: new (type: string, init: object) => Event };
       const [notification] = await scope.registration.getNotifications();

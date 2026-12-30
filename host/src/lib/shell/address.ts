@@ -48,6 +48,9 @@ export function applyAddress(hash: string): void {
 export function startAddressSync(): () => void {
   // A page opened while the workspace was still loading wins over the address.
   if (get(currentTab) === "chat" && location.hash.startsWith("#/")) applyAddress(location.hash);
+  // The address as last read or written here. The browser reports a new one a
+  // moment later, and until then nothing may overwrite it.
+  let known = location.hash;
   let queued = false;
   const write = () => {
     if (queued) return;
@@ -56,13 +59,17 @@ export function startAddressSync(): () => void {
     queueMicrotask(() => {
       queued = false;
       // A closing workspace resets its stores; the address must survive that.
-      if (!get(hostInitialized)) return;
+      if (!get(hostInitialized) || location.hash !== known) return;
       const next = formatAddress(get(currentTab), get(activeAppId), get(settingsSection));
       if (location.hash === next || (!location.hash && next === "#/chat")) return;
       location.hash = next;
+      known = location.hash;
     });
   };
-  const follow = () => applyAddress(location.hash);
+  const follow = () => {
+    applyAddress(location.hash);
+    known = location.hash;
+  };
   const stops = [currentTab, activeAppId, settingsSection].map((store) => store.subscribe(write));
   // A notification that was opened while this page already runs.
   const open = (event: MessageEvent) => {
