@@ -433,6 +433,30 @@ async fn dispatch(
             .await
         ),
         "test_routine" => done!(crate::test_routine(state!(), argument(&arguments, "id")?).await),
+        "list_notice_channels" => done!(crate::list_notice_channels(state!()).await),
+        "send_test_notice" => {
+            done!(crate::send_test_notice(state!(), argument(&arguments, "appId")?).await)
+        }
+        "get_push_status" => {
+            done!(crate::get_push_status(state!(), argument(&arguments, "appId")?).await)
+        }
+        "add_push_device" => done!(
+            crate::add_push_device(
+                state!(),
+                argument(&arguments, "appId")?,
+                argument(&arguments, "name")?,
+                argument(&arguments, "subscription")?,
+            )
+            .await
+        ),
+        "remove_push_device" => done!(
+            crate::remove_push_device(
+                state!(),
+                argument(&arguments, "appId")?,
+                argument(&arguments, "id")?,
+            )
+            .await
+        ),
         "list_routine_approvals" => done!(crate::list_routine_approvals(state!()).await),
         "resolve_routine_approval" => done!(
             crate::resolve_routine_approval(
@@ -1262,6 +1286,9 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         "cancel_chat_message" => Some(&["artifacts", "chat", "records"]),
         // An event-triggered routine installs its host subscription app.
         "create_routine" | "update_routine" => Some(&["apps", "grants", "records", "routines"]),
+        "add_push_device" | "remove_push_device" | "send_test_notice" => {
+            Some(&["records", "routines"])
+        }
         "delete_routine" => Some(&["records", "routines"]),
         "set_routine_paused" => Some(&["routines"]),
         "test_routine" | "resolve_routine_approval" => Some(&["artifacts", "records", "routines"]),
@@ -1339,6 +1366,7 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "get_config_storage_info"
         | "get_host_config"
         | "get_portable_recovery_status"
+        | "get_push_status"
         | "get_surface_state"
         | "get_surface_ui"
         | "get_thread_identity"
@@ -1373,6 +1401,7 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "list_mcp_export_profiles"
         | "list_mcp_servers"
         | "list_publisher_trust"
+        | "list_notice_channels"
         | "list_routine_approvals"
         | "list_routines"
         | "preview_routine"

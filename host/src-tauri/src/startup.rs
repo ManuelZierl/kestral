@@ -305,6 +305,14 @@ pub(crate) async fn install_bundled_apps_phased(
         GrantOrigin::SystemBundled,
     )
     .await?;
+    install_kernel_app_phased(
+        host.kernel.clone(),
+        host.permission_memory.clone(),
+        app_host_kernel::manifest::seal(routines::notices::manifest()),
+        BTreeMap::new(),
+        GrantOrigin::SystemBundled,
+    )
+    .await?;
     let chat_manifest = with_kernel_blocking(host.kernel.clone(), |kernel| {
         Ok(chat_app::chat_manifest_for_kernel(kernel))
     })

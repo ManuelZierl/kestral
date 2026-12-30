@@ -371,3 +371,17 @@ fn load_discards_abandoned_conversion_candidates() {
     drop(store);
     fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn a_released_profile_can_be_opened_while_a_copy_of_the_lock_file_is_still_open() {
+    let dir = std::env::temp_dir().join(format!("kestral-lock-{}", uuid::Uuid::new_v4()));
+    let path = dir.join("kernel-state-v1.json");
+    let lock = ProfileLock::acquire(path.clone()).unwrap();
+    // What a child process holds between its creation and its program.
+    let copy = lock._file.0.try_clone().unwrap();
+    assert!(ProfileLock::acquire(path.clone()).is_err());
+    drop(lock);
+    ProfileLock::acquire(path).unwrap();
+    drop(copy);
+    let _ = std::fs::remove_dir_all(dir);
+}

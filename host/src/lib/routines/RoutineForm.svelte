@@ -17,10 +17,12 @@
   import { grants, issueEditorGrantAndRefresh } from "$lib/stores/grants";
   import {
     APP_DATA_CHANGE_KINDS,
+    listNoticeChannels,
     previewRoutine,
     RESOURCE_FILTER_TOPIC,
     ROUTINE_EVENT_TOPICS,
     validateRoutineSpec,
+    type NoticeEvent,
     type Routine,
     type RoutineIdentity,
     type RoutinePreview,
@@ -29,6 +31,7 @@
   import type { AppDataChangeKind } from "$lib/api";
   import { CONDITION_NAMES } from "$lib/chrome/approvalLanguage";
   import { FILE_BROKER_APP_ID, TIME_UNITS } from "./constants";
+  import { NOTICE_EVENTS } from "./notices";
   import { decodeText, encodeText } from "./fileText";
   import { dailyClock, dailyCron, localTime, splitSeconds } from "./schedule";
 
@@ -89,6 +92,10 @@
   let waitCount = $state(wait.count);
   let waitUnit = $state(wait.unit);
 
+  let notifyEvents = $state<NoticeEvent[]>(initial?.notify?.events ?? []);
+  let notifyName = $state(initial?.notify?.show_name ?? false);
+  let canNotify = $state(true);
+
   let resources = $state<FileResourceView[]>([]);
   let connectors = $state<ConnectorConfigView[]>([]);
   let preview = $state<RoutinePreview | null>(null);
@@ -98,6 +105,8 @@
 
   onMount(() => {
     void refreshApps().catch(() => {});
+    void Promise.resolve(listNoticeChannels())
+      .then((channels) => (canNotify = (channels ?? []).some(({ allowed }) => allowed)), () => {});
     void listFileResources().then((next) => (resources = next ?? []), () => {});
     void listConnectorConfigs().then((next) => (connectors = next ?? []), () => {});
   });
@@ -177,6 +186,7 @@
         max_failures: maxFailures,
       },
       approval_ttl_seconds: seconds(waitCount, waitUnit),
+      ...(notifyEvents.length ? { notify: { events: notifyEvents, show_name: notifyName } } : {}),
     };
   }
 
@@ -425,6 +435,20 @@
   {/if}
   {#if preview?.next_at}<p class="help">First run: {localTime(preview.next_at)}</p>{/if}
 
+  <fieldset>
+    <legend>Notify me when it</legend>
+    <div class="kinds">
+      {#each NOTICE_EVENTS as [event, label] (event)}
+        <label class="check"><input type="checkbox" value={event} bind:group={notifyEvents} /> {label}</label>
+      {/each}
+    </div>
+    {#if notifyEvents.length}
+      <label class="check"><input type="checkbox" bind:checked={notifyName} /> Show the routine's name</label>
+      <p class="help">The message never contains inputs or results. Without the name it only says that a routine finished, did not finish or needs approval.</p>
+      {#if !canNotify}<p class="help">No app can send them yet. Set one up under <strong>Notifications</strong>.</p>{/if}
+    {/if}
+  </fieldset>
+
   <details>
     <summary>Limits</summary>
     <div class="limits">
@@ -471,7 +495,9 @@
   input, textarea, select { box-sizing: border-box; width: 100%; min-width: 0; border: 1px solid var(--color-border-strong); border-radius: 0.45rem; padding: 0.55rem; background: var(--color-surface-raised); color: var(--color-text); font: inherit; font-weight: 400; }
   .check { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; font-weight: 400; }
   .check input { width: auto; }
-  .kinds, .actions { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; }
+  fieldset { min-width: 0; margin: 0; border: 1px solid var(--color-border-strong); border-radius: 0.6rem; padding: 0.4rem 0.75rem 0.75rem; }
+  legend { padding: 0 0.3rem; font-weight: 600; }
+    .kinds, .actions { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; }
   .two-col, .amount { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: 0.75rem; align-items: end; }
   .help { color: var(--color-text-muted); font-size: 0.88rem; font-weight: 400; }
   .missing { display: flex; flex-wrap: wrap; align-items: end; gap: 0.75rem; border: 1px solid var(--color-warning-border); border-radius: 0.6rem; padding: 0.75rem; background: var(--color-warning-soft); color: var(--color-warning-text); }

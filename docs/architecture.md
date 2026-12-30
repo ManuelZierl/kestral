@@ -344,6 +344,14 @@ receive bounded event metadata. The host starts the scheduler after app
 bootstrap. The kernel supplies child Run limits and durable parking of prepared
 approval requests; it does not interpret cron expressions or execute workflows.
 
+Notifications about routines are sent by apps that offer `notification.send`.
+The host stores a notice with the routine before it calls such an app, repeats a
+failed attempt with the same ID and records what the app answered. The calls are
+ordinary Runs of a separate bundled principal, `routines.notices`, which declares
+no capability and holds only grants for these apps. Routines never react to its
+Runs, so a notification cannot cause another one. Web Push, ntfy and other
+services belong to the app, not to the host.
+
 An approval needed below a routine Run, by an agent tool call or a named
 identity's release step, is parked like the routine's own action instead of
 asking live trusted chrome. The host recognizes these requests by Run lineage,

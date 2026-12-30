@@ -327,6 +327,8 @@ router or Wi-Fi network has been qualified.** On your own network, also check:
       every device, including after a router restart.
 - [ ] The phone or laptop accepts the CA and shows no certificate warning.
 - [ ] Its real passkey (fingerprint, face or security key) pairs and signs in.
+- [ ] If you use notifications: a test arrives while the phone is locked and
+      Kestral is closed, and selecting it opens Kestral.
 - [ ] A device on the guest Wi-Fi cannot open the page.
 - [ ] From outside, for example over mobile data, neither the name nor your
       public address reaches Kestral, and the router forwards no port.

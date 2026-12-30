@@ -234,6 +234,9 @@ these values refuses a profile that contains them and leaves it untouched.
 Identity and routine files default to empty when absent. Existing threads
 without `identity_id` remain unbound; missing folder `watch_enabled` is false.
 A stored event trigger without `change_kinds` accepts every change kind.
+A routine's notification choice (`notify`) and its last notices (`notices`) are
+optional and left out while unused. Kestral 0.1.0-alpha.1 refuses to open a
+routines file that contains them and leaves it untouched.
 Unscoped model grants are not converted to wider authority. They stay stored
 but no longer authorize a model profile: Chat asks for its exact profile on the
 next interactive send, and an installed app holding only an unscoped

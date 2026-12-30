@@ -484,6 +484,16 @@ step an agent requests inside a routine: the owner reviews its exact stored
 input, the answer covers that input once, and no answer means it never runs.
 The agent can propose further steps, but each needs its own permission.
 
+A notification about a routine is a hint, never a decision. The host writes its
+text from a fixed set, adds the routine's name only if the owner chose so, and
+never passes inputs, results or errors to the app. It links to
+`#/run/<run id>`. The link carries no credential: opening it needs an owner
+session, and it can at most open the trusted approval dialog. The app that sends
+learns when routines run and holds the addresses of the owner's browsers, with
+which it can send them any text and Kestral links. In a browser that was turned on,
+a service worker shows the message. It has no access to the session cookie, answers
+no page requests, caches nothing and accepts only links inside Kestral.
+
 No provider is selected in a fresh profile. An unconfigured `llm.generate`
 invocation fails visibly without reading a credential, starting the provider
 worker, probing local ports, or contacting a network endpoint. Chat translates

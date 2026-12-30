@@ -11,6 +11,11 @@ export interface HostCommands {
     result: ChatThread;
     refreshes: ["chat"];
   };
+  add_push_device: {
+    args: { appId: string; name: string; subscription: PushSubscription };
+    result: PushStatus;
+    refreshes: ["records", "routines"];
+  };
   app_surface_events: {
     args: { appId: string };
     result: AppEventEnvelope[];
@@ -261,6 +266,10 @@ export interface HostCommands {
     args: {};
     result: RecoveryStatus | null;
   };
+  get_push_status: {
+    args: { appId: string };
+    result: PushStatus;
+  };
   get_surface_state: {
     args: { binding: SurfaceBinding; key: string };
     result: SurfaceStateEntry;
@@ -394,6 +403,10 @@ export interface HostCommands {
     args: {};
     result: McpExportedCapability[];
   };
+  list_notice_channels: {
+    args: {};
+    result: NoticeChannel[];
+  };
   list_package_permission_requests: {
     args: {};
     result: PackagePermissionRequest[];
@@ -507,6 +520,11 @@ export interface HostCommands {
     result: void;
     refreshes: ["config", "grants"];
   };
+  remove_push_device: {
+    args: { appId: string; id: string };
+    result: PushStatus;
+    refreshes: ["records", "routines"];
+  };
   rename_chat_thread: {
     args: { threadId: string; title: string };
     result: ChatThread;
@@ -584,6 +602,11 @@ export interface HostCommands {
     result: SendChatMessageResult;
     progress: ChatStreamEvent;
     refreshes: ["artifacts", "chat", "grants", "records"];
+  };
+  send_test_notice: {
+    args: { appId: string };
+    result: string;
+    refreshes: ["records", "routines"];
   };
   set_app_enabled: {
     args: { appId: string; enabled: boolean };
@@ -2108,6 +2131,38 @@ export type ModelVariant =
   | "xhigh"
   | "max";
 
+export interface Notice {
+  id: string;
+  event: NoticeEvent;
+  run_id: string | null;
+  app: string | null;
+  at: string;
+  expires_at: string;
+  state: NoticeState;
+}
+
+export interface NoticeChannel {
+  app_id: string;
+  name: string;
+  allowed: boolean;
+  push: boolean;
+}
+
+export type NoticeEvent =
+  | "completed"
+  | "failed"
+  | "approval-needed";
+
+export type NoticeState =
+  | { kind: "waiting"; next_at: string; attempts: number; problem: string | null }
+  | { kind: "accepted"; at: string; detail: string }
+  | { kind: "not-sent"; reason: string };
+
+export interface Notify {
+  events: NoticeEvent[];
+  show_name: boolean;
+}
+
 export type OAuthPrompt =
   | { type: "text"; message: string; placeholder: string | null }
   | { type: "secret"; message: string; placeholder: string | null }
@@ -2272,6 +2327,23 @@ export interface PublisherView {
   key_id: string | null;
 }
 
+export interface PushDevice {
+  id: string;
+  name: string;
+  added_at: string;
+}
+
+export interface PushStatus {
+  public_key: string;
+  devices: PushDevice[];
+}
+
+export interface PushSubscription {
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+}
+
 export interface Recording {
   audio_base64: string;
   mime_type: string;
@@ -2321,6 +2393,7 @@ export interface Routine {
   active: string[];
   starts: string[];
   failures: number;
+  notices?: Notice[];
 }
 
 export interface RoutineSpec {
@@ -2332,6 +2405,7 @@ export interface RoutineSpec {
   trigger: Trigger;
   budget: Budget;
   approval_ttl_seconds: number;
+  notify?: Notify | null;
 }
 
 export type RunTerminalState =

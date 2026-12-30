@@ -1,5 +1,8 @@
 import { invoke } from "$lib/api";
 import type { ApprovalFacts, Identity, AppDataChangeKind, CapabilityEffect, CapabilityRef, DataScope, JsonObject } from "$lib/api";
+import type { Notice, NoticeChannel, NoticeEvent, Notify, PushStatus, PushSubscription } from "$lib/hostContract";
+
+export type { Notice, NoticeChannel, NoticeEvent, Notify, PushStatus };
 
 /** Event topics a routine can wait for: every Run ledger event kind plus
  * host app-data changes. A host test keeps this list equal to the kernel's
@@ -59,6 +62,8 @@ export interface RoutineSpec {
   trigger: RoutineTrigger;
   budget: RoutineBudget;
   approval_ttl_seconds: number;
+  /** Left out: no notifications. */
+  notify?: Notify | null;
 }
 
 export interface RoutineIdentity {
@@ -87,6 +92,8 @@ export interface Routine {
   /** When the runs still counted against the budget started. */
   starts?: string[];
   failures?: number;
+  /** Newest first. */
+  notices?: Notice[];
 }
 
 export interface RoutinePreview {
@@ -123,6 +130,14 @@ export const previewRoutine = (request: RoutineSpec) =>
 export const setRoutinePaused = (id: string, paused: boolean) =>
   invoke<void>("set_routine_paused", { id, paused });
 export const testRoutine = (id: string) => invoke<void>("test_routine", { id });
+export const listNoticeChannels = () => invoke<NoticeChannel[]>("list_notice_channels", {});
+/** Resolves with what the service said, which is not proof of arrival. */
+export const sendTestNotice = (appId: string) => invoke<string>("send_test_notice", { appId });
+export const getPushStatus = (appId: string) => invoke<PushStatus>("get_push_status", { appId });
+export const addPushDevice = (appId: string, name: string, subscription: PushSubscription) =>
+  invoke<PushStatus>("add_push_device", { appId, name, subscription });
+export const removePushDevice = (appId: string, id: string) =>
+  invoke<PushStatus>("remove_push_device", { appId, id });
 export const listRoutineApprovals = () =>
   invoke<PendingRoutineApproval[]>("list_routine_approvals", {});
 export const resolveRoutineApproval = (runId: string, approved: boolean) =>

@@ -445,9 +445,11 @@ window has its own cookie storage, sign in with your passkey again. While the
 session is valid, a new tab or a relaunched app at the same address opens
 without another sign-in.
 
-Kestral needs a network connection. It installs no service worker and marks
-API responses `no-store`, so the browser keeps no copy of conversations,
-credentials or the session for offline use.
+Kestral needs a network connection. It marks API responses `no-store`, so the
+browser keeps no copy of conversations, credentials or the session for offline
+use. A service worker is installed only if you turn on
+[notifications]({{ internal_link_prefix }}{% link permissions-and-files.md %}#notifications-from-routines)
+in that browser. It shows them and stores nothing; signing out removes it.
 
 #### When the phone locks or changes networks
 

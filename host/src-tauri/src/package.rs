@@ -1824,7 +1824,7 @@ const RESERVED_HOST_APP_IDS: [&str; 5] = [
 pub fn id_is_valid(id: &str) -> bool {
     if id.starts_with("mcp-")
         || id.starts_with("identity.")
-        || id.starts_with("routines.feed.")
+        || id.starts_with("routines.")
         || !id.contains('.')
         || RESERVED_HOST_APP_IDS.contains(&id)
     {

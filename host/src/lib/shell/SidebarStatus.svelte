@@ -6,6 +6,7 @@
   import { hostUnreachable, isRemoteTransport, signOutRemoteConnection } from "$lib/hostTransport";
   import { shellError } from "$lib/stores/hostState";
   import { isInternalPrincipal } from "$lib/identities/principals";
+  import { forgetThisBrowser } from "$lib/routines/push";
   import { confirmAction } from "$lib/confirmAction";
 
   interface Props {
@@ -23,6 +24,8 @@
     if (!(await confirmAction("Sign out of this browser? Unsent text in this tab is erased."))) return;
     signOutError = null;
     try {
+      // Whoever uses this browser next should not hear about the routines.
+      await forgetThisBrowser().catch(() => {});
       await signOutRemoteConnection();
     } catch (failure) {
       signOutError = failure instanceof Error ? failure.message : String(failure);

@@ -1158,6 +1158,46 @@ agent. The press on **Read aloud** is the owner's decision, so request `silent`:
 any other condition interrupts every part. State in the capability's description
 or settings where the text is sent.
 
+### Notification senders
+
+An app with the capability `notification.send` can tell the owner how routines
+went. Kestral calls it as the holder `routines.notices`, so request the grant for
+that holder, with data scope `none` and the condition `silent`: nobody is there to
+answer a question, and a grant with `requires-approval` is not used. The input is:
+
+| Field | Meaning |
+|---|---|
+| `id` | The same for every attempt at one notification. Drop a repetition. |
+| `event` | `completed`, `failed`, `approval-needed` or `test`. |
+| `title`, `body` | Short plain text written by Kestral. |
+| `link` | An address inside Kestral that starts with `#/`. Append it to the address the owner opens Kestral with. |
+| `expires_at` | RFC 3339 time after which the notification is useless. |
+
+Answer within 30 seconds with exactly one of these results:
+
+- `{"status": "accepted", "detail": "Accepted for Phone"}` when a service took it.
+  Do not claim that a person or device received it.
+- `{"status": "not-sent", "reason": "No browser is registered."}` when another
+  attempt would not help.
+
+Fail the call when a later attempt may succeed. Kestral repeats it with the same
+`id` until `expires_at`. The owner sees `detail`, `reason` and the error.
+
+To notify browsers, also offer these three capabilities. Each returns
+`{"public_key": string, "devices": [{"id", "name", "added_at"}]}`, where
+`public_key` is your VAPID key in base64url and `id` is the lowercase hexadecimal
+SHA-256 of the subscription's `endpoint`:
+
+- `notification.push-status` with `{}`;
+- `notification.push-add` with `name` and `subscription`
+  (`endpoint`, `p256dh`, `auth`, the keys in base64url);
+- `notification.push-remove` with `id`.
+
+The message to a browser is the encrypted JSON `{"id", "title", "body", "link"}`.
+Kestral's own service worker shows it.
+
+App IDs that start with `routines.` are reserved.
+
 ### Search source citations
 
 Chat renders **Retrieved sources** from `web-sources` artifacts attached to an

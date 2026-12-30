@@ -21,6 +21,9 @@ pub(crate) struct RoutineSpec {
     pub trigger: Trigger,
     pub budget: Budget,
     pub approval_ttl_seconds: u64,
+    /// `None`, also for routines stored before this existed, sends nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify: Option<notices::Notify>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -101,7 +104,9 @@ impl Trigger {
                         .as_ref()
                         .is_none_or(|kinds| kinds.contains(change_kind))
             }
-            AppEventEnvelope::RunEvent { actor, .. } => actor != holder,
+            AppEventEnvelope::RunEvent { actor, .. } => {
+                actor != holder && *actor != notices::holder()
+            }
         }
     }
 }
@@ -142,6 +147,9 @@ impl RoutineSpec {
         {
             return Err("Invalid budget: 1–1000 runs, 1–8 concurrent, 0–100 children, 1–100 failures, 1–604800 seconds for window and approval".into());
         }
+        if self.notify.as_ref().is_some_and(|n| n.events.is_empty()) {
+            return Err("Choose what to be notified about, or turn notifications off".into());
+        }
         self.trigger.next(Utc::now())?;
         Ok(())
     }
@@ -171,6 +179,8 @@ pub(crate) struct Routine {
     pub active: BTreeSet<RunId>,
     pub(super) starts: Vec<DateTime<Utc>>,
     failures: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) notices: Vec<notices::Notice>,
 }
 
 impl Routine {
@@ -185,6 +195,7 @@ impl Routine {
             active: BTreeSet::new(),
             starts: vec![],
             failures: 0,
+            notices: vec![],
         })
     }
 

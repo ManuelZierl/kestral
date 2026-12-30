@@ -350,6 +350,50 @@ async fn test_routine(host: HostState<'_>, id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn list_notice_channels(
+    host: HostState<'_>,
+) -> Result<Vec<routines::notices::NoticeChannel>, String> {
+    let host = host.routines.clone();
+    routines::blocking(move || routines::notices::channels(&host)).await
+}
+
+#[tauri::command]
+async fn send_test_notice(host: HostState<'_>, app_id: AppId) -> Result<String, String> {
+    let host = host.routines.clone();
+    routines::blocking(move || routines::notices::test(&host, app_id)).await
+}
+
+#[tauri::command]
+async fn get_push_status(
+    host: HostState<'_>,
+    app_id: AppId,
+) -> Result<routines::notices::PushStatus, String> {
+    let host = host.routines.clone();
+    routines::blocking(move || routines::notices::push_status(&host, app_id)).await
+}
+
+#[tauri::command]
+async fn add_push_device(
+    host: HostState<'_>,
+    app_id: AppId,
+    name: String,
+    subscription: routines::notices::PushSubscription,
+) -> Result<routines::notices::PushStatus, String> {
+    let host = host.routines.clone();
+    routines::blocking(move || routines::notices::add_push(&host, app_id, name, subscription)).await
+}
+
+#[tauri::command]
+async fn remove_push_device(
+    host: HostState<'_>,
+    app_id: AppId,
+    id: String,
+) -> Result<routines::notices::PushStatus, String> {
+    let host = host.routines.clone();
+    routines::blocking(move || routines::notices::remove_push(&host, app_id, id)).await
+}
+
+#[tauri::command]
 async fn list_routine_approvals(host: HostState<'_>) -> Result<Vec<routines::Pending>, String> {
     let host = host.routines.clone();
     routines::blocking(move || routines::approvals(&host)).await
@@ -2625,6 +2669,7 @@ fn build_host_with_lock(
         identities: identity_store.clone(),
         permission_memory: permission_memory.clone(),
         approval_sources,
+        notice_calls: owner_calls::OwnerCalls::new(kernel.clone(), routines::notices::holder(), 8),
     });
     Ok(Arc::new(Host {
         chat: Arc::new(chat_runtime::ChatHost {
@@ -2641,9 +2686,14 @@ fn build_host_with_lock(
             app_files: surface_files.clone(),
         }),
         routines: routines.clone(),
-        dictation: Arc::new(owner_calls::OwnerCalls::new(kernel.clone(), 1)),
+        dictation: Arc::new(owner_calls::OwnerCalls::new(
+            kernel.clone(),
+            chat_app::chat_app_id(),
+            1,
+        )),
         read_aloud: Arc::new(owner_calls::OwnerCalls::new(
             kernel.clone(),
+            chat_app::chat_app_id(),
             read_aloud::MAX_PARTS,
         )),
         lifecycle: Arc::new(app_lifecycle::LifecycleHost {
@@ -2829,6 +2879,11 @@ pub fn run() {
             create_routine,
             set_routine_paused,
             test_routine,
+            list_notice_channels,
+            send_test_notice,
+            get_push_status,
+            add_push_device,
+            remove_push_device,
             list_routine_approvals,
             update_routine,
             delete_routine,

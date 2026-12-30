@@ -3,6 +3,7 @@
 
 import { get } from "svelte/store";
 import { activeAppId, currentTab, hostInitialized, type Tab } from "$lib/stores/hostState";
+import { openRun } from "$lib/routines/openRun";
 import { settingsSection, SETTINGS_SECTIONS, type SettingsSection } from "$lib/stores/navigation";
 
 const PAGES: Record<Tab, string> = {
@@ -29,6 +30,11 @@ function decoded(part: string | undefined): string | null {
 
 export function applyAddress(hash: string): void {
   const [page, detail] = hash.replace(/^#\/?/, "").split("/");
+  // Only notifications use this one; it leads to one of the pages below.
+  if (page === "run" && detail) {
+    history.replaceState(history.state, "", formatAddress(get(currentTab), get(activeAppId), get(settingsSection)));
+    return void openRun(decoded(detail) ?? "");
+  }
   const tab = (Object.keys(PAGES) as Tab[]).find((candidate) => PAGES[candidate] === page) ?? "chat";
   if (tab === "apps") activeAppId.set(decoded(detail));
   if (tab === "settings") {
@@ -58,9 +64,16 @@ export function startAddressSync(): () => void {
   };
   const follow = () => applyAddress(location.hash);
   const stops = [currentTab, activeAppId, settingsSection].map((store) => store.subscribe(write));
+  // A notification that was opened while this page already runs.
+  const open = (event: MessageEvent) => {
+    const link: unknown = event.data?.kestralLink;
+    if (typeof link === "string" && link.startsWith("#/")) location.hash = link;
+  };
   window.addEventListener("hashchange", follow);
+  navigator.serviceWorker?.addEventListener("message", open);
   return () => {
     window.removeEventListener("hashchange", follow);
+    navigator.serviceWorker?.removeEventListener("message", open);
     for (const stop of stops) stop();
   };
 }

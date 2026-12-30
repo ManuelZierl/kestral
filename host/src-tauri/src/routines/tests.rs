@@ -34,7 +34,7 @@ fn routine_notices(path: &Path) -> Vec<String> {
         .collect()
 }
 
-fn spec() -> RoutineSpec {
+pub(super) fn spec() -> RoutineSpec {
     RoutineSpec {
         name: "Daily review".into(),
         identity_id: None,
@@ -50,10 +50,11 @@ fn spec() -> RoutineSpec {
             max_failures: 2,
         },
         approval_ttl_seconds: 3600,
+        notify: None,
     }
 }
 
-fn open(path: &std::path::Path) -> Arc<Host> {
+pub(super) fn open(path: &std::path::Path) -> Arc<Host> {
     open_with(path, |_| None)
 }
 
@@ -80,7 +81,7 @@ fn open_with(
     host
 }
 
-fn grant_target(host: &Host, condition: GrantCondition) {
+pub(super) fn grant_target(host: &Host, condition: GrantCondition) {
     let target = spec().capability;
     kernel(&host.routines)
         .unwrap()
@@ -100,7 +101,7 @@ fn grant_target(host: &Host, condition: GrantCondition) {
         .unwrap();
 }
 
-fn create_routine(host: &Arc<Host>, trigger: Trigger) -> String {
+pub(super) fn create_routine(host: &Arc<Host>, trigger: Trigger) -> String {
     let request = RoutineSpec { trigger, ..spec() };
     tauri::async_runtime::block_on(create(host.routines.clone(), request)).unwrap();
     list(&host.routines).unwrap().remove(0).id

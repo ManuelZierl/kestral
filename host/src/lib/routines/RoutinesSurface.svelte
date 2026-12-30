@@ -26,6 +26,8 @@
     type RoutineSpec,
   } from "$lib/routinesApi";
   import { confirmAction } from "$lib/confirmAction";
+  import NotificationPanel from "./NotificationPanel.svelte";
+  import { describeNotice, NOTICE_EVENTS } from "./notices";
   import RoutineForm from "./RoutineForm.svelte";
   import { budgetFreesAt, describeBudget, describeTrigger, localTime } from "./schedule";
 
@@ -37,6 +39,7 @@
   let error = $state<string | null>(null);
   let notice = $state<string | null>(null);
   // null: no form; "new" or the edited routine.
+  let showNotifications = $state(false);
   let form = $state<"new" | Routine | null>(null);
   let now = $state(Date.now());
   let loadingInFlight: Promise<void> | null = null;
@@ -141,6 +144,10 @@
     return id ? identities.find((identity) => identity.id === id)?.display_name ?? "a deleted identity" : "Routines";
   }
 
+  function appName(id: string | null): string {
+    return $apps.find((app) => app.manifest.app_id === id)?.manifest.display_name ?? id ?? "";
+  }
+
   function resourceName(id: string): string {
     return resources.find((resource) => resource.resource_id === id)?.display_name ?? id;
   }
@@ -171,6 +178,7 @@
 <section class="routines">
   <header class="header">
     <p class="intro">Run a permitted action on a schedule or when something changes. Every run is recorded.</p>
+    <button type="button" aria-expanded={showNotifications} onclick={() => (showNotifications = !showNotifications)}>Notifications</button>
     <button class="primary" type="button" onclick={() => (form = form ? null : "new")}>
       {form ? "Close" : "Create routine"}
     </button>
@@ -178,6 +186,8 @@
 
   {#if notice}<p class="notice" role="status">{notice}</p>{/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
+
+  {#if showNotifications}<NotificationPanel />{/if}
 
   {#if pending.length > 0}
     <section class="card inbox" aria-labelledby="inbox-heading">
@@ -213,6 +223,12 @@
           </div>
           <p class="schedule">{schedule(routine)}</p>
           <p class="muted">{actionLabel(routine.spec.capability, { apps: $apps, identities: [] })}, as {holderName(routine)}. {describeBudget(routine.spec.budget)}.</p>
+          {#if routine.spec.notify}
+            <p class="muted">Notifies you when it {NOTICE_EVENTS.filter(([event]) => routine.spec.notify!.events.includes(event)).map(([, label]) => label).join(", ")}.</p>
+          {/if}
+          {#if routine.notices?.[0]?.state.kind === "not-sent"}
+            <p class="missing">The last notification was not sent. {routine.notices[0].state.reason}</p>
+          {/if}
           {#if routine.pause_reason}<p class="muted">Reason: {routine.pause_reason}</p>{/if}
           {#if freesAt !== null}<p class="muted">The run limit is used up. A slot is free at {localTime(freesAt)}.</p>{/if}
           {#if !permitted(routine)}
@@ -252,6 +268,16 @@
               {/each}
             </ul>
           </details>
+          {#if routine.notices?.length}
+            <details>
+              <summary>Notifications ({routine.notices.length})</summary>
+              <ul>
+                {#each routine.notices as entry (`${entry.id} ${entry.app}`)}
+                  <li><time datetime={entry.at}>{localTime(entry.at)}</time> — {describeNotice(entry, appName(entry.app))}</li>
+                {/each}
+              </ul>
+            </details>
+          {/if}
         </article>
       {/each}
     </div>

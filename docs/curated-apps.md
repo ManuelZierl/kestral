@@ -43,6 +43,7 @@ the full authority of your operating-system account outside Kestral's grants.
 | Analysis | Calculate with files attached to a chat and create charts, spreadsheets, PDF documents and archives. | [apps/analysis](https://github.com/ManuelZierl/kestral/tree/main/apps/analysis) |
 | Local Dictation | Turn recordings from Chat into text with a speech server on the same host. | [apps/dictation](https://github.com/ManuelZierl/kestral/tree/main/apps/dictation) |
 | Read Aloud | Listen to replies in Chat through a speech server you run or choose. | [apps/read-aloud](https://github.com/ManuelZierl/kestral/tree/main/apps/read-aloud) |
+| Push Notifications | Hear how routines went while Kestral is closed, in browsers, phones, the ntfy app or through a webhook. | [apps/notifications](https://github.com/ManuelZierl/kestral/tree/main/apps/notifications) |
 | Scoped Memory | Recall artifact copies that you approved one by one. | [apps/scoped-memory](https://github.com/ManuelZierl/kestral/tree/main/apps/scoped-memory) |
 | Hindsight Memory | Durable memory for Chat through a [Hindsight](https://github.com/hindsightai/hindsight) server you run. | [apps/hindsight-memory](https://github.com/ManuelZierl/kestral/tree/main/apps/hindsight-memory) |
 

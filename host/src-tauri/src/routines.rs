@@ -1,6 +1,7 @@
 //! Bundled Routines userland app. A trigger selects a fixed request, never
 //! grants authority or supplies input from an event. The owner chooses the
 //! principal at creation; the ordinary kernel path decides each invocation.
+pub(crate) mod notices;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -28,7 +29,9 @@ use crate::agent_worker::KernelInvokerClient;
 use crate::approval_facts::{ApprovalFacts, ApprovalSources};
 use crate::config::HostConfigService;
 use crate::identities;
+use crate::owner_calls::OwnerCalls;
 use crate::startup_grants::PermissionMemory;
+use notices::NoticeEvent;
 use store::Trigger;
 pub(crate) use store::{Routine, RoutineSpec, Store};
 
@@ -42,6 +45,7 @@ pub(crate) struct RoutineHost {
     pub(crate) identities: Arc<Mutex<identities::Store>>,
     pub(crate) permission_memory: Arc<PermissionMemory>,
     pub(crate) approval_sources: ApprovalSources,
+    pub(crate) notice_calls: OwnerCalls,
 }
 
 fn app_id() -> AppId {
@@ -445,8 +449,16 @@ fn finish(
     let mut expired = step_expired;
     let mut message = match &outcome {
         Ok(Dispatch::Waiting) => {
-            return store(host)?.update(id, |r| {
+            let mut state = store(host)?;
+            let (apps, deadline) = {
+                let kernel = kernel(host)?;
+                let waiting = kernel.waiting_approvals();
+                let own = waiting.iter().find(|p| p.prompt.run_id == run_id);
+                (notices::apps(&kernel), own.map(|p| p.deadline))
+            };
+            return state.update(id, |r| {
                 if r.active.contains(&run_id) {
+                    r.announce(NoticeEvent::ApprovalNeeded, Some(&run_id), deadline, &apps);
                     r.record(Some(run_id), "Waiting for approval");
                 }
                 Ok(())
@@ -485,7 +497,14 @@ fn finish(
             "The approval request expired".into()
         };
     }
-    let child_limit = {
+    // Who refused or cancelled it knows already.
+    let own_decision = matches!(
+        &outcome,
+        Ok(Dispatch::Done(InvocationResult::Refused {
+            reason: RefusalReason::ApprovalDenied | RefusalReason::Cancelled
+        }))
+    );
+    let (child_limit, apps) = {
         let mut kernel = kernel(host)?;
         let hit = kernel.child_limit_hit(&run_id);
         if hit {
@@ -500,7 +519,7 @@ fn finish(
                 .end_run(&run_id, terminal)
                 .map_err(|e| e.to_string())?;
         }
-        hit
+        (hit, notices::apps(&kernel))
     };
     let (name, reason) = {
         let mut state = store(host)?;
@@ -510,6 +529,13 @@ fn finish(
             } else {
                 let success = terminal == RunTerminalState::Completed;
                 r.finish(&run_id, success, child_limit, &message);
+            }
+            if r.paused || terminal != RunTerminalState::Completed {
+                if !own_decision {
+                    r.announce(NoticeEvent::Failed, Some(&run_id), None, &apps);
+                }
+            } else {
+                r.announce(NoticeEvent::Completed, Some(&run_id), None, &apps);
             }
             Ok(())
         })?;
@@ -808,6 +834,7 @@ fn children_started(kernel: &Kernel, root: &RunId) -> Result<u32, String> {
 }
 
 fn tick(host: &Arc<RoutineHost>) -> Result<(), String> {
+    notices::dispatch(host)?;
     for id in due(host)? {
         let host = host.clone();
         tauri::async_runtime::spawn_blocking(move || {
@@ -833,6 +860,7 @@ fn due(host: &RoutineHost) -> Result<BTreeSet<String>, String> {
     let approvals = host.kernel_invoker.approvals();
     let mut decided = Vec::new();
     let mut history = Vec::new();
+    let mut asking = Vec::new();
     for settled in k.expire_waiting().map_err(|e| e.to_string())? {
         let refused = AuthorizeInvocation::Refused(InvocationResult::Refused {
             reason: settled.reason,
@@ -871,6 +899,7 @@ fn due(host: &RoutineHost) -> Result<BTreeSet<String>, String> {
                     root,
                     format!("Step {step} waits for approval"),
                 ));
+                asking.push((r.id.clone(), p.prompt.run_id, p.deadline));
             }
         }
     }
@@ -903,8 +932,20 @@ fn due(host: &RoutineHost) -> Result<BTreeSet<String>, String> {
             }
         }
     }
+    let apps = notices::apps(&k);
     drop(k);
     drop(state);
+    for (id, run_id, deadline) in asking {
+        store(host)?.update(&id, |r| {
+            r.announce(
+                NoticeEvent::ApprovalNeeded,
+                Some(&run_id),
+                Some(deadline),
+                &apps,
+            );
+            Ok(())
+        })?;
+    }
     for (id, root, message) in history {
         store(host)?.update(&id, |r| {
             r.record(Some(root), &message);
@@ -957,9 +998,11 @@ fn recover(host: &RoutineHost) -> Result<(), String> {
             }
         }
     }
+    let apps = notices::apps(&k);
     drop(k);
     for (id, root, reason) in interrupted {
         state.update(&id, |r| {
+            r.announce(NoticeEvent::Failed, Some(&root), None, &apps);
             if reason == INTERRUPTED {
                 r.active.remove(&root);
             }
@@ -1094,6 +1137,13 @@ fn admit(
             .pause_reason
             .clone()
             .ok_or("Missing pause reason")?;
+        if !manual {
+            let apps = notices::apps(&*kernel(host)?);
+            state.update(id, |r| {
+                r.announce(NoticeEvent::Failed, None, None, &apps);
+                Ok(())
+            })?;
+        }
         drop(state);
         notify(host, spec.name, None, reason.clone())?;
         return Err(reason);

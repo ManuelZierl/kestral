@@ -1,5 +1,5 @@
-//! One capability call for something the owner just pressed in Chat, apart from
-//! any model reply: transcribing a recording, reading a message aloud.
+//! One capability call apart from any model reply: something the owner just
+//! pressed, such as transcribing a recording, or a notification for the owner.
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -13,20 +13,22 @@ use app_host_kernel::Kernel;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::{chat_app::chat_app_id, invocation_executor};
+use crate::invocation_executor;
 
-/// Capabilities that take only what the owner recorded or chose to hear. No
-/// model or agent is offered them.
+/// Capabilities that take only what the owner recorded or chose to hear, or that
+/// reach the owner. No model or agent is offered them.
 pub(crate) fn only_for_owner(capability: &str) -> bool {
     matches!(
         capability,
         crate::dictation::CAPABILITY | crate::read_aloud::CAPABILITY
-    )
+    ) || capability.starts_with(crate::routines::notices::PREFIX)
 }
 
 /// The calls of one kind that are running, by the id the client chose.
 pub(crate) struct OwnerCalls {
     kernel: Arc<Mutex<Kernel>>,
+    /// Who calls, and so who needs the grant.
+    holder: AppId,
     active: Mutex<HashMap<String, RunId>>,
     limit: usize,
 }
@@ -42,15 +44,16 @@ pub(crate) struct OwnerCall {
 }
 
 impl OwnerCalls {
-    pub(crate) fn new(kernel: Arc<Mutex<Kernel>>, limit: usize) -> Self {
+    pub(crate) fn new(kernel: Arc<Mutex<Kernel>>, holder: AppId, limit: usize) -> Self {
         Self {
             kernel,
+            holder,
             active: Mutex::default(),
             limit,
         }
     }
 
-    /// Blocks until the provider answered. Chat needs a grant for it.
+    /// Blocks until the provider answered.
     pub(crate) fn run(
         &self,
         call: &OwnerCall,
@@ -72,7 +75,7 @@ impl OwnerCalls {
             let run = kernel
                 .start_run(
                     Initiator::App {
-                        app_id: chat_app_id(),
+                        app_id: self.holder.clone(),
                         reason: call.reason.into(),
                     },
                     call.goal,

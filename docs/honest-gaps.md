@@ -382,6 +382,13 @@ These limits apply to the optional Analysis app (`apps/analysis`).
   an agent in a routine waits for an approval, the waiting step can still be
   allowed and runs once, but the agent does not continue from there. Requests
   for tools of a connected tool server end with the restart.
+- Notifications from routines were tested in Chromium with a stand-in for the push
+  service of the browser's vendor: subscription, encryption, display, the link to
+  the run, repetition and sign-out. **No real push service, phone, locked screen,
+  iOS home-screen app or ntfy server has been checked.** Kestral only learns that a
+  service accepted a message, not that a device showed it.
+- The Kestral desktop window has no system notifications of its own. Use a browser
+  or ntfy.
 - An approved routine step must finish before the deadline shown in the inbox.
   A step allowed shortly before it can be cut off, and an external effect
   already started cannot be undone.
