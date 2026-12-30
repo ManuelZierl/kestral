@@ -806,6 +806,7 @@ fn commands_without_refresh_scopes_are_reads_or_deliberate_exceptions() {
         "mcp_gateway_status",
         "plan_managed_app_transition",
         "preview_routine",
+        "search_chats",
         "test_connector_config",
         "validate_extension_context",
         // Each window keeps a missed request until its reader dismisses it.

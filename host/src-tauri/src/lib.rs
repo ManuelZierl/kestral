@@ -31,6 +31,7 @@ mod chat_documents;
 pub mod chat_model_profiles;
 mod chat_operations;
 mod chat_runtime;
+mod chat_search;
 pub mod chat_store;
 mod chat_threads;
 mod chrome;
@@ -1814,6 +1815,22 @@ fn list_chat_threads(host: HostState<'_>) -> Result<Vec<ChatThreadSummary>, Stri
 }
 
 #[tauri::command]
+async fn search_chats(
+    host: HostState<'_>,
+    search: chat_search::ChatSearch,
+) -> Result<chat_search::ChatSearchPage, String> {
+    let store = host.chat_store.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = store
+            .lock()
+            .map_err(|_| "chat store lock poisoned".to_string())?;
+        chat_search::search(store.threads(), &search)
+    })
+    .await
+    .map_err(|error| format!("the search stopped: {error}"))?
+}
+
+#[tauri::command]
 fn get_chat_thread(host: HostState<'_>, thread_id: String) -> Result<ChatThread, String> {
     host.chat_operations
         .read_thread(&host.chat_store, &thread_id)
@@ -2959,6 +2976,7 @@ pub fn run() {
             list_apps,
             list_trusted_notices,
             list_chat_threads,
+            search_chats,
             list_connector_configs,
             list_grants,
             list_mcp_servers,

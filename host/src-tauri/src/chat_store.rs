@@ -781,6 +781,10 @@ impl ChatStore {
             .collect()
     }
 
+    pub(crate) fn threads(&self) -> &[ChatThread] {
+        &self.document.threads
+    }
+
     pub fn find_thread_by_resource_id(&self, resource_id: &str) -> Option<&ChatThread> {
         self.document
             .threads
@@ -1555,6 +1559,15 @@ impl ChatThread {
             || !self.draft_attachments.is_empty()
             || !self.injected_contexts.is_empty()
             || !self.injected_context_tombstones.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_messages_for_test(&mut self, messages: Vec<ChatMessage>) {
+        self.messages = messages;
+    }
+
+    pub(crate) fn stored_messages(&self) -> &[ChatMessage] {
+        &self.messages
     }
 
     pub fn messages(&self) -> Vec<ChatMessage> {

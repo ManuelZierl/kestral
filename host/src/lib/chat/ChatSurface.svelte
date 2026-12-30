@@ -12,6 +12,7 @@
     type ChatCompositionReceipt,
     type ChatInjectedContext,
     type ChatPromptPreview,
+    type ChatSearchMatch,
     type ChatMessageView,
     type ChatThreadSummary,
     type Provenance,
@@ -54,6 +55,8 @@
   import { appConfigEntry, hostConfig } from "$lib/stores/config";
   import { openAppPermissions, openAppSettings } from "$lib/stores/navigation";
   import { grantsRevision } from "$lib/stores/grants";
+  import ChatSearchResults from "$lib/chat/ChatSearchResults.svelte";
+  import { clearSearchMarks, markWords } from "$lib/chat/searchMarks";
   import ModelAccessBadge from "$lib/identities/ModelAccessBadge.svelte";
   import { modelAccessCopy } from "$lib/identities/modelAccess";
   import { identities, refreshIdentities } from "$lib/stores/identities";
@@ -1132,11 +1135,40 @@
   }
 
   let threadQuery = $state("");
-  const listedThreads = $derived(
+  let allTitlesShown = $state(false);
+  const TITLES_SHOWN = 5;
+  const searching = $derived(threadQuery.trim() !== "");
+  const titleMatches = $derived(
     $chatThreads
       .filter((thread) => thread.title.toLocaleLowerCase().includes(threadQuery.trim().toLocaleLowerCase()))
       .toSorted((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at)),
   );
+  // Found messages are listed below the titles and must stay in reach.
+  const listedThreads = $derived(searching && !allTitlesShown ? titleMatches.slice(0, TITLES_SHOWN) : titleMatches);
+
+  $effect(() => {
+    if (searching) return;
+    allTitlesShown = false;
+    clearSearchMarks();
+  });
+  onDestroy(clearSearchMarks);
+
+  async function openMatch(match: ChatSearchMatch) {
+    if ($activeChatThread?.id !== match.thread_id) {
+      await handleSelectThread(match.thread_id);
+      if ($activeChatThread?.id !== match.thread_id) return;
+    }
+    threadListOpen = false;
+    await tick();
+    // Opening a chat goes to its end; the found message comes instead.
+    scrollRequest.invalidate();
+    const message = log?.querySelector<HTMLElement>(`[data-message="${CSS.escape(match.position.message_id)}"]`);
+    if (!log || !message) return;
+    const words = match.snippet.filter((part) => part.matched).map((part) => part.text);
+    const place = markWords(message, words)?.getBoundingClientRect() ?? message.getBoundingClientRect();
+    log.scrollTop += place.top - log.getBoundingClientRect().top - log.clientHeight / 4;
+    message.focus({ preventScroll: true });
+  }
 
   function dateGroup(iso: string): string {
     const today = new Date();
@@ -1219,14 +1251,17 @@
         <button type="button" class="mini-btn ghost" onclick={() => (threadActionError = null)}>Dismiss</button>
       </div>
     {/if}
-    <div id="chat-thread-list" class="thread-list" class:mobile-open={threadListOpen}>
-      {#if $chatThreads.length > 5 || threadQuery !== ""}
-        <input class="thread-search" type="search" bind:value={threadQuery} placeholder="Search chats" aria-label="Search chats" />
-        {#if listedThreads.length === 0}<p class="no-match">No chat title matches.</p>{/if}
+    <div id="chat-thread-list" class="thread-list" class:mobile-open={threadListOpen} class:searching>
+      {#if $chatThreads.length > 1 || threadQuery !== ""}
+        <input class="thread-search" type="search" maxlength="200" bind:value={threadQuery} placeholder="Search chats" aria-label="Search chats" />
+        {#if searching}
+          <h3 class="thread-group">Titles</h3>
+          {#if titleMatches.length === 0}<p class="no-match">No chat title matches.</p>{/if}
+        {/if}
       {/if}
       {#each listedThreads as thread, threadIndex (thread.id)}
         {@const group = dateGroup(thread.updated_at)}
-        {#if threadIndex === 0 || dateGroup(listedThreads[threadIndex - 1].updated_at) !== group}
+        {#if !searching && (threadIndex === 0 || dateGroup(listedThreads[threadIndex - 1].updated_at) !== group)}
           <h3 class="thread-group">{group}</h3>
         {/if}
         <div class="thread-item" data-thread={thread.id} class:active={$activeChatThread?.id === thread.id}>
@@ -1319,6 +1354,12 @@
           {/if}
         </div>
       {/each}
+      {#if listedThreads.length < titleMatches.length}
+        <button type="button" class="mini-btn ghost all-titles" onclick={() => (allTitlesShown = true)}>
+          Show all {titleMatches.length} titles
+        </button>
+      {/if}
+      {#if searching}<ChatSearchResults query={threadQuery.trim()} onOpen={(match) => void openMatch(match)} />{/if}
     </div>
   </aside>
 
@@ -1552,7 +1593,7 @@
                 {@const note = incompleteReplyNote($activeChatThread?.messages ?? [], messageIndex)}
                 {@const unfinished = !activeThreadWorking && chatInstalled
                   && isUnfinishedReply($activeChatThread?.messages ?? [], messageIndex, note !== null)}
-                <div class="message-stack">
+                <div class="message-stack" data-message={message.id} tabindex="-1">
                   <ChatMessage
                     message={message}
                     authorName={replyAuthor($activeChatThread?.messages ?? [], messageIndex)}
@@ -2099,6 +2140,14 @@
     font-size: 0.72rem;
     font-weight: 700;
     color: var(--color-text-muted);
+  }
+  .all-titles {
+    align-self: start;
+    margin-left: 0.6rem;
+  }
+  :global(::highlight(chat-search)) {
+    background-color: var(--color-warning-soft);
+    color: var(--color-text);
   }
   .no-match,
   .rename-hint {
@@ -3009,6 +3058,10 @@
       display: flex;
       flex-direction: column;
       align-items: stretch;
+    }
+    .thread-list.searching {
+      max-height: 60vh;
+      max-height: 60dvh;
     }
     .thread-item {
       width: 100%;

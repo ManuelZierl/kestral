@@ -16,6 +16,8 @@ import type {
   ChatDocumentApp,
   ChatDocumentPart,
   ChatDocumentProgress,
+  ChatSearch,
+  ChatSearchPage,
   SpeechAudio,
   ChatImageInput,
   ChatImagePart,
@@ -44,6 +46,10 @@ export type {
   SpeechAudio,
   ChatImageInput,
   ChatRecallReceipt,
+  ChatSearch,
+  ChatSearchIdentity,
+  ChatSearchMatch,
+  ChatSearchPage,
   FileReadFacts,
   GrantEditorRequest,
   ManagedAppTransitionRequest,
@@ -1553,6 +1559,7 @@ export const importPortableProfile = (archivePath: string, target: PortableImpor
   invoke<PortableImportResult>("import_portable_profile", { archivePath, target });
 export const getPortableRecoveryStatus = () =>
   invoke<PortableRecoveryStatus | null>("get_portable_recovery_status");
+export const searchChats = (search: ChatSearch) => invoke<ChatSearchPage>("search_chats", { search });
 export const listChatThreads = () => invoke<ChatThreadSummary[]>("list_chat_threads");
 export const listIdentities = () => invoke<Identity[]>("list_identities");
 export const getThreadIdentity = (threadId: string) =>

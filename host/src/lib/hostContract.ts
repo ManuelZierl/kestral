@@ -597,6 +597,10 @@ export interface HostCommands {
     result: string;
     refreshes: ["mcp-export"];
   };
+  search_chats: {
+    args: { search: ChatSearch };
+    result: ChatSearchPage;
+  };
   send_chat_message: {
     args: { threadId: string; message: string; requestId: string };
     result: SendChatMessageResult;
@@ -1405,6 +1409,41 @@ export type ChatRequestStatus =
   | { state: "completed" }
   | { state: "interrupted" }
   | { state: "unknown" };
+
+export interface ChatSearch {
+  query: string;
+  from?: string | null;
+  until?: string | null;
+  identity: ChatSearchIdentity;
+  after?: ChatSearchPosition | null;
+}
+
+export type ChatSearchIdentity =
+  | { kind: "any" }
+  | { kind: "none" }
+  | { kind: "only"; identity_id: string };
+
+export interface ChatSearchMatch {
+  thread_id: string;
+  role: ChatMessageRole;
+  position: ChatSearchPosition;
+  snippet: ChatSnippetPart[];
+}
+
+export interface ChatSearchPage {
+  matches: ChatSearchMatch[];
+  next: ChatSearchPosition | null;
+}
+
+export interface ChatSearchPosition {
+  created_at: string;
+  message_id: string;
+}
+
+export interface ChatSnippetPart {
+  text: string;
+  matched: boolean;
+}
 
 export interface ChatStreamEvent {
   kind: ChatStreamEventKind;

@@ -478,6 +478,9 @@ async fn dispatch(
             )
         }
         "list_chat_threads" => done!(crate::list_chat_threads(state!())),
+        "search_chats" => {
+            done!(crate::search_chats(state!(), argument(&arguments, "search")?).await)
+        }
         "get_chat_thread" => done!(crate::get_chat_thread(
             state!(),
             argument(&arguments, "threadId")?
@@ -1390,6 +1393,7 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "list_chat_model_profiles"
         | "list_chat_profiles"
         | "list_chat_threads"
+        | "search_chats"
         | "list_connector_configs"
         | "list_file_resources"
         | "list_grants"

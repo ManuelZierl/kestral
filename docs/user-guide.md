@@ -162,9 +162,24 @@ discovery cannot present a model from the previous provider as current.
 ## Chat
 
 Create, rename, and delete threads from the thread list, which is grouped by
-date. With more than five chats, **Search chats** filters it by title. Deleting
-a chat is permanent. An untouched new chat is kept in the list; choosing **New
+date. Deleting a chat is permanent. An untouched new chat is kept in the list; choosing **New
 chat** again while it is still empty reuses it.
+
+### Search
+
+**Search chats**, above the list, finds chats by title and by what you and the
+assistant wrote. All words must occur in the same message; put words in quotation
+marks to find them next to each other. Upper case, accents and German spelling
+make no difference: `strasse` finds `Straße`.
+
+Choosing a message opens its chat at that place, with the words marked. You can
+limit the messages to a time and, if you use identities, to one identity. Newest
+messages come first.
+
+The search runs on the host over the chats of the open profile. It builds no
+index and sends nothing to a model, so a deleted chat is gone from it at once.
+Tool activity, reasoning, attached files and artifacts are not searched, and
+apps and models cannot use this search.
 
 ### Images in a message
 
