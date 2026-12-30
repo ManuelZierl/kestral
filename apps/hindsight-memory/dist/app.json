@@ -1231,7 +1231,7 @@
       "backend/hindsight.mjs": "sha256-fa6dbe51db4fb3e92c3725585371971e592d3cf8e52ae601a83c794402ea1455",
       "backend/migrate.mjs": "sha256-1499511fa40f4fc60f9144136f9175e646dfec7290743a755b83f76511d3982c",
       "backend/server.mjs": "sha256-133e14c9fa5227d97eebb716843e20b979078662566d5f171daaad2ee216af69",
-      "backend/service.mjs": "sha256-f96b0d5084d4e391f096e8b01373b31b4325918f84f56bfb4f9b5c4be54072c1",
+      "backend/service.mjs": "sha256-33550a2d681ef0d6ac5cde50f5ccbb0c576040303a4e80ae35cbdb18d6fa6c3f",
       "backend/store.mjs": "sha256-b93e6bdf106a59bd8ce5481a112297d8990e42bcb6e1c948aa7ed987c57deb69",
       "backend/tools.mjs": "sha256-b7954fb1d95a7657272ffd383186c8633481e18c870fd8def9884830d012b83e",
       "ui/conversation.html": "sha256-b20a95b80c0839c1cfcc152b5cfb6be4d460e3466feb2c4a857cb98f16211183",

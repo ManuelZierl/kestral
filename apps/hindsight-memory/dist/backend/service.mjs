@@ -230,7 +230,9 @@ export function createService({ store, connect, apiKey = null, now = () => new D
     return { memories, rejected };
   }
 
-  async function retainRecord({ namespace, origin, docId, content, context, timestamp, metadata, ledger }) {
+  // `record` keeps the outcome. An import collects the outcomes of one batch and
+  // writes them together, because each write replaces the whole state file.
+  async function retainRecord({ namespace, origin, docId, content, context, timestamp, metadata, ledger }, record = store.update) {
     const config = namespaceConfig(namespace);
     const contentHash = sha256(content);
     const key = sourceKey(namespace, docId);
@@ -256,12 +258,12 @@ export function createService({ store, connect, apiKey = null, now = () => new D
     try {
       await client().retain(config.bank_id, [item], { operationId: opId });
     } catch (error) {
-      store.update((state) => {
+      record((state) => {
         state.sources[key] = { ...(existing ?? {}), ...ledger, key, namespace, origin, document_id: docId, status: existing?.status === "retained" ? "retained" : "failed", error: error.message, attempted_at: storedAt, attempt: { operation_id: opId, content_hash: contentHash } };
       });
       throw error;
     }
-    store.update((state) => {
+    record((state) => {
       state.sources[key] = { ...ledger, key, namespace, origin, document_id: docId, content_hash: contentHash, operation_id: opId, stored_at: storedAt, status: "retained", error: null };
     });
     return { status: existing?.status === "retained" ? "updated" : "retained", document_id: docId, operation_id: opId };
@@ -524,6 +526,9 @@ export function createService({ store, connect, apiKey = null, now = () => new D
       if (earlier && earlier.namespace !== namespace) throw new UserError("This import already targets another namespace; start a new import instead.");
       const startedAt = now().toISOString();
       const results = [];
+      // If the app dies before these are written, the next import sends the same
+      // items again. They replace the same documents, so nothing is doubled.
+      const outcomesToRecord = [];
       let outage = null;
       for (const raw of items) {
         const sourceId = typeof raw?.source_id === "string" ? raw.source_id : null;
@@ -580,7 +585,7 @@ export function createService({ store, connect, apiKey = null, now = () => new D
               message_count: messages,
               attachment_count: attachments,
             },
-          });
+          }, (outcome) => outcomesToRecord.push(outcome));
           results.push({ source_id: sourceId, kind: raw.kind, status: outcome.status, document_id: outcome.document_id });
         } catch (error) {
           if (error instanceof HindsightError && stopsBatch(error)) outage = error.message;
@@ -588,6 +593,7 @@ export function createService({ store, connect, apiKey = null, now = () => new D
         }
       }
       const job = store.update((state) => {
+        for (const record of outcomesToRecord) record(state);
         const previous = own(state.jobs, import_id) ?? { id: import_id, namespace, format, started_at: startedAt, outcomes: {} };
         if (previous.namespace !== namespace) throw new UserError("This import already targets another namespace; start a new import instead.");
         // Track the latest outcome per source so resumed and repeated batches

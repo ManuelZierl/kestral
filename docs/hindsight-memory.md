@@ -274,6 +274,40 @@ Imports are idempotent and resumable:
 - Hindsight extracts memories in the background, so recall improves as that
   processing completes.
 
+### Move from ChatGPT or Claude
+
+An import gives Kestral's chats *memories* of your old conversations. It does
+not bring the conversations back as chats you can open and continue.
+
+1. Request the export: in ChatGPT under **Settings → Data controls → Export
+   data**, in Claude under **Settings → Privacy → Export data**. Unpack the
+   archive and keep it. It is your backup, and the import never changes it.
+2. Saved memories and custom instructions are not in the conversation file.
+   Copy them from the provider's settings into two text files.
+3. Check the file on your computer before anything is sent. The command below
+   sends nothing and prints only counts, never titles or text. With
+   `--rehearse` it also runs the import against a stand-in server in memory,
+   interrupts it, continues and repeats it. Run it in a checkout of the
+   repository with Node.js 22:
+
+   ```sh
+   node apps/hindsight-memory/scripts/check-export.mjs path/to/conversations.json --rehearse
+   ```
+
+4. Create a separate namespace for the import, for example `chatgpt-history`.
+   You can then delete everything it brought in with **Delete namespace**, which
+   is the way back if you do not like the result.
+5. Import the conversations, then the two text files as **Saved memories** and
+   **Custom instructions**. Compare the numbers with those of step 3.
+6. When Hindsight has finished, ask about ten things you remember from the old
+   chats, some from long ago and some that changed later. Correct or forget what
+   is wrong. Only then delete anything at the old provider.
+
+A synthetic export of 5,000 conversations with 100,000 messages (89 MB) was
+read in under a second, sent to the stand-in server in about eight seconds, and
+used 1 GB of memory at the peak. A real server takes far longer, because its
+model reads every conversation. No real export has been checked yet.
+
 ## Inspect, correct, and forget
 
 The dashboard lists memories and sources per namespace. Every memory shows how

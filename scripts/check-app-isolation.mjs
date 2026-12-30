@@ -17,7 +17,7 @@ const PRODUCT = [
   "scripts/package-linux-release.sh",
   "scripts/package-windows-release.ps1",
 ];
-const TEST = /(?:^|\/)(?:tests?|test-fixtures)(?:\/|\.rs$)|\.test\.(?:ts|mjs)$/;
+const TEST = /(?:^|\/)(?:tests?|test-fixtures)(?:\/|\.rs$)|\.(?:test|spec)\.(?:ts|mjs)$/;
 
 const tracked = (...paths) =>
   execFileSync("git", ["ls-files", "-z", "--", ...paths], { cwd: root, encoding: "utf8" })

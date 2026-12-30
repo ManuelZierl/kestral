@@ -126,6 +126,21 @@ docker run --rm -v "${PWD}/docs:/site" -w /site ruby:3.3 `
 node scripts/check-doc-links.mjs docs/_site /kestral
 ```
 
+`npm run qualify:provider` asks a real model everyday questions through the same
+page: reasoning, a follow-up, German, a table, a file read through a tool, and
+cancelling. It checks one fact in every answer and prints the times, so a new
+provider or model can be compared before it is recommended. It is not part of CI:
+
+```sh
+KESTRAL_QUALIFY_URL=http://127.0.0.1:8080/v1 KESTRAL_QUALIFY_MODEL=MODEL npm run qualify:provider
+```
+
+`KESTRAL_QUALIFY_KIND` selects another provider kind and
+`KESTRAL_QUALIFY_API_KEY` its key; the key needs a system credential store, and a
+paid provider bills these questions. `KESTRAL_QUALIFY_DOCUMENTS` (a built
+Documents package) and `KESTRAL_QUALIFY_FILES` (its fixtures) add questions about
+attached documents.
+
 The **Dictation qualification** workflow runs `scripts/qualify-dictation.mjs`
 when dictation code changes. It drives Chat dictation in Chromium through
 `host-server`, and in the packaged desktop app in WebView2 and WebKitGTK, with
