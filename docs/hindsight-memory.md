@@ -81,13 +81,13 @@ when the new server is not meant to have it.
 3. Choose **Review app** and check the requested permissions:
    - The app's own dashboard actions. Destructive actions (forget, retention,
      namespace deletion) and corrections require approval each time.
-   - **Chat** reading the conversation you are viewing, and adding recalled
-     memories as context. These cover all conversations, so Kestral marks them
-     as broad and leaves them unchecked by default. Deny them to keep automatic
-     memory off completely.
-   - Letting Chat use `memory.query` (recall) and `memory.summarize`
-     (Hindsight reflect) on the `memory-ns:personal` resource only. Both
-     notify you. Every other namespace, identity, and tool needs its own
+   - **Chat** reading the conversation you are viewing. This covers all
+     conversations, so Kestral marks it as broad and leaves it unchecked by
+     default. Automatic capture needs it.
+   - Letting Chat use `memory.recall` (before it answers), `memory.query`
+     (when the model asks) and `memory.summarize` (Hindsight reflect) on the
+     `memory-ns:personal` resource only. Without `memory.recall`, automatic
+     recall stays off. Every other namespace, identity, and tool needs its own
      permission; see [Memory tools](#memory-tools).
 4. Open **Hindsight Memory** from the sidebar and choose **Load status**.
 5. Under **Server and consent**, enter the server address. Say whether the
@@ -107,11 +107,11 @@ Kestral confirmations depend on the action:
   is Kestral's alpha guard for custom app surfaces, not an app setting.
 - Corrections, reindexing, namespace changes, and destructive actions go
   through Kestral's trusted approval prompt each time.
-- **Importing** and **automatic capture** send content to your Hindsight server
+- **Importing**, **automatic capture** and **automatic recall** send content to your Hindsight server
   under the `silent` permissions you approve at install. There is no per-batch
   or per-message Kestral prompt. Their consent is the app's own: the server
   confirmation above, the import preview checkbox, and the automatic-memory
-  switches. Revoke either permission in **Settings → Permissions** to stop them
+  switches. Revoke a permission in **Settings → Permissions** to stop them
   entirely.
 
 ## Namespaces and identities
@@ -157,6 +157,7 @@ Chat and named identities use these tools under their own permissions:
 
 | Tool | Does | Permission resources |
 |---|---|---|
+| `memory.recall` | Finds memories for the message you just sent. Called by Chat, never by a model. | `memory-ns:<namespace>` |
 | `memory.query` | Recalls memories related to a query, with their sources. | `memory-ns:<namespace>` |
 | `memory.summarize` | Asks Hindsight to reason over the namespace and answer, with the memories it used. | `memory-ns:<namespace>` |
 | `memory.put` | Remembers the content of one approved artifact. Putting it again replaces the copy. | `memory-ns:<namespace>` and the artifact ID |
@@ -198,21 +199,29 @@ Automatic memory is off by default. It has two switches, under the dashboard's
   A long conversation is stored from its newest 500 messages, each cut to
   20,000 characters, and a transcript over 600,000 characters keeps its newest
   part.
-- **Add recalled memories to Chat** recalls memories related to the latest
-  exchange and adds them, with their sources, as context for your *next*
-  message. Recall does not see a draft you have not sent yet. Ask Chat to use
-  `memory.query` when you want memory for the message you are writing.
+- **Recall memories before Chat answers** looks up memories for each message
+  after you send it and before the model answers, from the first message of a
+  new chat on. The model gets them with that one message only, whichever
+  provider it runs on. The next message starts a new lookup, so a new topic gets
+  its own memories. A short message is also looked up together with the exchange
+  before it, because "and when?" says little alone.
 
-Both switches work through a small **Memory** strip that the app contributes to
-each Chat conversation. The strip runs only while that conversation is open.
-**Turn memory off for this chat** is a temporary-chat switch: that conversation
-is not read, captured, or given recalled context, and the memory tools refuse
-it. Earlier captures stay until you forget them in the dashboard.
+Below your message, Chat shows which memories were used and where each comes
+from. When something is wrong with one, correct or forget it in the dashboard;
+the copy shown with an earlier message stays in that chat. Recall never blocks
+a reply for longer than 10 seconds. If the server is slow, unreachable or not
+permitted, Chat answers without memory and says so with the message.
 
-Turning memory off for a conversation, or choosing another namespace for it,
-withdraws recalled context that the strip added earlier at once. After you turn
-off **Add recalled memories to Chat** or make the namespace unavailable to
-Chat, the strip withdraws it the next time it runs in that conversation.
+Automatic capture works through a small **Memory** strip that the app contributes
+to each Chat conversation, and only while that conversation is open. The strip
+also has **Turn memory off for this chat**, a temporary-chat switch: that
+conversation is not read or captured, nothing is recalled for it, and the memory
+tools refuse it. Nothing from it reaches your Hindsight server. Earlier captures
+stay until you forget them in the dashboard.
+
+Version 0.4.0 recalled memories only after a reply, for the next message, and
+stored them in the chat. After the update Kestral no longer sends those stored
+texts. **Model context** marks them as not sent any more.
 
 ### Conversations with a named identity
 
@@ -221,14 +230,15 @@ that identity, for both capture and recall:
 
 - With one such namespace, the strip uses it.
 - With several, memory pauses until you pick one with **Change namespace**.
-- With none, the conversation is skipped: nothing is sent to Hindsight, and
-  nothing is added as context. Create a namespace with **Belongs to** set to the
+- With none, the conversation is skipped: nothing is sent to Hindsight. Create a namespace with **Belongs to** set to the
   identity to start. It never falls back to Chat's memory.
 
+Automatic recall also needs a `memory.recall` permission for the identity and that
+namespace. Without one, each message says that the permission is missing.
+
 Version 0.2.0 could not see identities and stored these conversations in Chat's
-namespaces. After updating, open the conversation: the strip withdraws context
-recalled from Chat's memory and tells you when an earlier copy is still stored
-there. The app does not delete that copy by itself. Remove it with
+namespaces. After updating, open the conversation: the strip tells you when an
+earlier copy is still stored there. The app does not delete that copy by itself. Remove it with
 **Forget source** in the dashboard.
 
 ## Import history
@@ -323,8 +333,8 @@ both gone.
 
 ## Limitations
 
-- Automatic capture and recall run under the app's own permission to read and
-  add context to every conversation, including those of named identities. The
+- Automatic capture runs under the app's own permission to read every
+  conversation, including those of named identities. The
   app itself, not a Kestral permission, keeps each conversation in its own
   principal's namespace.
 - Copies of identity conversations that version 0.2.0 stored in Chat's memory
@@ -338,7 +348,7 @@ both gone.
   `forget_source`, and `apply_retention`, serve the owner's dashboard and act
   on any namespace. Granting one of them, or a permission for the whole app, to
   Chat, an identity, or Routines lets that holder use it on every namespace.
-- Recalled context reflects the conversation up to its last completed message.
+- Recall looks at the text of a message, not at attached images.
 - The Memory strip remembers each conversation's switch and sync progress in
   Kestral's per-app surface state, which holds at most 2,000 entries. After
   about 2,000 conversations, the strip reports that limit for new conversations

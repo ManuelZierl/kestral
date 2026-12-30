@@ -9,6 +9,8 @@
     getThreadIdentity,
     availableCapabilitiesFor,
     type CapabilityUseView,
+    type ChatCompositionReceipt,
+    type ChatInjectedContext,
     type ChatPromptPreview,
     type ChatMessageView,
     type ChatThreadSummary,
@@ -19,6 +21,7 @@
   import { mostInteractiveCondition } from "$lib/apps/capabilityAccess";
   import { actionTitle } from "$lib/chrome/approvalSubjects";
   import ChatMessage from "$lib/chat/ChatMessage.svelte";
+  import RecallNote from "$lib/chat/RecallNote.svelte";
   import ComposerImages from "$lib/chat/ComposerImages.svelte";
   import { IMAGE_TYPES, isImageFile } from "$lib/chat/images";
   import Dictation from "$lib/chat/Dictation.svelte";
@@ -260,6 +263,13 @@
       .sort((left, right) => left.name.localeCompare(right.name));
   });
   const waitingForApproval = $derived($pendingChromeRequests > 0);
+  /** Recalled memories have their own note above. */
+  const hasStoredContext = (receipt: ChatCompositionReceipt) =>
+    receipt.injected_context?.entries.some((entry) => !entry.item_id.startsWith("recall:")) ?? false;
+  // The host sends stored context only while the app that wrote it is unchanged.
+  const contextIsStale = (context: ChatInjectedContext) =>
+    $apps.find((app) => app.manifest.app_id === context.source_app_id)?.content_hash !==
+    context.source_app_content_hash;
   const chatInstalled = $derived($apps.some((app) => app.manifest.app_id === "chat"));
   const modelProviderConfigured = $derived(
     $activeChatThread?.identity_id != null
@@ -1464,6 +1474,7 @@
                 <strong>{context.source_app_id} · {context.source_app_version}</strong>
                 <small>{context.item_id} · revision {context.revision}</small>
                 <small>Source Run {context.source_run_id}</small>
+                {#if contextIsStale(context)}<small>Not sent any more: the app was updated or removed.</small>{/if}
                 <pre>{context.content}</pre>
               </div>
             {:else}
@@ -1555,7 +1566,10 @@
                   {#if message.role === "user"}
                     {@const receipt = receiptFor(message)}
                     {@const receiptLabel = promptReceiptLabel($activeChatThread?.messages ?? [], messageIndex)}
-                    {#if receipt && (receiptLabel || receipt.injected_context)}
+                    {#if receipt?.recalls?.length}
+                      <RecallNote recalls={receipt.recalls} permissionHolder={threadPrincipal()} />
+                    {/if}
+                    {#if receipt && (receiptLabel || hasStoredContext(receipt))}
                       <details class="prompt-receipt">
                         <summary>
                           {receiptLabel ?? "App context used"}

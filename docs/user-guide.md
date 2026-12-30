@@ -665,6 +665,16 @@ cached values only. Macros and formulas are never run.
 See
 [Alpha limitations]({{ internal_link_prefix }}{% link honest-gaps.md %}#document-retrieval).
 
+### Memories in a reply
+
+A memory app such as
+[Hindsight Memory]({{ internal_link_prefix }}{% link hindsight-memory.md %}) can
+look up related memories for each message before Chat answers. It is off until
+you turn it on in the app's settings. The line below your message shows how many
+memories were used. Open it to read them and where they come from. If
+the lookup fails or takes more than 10 seconds, Chat answers without memories
+and says so there.
+
 ### Scoped memory
 
 Install the [Scoped Memory app](https://github.com/ManuelZierl/kestral/tree/main/apps/scoped-memory)

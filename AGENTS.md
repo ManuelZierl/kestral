@@ -256,7 +256,7 @@ kernel/
 │   │   │   ├── file_resources.rs   # host file-broker app: user-registered file/dir resources behind data-scoped grants
 │   │   │   ├── chat_app.rs      # Chat app: manifest, contracts; chat_app/planning.rs plans a request, session.rs executes it
 │   │   │   ├── approval_inbox.rs  # durable approvals for steps nested below an unattended routine Run
-│   │   │   ├── chat_runtime.rs  # drives a chat send through the phased action path off the kernel lock; planning.rs plans it first
+│   │   │   ├── chat_runtime.rs  # drives a chat send through the phased action path off the kernel lock; planning.rs plans it first, recall.rs asks memory apps
 │   │   │   ├── chat_threads.rs  # changes to stored threads (attach, profile, engine, delete) + their change events
 │   │   │   ├── chat_store.rs    # persistent chat threads (JSON on disk)
 │   │   │   ├── chat_attachments.rs  # images in Chat messages: upload, checks, references, bytes for the model call

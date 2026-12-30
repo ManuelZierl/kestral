@@ -186,19 +186,16 @@ export const TOOLS = [
   },
   {
     name: "sync_thread",
-    description: "Store the current Chat conversation in a namespace of its own principal (capture) and return recalled context for its next turn (recall), unless memory is off for that conversation or its identity has no namespace. With retract_context, return a newer context revision for withdrawing earlier recalled context when recall does not run.",
+    description: "Store the current Chat conversation in a namespace of its own principal, unless memory is off for that conversation or its identity has no namespace.",
     effect: "external-write",
     input_schema: strict(
       {
         thread_id: THREAD_ID,
         principal: PRINCIPAL,
         title: { type: "string", maxLength: 200 },
-        capture: { type: "boolean" },
-        recall: { type: "boolean" },
         messages: { type: "array", maxItems: 500, items: CHAT_MESSAGE },
-        retract_context: { type: "boolean" },
       },
-      ["thread_id", "principal", "title", "capture", "recall", "messages"],
+      ["thread_id", "principal", "title", "messages"],
     ),
   },
   {
@@ -206,6 +203,16 @@ export const TOOLS = [
     description: "Turn memory off or on for one Chat conversation, or bind it to a namespace of its own principal.",
     effect: "local-write",
     input_schema: strict({ thread_id: THREAD_ID, principal: PRINCIPAL, excluded: { type: "boolean" }, namespace: { anyOf: [NAMESPACE, { type: "null" }] } }, ["thread_id", "principal"]),
+  },
+  {
+    name: "memory.recall",
+    description: "Recall memories related to a message just sent in Chat, before the model answers it. The message is sent to your Hindsight server.",
+    effect: "read-only",
+    input_schema: {
+      ...scopedMemory({ thread_id: CHAT_THREAD_ID, query: QUERY, recent: { type: "string", maxLength: 2100 } }, ["thread_id", "query", "recent"]),
+      // Chat asks only while the owner has this setting on.
+      "x-kestral-recall-setting": "auto_recall",
+    },
   },
   {
     name: "memory.query",

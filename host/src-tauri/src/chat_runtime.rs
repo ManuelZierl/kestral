@@ -1,4 +1,5 @@
 mod planning;
+mod recall;
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -107,13 +108,31 @@ pub(crate) async fn send_chat_message_with_progress(
         .iter()
         .map(|attachment| format!("image/{}", attachment.sha256()))
         .collect();
+    let recent = recall::last_exchange(&host.store()?.get_thread(&thread_id)?.messages());
     host.store()?.append_user_message_with(
         &thread_id,
         trimmed.clone(),
         attachments,
         request_id.clone(),
     )?;
-    let prepared_chat = session.start(&host, &thread_id, &trimmed).await;
+    let recalled = recall::recall_for_message(
+        &host,
+        &thread_id,
+        &trimmed,
+        &recent,
+        session.consumer_app_id(),
+        &cancelled,
+    )
+    .await;
+    let (prepared_chat, recalls) = match recalled {
+        Ok(recalled) => (
+            session
+                .start(&host, &thread_id, &trimmed, recalled.contexts)
+                .await,
+            recalled.receipts,
+        ),
+        Err(error) => (Err(error), vec![]),
+    };
 
     // Kept here so a cancelled or failed reply does not lose what was shown.
     let partial = Arc::new(Mutex::new(PartialReply::default()));
@@ -181,6 +200,7 @@ pub(crate) async fn send_chat_message_with_progress(
                             .map(|item| format!("{}/{}", item.source_app_id, item.item_id))
                             .chain(attachment_receipt)
                             .collect();
+                        receipt.recalls = recalls;
                         receipt
                     }),
                     &identities,
@@ -617,6 +637,7 @@ fn prompt_receipt(session: &chat_app::ChatSession) -> ChatCompositionReceipt {
             })
             .collect(),
         injected_context: session.injected_context_receipt(),
+        recalls: vec![],
     }
 }
 

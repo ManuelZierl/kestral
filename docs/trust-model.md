@@ -129,6 +129,12 @@ authority. A sandboxed app surface does not sandbox its backend.
   other apps, bridged tool servers or native backends that can reach the
   network do not, so a holder with only local model access can still pass
   local-only content to such a capability under its ordinary grant.
+- **Automatic recall:** before a reply, Chat may send the message and the last
+  exchange to a memory app. That needs the app's own setting, which is off by
+  default, and a standing permission of Chat or of the conversation's identity
+  for the exact namespace. Every call is a Run. Recalled text reaches the model as
+  supplemental context below the owner's message, is used for that message only,
+  and is stored with it. A cloud model receives it like the rest of the chat.
 - **Images in Chat:** only the owner attaches an image. The host decides its type
   from the content, bounds its size, and stores it under its SHA-256. A message
   refers to it by that hash, and so does everything an agent engine receives.

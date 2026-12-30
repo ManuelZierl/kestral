@@ -15,6 +15,7 @@ import type {
   ChatImageInput,
   ChatImagePart,
   ChatImageUpload,
+  ChatRecallReceipt,
   FileReadFacts,
   GrantEditorRequest,
   ManagedAppTransitionRequest,
@@ -35,6 +36,7 @@ export { invoke };
 export type {
   ChatAttachment,
   ChatImageInput,
+  ChatRecallReceipt,
   FileReadFacts,
   GrantEditorRequest,
   ManagedAppTransitionRequest,
@@ -1388,6 +1390,7 @@ export interface ChatCompositionReceipt {
   system_prompt: string;
   layers: { id: string; kind: string; title: string; source: string | null; content: string }[];
   injected_context: ChatInjectedContextReceipt | null;
+  recalls?: ChatRecallReceipt[];
 }
 
 export interface ChatInjectedContext {

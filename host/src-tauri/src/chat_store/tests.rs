@@ -238,6 +238,7 @@ fn prompt_receipt_is_recorded_for_the_exact_request_and_survives_reload() {
                 completed_at: None,
             }],
             Some(ChatCompositionReceipt {
+                recalls: vec![],
                 system_prompt_digest: "abc".into(),
                 assistant_profile_ref: "assistant-profile".into(),
                 assistant_profile_digest: "assistant-digest".into(),
@@ -288,6 +289,7 @@ fn prompt_receipt_and_response_fail_atomically_for_an_unknown_request() {
             "missing",
             vec![],
             Some(ChatCompositionReceipt {
+                recalls: vec![],
                 system_prompt_digest: "abc".into(),
                 assistant_profile_ref: "assistant-profile".into(),
                 assistant_profile_digest: "assistant-digest".into(),

@@ -299,6 +299,45 @@ pub struct ChatCompositionReceipt {
     pub layers: Vec<ChatPromptReceiptLayer>,
     #[serde(deserialize_with = "deserialize_required_option")]
     pub injected_context: Option<ChatInjectedContextReceipt>,
+    /// What apps were asked to remember for this message, and what they said.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recalls: Vec<ChatRecallReceipt>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChatRecallReceipt {
+    pub app_id: String,
+    pub app_name: String,
+    pub namespace: Option<String>,
+    pub run_id: Option<String>,
+    pub outcome: ChatRecallOutcome,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum ChatRecallOutcome {
+    /// Added to the request; empty when nothing matched.
+    Used {
+        memories: Vec<ChatRecalledMemory>,
+    },
+    /// The app left this conversation out, for the reason it gives.
+    Skipped {
+        reason: String,
+    },
+    /// Chat holds no usable permission, so nothing was asked.
+    NotAllowed,
+    TimedOut,
+    Failed {
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChatRecalledMemory {
+    pub text: String,
+    pub source: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

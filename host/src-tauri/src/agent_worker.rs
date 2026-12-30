@@ -631,12 +631,18 @@ fn upgrade_kernel(kernel: &Weak<Mutex<Kernel>>) -> Result<Arc<Mutex<Kernel>>, St
         .ok_or_else(|| "agent kernel dispatcher stopped".into())
 }
 
-/// Transcription input is owner-recorded audio from the Chat composer; agent
-/// tool calls carry model-generated arguments and may not reach it.
+/// Dictation takes audio the owner recorded and recall takes the message the
+/// owner sent; an agent's model-generated arguments may reach neither.
 fn reject_composer_only(capability: &CapabilityRef) -> Result<(), String> {
     if capability.capability.as_str() == crate::dictation::CAPABILITY {
         return Err(format!(
             "{} accepts only owner-recorded composer audio, not agent tool calls",
+            capability.qualified_name()
+        ));
+    }
+    if capability.capability.as_str() == crate::memory_contract::RECALL {
+        return Err(format!(
+            "{} is called by Chat before it answers, not by agents",
             capability.qualified_name()
         ));
     }

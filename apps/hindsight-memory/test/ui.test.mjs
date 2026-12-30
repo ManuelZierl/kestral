@@ -94,8 +94,7 @@ function chatHost({ config, messages, syncResult, state = new Map(), calls = [],
       const input = plain(rawInput);
       calls.push({ capability: capability.capability, input });
       if (capability.capability === "sync_thread") return completed(syncResult(input));
-      if (capability.capability === "set_thread_policy") return completed({ thread_id: input.thread_id, excluded: input.excluded, namespace: "personal", context_revision: 9 });
-      if (capability.capability === "chat.inject_user_context") return completed({ accepted_operations: 1 });
+      if (capability.capability === "set_thread_policy") return completed({ thread_id: input.thread_id, excluded: input.excluded, namespace: "personal" });
       if (capability.capability === "status" && status) return completed(status);
       throw new Error(`unexpected ${capability.capability}`);
     },
@@ -109,7 +108,6 @@ function chatHost({ config, messages, syncResult, state = new Map(), calls = [],
         const end = start + Math.min(pageSize, input.limit);
         return completed({ thread: { title: "Packing" }, messages: messages.slice(start, end), next_cursor: end < messages.length ? end : null });
       }
-      if (capability.capability === "chat.inject_user_context") return completed({ accepted_operations: 1 });
       throw new Error(`unexpected ${capability.capability}`);
     },
   };
@@ -130,9 +128,9 @@ test("the conversation card stays idle while automatic memory is off", async () 
   assert.equal(ui.published.at(-1), "Off");
 });
 
-test("the card syncs completed messages, injects recall, and does not loop on its own context update", async () => {
+test("the card stores completed messages once and leaves recall to Chat", async () => {
   const messages = [message(0, "user", "Pack for Yosemite"), message(1, "assistant", "Layers"), message(2, "user", "And food?"), message(3, "assistant", "", "pending")];
-  const syncResult = (input) => ({ thread_id: input.thread_id, namespace: "personal", excluded: false, capture: { status: "retained" }, recall: { status: "ok", revision: 4, result_count: 2, context: "Long-term memory: vegetarian" } });
+  const syncResult = (input) => ({ thread_id: input.thread_id, namespace: "personal", excluded: false, capture: { status: "retained" } });
   const state = new Map();
   const host = chatHost({ config: { auto_capture: true, auto_recall: true }, messages, syncResult, state });
   const ui = await launch("../dist/ui/conversation.html", host);
@@ -140,25 +138,29 @@ test("the card syncs completed messages, injects recall, and does not loop on it
   await flush();
   const sync = host.calls.find((call) => call.capability === "sync_thread");
   assert.deepEqual(sync.input.messages.map((entry) => entry.message_id), ["m0", "m1", "m2"], "pending and empty messages are not captured");
-  assert.equal(sync.input.capture, true);
-  const inject = host.calls.find((call) => call.capability === "chat.inject_user_context");
-  assert.deepEqual(inject.input.operations, [{ kind: "upsert", item_id: "hindsight-memory-recall", revision: 4, content: "Long-term memory: vegetarian" }]);
-  assert.match(ui.$("#summary").textContent, /2 related memories/);
+  assert.match(ui.$("#summary").textContent, /conversation stored/);
   assert.equal(ui.published.at(-1), "On");
 
-  // Injection bumps the thread revision and remounts the card.
   const remountCalls = [];
   const remount = await launch("../dist/ui/conversation.html", chatHost({ config: { auto_capture: true, auto_recall: true }, messages, syncResult: () => assert.fail("must not sync again"), state, calls: remountCalls }));
   await remount.init();
   await flush();
   assert.deepEqual(remountCalls.map((call) => call.capability), ["chat.read_thread", "chat.read_thread"], "only the transcript is re-read");
+
+  const recallOnly = [];
+  const quiet = await launch("../dist/ui/conversation.html", chatHost({ config: { auto_capture: false, auto_recall: true }, messages, calls: recallOnly }));
+  await quiet.init();
+  await flush();
+  assert.deepEqual(recallOnly, [], "without capture the conversation is not even read");
+  assert.match(quiet.$("#summary").textContent, /recalled before each reply/);
+  assert.equal(quiet.published.at(-1), "On");
 });
 
 test("a failed capture still needs attention after the card is remounted", async () => {
   const config = { auto_capture: true, auto_recall: true };
   const messages = [message(0, "user", "Pack for Yosemite"), message(1, "assistant", "Layers")];
   const state = new Map();
-  const syncResult = () => ({ thread_id: "thread-1", namespace: "personal", excluded: false, capture: { status: "failed", error: "server full" }, recall: { status: "ok", revision: 4, result_count: 1, context: "ctx" } });
+  const syncResult = () => ({ thread_id: "thread-1", namespace: "personal", excluded: false, capture: { status: "failed", error: "server full" } });
   const first = await launch("../dist/ui/conversation.html", chatHost({ config, messages, syncResult, state }));
   await first.init();
   await flush();
@@ -204,8 +206,8 @@ test("an identity's conversation is skipped without its own namespace and says w
   const messages = [message(0, "user", "Project Larch"), message(1, "assistant", "Noted")];
   const config = { auto_capture: true, auto_recall: true };
   const state = new Map();
-  // An earlier version synced this conversation as Chat's and injected context.
-  const first = await launch("../dist/ui/conversation.html", chatHost({ config, messages, state, syncResult: () => ({ thread_id: "thread-1", namespace: "personal", excluded: false, capture: { status: "retained" }, recall: { status: "ok", revision: 4, result_count: 1, context: "ctx" } }) }));
+  // An earlier version synced this conversation as Chat's.
+  const first = await launch("../dist/ui/conversation.html", chatHost({ config, messages, state, syncResult: () => ({ thread_id: "thread-1", namespace: "personal", excluded: false, capture: { status: "retained" } }) }));
   await first.init();
   await flush();
 
@@ -214,34 +216,31 @@ test("an identity's conversation is skipped without its own namespace and says w
     const ui = await launch("../dist/ui/conversation.html", host);
     await ui.init();
     await flush();
-    return { ui, host, inject: host.calls.find((call) => call.capability === "chat.inject_user_context") };
+    return { ui, host };
   };
   const skip = (input) => {
     assert.equal(input.principal, identity);
-    return { thread_id: "thread-1", namespace: null, excluded: false, available_namespaces: 0, foreign_captures: [{ namespace: "personal", namespace_title: "Personal", document_id: "kestral-chat:thread-1" }], capture: { status: "no-namespace" }, recall: { status: "no-namespace", retract_revision: 5 } };
+    return { thread_id: "thread-1", namespace: null, excluded: false, available_namespaces: 0, foreign_captures: [{ namespace: "personal", namespace_title: "Personal", document_id: "kestral-chat:thread-1" }], capture: { status: "no-namespace" } };
   };
   const skipped = await run(skip);
-  assert.deepEqual(skipped.inject.input.operations, [{ kind: "remove", item_id: "hindsight-memory-recall", revision: 5 }], "Chat's memories leave the identity's conversation");
   assert.match(skipped.ui.$("#summary").textContent, /skipped: this conversation's identity has no memory namespace.*earlier copy.*Personal/);
-  assert.equal((await run(skip)).inject, undefined, "the remount after a withdrawal does not loop");
 
   // A namespace created later is used without waiting for another message.
-  const used = await run(() => ({ thread_id: "thread-1", namespace: "work", excluded: false, foreign_captures: [], capture: { status: "retained" }, recall: { status: "ok", revision: 6, result_count: 0, context: null } }));
+  const used = await run(() => ({ thread_id: "thread-1", namespace: "work", excluded: false, foreign_captures: [], capture: { status: "retained" } }));
   assert.match(used.ui.$("#summary").textContent, /Memory \(work\): conversation stored/);
 });
 
-test("turning memory off removes injected context and stops reading the conversation", async () => {
+test("turning memory off stops reading the conversation", async () => {
   const messages = [message(0, "user", "Secret plans")];
   const state = new Map();
-  const syncResult = () => ({ thread_id: "thread-1", namespace: "personal", excluded: false, capture: { status: "retained" }, recall: { status: "ok", revision: 2, result_count: 1, context: "ctx" } });
+  const syncResult = () => ({ thread_id: "thread-1", namespace: "personal", excluded: false, capture: { status: "retained" } });
   const host = chatHost({ config: { auto_capture: true, auto_recall: true }, messages, syncResult, state });
   const ui = await launch("../dist/ui/conversation.html", host);
   await ui.init();
   await flush();
   host.calls.length = 0;
   await ui.$("#toggle").fire("click");
-  assert.deepEqual(host.calls.map((call) => call.capability), ["set_thread_policy", "chat.inject_user_context"]);
-  assert.deepEqual(host.calls[1].input.operations, [{ kind: "remove", item_id: "hindsight-memory-recall", revision: 9 }]);
+  assert.deepEqual(host.calls.map((call) => call.capability), ["set_thread_policy"]);
 
   const later = [];
   const remount = await launch("../dist/ui/conversation.html", chatHost({ config: { auto_capture: true, auto_recall: true }, messages, syncResult: () => assert.fail("excluded"), state, calls: later }));
@@ -251,51 +250,9 @@ test("turning memory off removes injected context and stops reading the conversa
   assert.match(remount.$("#summary").textContent, /off for this conversation/);
 });
 
-test("turning automatic recall off withdraws context that an earlier sync injected", async () => {
-  const messages = [message(0, "user", "Pack for Yosemite"), message(1, "assistant", "Layers")];
-  const state = new Map();
-  const first = chatHost({ config: { auto_capture: true, auto_recall: true }, messages, state, syncResult: () => ({ thread_id: "thread-1", namespace: "personal", excluded: false, capture: { status: "retained" }, recall: { status: "ok", revision: 4, result_count: 1, context: "ctx" } }) });
-  const ui = await launch("../dist/ui/conversation.html", first);
-  await ui.init();
-  await flush();
-
-  for (const config of [{ auto_capture: true, auto_recall: false }, { auto_capture: false, auto_recall: false }]) {
-    const calls = [];
-    const host = chatHost({ config, messages: [...messages, message(calls.length + 2, "user", "more")], state, calls, syncResult: (input) => {
-      assert.equal(input.retract_context, true, "the card asks for a withdrawal revision while context is injected");
-      return { thread_id: "thread-1", namespace: "personal", excluded: false, capture: { status: config.auto_capture ? "updated" : "off" }, recall: { status: "off", retract_revision: 7 } };
-    } });
-    const remount = await launch("../dist/ui/conversation.html", host);
-    await remount.init();
-    await flush();
-    const inject = calls.find((call) => call.capability === "chat.inject_user_context");
-    if (config.auto_capture) {
-      assert.deepEqual(inject.input.operations, [{ kind: "remove", item_id: "hindsight-memory-recall", revision: 7 }]);
-    } else {
-      assert.equal(inject, undefined, "context withdrawn earlier is not withdrawn again");
-      assert.deepEqual(calls, [], "nothing runs once nothing is injected and both switches are off");
-    }
-  }
-});
-
-test("a failed state save never injects, so the card cannot remount into a sync loop", async () => {
-  const messages = [message(0, "user", "Pack for Yosemite"), message(1, "assistant", "Layers")];
-  const host = chatHost({
-    config: { auto_capture: true, auto_recall: true },
-    messages,
-    syncResult: () => ({ thread_id: "thread-1", namespace: "personal", excluded: false, capture: { status: "retained" }, recall: { status: "ok", revision: 4, result_count: 1, context: "ctx" } }),
-    putState: async () => { throw new Error("surface state exceeds its 2000-entry limit"); },
-  });
-  const ui = await launch("../dist/ui/conversation.html", host);
-  await ui.init();
-  await flush();
-  assert.ok(!host.calls.some((call) => call.capability === "chat.inject_user_context"));
-  assert.match(ui.$("#summary").textContent, /2000-entry limit/);
-});
-
 test("a long conversation is read to its end and the newest 500 messages are synced", async () => {
   const messages = Array.from({ length: 730 }, (_, index) => message(index, index % 2 ? "assistant" : "user", `turn ${index}`));
-  const host = chatHost({ config: { auto_capture: true, auto_recall: false }, messages, pageSize: 100, syncResult: (input) => ({ thread_id: input.thread_id, namespace: "personal", excluded: false, capture: { status: "retained" }, recall: { status: "off" } }) });
+  const host = chatHost({ config: { auto_capture: true, auto_recall: false }, messages, pageSize: 100, syncResult: (input) => ({ thread_id: input.thread_id, namespace: "personal", excluded: false, capture: { status: "retained" } }) });
   const ui = await launch("../dist/ui/conversation.html", host);
   await ui.init();
   await flush();

@@ -280,6 +280,8 @@ its SHA-256 and checked against it on every read. A file that no message or
 draft refers to is deleted at startup and after a chat or draft image is
 deleted. A missing file does not make a chat unreadable: the image is shown as
 unavailable, and the model is told that it could not be sent.
+A composition receipt may also list what memory apps recalled for the message;
+the list is left out while it is empty, with the same effect on older versions.
 A composition receipt records the
 system-prompt digest, profile, reviewed skill digests, context and attachment
 references, available capability refs, provider profile, selected agent engine,

@@ -1028,6 +1028,7 @@ export interface ChatCompositionReceipt {
   system_prompt: string;
   layers: ChatPromptReceiptLayer[];
   injected_context: ChatInjectedContextReceipt | null;
+  recalls?: ChatRecallReceipt[];
 }
 
 export interface ChatContribution {
@@ -1281,6 +1282,26 @@ export interface ChatPromptSkillView {
   content_hash: string;
   status: ChatPromptSkillStatus;
   status_reason: string | null;
+}
+
+export type ChatRecallOutcome =
+  | { kind: "used"; memories: ChatRecalledMemory[] }
+  | { kind: "skipped"; reason: string }
+  | { kind: "not-allowed" }
+  | { kind: "timed-out" }
+  | { kind: "failed"; reason: string };
+
+export interface ChatRecallReceipt {
+  app_id: string;
+  app_name: string;
+  namespace: string | null;
+  run_id: string | null;
+  outcome: ChatRecallOutcome;
+}
+
+export interface ChatRecalledMemory {
+  text: string;
+  source: string;
 }
 
 export type ChatRequestStatus =

@@ -1334,6 +1334,49 @@ is the authorized artifact snapshot with content, provenance, class and
 derivation links. Purged, unknown and oversized sources fail. The backend
 must accept these additional host fields, never declare them as user inputs.
 
+### Recall before Chat answers
+
+A memory app can also offer `memory.recall`. Chat calls it for every message the
+owner sends, before the model answers. It is never offered to a model or agent.
+
+```json
+{
+  "name": "memory.recall",
+  "effect": "read-only",
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["namespace", "thread_id", "query", "recent"],
+    "properties": {
+      "namespace": {"type": "string"},
+      "thread_id": {"type": "string"},
+      "query": {"type": "string", "maxLength": 2000},
+      "recent": {"type": "string", "maxLength": 2100}
+    },
+    "x-kestral-memory-v1": true,
+    "x-kestral-recall-setting": "auto_recall"
+  }
+}
+```
+
+- `x-kestral-recall-setting` names a boolean in the app's own settings. Chat asks
+  only while it is `true`, so declare it with the default `false`.
+- Chat asks for each namespace that a permission of Chat, or of the
+  conversation's identity, names. A permission that asks every time, or covers
+  all resources, does not count. Request `memory-ns:<namespace>` for `chat` in
+  `consumer_grant_requests`, with condition `silent`: each message already shows
+  what was used.
+- `query` is the message. `recent` is the last question and answer, or empty.
+- Answer `{"status": "ok", "memories": [{"text": "…", "source": "…"}]}`, best
+  match first, or `{"status": "skipped", "reason": "…"}` to leave the
+  conversation out. `source` tells the owner where the memory comes from.
+
+Chat keeps at most 25 memories and 12,000 characters per answer, and gives all
+apps together 10 seconds. A failure or a late answer never stops the reply. It is
+shown with the message, so return errors the owner can act on.
+
+### The Scoped Memory app
+
 Its SQLite FTS5 index stores a copy per namespace and artifact.
 Repeated put replaces it. Searches match all 1–16 keyword tokens, returning
 up to eight ranked facts with `artifact_id`, `source_run`, `writer`,
