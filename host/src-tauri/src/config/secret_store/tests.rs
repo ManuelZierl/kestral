@@ -52,3 +52,39 @@ fn clearing_all_indexed_secrets_removes_the_protected_credentials() {
     assert!(raw.contains("\"secrets\": []"));
     std::fs::remove_file(secrets_path).unwrap();
 }
+
+struct NoCredentialStore;
+
+impl CredentialBackend for NoCredentialStore {
+    fn read(&self, _account: &str) -> Result<Option<String>, String> {
+        Err("no store".into())
+    }
+    fn write(&self, _account: &str, _value: &str) -> Result<(), String> {
+        Err("no store".into())
+    }
+    fn clear(&self, _account: &str) -> Result<(), String> {
+        Err("no store".into())
+    }
+}
+
+/// An app that never stored a key is removable on a computer without a
+/// credential store, but a key that is stored must not be reported as gone.
+#[test]
+fn clearing_needs_the_credential_store_only_for_a_stored_secret() {
+    let directory = std::env::temp_dir().join(format!("secret-clear-{}", uuid::Uuid::new_v4()));
+    let mut store = OsProtectedSecretStore::with_backend(
+        directory.join("secrets.json"),
+        "clear-test".into(),
+        Box::new(NoCredentialStore),
+    )
+    .unwrap();
+    let ref_ = SecretRef {
+        owner: AppId::new("com.example.app"),
+        name: SecretName::new("api_key"),
+    };
+    store.clear(&ref_).unwrap();
+    store.refs.insert(ref_.clone());
+    assert!(store.clear(&ref_).is_err());
+    assert!(store.refs.contains(&ref_));
+    let _ = fs::remove_dir_all(directory);
+}

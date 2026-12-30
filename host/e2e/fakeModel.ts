@@ -8,6 +8,14 @@ interface ContentPart {
   image_url?: { url: string };
 }
 
+/** A tool call the model makes for a prompt, and its answer to the result. */
+interface ToolUse {
+  /** The end of the tool's name. */
+  tool: string;
+  arguments: object;
+  answer: (result: string) => string;
+}
+
 interface OpenReply {
   write(content: string): void;
   end(): void;
@@ -19,6 +27,7 @@ export async function startFakeModel(replies: Record<string, string>) {
   const prompts: string[] = [];
   const systemPrompts: string[] = [];
   const images: string[][] = [];
+  const toolUses: Record<string, ToolUse> = {};
   const open = new Set<OpenReply>();
   const server = createServer(async (request, response) => {
     if (request.url !== "/v1/chat/completions") {
@@ -28,12 +37,15 @@ export async function startFakeModel(replies: Record<string, string>) {
     }
     let body = "";
     for await (const chunk of request) body += chunk;
-    const messages = JSON.parse(body).messages as { role: string; content: string | ContentPart[] }[];
+    const { messages, tools = [] } = JSON.parse(body) as {
+      messages: { role: string; content: string | ContentPart[] }[];
+      tools?: { function: { name: string } }[];
+    };
     const content = messages.findLast((message) => message.role === "user")!.content;
     const parts: ContentPart[] = typeof content === "string" ? [{ type: "text", text: content }] : content;
     const prompt = parts.map((part) => part.text ?? "").join("");
     prompts.push(prompt);
-    images.push(messages.flatMap((message) => typeof message.content === "string" ? [] : message.content)
+    images.push(messages.flatMap((message) => Array.isArray(message.content) ? message.content : [])
       .flatMap((part) => part.image_url?.url ?? []));
     systemPrompts.push(messages.filter((message) => message.role === "system").map((message) => message.content).join("\n"));
     const write = (delta: object, finish: string | null = null) =>
@@ -47,7 +59,19 @@ export async function startFakeModel(replies: Record<string, string>) {
       },
     };
     response.writeHead(200, { "content-type": "text/event-stream" });
-    const reply = Object.entries(replies).find(([key]) => prompt.includes(key))?.[1] ?? `Answer to: ${prompt}.`;
+    const use = Object.entries(toolUses).find(([key]) => prompt.includes(key))?.[1];
+    const result = messages.at(-1)!;
+    const tool = tools.find(({ function: { name } }) => use && name.endsWith(use.tool));
+    if (use && tool && result.role !== "tool") {
+      write({ role: "assistant", tool_calls: [{
+        index: 0, id: "call-1", type: "function",
+        function: { name: tool.function.name, arguments: JSON.stringify(use.arguments) },
+      }] });
+      write({}, "tool_calls");
+      return void response.end("data: [DONE]\n\n");
+    }
+    const reply = use && result.role === "tool" ? use.answer(String(result.content))
+      : Object.entries(replies).find(([key]) => prompt.includes(key))?.[1] ?? `Answer to: ${prompt}.`;
     write({ role: "assistant", content: reply });
     if (!/slow/i.test(prompt)) return answer.end();
     open.add(answer);
@@ -63,6 +87,8 @@ export async function startFakeModel(replies: Record<string, string>) {
     systemPrompts,
     /** The images sent with each of them, as data URLs. */
     images,
+    /** Tool calls to make, by a part of the prompt. */
+    toolUses,
     say(text: string) {
       for (const reply of open) reply.write(text);
     },

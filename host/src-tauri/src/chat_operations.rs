@@ -1,7 +1,7 @@
 //! Per-thread admission. Never acquire the kernel or await while holding
 //! the registry lock. A reservation, unlike the lock, can span a send.
 use crate::chat_store::{ChatMessageStatus, ChatRequestState, ChatStore, ChatThread};
-use crate::ChatStreamEvent;
+use crate::{ChatStreamEvent, ChatStreamEventKind};
 use app_host_kernel::ids::RunId;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -22,6 +22,8 @@ struct SendState {
 pub(crate) struct StreamedReply {
     text: String,
     reasoning: String,
+    /// The app the model waits for, by its ID.
+    working_app: Option<String>,
 }
 
 /// What the host knows about one client request. Reading it never starts,
@@ -160,8 +162,13 @@ impl ChatOperations {
     pub fn record_stream(&self, thread_id: &str, event: &ChatStreamEvent) {
         if let Ok(mut active) = self.lock() {
             if let Some(Operation::Sending(send)) = active.get_mut(thread_id) {
-                if event.kind == crate::ChatStreamEventKind::LlmStreamStart {
-                    send.reply = StreamedReply::default();
+                match event.kind {
+                    ChatStreamEventKind::AppCall => {
+                        send.reply.working_app = Some(event.content.clone());
+                        return;
+                    }
+                    ChatStreamEventKind::LlmStreamStart => send.reply = StreamedReply::default(),
+                    ChatStreamEventKind::LlmStreamDelta => {}
                 }
                 send.reply.text.push_str(&event.content);
                 send.reply.reasoning.push_str(&event.reasoning);

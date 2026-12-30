@@ -100,6 +100,6 @@ test("a reply is read aloud, paused, sped up, continued after a failure and stop
     await expect.poll(() => speech.state.abandoned).toBe(2);
   } finally {
     speech.close();
-    await command(page, "uninstall_app", { appId: APP, purgeSecrets: false, purgeData: true });
+    await command(page, "uninstall_app", { appId: APP, purgeSecrets: true, purgeData: true });
   }
 });

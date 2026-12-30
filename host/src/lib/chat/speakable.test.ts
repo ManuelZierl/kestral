@@ -8,6 +8,7 @@ describe("speakable", () => {
     expect(say("# Hafen 🚢\n\nDer **neue** Kai ist `offen`.\n\n- Eins\n- Zwei: [Bericht](https://example.com/a/b?c=d)")).toBe(
       "Hafen. Der neue Kai ist offen. Eins. Zwei: Bericht.",
     );
+    expect(say("It is open [src:0123456789abcdef].")).toBe("It is open.");
     expect(say("See https://example.com/very/long?path=1 for more.")).toBe("See example.com for more.");
   });
 

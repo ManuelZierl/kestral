@@ -634,7 +634,7 @@ describe("chatThreads store", () => {
       vi.mocked(sendChatMessage).mockRejectedValueOnce(new HostUnreachableError("cut"));
       vi.mocked(getChatRequestStatus)
         .mockRejectedValueOnce(new HostUnreachableError("still offline"))
-        .mockResolvedValueOnce({ state: "running", text: "Half a", reasoning: "" })
+        .mockResolvedValueOnce({ state: "running", text: "Half a", reasoning: "", working_app: null })
         .mockImplementationOnce(async (thread, id) => {
           record(thread, "hello", id, "completed");
           return { state: "completed" };
@@ -704,7 +704,7 @@ describe("chatThreads store", () => {
       const threadId = get(activeChatThreadId)!;
       record(threadId, "hello", "from-before", "pending");
       vi.mocked(getChatRequestStatus)
-        .mockResolvedValueOnce({ state: "running", text: "Half a", reasoning: "" })
+        .mockResolvedValueOnce({ state: "running", text: "Half a", reasoning: "", working_app: null })
         .mockImplementationOnce(async (thread, id) => {
           record(thread, "hello", id, "completed");
           return { state: "completed" };
@@ -787,7 +787,7 @@ describe("a chat that is still replying", () => {
     }];
     vi.mocked(sendChatMessage).mockClear();
     vi.mocked(getChatRequestStatus).mockReset()
-      .mockResolvedValueOnce({ state: "running", text: "", reasoning: "" })
+      .mockResolvedValueOnce({ state: "running", text: "", reasoning: "", working_app: null })
       .mockResolvedValue({ state: "completed" });
 
     const follow = followOpenReply(running);

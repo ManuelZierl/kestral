@@ -119,7 +119,23 @@ fn request_status_follows_a_send_without_admitting_one() {
     );
     assert_eq!(
         serde_json::to_value(status("request")).unwrap(),
-        serde_json::json!({ "state": "running", "text": "Hello", "reasoning": "" })
+        serde_json::json!({
+            "state": "running", "text": "Hello", "reasoning": "", "working_app": null
+        })
+    );
+    // The app the model waits for is not text of the reply, and the next answer
+    // of the model ends the wait.
+    ops.record_stream(&id, &event(crate::ChatStreamEventKind::AppCall, "web"));
+    assert_eq!(
+        serde_json::to_value(status("request")).unwrap(),
+        serde_json::json!({
+            "state": "running", "text": "Hello", "reasoning": "", "working_app": "web"
+        })
+    );
+    ops.record_stream(&id, &event(crate::ChatStreamEventKind::LlmStreamStart, ""));
+    assert_eq!(
+        serde_json::to_value(status("request")).unwrap()["working_app"],
+        serde_json::Value::Null
     );
     assert_eq!(status("other"), ChatRequestStatus::Unknown);
 

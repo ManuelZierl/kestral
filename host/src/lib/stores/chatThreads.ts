@@ -50,6 +50,8 @@ export const sendingChatThreadIds = writable<ReadonlySet<string>>(new Set());
 export interface StreamingChatReply {
   text: string;
   reasoning: string;
+  /** The ID of the app the model waits for. */
+  workingApp?: string | null;
 }
 export const streamingChatReplies = writable<ReadonlyMap<string, StreamingChatReply>>(new Map());
 export interface ChatDraft {
@@ -532,7 +534,7 @@ async function followSend(
       if (status.state === "completed" || status.state === "interrupted") return await getChatThread(threadId);
       if (status.state === "running") {
         unknown = 0;
-        options.onRunning({ text: status.text, reasoning: status.reasoning });
+        options.onRunning({ text: status.text, reasoning: status.reasoning, workingApp: status.working_app });
       } else if (options.unreceived((unknown += 1))) {
         throw unreceivedSend(true);
       }
@@ -568,7 +570,9 @@ async function sendAndFollow(
       sendsInFlight.set(threadId, () => follow().then(resolve, reject));
       sendChatMessage(threadId, message, requestId, (event) => {
         if (finished || following) return;
-        onReply((reply) => event.kind === "llm-stream-start"
+        onReply((reply) => event.kind === "app-call"
+          ? { ...reply, workingApp: event.content }
+          : event.kind === "llm-stream-start"
           ? { text: "", reasoning: "" }
           : { text: reply.text + event.content, reasoning: reply.reasoning + event.reasoning });
       }).then((result) => resolve(result.thread), (error) => {

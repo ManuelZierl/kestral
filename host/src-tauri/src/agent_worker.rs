@@ -999,6 +999,10 @@ impl AgentHostBridge for JobBridge {
             .get(tool_name)
             .cloned()
             .ok_or_else(|| format!("unknown agent tool: {tool_name}"))?;
+        self.progress.report(serde_json::json!({
+            "kind": "app-call",
+            "content": binding.capability.provider,
+        }));
         let gate = DispatchGate::default();
         let request = ChildInvocation {
             app_id: self.app_id.clone(),

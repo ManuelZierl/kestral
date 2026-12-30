@@ -1367,7 +1367,7 @@ export interface ChatRecalledMemory {
 }
 
 export type ChatRequestStatus =
-  | { state: "running"; text: string; reasoning: string }
+  | { state: "running"; text: string; reasoning: string; working_app: string | null }
   | { state: "completed" }
   | { state: "interrupted" }
   | { state: "unknown" };
@@ -1380,7 +1380,8 @@ export interface ChatStreamEvent {
 
 export type ChatStreamEventKind =
   | "llm-stream-start"
-  | "llm-stream-delta";
+  | "llm-stream-delta"
+  | "app-call";
 
 export interface ChatThread {
   id: string;
@@ -2376,6 +2377,7 @@ export interface StoredField {
 export interface StreamedReply {
   text: string;
   reasoning: string;
+  working_app: string | null;
 }
 
 export interface SurfaceActionOutcome {

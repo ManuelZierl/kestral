@@ -282,8 +282,17 @@ impl SecretStorage for OsProtectedSecretStore {
 
     fn clear(&mut self, ref_: &SecretRef) -> Result<(), String> {
         let account = self.account(ref_);
+        if !self.refs.contains(ref_) {
+            // Nothing was stored under this name as far as Kestral knows. A
+            // computer without a credential store must still be able to remove
+            // an app that never had a key; an orphan of an interrupted write
+            // is removed where the store answers.
+            if let Err(error) = self.backend.clear(&account) {
+                eprintln!("clearing a credential that is not stored: {error}");
+            }
+            return Ok(());
+        }
         let previous = self.backend.read(&account)?;
-        let was_indexed = self.refs.contains(ref_);
         self.backend.clear(&account)?;
         self.refs.remove(ref_);
         if let Err(error) = self.persist() {
@@ -294,9 +303,7 @@ impl SecretStorage for OsProtectedSecretStore {
             // credential write used to skip the index restore entirely, so a
             // failed rollback left the index claiming the secret was gone
             // while the keyring still held it.
-            if was_indexed {
-                self.refs.insert(ref_.clone());
-            }
+            self.refs.insert(ref_.clone());
             let rollback = match previous {
                 Some(value) => self.backend.write(&account, &value),
                 None => Ok(()),

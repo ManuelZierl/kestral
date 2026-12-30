@@ -1162,14 +1162,17 @@ or settings where the text is sent.
 
 Chat renders **Retrieved sources** from `web-sources` artifacts attached to an
 assistant reply when the artifact was produced by the provider's own
-`web.search` or `web.fetch` capability. Content is
-`{ "backend": string, "sources": [...] }` with at most five sources. Each
+`web.search`, `web.fetch` or `web.research` capability. Content is
+`{ "backend": string, "sources": [...] }` with at most 16 sources. Each
 source has a 16-character lowercase hex `id`, `title` (at most 240
 characters), canonical `https://` `url` without credentials, `excerpt` (at
 most 900 characters), `author` (at most 100 characters) and parseable
-`retrieved_at`; invalid sources are skipped. Other fields, such as the full
-page `text` a `web.fetch` result gives the model, are not displayed. Markers
-`[src:<id>]` in the rendered reply link to a matching source. A search query
+`retrieved_at`; invalid sources are skipped. Optional are `text` (what the model
+received of the page, at most 50,000 characters) and `published_at`
+(`YYYY-MM-DD`). Beside the sources, `searches` (`query` with `results` or
+`error`) and `unread` (`url` and `reason`), each with at most 16 entries, tell the
+owner what gave nothing. Markers `[src:<id>]` in the reply are shown as the number
+of the matching source, or as **[unmatched source]**. A search query
 leaves Kestral as model-written input with data scope `none`, so local-only
 artifact egress checks do not apply to it; request `requires-approval` so the
 owner reviews each query.

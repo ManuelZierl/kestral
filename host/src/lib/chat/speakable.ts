@@ -16,7 +16,7 @@ export interface Speakable {
 
 /** What a reply sounds like: its words, without the marks that format them. */
 export function speakable(markdown: string): Speakable {
-  const page = new DOMParser().parseFromString(renderMarkdown(markdown), "text/html").body;
+  const page = new DOMParser().parseFromString(renderMarkdown(markdown.replace(/ ?\[src:[0-9a-f]{16}\]/g, "")), "text/html").body;
   const code = page.querySelectorAll("pre");
   for (const block of code) block.remove();
   for (const row of page.querySelectorAll("tr")) {

@@ -39,7 +39,7 @@ the full authority of your operating-system account outside Kestral's grants.
 | Model Profiles | Save reusable model, prompt, generation, and tool configurations for Chat. | [apps/model-profiles](https://github.com/ManuelZierl/kestral/tree/main/apps/model-profiles) |
 | Goal Chat | Work toward a goal while keeping the current solution, decisions, constraints, questions, and assumptions explicit. | [apps/goal-chat](https://github.com/ManuelZierl/kestral/tree/main/apps/goal-chat) |
 | Daily Review | Keep daily notes and nested tasks, with optional AI suggestions to review. | [apps/daily-review](https://github.com/ManuelZierl/kestral/tree/main/apps/daily-review) |
-| Web Search | Search Wikipedia, Stack Overflow or your own SearXNG instance from Chat. | [apps/web-search](https://github.com/ManuelZierl/kestral/tree/main/apps/web-search) |
+| Web Search | Answer questions from the web with sources: Wikipedia, Stack Overflow, your own SearXNG instance or Brave Search, and pages or PDFs you name. | [apps/web-search](https://github.com/ManuelZierl/kestral/tree/main/apps/web-search) |
 | Local Dictation | Turn recordings from Chat into text with a speech server on the same host. | [apps/dictation](https://github.com/ManuelZierl/kestral/tree/main/apps/dictation) |
 | Read Aloud | Listen to replies in Chat through a speech server you run or choose. | [apps/read-aloud](https://github.com/ManuelZierl/kestral/tree/main/apps/read-aloud) |
 | Scoped Memory | Recall artifact copies that you approved one by one. | [apps/scoped-memory](https://github.com/ManuelZierl/kestral/tree/main/apps/scoped-memory) |

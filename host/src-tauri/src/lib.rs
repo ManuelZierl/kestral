@@ -237,6 +237,8 @@ struct SendChatMessageResult {
 enum ChatStreamEventKind {
     LlmStreamStart,
     LlmStreamDelta,
+    /// The model waits for an app; `content` is the app's ID.
+    AppCall,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]

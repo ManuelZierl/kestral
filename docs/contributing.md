@@ -139,7 +139,8 @@ KESTRAL_QUALIFY_URL=http://127.0.0.1:8080/v1 KESTRAL_QUALIFY_MODEL=MODEL npm run
 `KESTRAL_QUALIFY_API_KEY` its key; the key needs a system credential store, and a
 paid provider bills these questions. `KESTRAL_QUALIFY_DOCUMENTS` (a built
 Documents package) and `KESTRAL_QUALIFY_FILES` (its fixtures) add questions about
-attached documents.
+attached documents. The web research questions contact Wikipedia and arXiv; add
+`-- qualify/provider.spec.ts` to run only the everyday questions.
 
 The **Dictation qualification** workflow runs `scripts/qualify-dictation.mjs`
 when dictation code changes. It drives Chat dictation in Chromium through

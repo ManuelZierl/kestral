@@ -336,6 +336,8 @@
   const replyPhase = $derived(
     waitingForApproval
       ? "Waiting for approval"
+      : streamingReply?.workingApp
+        ? `Using ${appName(streamingReply.workingApp)}`
       : streamingReply?.text
         ? "Writing the reply"
         : streamingReply?.reasoning
@@ -567,7 +569,7 @@
     }
   }
 
-  function engineName(appId: string): string {
+  function appName(appId: string): string {
     return $apps.find((app) => app.manifest.app_id === appId)?.manifest.display_name ?? appId;
   }
 
@@ -1782,7 +1784,7 @@
         {#if $activeChatThread?.identity_id}
           {#if activeIdentity}
             <p class="pinned-setup">
-              {activeIdentity.display_name} always uses {engineName(activeIdentity.agent_app_id)} with {activeIdentity.profile_id}.
+              {activeIdentity.display_name} always uses {appName(activeIdentity.agent_app_id)} with {activeIdentity.profile_id}.
             </p>
           {/if}
         {:else if availableModelProfiles.length > 0 || $activeChatThread?.model_profile_receipt}

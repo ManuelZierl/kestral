@@ -27,6 +27,15 @@ impl PreparedChatInvocation {
         matches!(self.kind, ChatInvocationKind::AgentRun)
     }
 
+    /// The app a tool call goes to. The model provider and an agent engine are
+    /// the reply itself.
+    pub fn tool_provider(&self) -> Option<&AppId> {
+        match &self.kind {
+            ChatInvocationKind::ToolCall(call) => Some(&call.capability.provider),
+            ChatInvocationKind::AgentRun | ChatInvocationKind::LlmGenerate => None,
+        }
+    }
+
     pub fn uses_system_prompt(&self) -> bool {
         matches!(
             self.kind,

@@ -547,8 +547,8 @@ that provider's terms decide what happens to it.
 The [Web Search app](https://github.com/ManuelZierl/kestral/tree/main/apps/web-search)
 searches English Wikipedia articles, Stack Overflow questions, or the general
 web through a [SearXNG](https://docs.searxng.org/) instance you choose or the
-[Brave Search API](https://brave.com/search/api/), and can read the text of a
-page a search returned. It is not a crawler. On the host,
+[Brave Search API](https://brave.com/search/api/). It reads the pages it finds
+and the public addresses you name, PDFs included. It is not a crawler. On the host,
 install Node.js 22. In **Apps → Install an app → Public Git URL**, enter
 `https://github.com/ManuelZierl/kestral/tree/main/apps/web-search`. This unsigned network backend runs
 **unsandboxed** and requires the host's unsafe native backend opt-in. Review
@@ -565,6 +565,10 @@ limits**, then select **Save**. Chat and the model cannot change it.
 | **Time limit in seconds** | Limit for one search or page read | 10, from 1 to 30 |
 | **Response size limit in KiB** | Most data one search or page read downloads. A larger search response fails; a larger page is read up to this point. | 512, from 16 to 2048 |
 | **Page text limit in characters** | Most page text one read keeps | 6000, from 500 to 20000 |
+| **PDF size limit in MiB** | A larger PDF is refused, because half a PDF cannot be read. | 10, from 1 to 30 |
+| **Pages read per research** | Most pages one research run reads | 4, from 1 to 8 |
+| **Time limit per research in seconds** | A run then returns what it has read so far. | 45, from 10 to 55 |
+| **Page text per research in characters** | How much page text one run may give the model, shared between the pages | 16000, from 2000 to 40000. If a local model without a graphics card runs into the 120-second limit, try 5000. |
 
 The `brave` service needs your own API key. Enter it under
 **brave-search credentials** in the same settings and select **Save key**.
@@ -574,6 +578,24 @@ never after a redirect. Brave may charge for requests. Its
 [standard terms](https://api-dashboard.search.brave.com/terms-of-service) do not
 allow storing search results, and Kestral keeps results as artifacts, so use a
 plan with storage rights or choose another service.
+
+With a tool-capable model, ask for example “Research on the web how deep Lake
+Baikal is and cite your sources” or “Summarize https://arxiv.org/pdf/1706.03762”.
+Chat then asks once for the whole **Web research** run and shows every search and
+address that would be sent. After **Allow once** the app
+
+1. runs up to four searches with the service you selected,
+2. reads the addresses you named and then the best results, up to the limit of
+   pages. If one cannot be read, the next result takes its place,
+3. gives the model the passages that fit your question, with page numbers for a
+   PDF. The question itself goes to
+   no website when the run names searches or addresses. If it names neither, the
+   question is the search.
+
+You approve the searches, not each result page: the app contacts the sites the
+search service returned. If you want to approve every page yourself, deny
+**Web research** and use the separate **Web search** and **Web fetch** actions
+described below. Another run needs another approval.
 
 Open **Web Search → Search** to submit a public query directly, or **Read a
 result** with the exact URL of a source an earlier search returned. To let
@@ -592,19 +614,25 @@ excerpts and page text, which are untrusted and may contain misleading
 instructions. Wikipedia, Stack Overflow and Brave Search are contacted only
 through their fixed HTTPS APIs. The SearXNG address is your own configuration: it may be on
 your local network, and query text cannot change it. Search redirects are
-refused. Pages are read only over HTTPS from public addresses, only when a
-search since Web Search last started returned that exact URL, and follow at
-most three redirects within the same site. When a page marks its main content,
+refused. Pages are read only over HTTPS from public addresses and follow at most
+three redirects within the same site, for example from `example.org` to
+`www.example.org`. A redirect to another site is not followed; the answer names
+its address, so you can ask for that one. **Web fetch** reads only a URL that a
+search returned since Web Search last started. Sign-in pages, paywalls, pages
+that need JavaScript and scanned PDFs cannot be read. When a page marks its main content,
 its menus, sidebars and footers are left out of the text. Each excerpt is limited to 900
 characters. Cancellation cannot recall an already transmitted query. Network
 errors, rate limits, invalid settings and missing tools do not produce
 evidence, and neither does a missing or refused Brave key.
 
-**Retrieved sources** shows provider-supplied excerpts, authors, timestamps
-and links from search and page artifacts attached to that reply. Matching
-`[src:…]` markers link to those sources. A match does not establish that the
-source supports the answer. Search and page artifacts persist with the
-workspace.
+Numbers such as [1] in the answer link to the source. **[unmatched source]** marks
+a citation that belongs to nothing retrieved for this reply; do not rely on it.
+**Retrieved sources** lists the sources with the passage that fits best, the date
+the page gives for itself and, for pages that were read, **Text the model
+received**. **Not available** lists searches without results and pages that could
+not be read, with the reason. A citation does not establish that the source
+supports the statement: open the text and check. Search and page artifacts
+persist with the workspace.
 
 ### Search local documents
 

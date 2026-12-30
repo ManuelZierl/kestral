@@ -1533,7 +1533,8 @@ export interface SendChatMessageResult {
 }
 
 export interface ChatStreamEvent {
-  kind: "llm-stream-start" | "llm-stream-delta";
+  /** `app-call`: the model waits for the app whose ID is the content. */
+  kind: "llm-stream-start" | "llm-stream-delta" | "app-call";
   content: string;
   reasoning: string;
 }
@@ -1602,7 +1603,7 @@ export const sendChatMessage = (
   onStream,
 );
 export type ChatRequestStatus =
-  | { state: "running"; text: string; reasoning: string }
+  | { state: "running"; text: string; reasoning: string; working_app: string | null }
   | { state: "completed" }
   | { state: "interrupted" }
   | { state: "unknown" };

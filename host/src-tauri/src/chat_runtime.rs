@@ -297,6 +297,9 @@ impl PartialReply {
         if event.kind == ChatStreamEventKind::LlmStreamStart {
             *self = Self::default();
         }
+        if event.kind == ChatStreamEventKind::AppCall {
+            return;
+        }
         self.text.push_str(&event.content);
         self.reasoning.push_str(&event.reasoning);
     }
@@ -533,6 +536,13 @@ async fn execute_chat_session(
                     .prepared
                     .take()
                     .expect("chat invocation token is present");
+                if let Some(app_id) = invocation.tool_provider() {
+                    on_event(ChatStreamEvent {
+                        kind: ChatStreamEventKind::AppCall,
+                        content: app_id.to_string(),
+                        reasoning: String::new(),
+                    });
+                }
                 let on_event = Arc::clone(&on_event);
                 let progress = app_host_kernel::ProgressReporter::new(move |value| {
                     let Some(Ok(kind)) = value

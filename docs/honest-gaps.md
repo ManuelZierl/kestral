@@ -114,11 +114,26 @@ hidden fallback behavior.
   Brave's documentation and has not been qualified with a paid key. Brave's
   standard terms do not allow storing results, while Kestral keeps every
   search result as an artifact.
+- Web Search cannot sign in, run JavaScript, read scanned PDFs or reach hosts
+  that have only an IPv6 address, and it does not check robots.txt or the terms of
+  a site. It chooses passages by words, so a page that answers in other words can
+  lose its best passage. In a small check with Wikipedia and one arXiv paper, the
+  text given to the model held all 18 expected facts of 12 questions at the
+  default budget, and 15 at 6,000 characters. Dates come from the page itself and
+  are often missing.
+- The same 2B model used **Web research** unreliably in the real Chat page. Of
+  four tries to summarize a PDF address, two sent the address, one left it out and
+  one answered from memory without a tool. It read a 16,000-character result too
+  slowly on four CPU cores to answer within the 120-second limit. Only small
+  local models were tried.
+- One **Web research** approval covers pages that are chosen only afterwards, from
+  the results of the approved searches. Those sites learn the address of the host.
 - Local-only content can reach a search service through model-written query
   text. The cloud attachment egress check covers artifact resources, not the
   text a model writes into a capability input with data scope `none`, so a
-  query such as Web Search's `web.search` can carry anything the model saw.
-  Only the per-use `requires-approval` review of each query protects it.
+  query or address given to Web Search's `web.search` or `web.research` can carry
+  anything the model saw. Only the per-use `requires-approval` review of each call
+  protects it.
 - The Hindsight Memory app (`apps/hindsight-memory`) binds each
   namespace to Chat or one named identity, and its memory tools require an
   exact `memory-ns:<namespace>` grant held by that principal. Its dashboard

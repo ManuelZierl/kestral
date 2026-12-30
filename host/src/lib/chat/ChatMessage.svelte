@@ -10,7 +10,8 @@
   import { renderMarkdown } from "$lib/chat/markdown";
   import { chatRemedy } from "$lib/chat/chatRemedy";
   import { openAppPermissions, openAppSettings } from "$lib/stores/navigation";
-  import { documentSources, linkSources, searchSources } from "$lib/chat/searchSources";
+  import RetrievedSources from "$lib/chat/RetrievedSources.svelte";
+  import { documentSources, linkSources, searchSources, unreadSources } from "$lib/chat/searchSources";
   import ChatExtensionSlot from "$lib/chat/ChatExtensionSlot.svelte";
   import {
     MAX_TEXT_COMMENT_CHARACTERS,
@@ -114,7 +115,9 @@
     readingObservation,
   }: Props = $props();
 
-  const sources = $derived($artifactsLoaded ? searchSources(message, $artifacts) : []);
+  const sources = $derived($artifactsLoaded ? searchSources(message, $artifacts) : null);
+  const unread = $derived($artifactsLoaded ? unreadSources(message, $artifacts) : []);
+  const withSources = (html: string) => (sources ? linkSources(html, sources) : html);
   const documents = $derived($artifactsLoaded ? documentSources(message, $artifacts) : []);
   const artifactCards = $derived(
     chatArtifactCards(message, $artifactsLoaded, $artifacts, showMetadata),
@@ -577,13 +580,12 @@
           </p>
         {:else if annotators.length > 0 && parts.length > 0}
           <div class="text markdown" bind:this={messageBody} use:trackTextSelection>
-            {@html linkSources(
+            {@html withSources(
               renderMarkdownWithMarks(message.text, renderedMarkRanges(annotators, parts, partOffsets)),
-              sources,
             )}
           </div>
         {:else}
-          <div class="text markdown">{@html linkSources(renderMarkdown(message.text), sources)}</div>
+          <div class="text markdown">{@html withSources(renderMarkdown(message.text))}</div>
         {/if}
         {#if documents.length}
           <details class="search-sources">
@@ -598,18 +600,8 @@
             {/each}
           </details>
         {/if}
-        {#if sources.length}
-          <details class="search-sources">
-            <summary>Retrieved sources ({sources.length})</summary>
-            {#each sources as source (source.id)}
-              <p>
-                <a href={source.url} target="_blank" rel="noreferrer noopener">{source.title}</a>
-                · {new URL(source.url).hostname} · {source.author}
-                <br />{source.excerpt}
-                <br /><small>[src:{source.id}] · {source.provider} · {source.retrieved_at}</small>
-              </p>
-            {/each}
-          </details>
+        {#if sources?.length || unread.length}
+          <RetrievedSources sources={sources ?? []} {unread} />
         {/if}
         {/if}
         {#if presentationActive}
@@ -847,9 +839,6 @@
     cursor: pointer;
     min-height: 1.5rem;
   }
-  .search-sources a {
-    color: var(--color-text);
-  }
   .entry {
     display: flex;
     gap: 0.85rem;
@@ -975,6 +964,16 @@
     display: flex;
     flex-direction: column;
     gap: 0.25rem;
+  }
+  .markdown :global(.citation) {
+    font-size: 0;
+  }
+  .markdown :global(.citation::before) {
+    content: attr(data-label);
+    font-size: 0.85rem;
+  }
+  .markdown :global(.citation.unmatched::before) {
+    color: var(--color-warning-text);
   }
   .markdown :global(a) {
     color: var(--color-accent);
