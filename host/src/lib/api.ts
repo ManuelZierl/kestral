@@ -32,6 +32,15 @@ import type {
   SurfaceFileRequest,
   SurfaceFileResource,
   SurfaceFileStatus,
+  ChatImportOmissions,
+  ChatImportOrigin,
+  ChatImportPart,
+  ChatImportRequest,
+  ChatImportResult,
+  ChatImportSource,
+  ChatImportUndone,
+  ChatImportView,
+  ChatMessageOrigin,
 } from "./hostContract";
 
 // Bundled app adapters may use the same typed host transport without
@@ -64,6 +73,15 @@ export type {
   SurfaceFileRequest,
   SurfaceFileResource,
   SurfaceFileStatus,
+  ChatImportOmissions,
+  ChatImportOrigin,
+  ChatImportPart,
+  ChatImportRequest,
+  ChatImportResult,
+  ChatImportSource,
+  ChatImportUndone,
+  ChatImportView,
+  ChatMessageOrigin,
 } from "./hostContract";
 
 export type JsonValue =
@@ -1297,6 +1315,8 @@ export interface ChatMessageView {
    * only while a message is still pending.
    */
   completed_at: string | null;
+  /** Set for a message written in another assistant. */
+  imported?: ChatMessageOrigin;
 }
 
 export interface ChatThread {
@@ -1306,6 +1326,8 @@ export interface ChatThread {
   title: string;
   created_at: string;
   updated_at: string;
+  /** Set for a thread taken over from another assistant. */
+  imported?: ChatImportOrigin;
   messages: ChatMessageView[];
   prompt_receipts?: Record<string, ChatCompositionReceipt>;
   contributions?: ChatContribution[];
@@ -1559,6 +1581,10 @@ export const importPortableProfile = (archivePath: string, target: PortableImpor
   invoke<PortableImportResult>("import_portable_profile", { archivePath, target });
 export const getPortableRecoveryStatus = () =>
   invoke<PortableRecoveryStatus | null>("get_portable_recovery_status");
+export const putChatImportPart = (part: ChatImportPart) => invoke<void>("put_chat_import_part", { part });
+export const finishChatImport = (request: ChatImportRequest) => invoke<ChatImportResult>("finish_chat_import", { request });
+export const listChatImports = () => invoke<ChatImportView[]>("list_chat_imports");
+export const undoChatImport = (importId: string) => invoke<ChatImportUndone>("undo_chat_import", { importId });
 export const searchChats = (search: ChatSearch) => invoke<ChatSearchPage>("search_chats", { search });
 export const listChatThreads = () => invoke<ChatThreadSummary[]>("list_chat_threads");
 export const listIdentities = () => invoke<Identity[]>("list_identities");

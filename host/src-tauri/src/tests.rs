@@ -1171,6 +1171,7 @@ fn build_assistant_messages_prepends_tool_status_hint() {
     };
     let hint = crate::chat_store::ChatMessage {
         attachments: vec![],
+        imported: None,
         message_id: String::new(),
         role: ChatMessageRole::ToolStatus,
         text: "restore permission".into(),

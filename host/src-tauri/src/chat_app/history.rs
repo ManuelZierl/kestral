@@ -80,6 +80,15 @@ fn is_partial_reply(transcript: &[ChatMessage], index: usize) -> bool {
     })
 }
 
+/// A message written in another assistant, whose files are not in Kestral.
+fn with_missing_files(text: &str, names: &[String]) -> String {
+    if names.is_empty() {
+        return text.into();
+    }
+    let note = format!("[Files that are no longer available: {}]", names.join(", "));
+    format!("{text}\n\n{note}").trim_start().into()
+}
+
 fn history_message(view: &ChatMessage, partial_reply: bool) -> Option<LlmChatMessage> {
     let plain = |role: &str, content: String| LlmChatMessage {
         role: role.into(),
@@ -89,6 +98,15 @@ fn history_message(view: &ChatMessage, partial_reply: bool) -> Option<LlmChatMes
         tool_call_id: None,
         name: None,
     };
+    if let Some(origin) = &view.imported {
+        let text = with_missing_files(&view.text, &origin.attachments);
+        let role = match view.role {
+            ChatMessageRole::User => "user",
+            ChatMessageRole::Assistant => "assistant",
+            ChatMessageRole::System | ChatMessageRole::ToolStatus => return None,
+        };
+        return (!text.is_empty()).then(|| plain(role, text));
+    }
     let text = view.text.trim();
     if text.is_empty() && view.attachments.is_empty() {
         return None;

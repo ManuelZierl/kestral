@@ -174,7 +174,7 @@ fn a_large_history_is_searched_quickly() {
     let (store, _) = store(&[&text]);
     let mut thread = store.threads()[0].clone();
     let message = thread.stored_messages()[0].clone();
-    thread.set_messages_for_test(vec![message; 50_000]);
+    thread.set_messages(vec![message; 50_000]);
     let started = std::time::Instant::now();
     search(&[thread], &query("nichtvorhanden")).unwrap();
     println!(

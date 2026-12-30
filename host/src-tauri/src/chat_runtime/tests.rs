@@ -223,6 +223,7 @@ fn a_cancelled_reply_keeps_the_streamed_text_and_says_it_is_incomplete() {
 
     let explanation = ChatMessage {
         attachments: vec![],
+        imported: None,
         message_id: String::new(),
         role: ChatMessageRole::Assistant,
         status: Some(ChatMessageStatus::Cancelled),

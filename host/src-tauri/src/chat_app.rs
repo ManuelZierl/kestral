@@ -1202,6 +1202,7 @@ fn handle_message_with_history(
 fn rejected_tool_call_note(label: &str, detail: &str, run_id: RunId) -> ChatMessage {
     ChatMessage {
         attachments: vec![],
+        imported: None,
         message_id: String::new(),
         role: ChatMessageRole::ToolStatus,
         reasoning: None,

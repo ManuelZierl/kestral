@@ -1710,6 +1710,7 @@ fn conversation_history_filters_ui_records_and_caps_length() {
 
     let message = |role: ChatMessageRole, status: ChatMessageStatus, text: &str| ChatMessage {
         attachments: vec![],
+        imported: None,
         message_id: String::new(),
         role,
         text: text.into(),
@@ -1815,6 +1816,7 @@ fn conversation_history_replays_successful_tool_provenance() {
     let transcript = vec![
         ChatMessage {
             attachments: vec![],
+            imported: None,
             message_id: "tool-1".into(),
             role: ChatMessageRole::ToolStatus,
             text: "Used com.example.thread-index / query.".into(),
@@ -1828,6 +1830,7 @@ fn conversation_history_replays_successful_tool_provenance() {
         },
         ChatMessage {
             attachments: vec![],
+            imported: None,
             message_id: "assistant-1".into(),
             role: ChatMessageRole::Assistant,
             text: "You read only the marked sentence.".into(),

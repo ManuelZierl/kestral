@@ -260,6 +260,7 @@ kernel/
 │   │   │   ├── chat_runtime.rs  # drives a chat send through the phased action path off the kernel lock; planning.rs plans it first, recall.rs and documents.rs ask apps for context
 │   │   │   ├── chat_threads.rs  # changes to stored threads (attach, profile, engine, delete) + their change events
 │   │   │   ├── chat_search.rs   # finds messages by their words, without an index
+│   │   │   ├── chat_import.rs   # chats taken over from ChatGPT and Claude; the page reads the export file
 │   │   │   ├── chat_store.rs    # persistent chat threads (JSON on disk)
 │   │   │   ├── chat_documents.rs    # documents in Chat messages: upload, hand-over to a document app, removal
 │   │   │   ├── chat_attachments.rs  # images in Chat messages: upload, checks, references, bytes for the model call

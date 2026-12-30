@@ -206,6 +206,11 @@ export interface HostCommands {
     args: { destination: string; replaceExisting?: boolean | null };
     result: PortableExportResult;
   };
+  finish_chat_import: {
+    args: { request: ChatImportRequest };
+    result: ChatImportResult;
+    refreshes: ["chat"];
+  };
   get_active_kestral_profile: {
     args: {};
     result: ProfileView;
@@ -351,6 +356,10 @@ export interface HostCommands {
     args: {};
     result: ChatAgentEngineView[];
   };
+  list_chat_imports: {
+    args: {};
+    result: ChatImportView[];
+  };
   list_chat_model_profiles: {
     args: {};
     result: ChatModelProfileView[];
@@ -476,6 +485,10 @@ export interface HostCommands {
     args: { threadId: string; uploadId: string; part: ChatImagePart };
     result: ChatImageUpload;
     refreshes: ["chat"];
+  };
+  put_chat_import_part: {
+    args: { part: ChatImportPart };
+    result: void;
   };
   put_mcp_http_auth_secret: {
     args: { serverId: string; value: string };
@@ -705,6 +718,11 @@ export interface HostCommands {
     args: { request: TrustKeyRequest };
     result: TrustRecord[];
     refreshes: ["publisher-trust"];
+  };
+  undo_chat_import: {
+    args: { importId: string };
+    result: ChatImportUndone;
+    refreshes: ["chat"];
   };
   uninstall_app: {
     args: { appId: string; purgeSecrets: boolean; purgeData: boolean };
@@ -1181,6 +1199,58 @@ export interface ChatImageUpload {
   thread: ChatThread | null;
 }
 
+export interface ChatImportOmissions {
+  other_versions: number;
+  tool_steps: number;
+  other: number;
+}
+
+export interface ChatImportOrigin {
+  import_id: string;
+  source: ChatImportSource;
+  source_id: string;
+  file_name: string;
+  imported_at: string;
+  message_count: number;
+  last_message_id: string;
+  omitted: ChatImportOmissions;
+}
+
+export interface ChatImportPart {
+  import_id: string;
+  index: number;
+  text: string;
+}
+
+export interface ChatImportRequest {
+  import_id: string;
+  source: ChatImportSource;
+  file_name: string;
+  identity_id?: string | null;
+}
+
+export interface ChatImportResult {
+  added: number;
+  already_there: number;
+}
+
+export type ChatImportSource =
+  | "chatgpt"
+  | "claude";
+
+export interface ChatImportUndone {
+  deleted: number;
+  kept: number;
+}
+
+export interface ChatImportView {
+  import_id: string;
+  source: ChatImportSource;
+  file_name: string;
+  imported_at: string;
+  chats: ImportedChatView[];
+}
+
 export interface ChatInjectedContext {
   source_app_id: string;
   source_app_version: string;
@@ -1229,6 +1299,12 @@ export interface ChatMessage {
   client_request_id: string | null;
   created_at: string;
   completed_at: string | null;
+  imported?: ChatMessageOrigin;
+}
+
+export interface ChatMessageOrigin {
+  source_id: string;
+  attachments: string[];
 }
 
 export type ChatMessageRole =
@@ -1464,6 +1540,7 @@ export interface ChatThread {
   created_at: string;
   updated_at: string;
   identity_id: string | null;
+  imported?: ChatImportOrigin;
   messages: ChatMessage[];
   prompt_receipts: Record<string, ChatCompositionReceipt>;
   contributions: ChatContribution[];
@@ -1805,6 +1882,13 @@ export type ImageInput =
   | "supported"
   | "unsupported"
   | "unknown";
+
+export interface ImportedChatView {
+  source_id: string;
+  message_count: number;
+  last_message_id: string;
+  continued: boolean;
+}
 
 export type Initiator =
   | { kind: "surface-action"; app_id: string; surface: string }

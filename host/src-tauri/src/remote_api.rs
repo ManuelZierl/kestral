@@ -478,6 +478,19 @@ async fn dispatch(
             )
         }
         "list_chat_threads" => done!(crate::list_chat_threads(state!())),
+        "put_chat_import_part" => {
+            done!(crate::put_chat_import_part(
+                state!(),
+                argument(&arguments, "part")?
+            ))
+        }
+        "finish_chat_import" => {
+            done!(crate::finish_chat_import(state!(), argument(&arguments, "request")?).await)
+        }
+        "list_chat_imports" => done!(crate::list_chat_imports(state!())),
+        "undo_chat_import" => {
+            done!(crate::undo_chat_import(state!(), argument(&arguments, "importId")?).await)
+        }
         "search_chats" => {
             done!(crate::search_chats(state!(), argument(&arguments, "search")?).await)
         }
@@ -1272,6 +1285,8 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         "create_chat_thread"
         | "rename_chat_thread"
         | "delete_chat_thread"
+        | "finish_chat_import"
+        | "undo_chat_import"
         | "attach_chat_artifact"
         | "set_chat_model_profile"
         | "set_chat_thread_profile"
@@ -1394,6 +1409,8 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "list_chat_profiles"
         | "list_chat_threads"
         | "search_chats"
+        | "put_chat_import_part"
+        | "list_chat_imports"
         | "list_connector_configs"
         | "list_file_resources"
         | "list_grants"

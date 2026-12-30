@@ -20,6 +20,7 @@ use sha2::Digest;
 use crate::agent_worker::KernelInvokerClient;
 use crate::chat_app;
 use crate::chat_attachments::{ImageUploads, ModelImages};
+use crate::chat_import::ImportUploads;
 use crate::chat_operations::{Admission, ChatOperations};
 use crate::chat_store::{
     AuthorizedChatInjectedContext, ChatAttachment, ChatCompositionReceipt, ChatContribution,
@@ -45,6 +46,7 @@ pub(crate) struct ChatHost {
     pub(crate) identities: Arc<Mutex<identities::Store>>,
     pub(crate) files: StoredFiles,
     pub(crate) image_uploads: ImageUploads,
+    pub(crate) chat_imports: ImportUploads,
     pub(crate) model_images: ModelImages,
     pub(crate) app_files: Arc<SurfaceFiles>,
 }
@@ -254,6 +256,7 @@ pub(crate) async fn send_chat_message_with_progress(
             };
             let mut responses = vec![ChatMessage {
                 attachments: vec![],
+                imported: None,
                 message_id: String::new(),
                 role: ChatMessageRole::Assistant,
                 status: Some(status),
@@ -778,6 +781,7 @@ pub(crate) fn build_assistant_messages(
     let truncated = reply.truncated;
     let assistant = ChatMessage {
         attachments: vec![],
+        imported: None,
         message_id: String::new(),
         role: ChatMessageRole::Assistant,
         status: Some(status),
@@ -809,6 +813,7 @@ pub(crate) fn build_assistant_messages(
     if truncated {
         messages.push(ChatMessage {
             attachments: vec![],
+            imported: None,
             message_id: String::new(),
             role: ChatMessageRole::System,
             status: Some(ChatMessageStatus::Completed),
@@ -910,6 +915,7 @@ pub(crate) fn tool_feedback(records: &[LedgerRecord], root_run_id: &str) -> Vec<
             {
                 messages.push(ChatMessage {
                     attachments: vec![],
+                    imported: None,
                     message_id: String::new(),
                     role: ChatMessageRole::ToolStatus,
                     reasoning: None,
@@ -935,6 +941,7 @@ pub(crate) fn tool_feedback(records: &[LedgerRecord], root_run_id: &str) -> Vec<
                 ..
             } if is_model_visible_tool(capability) => messages.push(ChatMessage {
                 attachments: vec![],
+                imported: None,
                 message_id: String::new(),
                 role: ChatMessageRole::ToolStatus,
                 reasoning: None,
@@ -962,6 +969,7 @@ pub(crate) fn tool_feedback(records: &[LedgerRecord], root_run_id: &str) -> Vec<
                 ..
             } if is_model_visible_tool(capability) => messages.push(ChatMessage {
                 attachments: vec![],
+                imported: None,
                 message_id: String::new(),
                 role: ChatMessageRole::ToolStatus,
                 reasoning: None,
@@ -982,6 +990,7 @@ pub(crate) fn tool_feedback(records: &[LedgerRecord], root_run_id: &str) -> Vec<
                 capability, error, ..
             } if is_model_visible_tool(capability) => messages.push(ChatMessage {
                 attachments: vec![],
+                imported: None,
                 message_id: String::new(),
                 role: ChatMessageRole::ToolStatus,
                 reasoning: None,

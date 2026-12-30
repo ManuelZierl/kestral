@@ -630,6 +630,9 @@
           </button>
         {/if}
       {:else}
+        {#if message.imported?.attachments.length}
+          <p class="left-behind">Not imported: {message.imported.attachments.join(", ")}</p>
+        {/if}
         {#if message.attachments?.length}
           <div class="attachments">
             {#each imagesOf(message.attachments) as image (image.sha256)}
@@ -848,6 +851,12 @@
     display: flex;
     flex-wrap: wrap;
     gap: 0.5rem;
+  }
+  .left-behind {
+    margin: 0 0 0.4rem;
+    font-size: 0.82rem;
+    color: var(--color-text-muted);
+    overflow-wrap: anywhere;
   }
   .attachments + .text {
     margin-top: 0.6rem;

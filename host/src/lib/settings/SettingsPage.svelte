@@ -9,6 +9,7 @@
   import AppDataBackupSettings from "$lib/settings/AppDataBackupSettings.svelte";
   import GrantPolicyEditor from "$lib/settings/GrantPolicyEditor.svelte";
   import FileResourcesSettings from "$lib/settings/FileResourcesSettings.svelte";
+  import ChatImport from "$lib/chat/import/ChatImport.svelte";
   import ChatPromptSettings from "$lib/settings/ChatPromptSettings.svelte";
   import PackageTrustSettings from "$lib/settings/PackageTrustSettings.svelte";
   import PortableTransfer from "$lib/settings/PortableTransfer.svelte";
@@ -204,6 +205,7 @@
     >
       <ChatPromptSettings />
     </div>
+    <ChatImport />
   </section>
   {:else if $settingsSection === "profiles"}
   <section class="group">

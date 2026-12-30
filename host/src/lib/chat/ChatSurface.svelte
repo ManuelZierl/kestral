@@ -55,6 +55,8 @@
   import { appConfigEntry, hostConfig } from "$lib/stores/config";
   import { openAppPermissions, openAppSettings } from "$lib/stores/navigation";
   import { grantsRevision } from "$lib/stores/grants";
+  import { omissionText, SOURCE_NAMES } from "$lib/chat/import/origin";
+  import { foldText } from "$lib/textFold";
   import ChatSearchResults from "$lib/chat/ChatSearchResults.svelte";
   import { clearSearchMarks, markWords } from "$lib/chat/searchMarks";
   import ModelAccessBadge from "$lib/identities/ModelAccessBadge.svelte";
@@ -213,6 +215,7 @@
   // Name the engine that was sent the message, from the receipt the host stored with it.
   function replyAuthor(messages: ChatMessageView[], index: number): string | null {
     if (messages[index]?.role !== "assistant") return null;
+    if (messages[index].imported && $activeChatThread?.imported) return SOURCE_NAMES[$activeChatThread.imported.source];
     for (let previous = index - 1; previous >= 0; previous -= 1) {
       if (messages[previous].role !== "user") continue;
       const appId = receiptFor(messages[previous])?.agent_engine_ref?.split("/")[0];
@@ -1134,13 +1137,15 @@
     }
   }
 
+  const importDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+
   let threadQuery = $state("");
   let allTitlesShown = $state(false);
   const TITLES_SHOWN = 5;
   const searching = $derived(threadQuery.trim() !== "");
   const titleMatches = $derived(
     $chatThreads
-      .filter((thread) => thread.title.toLocaleLowerCase().includes(threadQuery.trim().toLocaleLowerCase()))
+      .filter((thread) => foldText(thread.title).includes(foldText(threadQuery.trim())))
       .toSorted((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at)),
   );
   // Found messages are listed below the titles and must stay in reach.
@@ -1588,6 +1593,13 @@
         {:else}
           <div class="sr-only" role="status">{replyAnnouncement}</div>
           <div class="messages">
+            {#if $activeChatThread?.imported}
+              {@const origin = $activeChatThread.imported}
+              {@const leftBehind = omissionText(origin.omitted)}
+              <p class="import-note">
+                Imported from {SOURCE_NAMES[origin.source]} on {importDate.format(new Date(origin.imported_at))}.{leftBehind ? ` Not taken over: ${leftBehind}.` : ""}
+              </p>
+            {/if}
             {#each ($activeChatThread?.messages ?? []) as message, messageIndex (message.id)}
               {#if (showMetadata || message.role !== "tool-status") && !isIncompleteReplyNote($activeChatThread?.messages ?? [], messageIndex)}
                 {@const note = incompleteReplyNote($activeChatThread?.messages ?? [], messageIndex)}
@@ -2491,6 +2503,11 @@
     overflow-y: auto;
     display: flex;
     flex-direction: column;
+  }
+  .import-note {
+    margin: 0;
+    font-size: 0.82rem;
+    color: var(--color-text-muted);
   }
   .message-stack {
     min-width: 0;

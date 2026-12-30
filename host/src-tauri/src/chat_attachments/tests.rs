@@ -39,6 +39,7 @@ fn message(attachments: Vec<ChatAttachment>) -> ChatMessage {
         run_id: None,
         artifact_ids: vec![],
         attachments,
+        imported: None,
         status: Some(ChatMessageStatus::Completed),
         created_at: "2026-08-02T10:00:00Z".into(),
         client_request_id: None,

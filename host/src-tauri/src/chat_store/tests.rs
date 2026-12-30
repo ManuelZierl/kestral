@@ -226,6 +226,7 @@ fn prompt_receipt_is_recorded_for_the_exact_request_and_survives_reload() {
             "request-1",
             vec![ChatMessage {
                 attachments: vec![],
+                imported: None,
                 message_id: String::new(),
                 role: ChatMessageRole::Assistant,
                 text: "done".into(),
@@ -341,6 +342,7 @@ fn request_lifecycle_rejects_content_mismatch_and_completes_atomically() {
             "request-1",
             vec![ChatMessage {
                 attachments: vec![],
+                imported: None,
                 message_id: String::new(),
                 role: ChatMessageRole::Assistant,
                 text: "done".into(),

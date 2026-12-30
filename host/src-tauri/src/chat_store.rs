@@ -268,6 +268,51 @@ pub struct ChatMessage {
     pub created_at: String,
     #[serde(deserialize_with = "deserialize_required_option")]
     pub completed_at: Option<String>,
+    /// Set for a message written in another assistant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported: Option<ChatMessageOrigin>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatMessageOrigin {
+    pub source_id: String,
+    /// Names of files that stayed behind.
+    pub attachments: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ChatImportSource {
+    Chatgpt,
+    Claude,
+}
+
+/// Where an imported thread comes from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatImportOrigin {
+    /// The same for all threads added in one import.
+    pub import_id: String,
+    pub source: ChatImportSource,
+    pub source_id: String,
+    pub file_name: String,
+    pub imported_at: String,
+    /// The first messages of the thread, which came with the import.
+    pub message_count: usize,
+    pub last_message_id: String,
+    pub omitted: ChatImportOmissions,
+}
+
+/// Messages of the source that are not in the thread.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatImportOmissions {
+    /// Of versions that were not shown any more after an edit or a new answer.
+    pub other_versions: usize,
+    pub tool_steps: usize,
+    /// Instructions, reasoning and content Kestral does not know.
+    pub other: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -478,6 +523,8 @@ pub struct ChatThread {
     pub updated_at: String,
     #[serde(default)]
     pub identity_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported: Option<ChatImportOrigin>,
     messages: Vec<ChatMessage>,
     pub prompt_receipts: BTreeMap<String, ChatCompositionReceipt>,
     pub contributions: Vec<ChatContribution>,
@@ -835,8 +882,19 @@ impl ChatStore {
         engine_ref: Option<String>,
         engine_receipt: Option<ChatAgentEngineReceipt>,
     ) -> Result<ChatThread, String> {
+        let thread = self.new_thread(engine_ref.zip(engine_receipt));
+        self.document.threads.push(thread.clone());
+        Ok(thread)
+    }
+
+    /// An empty thread that is not in the store yet.
+    pub(crate) fn new_thread(
+        &self,
+        engine: Option<(String, ChatAgentEngineReceipt)>,
+    ) -> ChatThread {
         let now = now_iso();
-        let thread = ChatThread {
+        let (engine_ref, engine_receipt) = engine.unzip();
+        ChatThread {
             id: new_id("thread"),
             resource_id: new_id("chat-thread"),
             revision: 0,
@@ -844,6 +902,7 @@ impl ChatStore {
             created_at: now.clone(),
             updated_at: now,
             identity_id: None,
+            imported: None,
             messages: vec![],
             prompt_receipts: BTreeMap::new(),
             contributions: vec![],
@@ -857,9 +916,26 @@ impl ChatStore {
             chat_agent_engine_ref: engine_ref,
             chat_agent_engine_receipt: engine_receipt,
             chat_agent_engine_state: None,
-        };
-        self.document.threads.push(thread.clone());
-        Ok(thread)
+        }
+    }
+
+    /// Adds all of these threads or none.
+    pub(crate) fn add_threads(&mut self, threads: Vec<ChatThread>) -> Result<(), String> {
+        if threads.is_empty() {
+            return Ok(());
+        }
+        let mut candidate = self.document.clone();
+        candidate.threads.extend(threads);
+        self.commit(candidate)
+    }
+
+    pub(crate) fn delete_threads(&mut self, ids: &BTreeSet<String>) -> Result<(), String> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let mut candidate = self.document.clone();
+        candidate.threads.retain(|thread| !ids.contains(&thread.id));
+        self.commit(candidate)
     }
 
     pub fn bind_identity(
@@ -1332,6 +1408,7 @@ impl ChatStore {
                 run_id,
                 artifact_ids,
                 attachments: vec![],
+                imported: None,
                 status,
                 client_request_id: None,
                 created_at: now_iso(),
@@ -1370,6 +1447,7 @@ impl ChatStore {
                 run_id: None,
                 artifact_ids: vec![],
                 attachments,
+                imported: None,
                 status: Some(ChatMessageStatus::Pending),
                 client_request_id: Some(client_request_id),
                 created_at: now_iso(),
@@ -1561,9 +1639,16 @@ impl ChatThread {
             || !self.injected_context_tombstones.is_empty()
     }
 
-    #[cfg(test)]
-    pub(crate) fn set_messages_for_test(&mut self, messages: Vec<ChatMessage>) {
+    pub(crate) fn set_messages(&mut self, messages: Vec<ChatMessage>) {
         self.messages = messages;
+    }
+
+    /// Whether the owner has worked in an imported thread since the import.
+    pub(crate) fn is_continued(&self) -> bool {
+        let imported = self.imported.as_ref().map(|origin| origin.message_count);
+        self.messages.len() > imported.unwrap_or(0)
+            || !self.contributions.is_empty()
+            || !self.draft_attachments.is_empty()
     }
 
     pub(crate) fn stored_messages(&self) -> &[ChatMessage] {
@@ -1664,7 +1749,7 @@ pub fn title_from_first_message(message: &str) -> String {
     }
 }
 
-fn new_id(prefix: &str) -> String {
+pub(crate) fn new_id(prefix: &str) -> String {
     format!("{prefix}-{}", Uuid::new_v4())
 }
 

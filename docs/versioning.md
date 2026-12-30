@@ -289,6 +289,10 @@ read. Any other attached file is stored as SHA-256, name and size.
 Files that apps created are in `stored-files/artifacts/`, named the same way. The
 artifact holds name, type, size and SHA-256. A file that no artifact and no active
 Run refers to is deleted at startup and after a purge.
+An imported thread stores its source, source ID, file name, import ID and what was
+left out, and each of its messages the source ID and the names of files that stayed
+behind. Both are left out for all other threads, with the same effect on older
+versions as an attachment list.
 A composition receipt may also list what memory and document apps contributed to
 the message; the list is left out while it is empty, with the same effect on
 older versions.

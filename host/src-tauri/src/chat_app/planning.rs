@@ -540,6 +540,7 @@ pub(super) fn plain_llm_transcript(
 fn permission_hint_message() -> ChatMessage {
     ChatMessage {
         attachments: vec![],
+        imported: None,
         message_id: String::new(),
         role: ChatMessageRole::Assistant,
         text: "An installed Agent Engine is not currently available to Chat. Review Chat's agent.run permissions in Settings -> Permissions to restore delegated chat.".into(),

@@ -181,6 +181,38 @@ index and sends nothing to a model, so a deleted chat is gone from it at once.
 Tool activity, reasoning, attached files and artifacts are not searched, and
 apps and models cannot use this search.
 
+### Import chats from ChatGPT or Claude
+
+Ask ChatGPT or Claude for an export of your data. Then open **Settings → Chat →
+Import chats** and choose the ZIP file you received, or the `conversations.json`
+inside it. Kestral reads the file on the device you are using, also in a browser,
+and lists the chats in it. Only the ones you select are stored. You can choose
+the identity they act as.
+
+Imported chats are ordinary chats: they keep their title, dates and messages, can
+be searched, and you can continue them with any model. Nothing is sent to a model
+before you do. No tool runs again, and no permission comes with them.
+
+Some things stay behind, and Kestral counts them before the import and at the top
+of each chat:
+
+- answers and questions you replaced by editing or trying again,
+- steps in which the other assistant used a tool, and their results,
+- hidden instructions, such as custom instructions, and reasoning,
+- the content of images and files; their names stay.
+
+Documents that Claude wrote beside a chat are taken over as text in the chat.
+
+Importing the same file again adds only the chats that are not there yet, so an
+interrupted import can simply be repeated. A chat that has changed since is added
+as a second chat if you select it. **Undo import** deletes the chats of one import,
+except those you have continued. One import can hold up to 64 MB of text; for more,
+import in several steps.
+
+This differs from importing an export into
+[Hindsight Memory]({{ internal_link_prefix }}{% link hindsight-memory.md %}), which
+learns facts from it and creates no chats.
+
 ### Images in a message
 
 The **+** button beside the message box attaches images; on a phone it offers

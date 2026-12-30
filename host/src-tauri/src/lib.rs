@@ -28,6 +28,7 @@ mod atomic_json;
 pub mod chat_app;
 mod chat_attachments;
 mod chat_documents;
+mod chat_import;
 pub mod chat_model_profiles;
 mod chat_operations;
 mod chat_runtime;
@@ -1815,6 +1816,38 @@ fn list_chat_threads(host: HostState<'_>) -> Result<Vec<ChatThreadSummary>, Stri
 }
 
 #[tauri::command]
+fn put_chat_import_part(
+    host: HostState<'_>,
+    part: chat_import::ChatImportPart,
+) -> Result<(), String> {
+    host.chat
+        .chat_imports
+        .append(part, std::time::Instant::now())
+}
+
+#[tauri::command]
+async fn finish_chat_import(
+    host: HostState<'_>,
+    request: chat_import::ChatImportRequest,
+) -> Result<chat_import::ChatImportResult, String> {
+    chat_import::finish(&host.chat, request).await
+}
+
+#[tauri::command]
+fn list_chat_imports(host: HostState<'_>) -> Result<Vec<chat_import::ChatImportView>, String> {
+    host.chat.store().map(|store| chat_import::list(&store))
+}
+
+/// Delete the chats of one import, except those continued since.
+#[tauri::command]
+async fn undo_chat_import(
+    host: HostState<'_>,
+    import_id: String,
+) -> Result<chat_import::ChatImportUndone, String> {
+    chat_import::undo(&host.chat, import_id).await
+}
+
+#[tauri::command]
 async fn search_chats(
     host: HostState<'_>,
     search: chat_search::ChatSearch,
@@ -2699,6 +2732,7 @@ fn build_host_with_lock(
             identities: identity_store,
             files,
             image_uploads: Default::default(),
+            chat_imports: Default::default(),
             model_images: Default::default(),
             app_files: surface_files.clone(),
         }),
@@ -2977,6 +3011,10 @@ pub fn run() {
             list_trusted_notices,
             list_chat_threads,
             search_chats,
+            put_chat_import_part,
+            finish_chat_import,
+            list_chat_imports,
+            undo_chat_import,
             list_connector_configs,
             list_grants,
             list_mcp_servers,

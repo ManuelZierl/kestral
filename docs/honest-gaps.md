@@ -392,6 +392,11 @@ These limits apply to the optional Analysis app (`apps/analysis`).
 - An approved routine step must finish before the deadline shown in the inbox.
   A step allowed shortly before it can be cut off, and an external effect
   already started cannot be undone.
+- **Chat import** was tried with made-up conversations in the shape of ChatGPT and
+  Claude exports, not with a real export. The providers do not document the format
+  and can change it; a chat that cannot be read is named, not guessed. Search and
+  every new message work on one file with all chats. Writing such a file with 50 MB
+  of text took about 0.15 seconds in a measurement.
 
 ## Intentionally absent
 

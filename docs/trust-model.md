@@ -615,6 +615,12 @@ replacement makes stored text inert, and a later grant cannot revive it. This is
 the security boundary; the model is not asked to classify an untrusted block
 with trusted exceptions.
 
+Chats imported from another assistant are text without authority. The page takes
+the export apart without running or loading anything in it; the host accepts only
+messages of the person and the assistant, never system instructions or tool
+results, and adds no grant, Run or artifact. Their text does reach the model as
+history once the owner continues such a chat, like any earlier message.
+
 Authorized text is supplemental user-level input in a late, attributed message.
 The next visible user message wins conflicts. It cannot override the immutable
 host protocol, grant tools or permissions, or prove side effects, but it can
