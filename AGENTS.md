@@ -218,6 +218,7 @@ kernel/
 │   │   │   ├── stuff/      # artifact browser, provenance display ("Artifacts" tab)
 │   │   │   ├── settings/   # connector config, LLM provider settings, permissions editor
 │   │   │   ├── system/     # run ledger + trusted notices (read-only inspector, not product)
+│   │   │   ├── usage/      # Settings → Usage: totals, chart, budgets
 │   │   │   ├── grants/     # GrantTable (embedded in Settings → Permissions)
 │   │   │   ├── provenance/ # session-reference helpers linking chat to artifacts
 │   │   │   ├── design/     # colors.ts: the single source of truth for all frontend colors
@@ -258,6 +259,7 @@ kernel/
 │   │   │   ├── chat_app.rs      # Chat app: manifest, contracts; chat_app/planning.rs plans a request, session.rs executes it
 │   │   │   ├── approval_inbox.rs  # durable approvals for steps nested below an unattended routine Run
 │   │   │   ├── chat_runtime.rs  # drives a chat send through the phased action path off the kernel lock; planning.rs plans it first, recall.rs and documents.rs ask apps for context; long_chats.rs fits and summarizes earlier messages, sizes from chat_app/context_budget.rs
+│   │   │   ├── usage.rs         # what each model request used, and budgets per provider profile (SQLite)
 │   │   │   ├── model_facts.rs   # what a model takes: context window, reply length, images; asked once per run
 │   │   │   ├── chat_threads.rs  # changes to stored threads (attach, profile, engine, delete) + their change events
 │   │   │   ├── chat_search.rs   # finds messages by their words, without an index

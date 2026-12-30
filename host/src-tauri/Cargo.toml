@@ -22,7 +22,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-rusqlite = { version = "0.44", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"] }
 app-host-kernel = { path = "../../crates/kernel" }
 mcp-adapter = { path = "../../crates/mcp-adapter" }
 tauri = { version = "2", features = [] }

@@ -3,6 +3,8 @@
   import { about, exact, LONG_CHAT_MODES } from "$lib/chat/longChats";
   import { counted } from "$lib/plural";
   import { changeHistory } from "$lib/stores/chatThreads";
+  import { openUsage } from "$lib/stores/navigation";
+  import { budgetText, costText, requests, tokensText } from "$lib/usage/usageModel";
 
   interface Props {
     thread: ChatThread;
@@ -54,6 +56,18 @@
         : ""}.
     </p>
   {/if}
+
+  {#if context.usage.requests}
+    <p>
+      So far this chat used {tokensText(context.usage, context.usage.input + context.usage.output)} tokens in {requests(context.usage.requests)}{context.usage.cost > 0 ? ` and cost ${costText("per-use", context.usage).replace("At", "at")}` : ""}.
+      {#if context.usage.cost === 0 && context.usage.without_cost}The price is not known.{/if}
+    </p>
+  {/if}
+  {#if context.billing}
+    <p class="quiet">{context.billing === "per-use" ? "The selected provider bills per use." : context.billing === "subscription" ? "The selected provider counts this against your subscription. It does not tell Kestral how much is left." : "The selected model runs locally."}</p>
+  {/if}
+  {#if context.budget}<p class="quiet">Budget: {budgetText(context.budget).text}</p>{/if}
+  <button type="button" class="usage-link" onclick={openUsage}>Open Usage</button>
 
   <label>
     <span>When a chat gets long</span>
@@ -185,6 +199,9 @@
     -webkit-line-clamp: 2;
     line-clamp: 2;
     overflow-wrap: anywhere;
+  }
+  .usage-link {
+    justify-self: start;
   }
   button {
     min-height: 1.75rem;

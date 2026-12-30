@@ -601,6 +601,7 @@ pub(crate) async fn delete_thread(host: &Arc<ChatHost>, thread_id: String) -> Re
             .map_err(|_| "chat store lock poisoned".to_string())?;
         store.delete_thread(&thread_id)?;
     }
+    host.usage.unlink_thread(&thread_id);
     crate::chat_attachments::collect_unused(host).await;
     publish_chat_thread_change(host, resource_id, revision, AppDataChangeKind::Deleted).await;
     crate::chat_documents::forget_unused(host, &holder, attachments).await;

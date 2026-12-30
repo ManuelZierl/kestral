@@ -86,6 +86,7 @@ mod system_reset;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod test_app;
 mod tool_mapping;
+mod usage;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -167,6 +168,7 @@ pub(crate) struct Host {
     lifecycle: Arc<app_lifecycle::LifecycleHost>,
     kernel: Arc<Mutex<Kernel>>,
     config: Arc<Mutex<HostConfigService>>,
+    usage: Arc<usage::UsageStore>,
     chat_store: Arc<Mutex<ChatStore>>,
     chat_operations: Arc<chat_operations::ChatOperations>,
     microphone: Arc<microphone::MicrophoneGate>,
@@ -2053,6 +2055,58 @@ async fn get_chat_context(
     chat_runtime::long_chats::view(&host.chat, thread_id).await
 }
 
+/// Every configured model provider with who pays for it.
+fn usage_profiles(host: &Host) -> Result<Vec<usage::UsageProfile>, String> {
+    let config = host
+        .config
+        .lock()
+        .map_err(|_| "config lock poisoned".to_string())?;
+    config
+        .list_connector_configs()
+        .iter()
+        .map(|connector| {
+            let profile = config.llm_profile(&connector.id)?;
+            Ok(usage::UsageProfile {
+                billing: usage::Billing::of(profile.kind, profile.egress_zone),
+                id: profile.connector_id,
+            })
+        })
+        .collect()
+}
+
+#[tauri::command]
+fn get_usage(host: HostState<'_>, range: usage::UsageRange) -> Result<usage::UsageReport, String> {
+    usage::report(&host.usage, usage_profiles(&host)?, range, usage::now().1)
+}
+
+#[tauri::command]
+fn get_usage_export(
+    host: HostState<'_>,
+    from: chrono::NaiveDate,
+    to: chrono::NaiveDate,
+) -> Result<String, String> {
+    Ok(usage::csv(&host.usage.records(from, to)?))
+}
+
+#[tauri::command]
+fn clear_usage(host: HostState<'_>) -> Result<(), String> {
+    host.usage.clear()
+}
+
+#[tauri::command]
+fn set_usage_budget(
+    host: HostState<'_>,
+    profile: String,
+    budget: Option<usage::UsageBudget>,
+) -> Result<(), String> {
+    host.usage.set_budget(&profile, budget)
+}
+
+#[tauri::command]
+fn allow_usage_over_budget(host: HostState<'_>, profile: String) -> Result<(), String> {
+    host.usage.allow_over_budget(&profile, usage::now().1)
+}
+
 #[tauri::command]
 async fn change_chat_history(
     host: HostState<'_>,
@@ -2627,6 +2681,7 @@ fn build_host_with_lock(
         paths.profile_id().to_string(),
     )?;
     let chat_store = ChatStore::new(paths.chat_store_path().to_path_buf())?;
+    let usage = Arc::new(usage::UsageStore::open(paths.root())?);
     let identities = identities::Store::open(paths.root().join("identities.json"))?;
     let file_resources = Arc::new(Mutex::new(FileResourceRegistryService::new(
         file_resource_registry_path(paths.root()).to_path_buf(),
@@ -2756,6 +2811,7 @@ fn build_host_with_lock(
             chat_imports: Default::default(),
             known_models: Default::default(),
             app_files: surface_files.clone(),
+            usage: usage.clone(),
         }),
         routines: routines.clone(),
         dictation: Arc::new(owner_calls::OwnerCalls::new(
@@ -2783,6 +2839,7 @@ fn build_host_with_lock(
         identities,
         kernel,
         config,
+        usage,
         chat_store,
         chat_operations,
         microphone: Arc::default(),
@@ -2984,6 +3041,11 @@ pub fn run() {
             get_chat_image_input,
             get_chat_context,
             change_chat_history,
+            get_usage,
+            get_usage_export,
+            clear_usage,
+            set_usage_budget,
+            allow_usage_over_budget,
             put_chat_document_part,
             add_chat_document,
             get_chat_document_progress,

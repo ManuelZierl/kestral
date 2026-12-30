@@ -27,6 +27,7 @@ export async function startFakeModel(replies: Record<string, string>) {
   const prompts: string[] = [];
   const requests: string[] = [];
   const systemPrompts: string[] = [];
+  const reported: { prompt_tokens: number; completion_tokens: number }[] = [];
   const images: string[][] = [];
   const toolUses: Record<string, ToolUse> = {};
   const open = new Set<OpenReply>();
@@ -52,11 +53,14 @@ export async function startFakeModel(replies: Record<string, string>) {
     systemPrompts.push(messages.filter((message) => message.role === "system").map((message) => message.content).join("\n"));
     const write = (delta: object, finish: string | null = null) =>
       response.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
+    const usage = { prompt_tokens: Math.ceil(body.length / 4), completion_tokens: 20, total_tokens: Math.ceil(body.length / 4) + 20 };
     const answer: OpenReply = {
       write: (content) => write({ content }),
       end() {
         open.delete(answer);
         write({}, "stop");
+        reported.push(usage);
+        response.write(`data: ${JSON.stringify({ choices: [], usage })}\n\n`);
         response.end("data: [DONE]\n\n");
       },
     };
@@ -87,6 +91,8 @@ export async function startFakeModel(replies: Record<string, string>) {
     prompts,
     /** All text of each request. */
     requests,
+    /** The token counts of each completed answer. */
+    reported,
     /** The instructions sent with each of them. */
     systemPrompts,
     /** The images sent with each of them, as data URLs. */

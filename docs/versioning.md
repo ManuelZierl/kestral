@@ -159,6 +159,7 @@ new candidate and new external evidence.
 | Browser opt-in unsent text | v1, tab session only |
 | Named identities (`identities.json`) | v1 |
 | Routine definitions, budgets and history (`routines-v1.json`) | v1 |
+| Model usage and budgets (`usage-v1.sqlite3`; `usage-v1.json` in portable archives) | v1, new after alpha.1 |
 | Private surface state | v2 |
 | Host-managed app data | v1 records; v2 records, receipts, staged batches, and content-addressed document blobs |
 | App package | format 1 |
@@ -180,6 +181,7 @@ One owner parses and evolves each durable representation:
 | Stored files, such as images in Chat messages (`stored-files/`) | `stored_files` | Profile root |
 | Refused, revoked and replaced permissions; absent means none, and portable archives leave it behind | `startup_grants` | Profile root |
 | Named identities and routine state | `identities`, `routines` | Profile root |
+| Model usage and budgets | `usage` | Profile root |
 | Installed-app registry, revision records, payloads, and update journal | `app_manager` | Profile root |
 | App-data active revision and backup index | `app_data` | Profile root |
 | Opaque records inside an app-data revision | Its app publisher; host copies bytes only | Profile root |

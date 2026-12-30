@@ -379,6 +379,9 @@ pub(crate) async fn undo(
     })
     .await?;
     host.store()?.delete_threads(&deleting)?;
+    for thread_id in &deleting {
+        host.usage.unlink_thread(thread_id);
+    }
     publish(host, resources, AppDataChangeKind::Deleted).await;
     Ok(ChatImportUndone {
         deleted: deleting.len(),

@@ -501,6 +501,16 @@ that specific failure into fixed host-authored setup guidance. The invocation
 produces no provider-response artifact or provider metrics and is never recorded
 as a successful model call.
 
+Usage records hold time, model provider, model, calling app, Run, outcome, token
+counts, cost and duration of each `llm.generate` request, and which chat a Run belongs
+to. They hold no prompt, reply or credential, and no app can read them. A budget
+is checked by the LLM Provider before a request, so it covers every caller of
+`llm.generate`, including agents and routines. It is a cost control, not a security
+boundary: a request in progress is not cut off, requests at the same moment can pass
+together, unreported numbers are not counted, and a backend that contacts a provider
+by itself is not seen. Only the owner can change or lift a budget; no app has a
+capability for it.
+
 Provider text verbosity is separate from reasoning effort. The host exposes it
 only when the pinned adapter advertises and enforces the control for the selected
 model. Unsupported combinations fail rather than being silently ignored.

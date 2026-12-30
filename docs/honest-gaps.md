@@ -399,6 +399,11 @@ These limits apply to the optional Analysis app (`apps/analysis`).
   older messages, seven with a summary (11 % more tokens sent) and eight with the whole chat (57 %
   more). No larger or paid model was measured. A chat with an agent engine is
   fitted by the tools of Chat; what the agent adds is not counted.
+- **Usage and budgets**: counts are what a provider reports. They were compared only
+  with a scripted server, not with the bill of a paid provider.
+  Prices come from the pinned model catalog and can be out of date. Remaining quota is
+  not shown for any provider. A budget is checked before a request, so it can be
+  exceeded by requests in progress.
 - **Chat import** was tried with made-up conversations in the shape of ChatGPT and
   Claude exports, not with a real export. The providers do not document the format
   and can change it; a chat that cannot be read is named, not guessed. Search and

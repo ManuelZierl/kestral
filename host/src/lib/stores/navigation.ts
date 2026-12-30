@@ -28,6 +28,7 @@ export const SETTINGS_SECTIONS = [
   "profiles",
   "identities",
   "providers",
+  "usage",
   "servers",
   "files",
   "trust",
@@ -63,6 +64,11 @@ export function openAppPermissions(appId: string) {
 
 export function openAppSettings(appId: string, displayName: string) {
   appSettingsTarget.set({ request: ++nextRequest, appId, displayName });
+  currentTab.set("settings");
+}
+
+export function openUsage() {
+  settingsSection.set("usage");
   currentTab.set("settings");
 }
 

@@ -28,6 +28,7 @@ use crate::chat_store::{
 };
 use crate::kernel_access::with_kernel_blocking;
 use crate::llm_client::ModelFacts;
+use crate::usage::{Billing, UsageBudgetView, UsageSums};
 
 /// Without a setting: for a model of known size, and for any other.
 const HISTORY_TOKENS: usize = 32_000;
@@ -397,6 +398,9 @@ async fn ask_for_text(
     }
     .run_with_scope(host, input, scope)
     .await;
+    if let Some(run_id) = &run_id {
+        host.usage.link_thread(run_id, sending.thread_id);
+    }
     let result = match answer {
         Answered::Completed(result) => result,
         Answered::TimedOut => return Err("The model took too long.".into()),
@@ -434,6 +438,11 @@ pub(crate) struct ChatContextView {
     messages: usize,
     /// Set when not all earlier messages would go along as they are.
     history: Option<ChatHistoryReceipt>,
+    /// Who pays for the next message, unless no provider is selected.
+    billing: Option<Billing>,
+    budget: Option<UsageBudgetView>,
+    /// What all messages of this chat used so far.
+    usage: UsageSums,
 }
 
 pub(crate) async fn view(
@@ -461,7 +470,25 @@ pub(crate) async fn view(
     if mode != LongChats::Summary {
         fitted = earlier.without_summary(fitted);
     }
+    let store = host.usage.clone();
+    let id = thread_id.clone();
+    let usage = with_kernel_blocking(host.kernel.clone(), move |kernel| {
+        store.find_roots(kernel)?;
+        store.of_thread(&id)
+    })
+    .await?;
+    let budget = match &profile {
+        Some(profile) => host
+            .usage
+            .budget(&profile.connector_id, crate::usage::now().1)?,
+        None => None,
+    };
     Ok(ChatContextView {
+        billing: profile
+            .as_ref()
+            .map(|profile| Billing::of(profile.kind, profile.egress_zone)),
+        budget,
+        usage,
         model,
         mode,
         context_window: facts.context_window,

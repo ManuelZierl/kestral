@@ -55,12 +55,13 @@
   import { pendingChromeRequests } from "$lib/stores/chromeState";
   import { apps } from "$lib/stores/apps";
   import { appConfigEntry, hostConfig } from "$lib/stores/config";
-  import { openAppPermissions, openAppSettings } from "$lib/stores/navigation";
+  import { openAppPermissions, openAppSettings, openUsage } from "$lib/stores/navigation";
   import { grantsRevision } from "$lib/stores/grants";
   import { omissionText, SOURCE_NAMES } from "$lib/chat/import/origin";
   import ConversationContext from "$lib/chat/ConversationContext.svelte";
   import LongChatNote from "$lib/chat/LongChatNote.svelte";
   import { tooLongText } from "$lib/chat/longChats";
+  import { budgetText, profileName } from "$lib/usage/usageModel";
   import { foldText } from "$lib/textFold";
   import ChatSearchResults from "$lib/chat/ChatSearchResults.svelte";
   import { clearSearchMarks, markWords } from "$lib/chat/searchMarks";
@@ -564,6 +565,11 @@
     }
   }
   let pinError = $state("");
+  const budgetNote = $derived.by(() => {
+    if (!context?.budget) return null;
+    const { level, text } = budgetText(context.budget);
+    return level === "ok" ? null : `Budget for ${profileName(context.budget.profile)}: ${text}`;
+  });
   const tooLong = $derived(tooLongText(activeDraft.text, context));
 
   function showModelContext() {
@@ -1850,6 +1856,12 @@
           bind:blocked={imagesBlocked}
         />
         {#if tooLong}<p class="composer-warning" role="status">{tooLong}</p>{/if}
+        {#if budgetNote}
+          <p class="composer-warning" role="status">
+            {budgetNote}
+            <button type="button" class="mini-btn" onclick={openUsage}>Open Usage</button>
+          </p>
+        {/if}
         {#if pinError}<p class="send-error" role="alert">{pinError}</p>{/if}
         <ComposerDocuments thread={$activeChatThread} permissionHolder={threadPrincipal()} />
       {/if}

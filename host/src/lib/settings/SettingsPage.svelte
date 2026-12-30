@@ -18,6 +18,7 @@
   import McpServerSettings from "$lib/settings/McpServerSettings.svelte";
   import McpExportSettings from "$lib/settings/McpExportSettings.svelte";
   import ThemeSettings from "$lib/settings/ThemeSettings.svelte";
+  import UsageSettings from "$lib/usage/UsageSettings.svelte";
   import IdentitySettings from "$lib/settings/IdentitySettings.svelte";
   import EmptyState from "$lib/shell/EmptyState.svelte";
   import { appSettingsTarget, permissionTarget, type AppSettingsTarget } from "$lib/stores/navigation";
@@ -134,6 +135,7 @@
       label: "Connections",
       sections: [
         { id: "providers", label: "Model providers" },
+        { id: "usage", label: "Usage" },
         { id: "servers", label: "Tool servers" },
         { id: "files", label: "File resources" },
       ],
@@ -246,6 +248,16 @@
       use:registerAppSettingsPanel={"llm-provider"}
     >
       <LlmProviderSettings />
+    </article>
+  </section>
+  {:else if $settingsSection === "usage"}
+  <section class="group">
+    <header class="group-header">
+      <h2>Usage</h2>
+      <p>See what models used and what it cost, and set limits.</p>
+    </header>
+    <article class="card">
+      <UsageSettings />
     </article>
   </section>
   {:else if $settingsSection === "servers"}

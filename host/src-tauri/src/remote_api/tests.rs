@@ -811,6 +811,10 @@ fn commands_without_refresh_scopes_are_reads_or_deliberate_exceptions() {
         "validate_extension_context",
         // Each window keeps a missed request until its reader dismisses it.
         "dismiss_timed_out_request",
+        // The usage page reads itself again while it is open.
+        "allow_usage_over_budget",
+        "clear_usage",
+        "set_usage_budget",
         // Private to one surface or caller.
         "arm_microphone_capture",
         "close_surface",

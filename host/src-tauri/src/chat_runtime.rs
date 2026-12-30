@@ -50,6 +50,7 @@ pub(crate) struct ChatHost {
     pub(crate) chat_imports: ImportUploads,
     pub(crate) known_models: crate::model_facts::KnownModels,
     pub(crate) app_files: Arc<SurfaceFiles>,
+    pub(crate) usage: Arc<crate::usage::UsageStore>,
 }
 
 impl ChatHost {
@@ -471,6 +472,7 @@ async fn execute_chat_session(
 
     host.chat_operations
         .track(&thread_id, parent_run_id.clone());
+    host.usage.link_thread(parent_run_id.as_str(), &thread_id);
 
     let mut reply = None;
     let mut failure = None;
@@ -1171,6 +1173,9 @@ fn user_facing_chat_error(error: &str, tools_ran: bool) -> String {
     // cause: the call may have had effects that no Run records.
     if error.contains("may have executed, but recording failed") {
         return "A model or tool call may have run, but Kestral could not record it. Restart Kestral and check System before retrying.".into();
+    }
+    if error.contains(crate::usage::USED_UP) {
+        return format!("The budget for this model provider is used up, so Kestral did not ask the model. Open Settings -> Usage to allow more or change the budget.{history}");
     }
     if provider_failure_code(error).is_some() {
         return format!("{}{history}", provider_failure_sentence(error));

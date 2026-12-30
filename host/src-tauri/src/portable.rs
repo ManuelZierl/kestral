@@ -498,6 +498,9 @@ fn collect_export_entries(root: &Path) -> Result<BTreeMap<String, Vec<u8>>, Stri
             entries.insert(archive_name, bytes);
         }
     }
+    if let Some(usage) = crate::usage::UsageStore::read_portable(root)? {
+        entries.insert(format!("secure/{}", crate::usage::PORTABLE), usage);
+    }
     let data_root = root.join("apps/.data");
     if data_root.exists() {
         collect_tree(&data_root, &data_root, "apps/.data", &mut entries)?;

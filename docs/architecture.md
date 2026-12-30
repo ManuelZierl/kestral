@@ -675,6 +675,13 @@ replaces the host-owned active pointer. The old revision remains a configurable
 backup. App code interprets records; the host owns only revision identity,
 format metadata, lifecycle, and retention.
 
+What each model request used is stored outside the ledger, in a SQLite table of the
+host (`usage-v1.sqlite3`). The LLM Provider writes one row per request, also for a
+failed or cancelled one, with missing numbers left empty. Rows name the Run, and the
+host looks up its topmost ancestor to add up a chat, whose Runs it notes when they
+start. Budgets are kept in the same file, which lets the check before a request read
+their sum from an index.
+
 Backend-free apps may instead declare host-managed data contracts v1 or v2. This
 is a host runtime service, not a sixth kernel primitive: the host owns bounded
 JSON-object persistence, schema validation, optional unique equality indexes,

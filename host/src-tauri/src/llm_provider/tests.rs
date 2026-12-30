@@ -794,19 +794,19 @@ fn llm_zone_and_profile_grants_block_cloud_egress_for_local_only_apps() {
     assert_eq!(resolved.data_scope, local_scope);
 }
 
-#[test]
-fn concurrent_oauth_generations_serialize_refresh_and_reject_stale_writeback() {
-    use app_host_kernel::invocation::InvocationResult;
-    use app_host_kernel::kernel::{AuthorizeInvocation, PrepareInvocation};
+const CONSUMER: &str = "consumer";
+
+/// A kernel with the provider and an app that may use one profile.
+fn consumer_kernel(
+    connector_id: &str,
+    handlers: BTreeMap<CapabilityName, CapabilityHandler>,
+) -> Arc<StdMutex<Kernel>> {
     use app_host_kernel::manifest::GrantRequest;
     use app_host_kernel::primitives::grant::{GrantCondition, GrantDuration, GrantScope};
-    use app_host_kernel::primitives::run::Initiator;
     use app_host_kernel::services::chrome::{
         ApprovalDecision, CapabilityApprovalPrompt, ChromeNotice, ChromeNoticeError,
         EventSubscriptionPrompt, GrantIssuancePrompt, TrustedChrome,
     };
-    use std::sync::mpsc;
-    use std::time::Duration;
 
     struct ApproveAll;
     impl TrustedChrome for ApproveAll {
@@ -823,6 +823,110 @@ fn concurrent_oauth_generations_serialize_refresh_and_reject_stale_writeback() {
             Ok(())
         }
     }
+
+    let mut kernel = Kernel::new(Arc::new(ApproveAll));
+    let install = kernel
+        .prepare_install_with_grant_origin(
+            seal(llm_provider_manifest()),
+            handlers,
+            GrantOrigin::SystemBundled,
+        )
+        .unwrap();
+    kernel.commit_install(install.await_approval()).unwrap();
+    let scope = DataScope::Resources {
+        resource_ids: vec![llm_profile_resource_id(connector_id)],
+    };
+    let install = kernel
+        .prepare_install(
+            seal(AppManifest {
+                app_id: AppId::new(CONSUMER),
+                version: "0.1.0".into(),
+                display_name: "Consumer".into(),
+                description: "Calls one profile".into(),
+                capabilities: vec![],
+                surfaces: vec![],
+                agents: vec![],
+                skills: vec![],
+                assistant_profiles: vec![],
+                automations: vec![],
+                connectors: vec![],
+                config_declarations: vec![],
+                artifact_types: vec![],
+                extension_points: vec![],
+                extension_contributions: vec![],
+                grant_requests: vec![GrantRequest {
+                    scope: GrantScope::ExactCapability {
+                        provider: llm_provider_app_id(),
+                        capability: CapabilityName::new("llm.generate"),
+                    },
+                    data_scope: scope.clone(),
+                    condition: GrantCondition::Silent,
+                    reason: "Generate".into(),
+                    duration: GrantDuration::NonExpiring,
+                }],
+                event_subscriptions: vec![],
+            }),
+            BTreeMap::new(),
+        )
+        .unwrap();
+    kernel.commit_install(install.await_approval()).unwrap();
+    Arc::new(StdMutex::new(kernel))
+}
+
+/// Prepare and authorize under the kernel lock. The caller runs the handler
+/// without it, exactly like the phased action path of the host.
+fn authorize_generation(
+    kernel: &StdMutex<Kernel>,
+    connector_id: &str,
+) -> app_host_kernel::kernel::AuthorizedInvocation {
+    use app_host_kernel::kernel::{AuthorizeInvocation, PrepareInvocation};
+    use app_host_kernel::primitives::run::Initiator;
+
+    let mut locked = kernel.lock().unwrap();
+    let run_id = locked
+        .start_run(
+            Initiator::App {
+                app_id: AppId::new(CONSUMER),
+                reason: "generation test".into(),
+            },
+            "generate",
+        )
+        .unwrap();
+    let PrepareInvocation::Prepared(prepared) = locked
+        .prepare_invocation(
+            &run_id,
+            &CapabilityRef {
+                provider: llm_provider_app_id(),
+                capability: CapabilityName::new("llm.generate"),
+            },
+            app_host_kernel::invocation::InvocationRequest {
+                input: object(json!({
+                    "profile": connector_id,
+                    "messages": [{"role": "user", "content": "hi"}]
+                })),
+                data_scope: DataScope::Resources {
+                    resource_ids: vec![llm_profile_resource_id(connector_id)],
+                },
+            },
+        )
+        .unwrap()
+    else {
+        panic!("generation refused");
+    };
+    let AuthorizeInvocation::Authorized(authorized) = locked
+        .authorize_invocation(prepared.await_approval())
+        .unwrap()
+    else {
+        panic!("generation refused during authorization");
+    };
+    authorized
+}
+
+#[test]
+fn concurrent_oauth_generations_serialize_refresh_and_reject_stale_writeback() {
+    use app_host_kernel::invocation::InvocationResult;
+    use std::sync::mpsc;
+    use std::time::Duration;
 
     /// Stands in for the pi-ai worker: reports the access token it was
     /// handed, waits for the test, then refreshes it to `refreshed`.
@@ -904,110 +1008,31 @@ fn concurrent_oauth_generations_serialize_refresh_and_reject_stale_writeback() {
         )
     };
 
+    let usage = Arc::new(UsageStore::in_memory());
     let (entered_tx, entered_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
     let entered_tx = StdMutex::new(entered_tx);
     let release_rx = Arc::new(StdMutex::new(release_rx));
-    let handlers = llm_provider_handlers_with_backend(config.clone(), move |_, _, oauth| {
-        let access = access_of(&oauth.expect("OAuth profile captures its credential"));
-        let refreshed = OAuthCredential::parse_serialized(&credential(&format!("{access}+")))?;
-        Ok(Box::new(RefreshingBackend {
-            access,
-            refreshed: StdMutex::new(Some(refreshed)),
-            entered: StdMutex::new(entered_tx.lock().unwrap().clone()),
-            release: release_rx.clone(),
-        }))
-    });
+    let handlers = llm_provider_handlers_with_backend(
+        config.clone(),
+        usage.clone(),
+        move |_, _, oauth: Option<String>| {
+            let access = access_of(&oauth.expect("OAuth profile captures its credential"));
+            let refreshed = OAuthCredential::parse_serialized(&credential(&format!("{access}+")))?;
+            Ok(Box::new(RefreshingBackend {
+                access,
+                refreshed: StdMutex::new(Some(refreshed)),
+                entered: StdMutex::new(entered_tx.lock().unwrap().clone()),
+                release: release_rx.clone(),
+            }))
+        },
+    );
 
-    let mut kernel = Kernel::new(Arc::new(ApproveAll));
-    let install = kernel
-        .prepare_install_with_grant_origin(
-            seal(llm_provider_manifest()),
-            handlers,
-            GrantOrigin::SystemBundled,
-        )
-        .unwrap();
-    kernel.commit_install(install.await_approval()).unwrap();
-    let consumer = AppId::new("oauth-consumer");
-    let scope = DataScope::Resources {
-        resource_ids: vec![llm_profile_resource_id(connector_id)],
-    };
-    let install = kernel
-        .prepare_install(
-            seal(AppManifest {
-                app_id: consumer.clone(),
-                version: "0.1.0".into(),
-                display_name: "OAuth consumer".into(),
-                description: "Calls one OAuth profile concurrently".into(),
-                capabilities: vec![],
-                surfaces: vec![],
-                agents: vec![],
-                skills: vec![],
-                assistant_profiles: vec![],
-                automations: vec![],
-                connectors: vec![],
-                config_declarations: vec![],
-                artifact_types: vec![],
-                extension_points: vec![],
-                extension_contributions: vec![],
-                grant_requests: vec![GrantRequest {
-                    scope: GrantScope::ExactCapability {
-                        provider: llm_provider_app_id(),
-                        capability: CapabilityName::new("llm.generate"),
-                    },
-                    data_scope: scope.clone(),
-                    condition: GrantCondition::Silent,
-                    reason: "Generate with the Codex profile".into(),
-                    duration: GrantDuration::NonExpiring,
-                }],
-                event_subscriptions: vec![],
-            }),
-            BTreeMap::new(),
-        )
-        .unwrap();
-    kernel.commit_install(install.await_approval()).unwrap();
-    let kernel = Arc::new(StdMutex::new(kernel));
+    let kernel = consumer_kernel(connector_id, handlers);
 
-    // Prepare and authorize under the kernel lock, then run the handler
-    // without it, exactly like the host's phased action path.
     let spawn_generate = || {
-        let mut locked = kernel.lock().unwrap();
-        let run_id = locked
-            .start_run(
-                Initiator::App {
-                    app_id: consumer.clone(),
-                    reason: "refresh race".into(),
-                },
-                "generate",
-            )
-            .unwrap();
-        let PrepareInvocation::Prepared(prepared) = locked
-            .prepare_invocation(
-                &run_id,
-                &CapabilityRef {
-                    provider: llm_provider_app_id(),
-                    capability: CapabilityName::new("llm.generate"),
-                },
-                app_host_kernel::invocation::InvocationRequest {
-                    input: object(json!({
-                        "profile": connector_id,
-                        "messages": [{"role": "user", "content": "hi"}]
-                    })),
-                    data_scope: scope.clone(),
-                },
-            )
-            .unwrap()
-        else {
-            panic!("generation refused");
-        };
-        let AuthorizeInvocation::Authorized(authorized) = locked
-            .authorize_invocation(prepared.await_approval())
-            .unwrap()
-        else {
-            panic!("generation refused during authorization");
-        };
-        drop(locked);
         let kernel = kernel.clone();
+        let authorized = authorize_generation(&kernel, connector_id);
         std::thread::spawn(move || {
             let executed = authorized.execute();
             kernel
@@ -1062,4 +1087,130 @@ fn concurrent_oauth_generations_serialize_refresh_and_reject_stale_writeback() {
     };
     assert!(error.contains("credential changed"), "{error}");
     assert_eq!(stored(), "signed-in");
+
+    // The provider did not say how much any of them used.
+    let today = crate::usage::now().1;
+    let records = usage.records(today, today).unwrap();
+    assert_eq!(records.len(), 3);
+    assert!(records
+        .iter()
+        .all(|record| record.billing == Billing::Subscription && record.input.is_none()));
+}
+
+#[test]
+fn every_generation_is_recorded_and_a_used_budget_stops_the_next() {
+    use crate::usage::{BudgetPeriod, BudgetUnit, UsageBudget};
+    use app_host_kernel::invocation::InvocationResult;
+
+    struct Scripted(Result<LlmResponse, LlmProviderError>);
+    impl LlmBackend for Scripted {
+        fn complete(&self, _: &CompletionRequest) -> Result<LlmResponse, LlmProviderError> {
+            self.0.clone()
+        }
+    }
+    let answer = |usage| LlmResponse {
+        message: ChatMessage {
+            images: vec![],
+            role: "assistant".into(),
+            content: "ok".into(),
+            tool_calls: None,
+            tool_call_id: None,
+            name: None,
+        },
+        reasoning: None,
+        usage,
+        provider_metrics: Some(crate::llm_client::ProviderMetrics {
+            time_to_first_token_ms: Some(40),
+            total_latency_ms: 90,
+        }),
+        finish_reason: "stop".into(),
+    };
+    let counted = crate::llm_client::Usage {
+        prompt_tokens: Some(100),
+        completion_tokens: Some(20),
+        total_tokens: Some(120),
+        cache_read_tokens: Some(60),
+        cache_write_tokens: None,
+        cost: Some(0.25),
+    };
+
+    let connector_id = "llm-provider/cloud";
+    let config = Arc::new(Mutex::new(HostConfigService::default()));
+    config
+        .lock()
+        .unwrap()
+        .upsert_connector_config_with_egress_acknowledgement(crate::config::ConnectorConfigView {
+            id: connector_id.into(),
+            kind: crate::config::ConnectorKind::OpenAiCompatible,
+            base_url: "https://models.example.com/v1".into(),
+            default_model: "model".into(),
+            default_variant: None,
+            default_text_verbosity: None,
+            secret_refs: BTreeMap::new(),
+        })
+        .unwrap();
+    let answers = StdMutex::new(vec![
+        Ok(answer(Some(counted))),
+        Err(LlmProviderError("provider failed".into())),
+        Ok(answer(None)),
+    ]);
+    let usage = Arc::new(UsageStore::in_memory());
+    let handlers = llm_provider_handlers_with_backend(config, usage.clone(), move |_, _, _| {
+        Ok(Box::new(Scripted(answers.lock().unwrap().pop().unwrap())))
+    });
+    let kernel = consumer_kernel(connector_id, handlers);
+    let generate = || {
+        let executed = authorize_generation(&kernel, connector_id).execute();
+        kernel
+            .lock()
+            .unwrap()
+            .finalize_invocation(executed)
+            .unwrap()
+    };
+
+    assert!(matches!(generate(), InvocationResult::Completed { .. }));
+    assert!(matches!(generate(), InvocationResult::Failed { .. }));
+    assert!(matches!(generate(), InvocationResult::Completed { .. }));
+    let today = crate::usage::now().1;
+    let records = usage.records(today, today).unwrap();
+    assert_eq!(records.len(), 3);
+    assert_eq!(
+        (records[0].outcome, records[0].input, records[0].cost),
+        (Outcome::Completed, None, None)
+    );
+    assert_eq!(
+        (records[1].outcome, records[1].input),
+        (Outcome::Failed, None)
+    );
+    let counted = &records[2];
+    assert_eq!(
+        (
+            counted.app.as_str(),
+            counted.model.as_str(),
+            counted.billing
+        ),
+        (CONSUMER, "model", Billing::PerUse)
+    );
+    assert_eq!(
+        (counted.input, counted.output, counted.cache_read),
+        (Some(100), Some(20), Some(60))
+    );
+    assert_eq!(
+        (counted.cache_write, counted.cost, counted.first_text_ms),
+        (None, Some(0.25), Some(40))
+    );
+
+    // No answer is left in the script, so a request that got through would panic.
+    let budget = UsageBudget {
+        period: BudgetPeriod::Day,
+        unit: BudgetUnit::Dollars,
+        amount: 0.25,
+        stops: true,
+    };
+    usage.set_budget(connector_id, Some(budget)).unwrap();
+    let InvocationResult::Failed { error } = generate() else {
+        panic!("a used budget must stop the request");
+    };
+    assert!(error.contains(crate::usage::USED_UP), "{error}");
+    assert_eq!(usage.records(today, today).unwrap().len(), 3);
 }

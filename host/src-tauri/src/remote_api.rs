@@ -688,6 +688,22 @@ async fn dispatch(
             )
             .await
         ),
+        "get_usage" => done!(crate::get_usage(state!(), argument(&arguments, "range")?)),
+        "get_usage_export" => done!(crate::get_usage_export(
+            state!(),
+            argument(&arguments, "from")?,
+            argument(&arguments, "to")?,
+        )),
+        "clear_usage" => done!(crate::clear_usage(state!())),
+        "set_usage_budget" => done!(crate::set_usage_budget(
+            state!(),
+            argument(&arguments, "profile")?,
+            optional_argument(&arguments, "budget")?,
+        )),
+        "allow_usage_over_budget" => done!(crate::allow_usage_over_budget(
+            state!(),
+            argument(&arguments, "profile")?,
+        )),
         "get_chat_image_input" => {
             done!(crate::get_chat_image_input(state!(), argument(&arguments, "threadId")?).await)
         }
@@ -1384,6 +1400,11 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "get_app_config"
         | "get_chat_image_input"
         | "get_chat_context"
+        | "get_usage"
+        | "get_usage_export"
+        | "clear_usage"
+        | "set_usage_budget"
+        | "allow_usage_over_budget"
         | "cancel_chat_image_upload"
         | "put_chat_document_part"
         | "get_chat_document_progress"

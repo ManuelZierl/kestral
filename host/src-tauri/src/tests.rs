@@ -120,7 +120,7 @@ fn existing_alpha_profile_upgrades_chat_when_extension_points_are_added() {
             host.kernel.clone(),
             host.permission_memory.clone(),
             seal(llm_provider::llm_provider_manifest()),
-            llm_provider::llm_provider_handlers(host.config.clone()),
+            llm_provider::llm_provider_handlers(host.config.clone(), host.usage.clone()),
             bundled,
         )
         .await
@@ -420,7 +420,7 @@ fn restored_chat_is_asked_later_for_a_lost_grant_when_it_upgrades() {
             host.kernel.clone(),
             host.permission_memory.clone(),
             seal(released_llm),
-            llm_provider::llm_provider_handlers(host.config.clone()),
+            llm_provider::llm_provider_handlers(host.config.clone(), host.usage.clone()),
             bundled,
         )
         .await
@@ -993,7 +993,7 @@ fn harmless_bundled_app_manifest_upgrade_preserves_authority() {
         let prepared = kernel
             .prepare_install(
                 seal(old_provider),
-                llm_provider::llm_provider_handlers(host.config.clone()),
+                llm_provider::llm_provider_handlers(host.config.clone(), host.usage.clone()),
             )
             .unwrap();
         kernel.commit_install(prepared.await_approval()).unwrap();

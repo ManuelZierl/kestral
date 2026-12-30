@@ -159,6 +159,42 @@ show or send the control for adapters that cannot enforce it. Changing provider
 kind clears the old model, reasoning variant, and text-verbosity selection so
 discovery cannot present a model from the previous provider as current.
 
+### Usage and budgets
+
+**Settings → Usage** shows what models used: requests, tokens sent and received,
+how much of it the provider read from its cache, cost and time. Choose a stretch of
+time, and group by model, by app or identity, or by day. Days start at midnight UTC.
+
+Kestral keeps three kinds of use apart:
+
+- **Billed per use**: providers with an API key. The cost is worked out from list
+  prices, so the bill of the provider counts.
+- **Subscriptions**: Claude, ChatGPT and GitHub Copilot sign-ins. These providers do
+  not tell Kestral how much of your subscription is left, so no limit is shown.
+- **Local models**: servers on this computer or in its network.
+
+A number the provider did not report is shown as **Unknown**, never as zero. A sum
+that lacks such numbers says **At least**, and a line below the table says how many
+requests it lacks. A request that fails or is cancelled is listed too, though the
+provider may have charged for its beginning without a report.
+
+**Set budget** limits one model provider per day or month, in US dollars or tokens.
+Choose what happens when it is used up:
+
+- **Stop requests until I allow more**: Chat, apps, agents and routines get an error
+  instead of an answer. **Allow more** lets them go on until the day or month ends.
+- **Only warn**: requests go on.
+
+Chat warns from 80 % on. Kestral checks a budget before each request, so the last one
+can go over it, and it cannot count requests without a known price or token count.
+It never switches to another model by itself. For a limit that holds in every case,
+set one with the provider.
+
+**Export as CSV** saves the requests as a table without any text of your chats.
+**Delete records** removes them; budgets then count from zero. In a chat,
+**Model context** shows what that chat used so far. Deleting a chat keeps the numbers
+but removes what connects them to it.
+
 ## Chat
 
 Create, rename, and delete threads from the thread list, which is grouped by

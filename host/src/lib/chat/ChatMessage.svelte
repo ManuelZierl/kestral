@@ -11,7 +11,7 @@
   import { copiedText } from "$lib/chat/formula";
   import { renderMarkdown } from "$lib/chat/markdown";
   import { chatRemedy } from "$lib/chat/chatRemedy";
-  import { openAppPermissions, openAppSettings } from "$lib/stores/navigation";
+  import { openAppPermissions, openAppSettings, openUsage } from "$lib/stores/navigation";
   import RetrievedSources from "$lib/chat/RetrievedSources.svelte";
   import { documentSources, linkSources, searchSources, unreadSources } from "$lib/chat/searchSources";
   import ChatExtensionSlot from "$lib/chat/ChatExtensionSlot.svelte";
@@ -804,6 +804,8 @@
         <button type="button" class="artifact-link" onclick={() => openAppSettings("llm-provider", "LLM Provider")}>
           Open Model providers
         </button>
+      {:else if remedy === "usage"}
+        <button type="button" class="artifact-link" onclick={openUsage}>Open Usage</button>
       {:else if remedy === "permissions"}
         <button type="button" class="artifact-link" onclick={() => openAppPermissions(permissionHolder)}>Open Permissions</button>
       {:else if remedy === "engine" && onRetryPlain}

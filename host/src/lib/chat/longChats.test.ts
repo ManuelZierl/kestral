@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { ChatContextView, ChatThread } from "$lib/api";
+import { NOTHING } from "$lib/usage/usageModel";
 import { notSentText, roughTokens, tooLongText } from "./longChats";
 
 const context: ChatContextView = {
   model: "small", mode: "newest", context_window: 8_000, reply_tokens: 2_000, other_tokens: 1_000, history_tokens: 3_000, messages: 40,
+  billing: "local", budget: null, usage: NOTHING,
   history: { first_message_id: "m", sent: 10, pinned: [], summarized: 0, summary_digest: null, left_out: 30 },
 };
 const thread = { history: undefined } as ChatThread;

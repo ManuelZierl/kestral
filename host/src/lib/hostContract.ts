@@ -16,6 +16,10 @@ export interface HostCommands {
     result: PushStatus;
     refreshes: ["records", "routines"];
   };
+  allow_usage_over_budget: {
+    args: { profile: string };
+    result: void;
+  };
   app_surface_events: {
     args: { appId: string };
     result: AppEventEnvelope[];
@@ -111,6 +115,10 @@ export interface HostCommands {
     args: { owner: string; secretName: string };
     result: void;
     refreshes: ["config"];
+  };
+  clear_usage: {
+    args: {};
+    result: void;
   };
   close_surface: {
     args: { binding: SurfaceBinding };
@@ -299,6 +307,14 @@ export interface HostCommands {
   get_thread_identity: {
     args: { threadId: string };
     result: ThreadIdentityView;
+  };
+  get_usage: {
+    args: { range: UsageRange };
+    result: UsageReport;
+  };
+  get_usage_export: {
+    args: { from: string; to: string };
+    result: string;
   };
   grant_artifact_access: {
     args: { holder: string; target: ArtifactAccessTarget };
@@ -674,6 +690,10 @@ export interface HostCommands {
     result: void;
     refreshes: ["routines"];
   };
+  set_usage_budget: {
+    args: { profile: string; budget?: UsageBudget | null };
+    result: void;
+  };
   start_llm_oauth: {
     args: { connectorId: string };
     result: string;
@@ -1006,6 +1026,11 @@ export type BackendAuthorityMode =
   | "sandboxed"
   | "unsandboxed";
 
+export type Billing =
+  | "per-use"
+  | "subscription"
+  | "local";
+
 export interface BinaryFacts {
   field: string;
   media_type: string | null;
@@ -1019,6 +1044,14 @@ export interface Budget {
   max_children: number;
   max_failures: number;
 }
+
+export type BudgetPeriod =
+  | "day"
+  | "month";
+
+export type BudgetUnit =
+  | "dollars"
+  | "tokens";
 
 export interface CapabilityApprovalPrompt {
   app_id: string;
@@ -1138,6 +1171,9 @@ export interface ChatContextView {
   history_tokens: number;
   messages: number;
   history: ChatHistoryReceipt | null;
+  billing: Billing | null;
+  budget: UsageBudgetView | null;
+  usage: UsageSums;
 }
 
 export interface ChatContribution {
@@ -2779,4 +2815,70 @@ export interface TrustedNoticeRecord {
   recorded_at: string;
   acknowledged_at: string | null;
   notice: ChromeNotice;
+}
+
+export interface UsageBudget {
+  period: BudgetPeriod;
+  unit: BudgetUnit;
+  amount: number;
+  stops: boolean;
+}
+
+export interface UsageBudgetView {
+  profile: string;
+  budget: UsageBudget;
+  used: number;
+  uncounted: number;
+  allowed: boolean;
+}
+
+export interface UsageProfile {
+  id: string;
+  billing: Billing;
+}
+
+export type UsageRange =
+  | "today"
+  | "week"
+  | "month"
+  | "this-month"
+  | "year";
+
+export interface UsageReport {
+  from: string;
+  to: string;
+  rows: UsageRow[];
+  profiles: UsageProfile[];
+  budgets: UsageBudgetView[];
+}
+
+export interface UsageRow {
+  day: string;
+  profile: string;
+  model: string;
+  billing: Billing;
+  app: string;
+  requests: number;
+  not_completed: number;
+  input: number;
+  output: number;
+  cache_read: number;
+  cache_write: number;
+  cost: number;
+  without_tokens: number;
+  without_cost: number;
+  total_ms: number;
+}
+
+export interface UsageSums {
+  requests: number;
+  not_completed: number;
+  input: number;
+  output: number;
+  cache_read: number;
+  cache_write: number;
+  cost: number;
+  without_tokens: number;
+  without_cost: number;
+  total_ms: number;
 }

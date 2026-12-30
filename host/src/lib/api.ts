@@ -45,6 +45,13 @@ import type {
   ChatHistoryReceipt,
   ChatHistoryState,
   LongChats,
+  Billing,
+  UsageBudget,
+  UsageBudgetView,
+  UsageRange,
+  UsageReport,
+  UsageRow,
+  UsageSums,
   ChatMessageOrigin,
 } from "./hostContract";
 
@@ -91,6 +98,13 @@ export type {
   ChatHistoryReceipt,
   ChatHistoryState,
   LongChats,
+  Billing,
+  UsageBudget,
+  UsageBudgetView,
+  UsageRange,
+  UsageReport,
+  UsageRow,
+  UsageSums,
   ChatMessageOrigin,
 } from "./hostContract";
 
@@ -1683,6 +1697,14 @@ export const getChatContext = (threadId: string) =>
   invoke<ChatContextView>("get_chat_context", { threadId });
 export const changeChatHistory = (threadId: string, change: ChatHistoryChange) =>
   invoke<ChatThread>("change_chat_history", { threadId, change });
+export const getUsage = (range: UsageRange) => invoke<UsageReport>("get_usage", { range });
+export const exportUsage = (from: string, to: string) => invoke<string>("get_usage_export", { from, to });
+export const clearUsage = () => invoke<void>("clear_usage");
+/** Null removes the budget. */
+export const setUsageBudget = (profile: string, budget: UsageBudget | null) =>
+  invoke<void>("set_usage_budget", { profile, budget });
+export const allowUsageOverBudget = (profile: string) =>
+  invoke<void>("allow_usage_over_budget", { profile });
 export const getChatImageInput = (threadId: string) =>
   invoke<ChatImageInput>("get_chat_image_input", { threadId });
 export const transcribeChatAudio = (provider: string, requestId: string, recording: {
