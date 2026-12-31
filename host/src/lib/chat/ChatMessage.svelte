@@ -1048,8 +1048,10 @@
     background: var(--color-success-soft);
   }
   .markdown :global(pre) {
+    position: relative;
     margin: 0 0 0.7rem;
-    padding: 0.8rem 0.9rem;
+    /* The copy button has a row of its own, or it would hide the end of the first line. */
+    padding: 2.1rem 0.9rem 0.8rem;
     background: var(--color-surface-muted);
     border: 1px solid var(--color-border);
     border-radius: 10px;
@@ -1395,9 +1397,6 @@
     background: transparent;
     color: var(--color-text-muted);
     font-size: 0.75rem;
-  }
-  .markdown :global(pre) {
-    position: relative;
   }
   .markdown :global(.copy-code) {
     position: absolute;
