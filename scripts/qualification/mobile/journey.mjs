@@ -378,6 +378,9 @@ try {
       await phone.tap("Add to Home Screen");
       await sleep(3_000);
       await phone.tap("Add");
+      // An app is not added when Safari is left too early.
+      await until("the Add dialog to close", () => phone.find("Add").then(() => false, () => true));
+      await sleep(10_000);
     } else {
       await phone.tap("Customize and control Google Chrome");
       await sleep(2_000);
