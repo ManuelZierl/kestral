@@ -154,8 +154,14 @@ export async function connectPhone({ platform, server, capabilities, output }) {
     if (!ok) throw new Error(`${method} ${path.replace(/^\/session\/[^/]+/, "")}: ${value?.message ?? status}`);
     return value;
   };
-  const created = await request("POST", "/session", {
+  const connect = () => request("POST", "/session", {
     capabilities: { alwaysMatch: { ...base, "appium:newCommandTimeout": 600, ...capabilities }, firstMatch: [{}] },
+  });
+  const created = await connect().catch((error) => {
+    // iOS gives the browser a fixed time to open, too little for a phone that just started.
+    if (!error.message.includes("Timed out attempting to launch app")) throw error;
+    console.log("The phone was too slow to open the browser. Trying once more.");
+    return connect();
   });
   const session = `/session/${created.sessionId}`;
   const call = (method, path, body) => request(method, `${session}${path}`, body);
