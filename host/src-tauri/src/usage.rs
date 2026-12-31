@@ -266,7 +266,9 @@ impl UsageStore {
         Ok(Self(Mutex::new(connection)))
     }
 
-    /// Check the files of a profile without changing them.
+    /// Check the files of a profile. Only SQLite may change the database, to undo
+    /// a write that the host did not finish. A read-only connection cannot do that
+    /// and fails.
     pub(crate) fn validate_persisted(root: &Path) -> Result<(), String> {
         let portable = root.join(PORTABLE);
         if portable.exists() {
@@ -277,7 +279,7 @@ impl UsageStore {
             return Ok(());
         }
         let version: i64 =
-            Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
                 .and_then(|connection| {
                     connection.query_row("PRAGMA user_version", [], |row| row.get(0))
                 })

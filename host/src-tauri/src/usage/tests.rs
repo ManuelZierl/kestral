@@ -209,6 +209,39 @@ fn a_portable_archive_carries_records_and_budgets() {
 }
 
 #[test]
+fn a_host_killed_during_a_write_starts_again() {
+    let running = Directory::new();
+    let store = UsageStore::open(&running.0).unwrap();
+    store
+        .add(&record("2026-07-01", Billing::PerUse, Some(100), Some(0.5)))
+        .unwrap();
+    // SQLite starts to change the database only when a write outgrows its cache.
+    let long_write = "PRAGMA cache_size=1; BEGIN; DELETE FROM requests;
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
+        INSERT INTO thread_runs SELECT i, i FROM n;";
+    let killed = Directory::new();
+    {
+        let connection = store.lock().unwrap();
+        connection.execute_batch(long_write).unwrap();
+        // The files as they are in the middle of the write.
+        for file in [DATABASE.to_string(), format!("{DATABASE}-journal")] {
+            std::fs::copy(running.0.join(&file), killed.0.join(&file)).unwrap();
+        }
+        connection.execute_batch("ROLLBACK;").unwrap();
+    }
+
+    UsageStore::validate_persisted(&killed.0).unwrap();
+
+    let store = UsageStore::open(&killed.0).unwrap();
+    let kept: i64 = store
+        .lock()
+        .unwrap()
+        .query_row("SELECT count(*) FROM requests", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(kept, 1);
+}
+
+#[test]
 fn a_newer_database_is_refused_and_left_alone() {
     let root = Directory::new();
     Connection::open(root.0.join(DATABASE))
