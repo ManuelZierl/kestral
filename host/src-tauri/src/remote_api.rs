@@ -433,6 +433,30 @@ async fn dispatch(
             .await
         ),
         "test_routine" => done!(crate::test_routine(state!(), argument(&arguments, "id")?).await),
+        "list_notice_channels" => done!(crate::list_notice_channels(state!()).await),
+        "send_test_notice" => {
+            done!(crate::send_test_notice(state!(), argument(&arguments, "appId")?).await)
+        }
+        "get_push_status" => {
+            done!(crate::get_push_status(state!(), argument(&arguments, "appId")?).await)
+        }
+        "add_push_device" => done!(
+            crate::add_push_device(
+                state!(),
+                argument(&arguments, "appId")?,
+                argument(&arguments, "name")?,
+                argument(&arguments, "subscription")?,
+            )
+            .await
+        ),
+        "remove_push_device" => done!(
+            crate::remove_push_device(
+                state!(),
+                argument(&arguments, "appId")?,
+                argument(&arguments, "id")?,
+            )
+            .await
+        ),
         "list_routine_approvals" => done!(crate::list_routine_approvals(state!()).await),
         "resolve_routine_approval" => done!(
             crate::resolve_routine_approval(
@@ -454,6 +478,22 @@ async fn dispatch(
             )
         }
         "list_chat_threads" => done!(crate::list_chat_threads(state!())),
+        "put_chat_import_part" => {
+            done!(crate::put_chat_import_part(
+                state!(),
+                argument(&arguments, "part")?
+            ))
+        }
+        "finish_chat_import" => {
+            done!(crate::finish_chat_import(state!(), argument(&arguments, "request")?).await)
+        }
+        "list_chat_imports" => done!(crate::list_chat_imports(state!())),
+        "undo_chat_import" => {
+            done!(crate::undo_chat_import(state!(), argument(&arguments, "importId")?).await)
+        }
+        "search_chats" => {
+            done!(crate::search_chats(state!(), argument(&arguments, "search")?).await)
+        }
         "get_chat_thread" => done!(crate::get_chat_thread(
             state!(),
             argument(&arguments, "threadId")?
@@ -585,6 +625,115 @@ async fn dispatch(
                 argument(&arguments, "provider")?,
                 argument(&arguments, "requestId")?,
                 argument(&arguments, "recording")?
+            )
+            .await
+        ),
+        "synthesize_chat_speech" => done!(
+            crate::synthesize_chat_speech(
+                state!(),
+                argument(&arguments, "provider")?,
+                argument(&arguments, "requestId")?,
+                argument(&arguments, "part")?
+            )
+            .await
+        ),
+        "cancel_chat_speech" => {
+            done!(crate::cancel_chat_speech(state!(), argument(&arguments, "requestId")?).await)
+        }
+        "put_chat_image_part" => done!(
+            crate::put_chat_image_part(
+                state!(),
+                argument(&arguments, "threadId")?,
+                argument(&arguments, "uploadId")?,
+                argument(&arguments, "part")?
+            )
+            .await
+        ),
+        "cancel_chat_image_upload" => {
+            crate::cancel_chat_image_upload(state!(), argument(&arguments, "uploadId")?);
+            Ok(Value::Null)
+        }
+        "remove_chat_attachment" => done!(
+            crate::remove_chat_attachment(
+                state!(),
+                argument(&arguments, "threadId")?,
+                argument(&arguments, "sha256")?
+            )
+            .await
+        ),
+        "restore_chat_attachments" => done!(
+            crate::restore_chat_attachments(
+                state!(),
+                argument(&arguments, "threadId")?,
+                argument(&arguments, "messageId")?
+            )
+            .await
+        ),
+        "get_chat_attachment" => done!(
+            crate::get_chat_attachment(
+                state!(),
+                argument(&arguments, "threadId")?,
+                argument(&arguments, "sha256")?
+            )
+            .await
+        ),
+        "get_chat_context" => {
+            done!(crate::get_chat_context(state!(), argument(&arguments, "threadId")?).await)
+        }
+        "change_chat_history" => done!(
+            crate::change_chat_history(
+                state!(),
+                argument(&arguments, "threadId")?,
+                argument(&arguments, "change")?,
+            )
+            .await
+        ),
+        "get_usage" => done!(crate::get_usage(state!(), argument(&arguments, "range")?)),
+        "get_usage_export" => done!(crate::get_usage_export(
+            state!(),
+            argument(&arguments, "from")?,
+            argument(&arguments, "to")?,
+        )),
+        "clear_usage" => done!(crate::clear_usage(state!())),
+        "set_usage_budget" => done!(crate::set_usage_budget(
+            state!(),
+            argument(&arguments, "profile")?,
+            optional_argument(&arguments, "budget")?,
+        )),
+        "allow_usage_over_budget" => done!(crate::allow_usage_over_budget(
+            state!(),
+            argument(&arguments, "profile")?,
+        )),
+        "get_chat_image_input" => {
+            done!(crate::get_chat_image_input(state!(), argument(&arguments, "threadId")?).await)
+        }
+        "put_chat_document_part" => done!(crate::put_chat_document_part(
+            state!(),
+            argument(&arguments, "threadId")?,
+            argument(&arguments, "uploadId")?,
+            argument(&arguments, "part")?
+        )),
+        "add_chat_document" => done!(
+            crate::add_chat_document(
+                state!(),
+                argument(&arguments, "threadId")?,
+                argument(&arguments, "uploadId")?
+            )
+            .await
+        ),
+        "get_chat_document_progress" => done!(Ok::<_, String>(crate::get_chat_document_progress(
+            state!(),
+            argument(&arguments, "uploadId")?
+        ))),
+        "cancel_chat_document" => {
+            crate::cancel_chat_document(state!(), argument(&arguments, "uploadId")?);
+            Ok(Value::Null)
+        }
+        "get_chat_document_app" => done!(
+            crate::get_chat_document_app(
+                state!(),
+                argument(&arguments, "threadId")?,
+                argument(&arguments, "name")?,
             )
             .await
         ),
@@ -855,6 +1004,17 @@ async fn dispatch(
                 .await
             )
         }
+        "start_mcp_sign_in" => {
+            done!(crate::start_mcp_sign_in(state!(), argument(&arguments, "serverId")?).await)
+        }
+        "cancel_mcp_sign_in" => {
+            crate::cancel_mcp_sign_in(state!(), argument(&arguments, "serverId")?);
+            Ok(Value::Null)
+        }
+        "sign_out_mcp_server" => {
+            done!(crate::sign_out_mcp_server(state!(), argument(&arguments, "serverId")?).await)
+        }
+        "get_mcp_sign_in_return_address" => output(crate::get_mcp_sign_in_return_address(state!())),
         "cancel_mcp_connect" => done!(crate::cancel_mcp_connect(
             state!(),
             argument(&arguments, "serverId")?
@@ -923,6 +1083,14 @@ async fn dispatch(
         "purge_artifact" => {
             done!(crate::purge_artifact(state!(), argument(&arguments, "artifactId")?).await)
         }
+        "get_artifact_file" => done!(
+            crate::get_artifact_file(
+                state!(),
+                argument(&arguments, "artifactId")?,
+                argument(&arguments, "sha256")?,
+            )
+            .await
+        ),
         "list_app_artifacts" => done!(crate::list_app_artifacts(
             state!(),
             argument(&arguments, "appId")?
@@ -1099,6 +1267,9 @@ async fn dispatch(
     }
 }
 
+/// Where a provider sends the browser after a tool server sign-in.
+const MCP_SIGN_IN_PATH: &str = "/api/mcp-oauth/callback";
+
 struct ServerState {
     host: Arc<Host>,
     events: Arc<RemoteEventHub>,
@@ -1155,10 +1326,17 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         "create_chat_thread"
         | "rename_chat_thread"
         | "delete_chat_thread"
+        | "finish_chat_import"
+        | "change_chat_history"
+        | "undo_chat_import"
         | "attach_chat_artifact"
         | "set_chat_model_profile"
         | "set_chat_thread_profile"
         | "set_chat_agent_engine"
+        | "put_chat_image_part"
+        | "add_chat_document"
+        | "remove_chat_attachment"
+        | "restore_chat_attachments"
         | "remove_chat_contribution" => Some(&["chat"]),
         "create_identity" | "update_identity" | "delete_identity" | "bind_thread_identity" => {
             Some(&["apps", "chat", "config", "grants", "records"])
@@ -1168,10 +1346,16 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         "cancel_chat_message" => Some(&["artifacts", "chat", "records"]),
         // An event-triggered routine installs its host subscription app.
         "create_routine" | "update_routine" => Some(&["apps", "grants", "records", "routines"]),
+        "add_push_device" | "remove_push_device" | "send_test_notice" => {
+            Some(&["records", "routines"])
+        }
         "delete_routine" => Some(&["records", "routines"]),
         "set_routine_paused" => Some(&["routines"]),
         "test_routine" | "resolve_routine_approval" => Some(&["artifacts", "records", "routines"]),
-        "transcribe_chat_audio" | "cancel_chat_audio" => Some(&["artifacts", "records"]),
+        "transcribe_chat_audio"
+        | "cancel_chat_audio"
+        | "synthesize_chat_speech"
+        | "cancel_chat_speech" => Some(&["artifacts", "records"]),
         "update_host_config"
         | "update_app_config"
         | "compare_and_update_app_config"
@@ -1182,7 +1366,8 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "upsert_mcp_server"
         | "delete_mcp_server"
         | "put_mcp_http_auth_secret"
-        | "clear_mcp_http_auth_secret" => Some(&["config"]),
+        | "clear_mcp_http_auth_secret"
+        | "sign_out_mcp_server" => Some(&["config"]),
         "register_file_resource"
         | "remove_file_resource"
         | "grant_file_resource_access"
@@ -1221,6 +1406,9 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "available_capabilities_for"
         | "cancel_llm_oauth"
         | "cancel_mcp_connect"
+        | "start_mcp_sign_in"
+        | "cancel_mcp_sign_in"
+        | "get_mcp_sign_in_return_address"
         | "close_surface"
         | "discover_connector_models_draft"
         | "drain_event_inbox"
@@ -1228,12 +1416,27 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "export_portable_profile"
         | "get_active_kestral_profile"
         | "get_app_config"
+        | "get_chat_image_input"
+        | "get_chat_context"
+        | "get_usage"
+        | "get_usage_export"
+        | "clear_usage"
+        | "set_usage_budget"
+        | "allow_usage_over_budget"
+        | "cancel_chat_image_upload"
+        | "put_chat_document_part"
+        | "get_chat_document_progress"
+        | "cancel_chat_document"
+        | "get_chat_document_app"
+        | "get_chat_attachment"
+        | "get_artifact_file"
         | "get_chat_prompt_preview"
         | "get_chat_request_status"
         | "get_chat_thread"
         | "get_config_storage_info"
         | "get_host_config"
         | "get_portable_recovery_status"
+        | "get_push_status"
         | "get_surface_state"
         | "get_surface_ui"
         | "get_thread_identity"
@@ -1257,6 +1460,9 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "list_chat_model_profiles"
         | "list_chat_profiles"
         | "list_chat_threads"
+        | "search_chats"
+        | "put_chat_import_part"
+        | "list_chat_imports"
         | "list_connector_configs"
         | "list_file_resources"
         | "list_grants"
@@ -1268,6 +1474,7 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "list_mcp_export_profiles"
         | "list_mcp_servers"
         | "list_publisher_trust"
+        | "list_notice_channels"
         | "list_routine_approvals"
         | "list_routines"
         | "preview_routine"
@@ -1326,6 +1533,23 @@ fn json_response_with_headers(
     *response.status_mut() = StatusCode::from_u16(status).expect("valid response status");
     *response.headers_mut() = headers;
     response
+}
+
+async fn mcp_sign_in_response(state: &Arc<ServerState>, query: &str) -> Response<Body> {
+    use crate::mcp::sign_in::{page_html, Page, PAGE_HEADERS};
+    let sign_ins = state.host.mcp_sign_ins.clone();
+    let callback = mcp_adapter::oauth::Callback::from_query(query);
+    let page = tokio::task::spawn_blocking(move || sign_ins.complete(callback))
+        .await
+        .unwrap_or_else(|_| Page::Failed("Try again.".into()));
+    PAGE_HEADERS
+        .iter()
+        .fold(
+            Response::builder().status(page.status()),
+            |response, (name, value)| response.header(*name, *value),
+        )
+        .body(Body::from(page_html(&page)))
+        .expect("host-authored page headers are valid")
 }
 
 fn request_origin(state: &ServerState, headers: &HeaderMap) -> Result<Option<String>, ()> {
@@ -1512,6 +1736,12 @@ async fn route_request(
     parts: axum::http::request::Parts,
     body: &mut Body,
 ) -> Response<Body> {
+    // The provider sends the browser here from its own page, so neither the
+    // owner's cookie nor an origin comes along. The secret in the address is
+    // what names the sign-in.
+    if parts.method == Method::GET && parts.uri.path() == MCP_SIGN_IN_PATH {
+        return mcp_sign_in_response(state, parts.uri.query().unwrap_or_default()).await;
+    }
     let origin = match request_origin(state, &parts.headers) {
         Ok(origin) => origin,
         Err(()) => {
@@ -1812,9 +2042,11 @@ async fn route_request(
             | "resolve_install_approval"
             | "cancel_chat_message"
             | "cancel_chat_audio"
+            | "cancel_chat_speech"
             | "resolve_llm_oauth_prompt"
             | "cancel_llm_oauth"
             | "cancel_mcp_connect"
+            | "cancel_mcp_sign_in"
     ) {
         None
     } else {
@@ -1919,6 +2151,8 @@ pub fn run_from_env() -> Result<(), String> {
     let oauth_events = events.clone();
     host.oauth
         .set_publisher(Arc::new(move |event| oauth_events.publish_oauth(event)))?;
+    host.mcp_sign_ins
+        .use_page(format!("{allowed_origin}{MCP_SIGN_IN_PATH}"));
     let state = Arc::new(ServerState {
         host,
         events,

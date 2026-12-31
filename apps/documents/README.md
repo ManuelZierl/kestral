@@ -26,6 +26,34 @@ scanned PDF, an image, a DOCX and a spreadsheet; on Windows and macOS the parser
 then runs inside Kestral's backend sandbox. None of them test the browser's file
 dialog, a desktop webview or model answers.
 
+## Attached documents
+
+`measure.py` builds one long PDF from a question set and checks whether the page
+that answers a question is among the passages Chat would send to the model. It
+uses no language model. On 30 December 2026, with 4,000 and 16,000 characters
+(the default) of text for each question:
+
+| Question set | Pages | Word search | With embeddings |
+|---|---|---|---|
+| GermanQuAD, 474 questions | 474 | 92.0 % / 97.3 % | 94.3 % / 99.8 % |
+| SQuAD, 500 questions | 2,067 | 92.0 % / 97.6 % | 85.6 % / 98.4 % |
+
+The embeddings came from `paraphrase-multilingual-MiniLM-L12-v2`. They cost
+21 and 55 seconds when the document is attached on four CPU cores, against less
+than a second for word search, and 24 to 48 ms for each question. At a small
+budget they can push out exact matches, so word search is the default.
+
+Twelve synthetic German scans, slightly rotated, blurred and compressed: with the
+English model alone 87.2 % of the words were right and none of the 188 words with
+umlauts; with the English and German models 96.3 % and 181 of 188.
+
+The pages are clean paragraphs. Tables, columns, handwriting and real scans were
+not measured.
+
+`npm run qualify:provider -- qualify/documents.spec.ts` in `host/` attaches the
+fixtures in the real Chat page and asks a real model; see
+[Contributing](https://manuelzierl.github.io/kestral/contributing.html).
+
 ## Answers from a real model
 
 `qualify.py` starts the host's own startup path, installs the package, shares the
@@ -35,7 +63,7 @@ approves every prompt itself. It needs an OpenAI-compatible endpoint for a model
 that can call tools:
 
 ```sh
-"$envdir/bin/python" build.py chat "$envdir/eng.traineddata"
+"$envdir/bin/python" build.py chat "$envdir/eng.traineddata" "$envdir/deu.traineddata"
 "$envdir/bin/python" qualify.py http://127.0.0.1:8080/v1 MODEL answers.json
 ```
 

@@ -24,7 +24,6 @@ button:focus-visible, select:focus-visible { outline: .2rem solid var(--color-fo
   <select id="namespace-select" aria-label="Memory namespace for this conversation" hidden></select>
 </div>
 <script>
-const CONTEXT_ITEM = "hindsight-memory-recall";
 const MAX_MESSAGES = 500;
 const MAX_MESSAGE_CHARS = 20000;
 const MAX_PAGES = 200;
@@ -87,32 +86,6 @@ async function readTranscript() {
   return { title, messages };
 }
 
-// The context operation a sync result calls for, or null. Recall that did not
-// run (switch off, namespace closed to Chat, memory off) withdraws earlier
-// context with the newer revision the backend returned for that purpose.
-function contextOperation(recall, injected) {
-  if (recall.status === "ok" && recall.context) return { kind: "upsert", item_id: CONTEXT_ITEM, revision: recall.revision, content: recall.context };
-  if (!injected) return null;
-  if (recall.status === "ok") return { kind: "remove", item_id: CONTEXT_ITEM, revision: recall.revision };
-  if (Number.isInteger(recall.retract_revision)) return { kind: "remove", item_id: CONTEXT_ITEM, revision: recall.retract_revision };
-  return null;
-}
-
-function applyContext(operation) {
-  const goal = operation.kind === "upsert" ? "Add recalled memories to this conversation" : "Remove recalled memories from this conversation";
-  return invoke("chat", "chat.inject_user_context", { resource_id: context.resource_id, operations: [operation] }, goal, threadScope());
-}
-
-// Every context change bumps the thread revision and remounts this card, so
-// the fingerprint is saved first: a remount must find it, and a failed save
-// must never be followed by an injection that would remount into a new sync.
-async function finishSync(result, fingerprint, summary, warn = false) {
-  const injected = saved.value?.injected === true;
-  const operation = contextOperation(result.recall, injected);
-  await saveState({ ...saved.value, excluded: result.excluded, fingerprint, summary, warn, injected: operation ? operation.kind === "upsert" : injected });
-  if (operation) await applyContext(operation);
-}
-
 const isIdentity = () => context.principal !== "chat";
 
 // Storing in Chat's memory instead would mix two principals, so an identity's
@@ -137,15 +110,7 @@ function describe(result) {
   if (result.capture.status === "no-namespace") return describeSkip(result) + describeForeign(result);
   const capture = { retained: "conversation stored", updated: "conversation updated", unchanged: "conversation already stored", empty: "nothing to store yet", failed: `not stored (${result.capture.error})` }[result.capture.status];
   if (capture) parts.push(capture);
-  const recall = result.recall.status === "ok"
-    ? `${result.recall.result_count} related memories added as context`
-    : result.recall.status === "failed"
-      ? `recall failed (${result.recall.error})`
-      : result.recall.status === "namespace-not-available-to-chat"
-        ? "this namespace is not available to Chat"
-        : null;
-  if (recall) parts.push(recall);
-  return parts.length ? `Memory (${result.namespace}): ${parts.join("; ")}.${describeForeign(result)}` : "Automatic memory is off. Turn it on in Hindsight Memory.";
+  return `Memory (${result.namespace}): ${parts.join("; ")}.${describeForeign(result)}`;
 }
 
 function renderToggle(excluded) {
@@ -164,30 +129,24 @@ async function sync() {
   automatic = capture || recall;
   renderToggle(excluded);
   if (excluded) return show("Memory is off for this conversation.");
-  if (!capture && !recall) {
-    // Recalled context from before the switch was turned off must not stay.
-    if (saved.value?.injected) {
-      const result = await own("sync_thread", { thread_id: context.thread_id, principal: context.principal, title: "", capture: false, recall: false, messages: [], retract_context: true }, "Remove recalled memories from this conversation");
-      await finishSync(result, null, "Automatic memory is off. Turn it on in Hindsight Memory.");
-    }
-    return show("Automatic memory is off. Turn it on in Hindsight Memory.", "muted");
-  }
+  if (!capture && !recall) return show("Automatic memory is off. Turn it on in Hindsight Memory.", "muted");
+  // Chat itself recalls memories and shows them with each message.
+  if (!capture) return show("Related memories are recalled before each reply.", "muted");
   const { title, messages } = await readTranscript();
   const last = messages[messages.length - 1];
-  // Injecting context bumps the thread revision and remounts this card; the
-  // fingerprint of completed messages stops that from syncing again.
+  // Saving marks these messages as done, so a remount does not sync again.
   // An identity's conversation carries its principal, so one an earlier
   // version synced to Chat's memory syncs again under the right owner.
-  const fingerprint = `${capture}|${recall}|${messages.length}|${last ? last.message_id : "none"}${isIdentity() ? `|${context.principal}` : ""}`;
+  const fingerprint = `${messages.length}|${last ? last.message_id : "none"}${isIdentity() ? `|${context.principal}` : ""}`;
   if (saved.value?.fingerprint === fingerprint) return show(saved.value.summary ?? "Memory is up to date.", saved.value.warn ? "warn" : "muted");
   if (messages.length === 0) return show("Memory will start after the first reply.", "muted");
   show("Updating memory…", "muted");
-  const result = await own("sync_thread", { thread_id: context.thread_id, principal: context.principal, title, capture, recall, messages, retract_context: saved.value?.injected === true }, "Update memory for this conversation");
+  const result = await own("sync_thread", { thread_id: context.thread_id, principal: context.principal, title, messages }, "Update memory for this conversation");
   const summary = describe(result);
   const skipped = result.capture.status === "no-namespace";
   // A skip is not saved as done, so a namespace created later is used.
-  const warn = skipped || Boolean(result.foreign_captures?.length) || result.capture.status === "failed" || result.recall.status === "failed";
-  await finishSync(result, skipped ? null : fingerprint, summary, warn);
+  const warn = skipped || Boolean(result.foreign_captures?.length) || result.capture.status === "failed";
+  await saveState({ excluded: result.excluded, fingerprint: skipped ? null : fingerprint, summary, warn });
   renderToggle(result.excluded);
   show(summary, warn ? "warn" : "");
 }
@@ -196,10 +155,8 @@ $("#toggle").addEventListener("click", async () => {
   const excluded = $("#toggle").dataset.excluded !== "true";
   $("#toggle").disabled = true;
   try {
-    const policy = await own("set_thread_policy", { thread_id: context.thread_id, principal: context.principal, excluded }, excluded ? "Turn memory off for this conversation" : "Turn memory on for this conversation");
-    const removeContext = excluded && saved.value?.injected === true;
-    await saveState({ ...saved.value, excluded, injected: removeContext ? false : saved.value?.injected === true, fingerprint: null });
-    if (removeContext) await applyContext({ kind: "remove", item_id: CONTEXT_ITEM, revision: policy.context_revision });
+    await own("set_thread_policy", { thread_id: context.thread_id, principal: context.principal, excluded }, excluded ? "Turn memory off for this conversation" : "Turn memory on for this conversation");
+    await saveState({ ...saved.value, excluded, fingerprint: null });
     renderToggle(excluded);
     show(excluded ? "Memory is off for this conversation. Earlier captures stay until you forget them in Hindsight Memory." : "Memory is on for this conversation.");
   } catch (error) {
@@ -229,12 +186,9 @@ $("#namespace-select").addEventListener("change", async (event) => {
   if (event.target.value === "") return;
   try {
     const policy = await own("set_thread_policy", { thread_id: context.thread_id, principal: context.principal, namespace: event.target.value }, "Use another memory namespace for this conversation");
-    const injected = saved.value?.injected === true;
-    await saveState({ ...saved.value, fingerprint: null, injected: false });
-    // Context recalled from the previous namespace must not outlive the switch.
-    if (injected) await applyContext({ kind: "remove", item_id: CONTEXT_ITEM, revision: policy.context_revision });
+    await saveState({ ...saved.value, fingerprint: null });
     $("#namespace-select").hidden = true;
-    show(`This conversation now uses the ${policy.namespace} namespace from its next update.`);
+    show(`This conversation now uses the ${policy.namespace} namespace from now on.`);
   } catch (error) {
     show(`Could not change namespace: ${error.message}`, "warn");
   }

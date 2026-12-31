@@ -21,12 +21,12 @@ use app_host_kernel::{AuthorizedInvocation, ExecutedInvocation, JsonObject};
 use serde_json::Value;
 
 use crate::agent_worker_protocol::{
-    self, AgentHostBridge, AgentJob, AgentLlmRequest, AgentResult, ToolContract, ToolInvocation,
-    ToolInvocationOutcome,
+    self, ActionDecision, AgentHostBridge, AgentJob, AgentLlmRequest, AgentResult, PackageWorker,
+    ToolContract, ToolInvocation, ToolInvocationOutcome,
 };
 use crate::approval_inbox::{Approval, ApprovalInbox, ParkedStep};
+use crate::chat_attachments::ImageSource;
 use crate::llm_client::{ChatMessage, LlmResponse};
-use crate::node_worker::WorkerPaths;
 use crate::tool_mapping;
 
 const AGENT_RUN: &str = "agent.run";
@@ -125,7 +125,7 @@ pub(crate) fn test_agent_app_id() -> AppId {
 }
 
 #[cfg(test)]
-fn test_agent_manifest() -> app_host_kernel::manifest::AppManifest {
+pub(crate) fn test_agent_manifest() -> app_host_kernel::manifest::AppManifest {
     use app_host_kernel::manifest::{AppManifest, ArtifactTypeDeclaration};
     use app_host_kernel::primitives::capability::{CapabilityDeclaration, CapabilityEffect};
 
@@ -181,6 +181,16 @@ pub(crate) trait AgentEngine: Send + Sync {
         progress: &ProgressReporter,
         cancellation: &CancellationHandle,
     ) -> Result<AgentResult, String>;
+
+    /// Run one reserved account capability (see [`crate::agent_account`]).
+    fn invoke_account(
+        &self,
+        capability: &str,
+        _timeout: Duration,
+        _cancellation: &CancellationHandle,
+    ) -> Result<JsonObject, String> {
+        Err(format!("this agent engine does not support {capability}"))
+    }
 }
 
 /// The OS boundary the package declared and the host's backend policy allowed.
@@ -196,18 +206,21 @@ pub(crate) enum WorkerIsolation {
 }
 
 pub(crate) struct PackageWorkerAgentEngine {
-    paths: WorkerPaths,
-    isolation: WorkerIsolation,
+    worker: PackageWorker,
 }
 
 impl PackageWorkerAgentEngine {
     pub(crate) fn new(
         worker: std::path::PathBuf,
+        protocol_version: u32,
         isolation: WorkerIsolation,
     ) -> Result<Self, String> {
         Ok(Self {
-            paths: agent_worker_protocol::resolve_package_agent_worker_paths(worker)?,
-            isolation,
+            worker: PackageWorker {
+                paths: agent_worker_protocol::resolve_package_agent_worker_paths(worker)?,
+                protocol_version,
+                isolation,
+            },
         })
     }
 }
@@ -220,14 +233,20 @@ impl AgentEngine for PackageWorkerAgentEngine {
         progress: &ProgressReporter,
         cancellation: &CancellationHandle,
     ) -> Result<AgentResult, String> {
-        agent_worker_protocol::run_agent_job_with_paths(
-            &self.paths,
-            &self.isolation,
-            job,
-            bridge,
-            progress,
-            &|| cancellation.is_cancelled(),
-        )
+        agent_worker_protocol::run_agent_job(&self.worker, job, bridge, progress, &|| {
+            cancellation.is_cancelled()
+        })
+    }
+
+    fn invoke_account(
+        &self,
+        capability: &str,
+        timeout: Duration,
+        cancellation: &CancellationHandle,
+    ) -> Result<JsonObject, String> {
+        agent_worker_protocol::invoke_worker_capability(&self.worker, capability, timeout, &|| {
+            cancellation.is_cancelled()
+        })
     }
 }
 
@@ -235,15 +254,22 @@ impl AgentEngine for PackageWorkerAgentEngine {
 pub(crate) struct KernelInvokerClient {
     sender: SyncSender<QueuedInvokerRequest>,
     capacity: Arc<InvokerCapacity>,
-    chat_threads: Arc<Mutex<HashMap<RunId, String>>>,
+    chat_threads: Arc<Mutex<HashMap<RunId, ChatRunContext>>>,
     kernel: Weak<Mutex<Kernel>>,
     approvals: Arc<ApprovalInbox>,
     file_resources: Arc<OnceLock<crate::file_resources::SharedFileResources>>,
 }
 
+/// What an agent run started by Chat may use of its conversation.
+#[derive(Clone)]
+struct ChatRunContext {
+    thread_id: String,
+    images: Option<ImageSource>,
+}
+
 pub(crate) struct ChatThreadBinding {
     run_id: RunId,
-    chat_threads: Arc<Mutex<HashMap<RunId, String>>>,
+    chat_threads: Arc<Mutex<HashMap<RunId, ChatRunContext>>>,
 }
 
 impl Drop for ChatThreadBinding {
@@ -506,6 +532,7 @@ impl KernelInvokerClient {
         &self,
         run_id: &RunId,
         thread_id: &str,
+        images: Option<ImageSource>,
     ) -> Result<ChatThreadBinding, String> {
         if thread_id.is_empty() {
             return Err("current chat thread id is required".into());
@@ -516,7 +543,10 @@ impl KernelInvokerClient {
             .map_err(|_| "chat tool context lock poisoned".to_string())?;
         match contexts.entry(run_id.clone()) {
             std::collections::hash_map::Entry::Vacant(entry) => {
-                entry.insert(thread_id.to_string());
+                entry.insert(ChatRunContext {
+                    thread_id: thread_id.to_string(),
+                    images,
+                });
             }
             std::collections::hash_map::Entry::Occupied(_) => {
                 return Err(format!("chat tool context already exists for run {run_id}"));
@@ -528,7 +558,7 @@ impl KernelInvokerClient {
         })
     }
 
-    fn chat_thread_for(&self, run_id: &RunId) -> Result<Option<String>, String> {
+    fn chat_context_for(&self, run_id: &RunId) -> Result<Option<ChatRunContext>, String> {
         self.chat_threads
             .lock()
             .map_err(|_| "chat tool context lock poisoned".to_string())
@@ -619,12 +649,18 @@ fn upgrade_kernel(kernel: &Weak<Mutex<Kernel>>) -> Result<Arc<Mutex<Kernel>>, St
         .ok_or_else(|| "agent kernel dispatcher stopped".into())
 }
 
-/// Transcription input is owner-recorded audio from the Chat composer; agent
-/// tool calls carry model-generated arguments and may not reach it.
+/// Dictation takes audio the owner recorded, reading aloud a message the owner
+/// chose and recall the message the owner sent; an agent's model-generated arguments may reach none of them.
 fn reject_composer_only(capability: &CapabilityRef) -> Result<(), String> {
-    if capability.capability.as_str() == crate::dictation::CAPABILITY {
+    if crate::owner_calls::only_for_owner(capability.capability.as_str()) {
         return Err(format!(
-            "{} accepts only owner-recorded composer audio, not agent tool calls",
+            "{} is only for what the owner presses in Chat, not agent tool calls",
+            capability.qualified_name()
+        ));
+    }
+    if crate::memory_contract::only_for_chat(capability.capability.as_str()) {
+        return Err(format!(
+            "{} is called by Chat before it answers, not by agents",
             capability.qualified_name()
         ));
     }
@@ -649,11 +685,12 @@ fn handle_request(
                     .available_capabilities_for(&app_id)
                     .map_err(|error| error.to_string())?;
                 available.retain(|view| {
-                    reject_composer_only(&CapabilityRef {
-                        provider: view.provider_app_id.clone(),
-                        capability: view.capability.clone(),
-                    })
-                    .is_ok()
+                    !crate::agent_account::is_reserved(view.capability.as_str())
+                        && reject_composer_only(&CapabilityRef {
+                            provider: view.provider_app_id.clone(),
+                            capability: view.capability.clone(),
+                        })
+                        .is_ok()
                 });
                 crate::permissions_app::contextualize_tools(&guard, &app_id, &mut available)?;
                 crate::artifacts_app::contextualize_tools(&guard, &mut available);
@@ -892,11 +929,13 @@ fn execute_child(
 
 struct JobBridge {
     invoker: KernelInvokerClient,
+    engine_app_id: AppId,
     app_id: AppId,
     parent_run_id: RunId,
     profile: Option<String>,
     temperature: Option<f64>,
     max_output_tokens: Option<u64>,
+    images: Option<ImageSource>,
     tools: HashMap<String, tool_mapping::ChatToolBinding>,
     progress: ProgressReporter,
     cancellation: CancellationHandle,
@@ -910,10 +949,14 @@ impl AgentHostBridge for JobBridge {
 
     fn generate(
         &self,
-        request: AgentLlmRequest,
+        mut request: AgentLlmRequest,
         timeout: Duration,
         _is_cancelled: &dyn Fn() -> bool,
     ) -> Result<LlmResponse, String> {
+        match &self.images {
+            Some(images) => images.resolve(&mut request.messages)?,
+            None => crate::chat_attachments::require_no_references(&request.messages)?,
+        }
         let mut input = JsonObject::new();
         input.insert(
             "messages".into(),
@@ -976,6 +1019,10 @@ impl AgentHostBridge for JobBridge {
             .get(tool_name)
             .cloned()
             .ok_or_else(|| format!("unknown agent tool: {tool_name}"))?;
+        self.progress.report(serde_json::json!({
+            "kind": "app-call",
+            "content": binding.capability.provider,
+        }));
         let gate = DispatchGate::default();
         let request = ChildInvocation {
             app_id: self.app_id.clone(),
@@ -997,9 +1044,9 @@ impl AgentHostBridge for JobBridge {
             _ => None,
         };
         let outcome = match result {
-            InvocationResult::Completed { result, .. } => {
-                ToolInvocationOutcome::Completed(bounded_tool_result(tool_name, &result))
-            }
+            InvocationResult::Completed { result, .. } => ToolInvocationOutcome::Completed(
+                tool_mapping::result_for_model(&binding.capability, tool_name, result),
+            ),
             InvocationResult::Refused { reason } => {
                 ToolInvocationOutcome::Refused(format!("tool refused: {reason:?}"))
             }
@@ -1009,6 +1056,43 @@ impl AgentHostBridge for JobBridge {
             outcome,
             value,
             dispatched: gate.is_dispatched(),
+        })
+    }
+
+    fn approve_action(
+        &self,
+        action: JsonObject,
+        timeout: Duration,
+    ) -> Result<ActionDecision, String> {
+        if !crate::agent_account::action_fits_prompt(&action) {
+            return Ok(ActionDecision::Rejected(
+                "the action is too large to show in full in trusted chrome".into(),
+            ));
+        }
+        let result = self.invoker.invoke(
+            ChildInvocation {
+                app_id: self.app_id.clone(),
+                parent_run_id: self.parent_run_id.clone(),
+                capability: CapabilityRef {
+                    provider: self.engine_app_id.clone(),
+                    capability: CapabilityName::new(crate::agent_account::APPROVE_ACTION),
+                },
+                input: action,
+                control: ChildControl {
+                    timeout,
+                    progress: ProgressReporter::default(),
+                    cancellation: self.cancellation.clone(),
+                    gate: DispatchGate::default(),
+                },
+            },
+            &self.approval_wait_ms,
+        )?;
+        Ok(match result {
+            InvocationResult::Completed { .. } => ActionDecision::Approved,
+            InvocationResult::Refused { reason } => {
+                ActionDecision::Rejected(format!("Kestral refused the action: {reason:?}"))
+            }
+            InvocationResult::Failed { error } => ActionDecision::Rejected(error),
         })
     }
 }
@@ -1063,9 +1147,11 @@ pub(crate) fn agent_worker_handlers(
                     })
             })
             .collect::<Vec<_>>();
-        let current_chat_thread_id = invoker
-            .chat_thread_for(&context.run_id)
-            .map_err(HandlerFailure)?;
+        let (current_chat_thread_id, images) = invoker
+            .chat_context_for(&context.run_id)
+            .map_err(HandlerFailure)?
+            .map(|context| (context.thread_id, context.images))
+            .unzip();
         let mut reverse = HashMap::new();
         let mut tools = Vec::with_capacity(views.len());
         let mut tool_contracts = BTreeMap::new();
@@ -1096,6 +1182,7 @@ pub(crate) fn agent_worker_handlers(
         }
         let bridge = JobBridge {
             invoker: invoker.clone(),
+            engine_app_id: engine_app_id.clone(),
             app_id: context.invoked_by.clone(),
             parent_run_id: context.run_id.clone(),
             profile: input
@@ -1104,6 +1191,7 @@ pub(crate) fn agent_worker_handlers(
                 .map(str::to_string),
             temperature: input.get("temperature").and_then(Value::as_f64),
             max_output_tokens: input.get("max_output_tokens").and_then(Value::as_u64),
+            images: images.flatten(),
             tools: reverse,
             progress: context.progress.clone(),
             cancellation: context.cancellation.clone(),

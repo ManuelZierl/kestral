@@ -71,7 +71,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; }
   <h3>Automatic memory in Chat</h3>
   <p class="muted">Both switches start off. Turning memory off inside a conversation always wins. Conversations with a named identity use that identity's own namespace.</p>
   <label class="inline"><input id="auto-capture" type="checkbox"> Capture the Chat conversation I am viewing after each update</label>
-  <label class="inline"><input id="auto-recall" type="checkbox"> Add related memories as context for my next Chat message</label>
+  <label class="inline"><input id="auto-recall" type="checkbox"> Recall related memories before Chat answers. Each message is sent to your Hindsight server</label>
   <div class="actions"><button id="save-automation" type="button" class="secondary">Save automatic memory</button><button id="probe" type="button" class="secondary">Test the server's model</button></div>
   <p id="automation-status" role="status" aria-live="polite"></p>
 </section>
@@ -307,7 +307,7 @@ $("#setup").addEventListener("submit", (event) => {
 
 $("#save-automation").addEventListener("click", () => guarded("Saving automatic memory", "#automation-status", async () => {
   await window.appHost.updateConfig({ auto_capture: $("#auto-capture").checked, auto_recall: $("#auto-recall").checked });
-  say("Automatic memory saved. It applies the next time a Chat conversation updates.");
+  say("Automatic memory saved. It applies from the next message or chat update.");
 }));
 
 $("#probe").addEventListener("click", () => guarded("Testing the server's model", "#automation-status", async () => {

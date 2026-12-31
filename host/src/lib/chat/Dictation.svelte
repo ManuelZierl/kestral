@@ -3,12 +3,14 @@
   import { cancelChatAudio, transcribeChatAudio, type CapabilityUseView } from "$lib/api";
   import { armMicrophoneCapture } from "$lib/hostTransport";
   import { workspaceSession } from "$lib/stores/workspace";
-  import { record, type Clip } from "./recording";
+  import { record, recordingFailure, type Clip } from "./recording";
   import RecordingLevel from "./RecordingLevel.svelte";
 
-  let { providers, insert }: {
+  let { providers, insert, onTalk }: {
     providers: CapabilityUseView[];
     insert: (text: string) => void;
+    /** Opens a voice conversation with the chosen provider and language. */
+    onTalk?: (provider: CapabilityUseView, language: string) => void;
   } = $props();
   let selected = $state("");
   const provider = $derived(providers.find(item => item.provider_app_id === selected) ?? providers[0]);
@@ -38,20 +40,6 @@
     }
   }
   onDestroy(cancel);
-
-  function recordingFailure(error: unknown): string {
-    const name = error instanceof DOMException || error instanceof Error ? error.name : "";
-    if (name === "NotAllowedError") {
-      return "Microphone permission denied. Check your browser or system settings.";
-    }
-    // WebKitGTK reports a missing device as an unsatisfiable constraint.
-    if (name === "NotFoundError" || name === "OverconstrainedError") {
-      return "No microphone was found. Connect one and try again.";
-    }
-    // Kestral's own sentences are plain errors; everything else is the browser's.
-    if (name === "Error" || name === "") return String(error).replace(/^Error: /, "");
-    return "The microphone could not be used. Close other programs that use it, then try again.";
-  }
 
   $effect(() => {
     if (phase !== "recording") return;
@@ -117,6 +105,7 @@
 <div class="dictation">
   {#if phase === "idle"}
     <button type="button" onclick={begin}>Dictate</button>
+    {#if onTalk && provider}<button type="button" onclick={() => onTalk(provider, language)}>Talk</button>{/if}
   {:else if phase === "permission"}
     <span role="status">Waiting for microphone permission…</span>
   {:else if phase === "recording"}

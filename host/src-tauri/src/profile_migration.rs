@@ -65,6 +65,12 @@ pub(crate) const DURABLE_STORE_OWNERS: &[DurableStoreOwner] = &[
         location: "profile root",
     },
     DurableStoreOwner {
+        store: "stored files",
+        owner: "stored_files",
+        format: "one file per SHA-256",
+        location: "profile root",
+    },
+    DurableStoreOwner {
         store: "installed-app registry and payload records",
         owner: "app_manager",
         format: "registry v4 / package format 1",
@@ -502,6 +508,7 @@ pub(crate) fn validate_profile_contents(
     )?;
     crate::chat_store::ChatStore::validate_persisted(&root.join("chat-threads.json"))?;
     crate::routines::Store::open(root)?;
+    crate::usage::UsageStore::validate_persisted(root)?;
     crate::identities::Store::open(root.join("identities.json"))?;
     let update_journal = if allow_legacy && root.join(LEGACY_UPDATE_JOURNAL).exists() {
         root.join(LEGACY_UPDATE_JOURNAL)

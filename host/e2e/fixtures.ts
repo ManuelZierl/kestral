@@ -88,6 +88,28 @@ export function command<T>(page: Page, name: string, args: Record<string, unknow
   }, [name, args] as const);
 }
 
+/**
+ * Install an app package and grant what it asks for. An app whose backend does
+ * not start is installed without asking, so that has to be told apart.
+ */
+export async function installApp(page: Page, packageDir: string, reviewed: () => Promise<void> = async () => {}): Promise<void> {
+  const inspected = await command<{ staged_id: string; package_digest: string }>(page, "inspect_package", { packageDir });
+  const installing = command<{ status: string; status_detail: string | null; display_name: string }[]>(page, "install_app", {
+    stagedId: inspected.staged_id,
+    packageDigest: inspected.package_digest,
+  });
+  const grant = page.getByRole("button", { name: "Grant selected" });
+  const finishedUnasked = installing.then((apps) => {
+    const failed = apps.filter(({ status }) => status === "failed").map((app) => `${app.display_name}: ${app.status_detail}`);
+    throw new Error(`The app asked for no permission. ${failed.join("; ")}`);
+  });
+  await Promise.race([grant.waitFor(), finishedUnasked]);
+  finishedUnasked.catch(() => undefined);
+  await reviewed();
+  await grant.click();
+  await installing;
+}
+
 export const test = base.extend<{ chat: Page }, { kestral: Kestral }>({
   kestral: [async ({ browser }, use) => {
     if (!existsSync(executable)) {

@@ -10,7 +10,8 @@ export interface McpServerDraft {
   /// One argument per line in the form; spaces remain part of an argument.
   args: string;
   url: string;
-  httpAuthKind: "none" | "bearer" | "custom-header";
+  httpAuthKind: "none" | "bearer" | "custom-header" | "oauth";
+  oauthClientId: string;
   httpHeaderName: string;
   httpValuePrefix: string;
 }
@@ -24,12 +25,15 @@ export function emptyMcpServerDraft(): McpServerDraft {
     args: "",
     url: "",
     httpAuthKind: "none",
+    oauthClientId: "",
     httpHeaderName: "",
     httpValuePrefix: "",
   };
 }
 
 export function draftFromServer(server: McpServerStatusView): McpServerDraft {
+  const authentication = server.transport.kind === "streamable-http" ? server.transport.authentication : null;
+  const header = authentication?.kind === "static-header" ? authentication : null;
   return {
     id: server.id,
     displayName: server.display_name,
@@ -37,18 +41,14 @@ export function draftFromServer(server: McpServerStatusView): McpServerDraft {
     command: server.transport.kind === "stdio" ? server.transport.command : "",
     args: server.transport.kind === "stdio" ? server.transport.args.join("\n") : "",
     url: server.transport.kind === "streamable-http" ? server.transport.url : "",
-    httpAuthKind: server.transport.kind !== "streamable-http" || server.transport.authentication.kind === "none"
-      ? "none"
-      : server.transport.authentication.header_name.toLowerCase() === "authorization" &&
-          server.transport.authentication.value_prefix === "Bearer "
+    httpAuthKind: !header
+      ? authentication?.kind === "oauth" ? "oauth" : "none"
+      : header.header_name.toLowerCase() === "authorization" && header.value_prefix === "Bearer "
         ? "bearer"
         : "custom-header",
-    httpHeaderName: server.transport.kind === "streamable-http" && server.transport.authentication.kind === "static-header"
-      ? server.transport.authentication.header_name
-      : "",
-    httpValuePrefix: server.transport.kind === "streamable-http" && server.transport.authentication.kind === "static-header"
-      ? server.transport.authentication.value_prefix
-      : "",
+    oauthClientId: (authentication?.kind === "oauth" && authentication.client_id) || "",
+    httpHeaderName: header?.header_name ?? "",
+    httpValuePrefix: header?.value_prefix ?? "",
   };
 }
 
@@ -90,6 +90,8 @@ export function draftToServer(draft: McpServerDraft): DraftResult {
   let authentication: Extract<McpServerConfigView["transport"], { kind: "streamable-http" }>["authentication"];
   if (draft.httpAuthKind === "none") {
     authentication = { kind: "none" };
+  } else if (draft.httpAuthKind === "oauth") {
+    authentication = { kind: "oauth", client_id: draft.oauthClientId.trim() || null };
   } else if (draft.httpAuthKind === "bearer") {
     authentication = { kind: "static-header", header_name: "Authorization", value_prefix: "Bearer " };
   } else {
@@ -125,8 +127,16 @@ export function transportSummary(server: McpServerStatusView): string {
   if (server.transport.kind === "stdio") {
     return [server.transport.command, ...server.transport.args].join(" ");
   }
-  const auth = server.transport.authentication.kind === "none"
+  const { authentication } = server.transport;
+  // The sign-in is shown on its own line.
+  if (authentication.kind === "oauth") return server.transport.url;
+  const auth = authentication.kind === "none"
     ? "No authentication"
-    : `${server.transport.authentication.header_name} authentication`;
+    : `${authentication.header_name} authentication`;
   return `${server.transport.url} · ${auth}`;
+}
+
+/// The part of an address people recognize.
+export function hostOf(address: string): string {
+  return URL.canParse(address) ? new URL(address).host : address;
 }

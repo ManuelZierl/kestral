@@ -1,0 +1,141 @@
+{
+  "format_version": 1,
+  "id": "com.ma-zierl.read-aloud",
+  "version": "0.1.0",
+  "display_name": "Read Aloud",
+  "description": "Reads Chat messages aloud through a speech server you run, or one you choose.",
+  "license": "MIT",
+  "min_host_version": "0.1.0-alpha.2",
+  "manifest": {
+    "capabilities": [
+      {
+        "name": "speech.synthesize",
+        "description": "Turn a short text into speech with the speech server chosen in the settings. Audio is returned once and not kept.",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "text"
+          ],
+          "properties": {
+            "text": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1000
+            },
+            "sample": {
+              "type": "string",
+              "maxLength": 2000
+            }
+          }
+        },
+        "effect": "external-write"
+      }
+    ],
+    "connectors": [
+      {
+        "name": "speech-server",
+        "secret_names": [
+          "speech_api_key"
+        ],
+        "description": "API key for the speech server, if it needs one. It is sent only to the server address in the settings."
+      }
+    ],
+    "config_declarations": [
+      {
+        "name": "speech",
+        "title": "Speech server",
+        "description": "Where the text of a message goes when you have it read aloud.",
+        "json_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "server",
+            "url",
+            "voice",
+            "model",
+            "other_computer"
+          ],
+          "properties": {
+            "server": {
+              "type": "string",
+              "title": "Kind of speech server",
+              "enum": [
+                "piper",
+                "openai-compatible"
+              ],
+              "description": "piper is the server that comes with Piper. openai-compatible is any server with /audio/speech."
+            },
+            "url": {
+              "type": "string",
+              "title": "Server address",
+              "maxLength": 2048,
+              "description": "For openai-compatible including the version, for example http://127.0.0.1:8880/v1."
+            },
+            "voice": {
+              "type": "string",
+              "title": "Voice",
+              "maxLength": 200,
+              "description": "Leave empty with piper to pick an installed voice in the language of the message. Required for openai-compatible."
+            },
+            "model": {
+              "type": "string",
+              "title": "Model",
+              "maxLength": 200,
+              "description": "Only for openai-compatible servers that need one."
+            },
+            "other_computer": {
+              "type": "boolean",
+              "title": "Send messages to another computer",
+              "description": "Needed for an address that is not this computer. The text of every message you have read aloud then leaves it. That server or provider may keep or use the text under its own terms."
+            }
+          }
+        },
+        "default": {
+          "server": "piper",
+          "url": "http://127.0.0.1:5000",
+          "voice": "",
+          "model": "",
+          "other_computer": false
+        }
+      }
+    ]
+  },
+  "consumer_grant_requests": [
+    {
+      "holder": "chat",
+      "request": {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.read-aloud",
+          "capability": "speech.synthesize"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "silent",
+        "duration": {
+          "kind": "non-expiring"
+        },
+        "reason": "Send a message to the speech server in the Read Aloud settings each time you press Read aloud."
+      }
+    }
+  ],
+  "backend": {
+    "kind": "mcp-stdio",
+    "authority_mode": "unsandboxed",
+    "command": "node",
+    "args": [
+      "backend/server.mjs"
+    ]
+  },
+  "data": {
+    "kind": "none"
+  },
+  "integrity": {
+    "algorithm": "sha256",
+    "assets": {
+      "backend/server.mjs": "sha256-01ad693369ff9befa3293a85182d0d35acd51e0fa8127cf142233db0ddc7febd"
+    }
+  }
+}

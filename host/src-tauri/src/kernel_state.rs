@@ -23,8 +23,18 @@ struct KernelStateDocument<T> {
     state: T,
 }
 
+/// Closing the file is not enough: a child process that is just being started
+/// holds a copy of it for a moment, and with it the lock.
+struct HeldLock(File);
+
+impl Drop for HeldLock {
+    fn drop(&mut self) {
+        let _ = FileExt::unlock(&self.0);
+    }
+}
+
 pub(crate) struct ProfileRegistryLock {
-    _file: File,
+    _file: HeldLock,
 }
 
 impl ProfileRegistryLock {
@@ -45,12 +55,14 @@ impl ProfileRegistryLock {
                 lock_path.display()
             )
         })?;
-        Ok(Arc::new(Self { _file: file }))
+        Ok(Arc::new(Self {
+            _file: HeldLock(file),
+        }))
     }
 }
 
 pub(crate) struct ProfileLock {
-    _file: File,
+    _file: HeldLock,
     _registry_lock: Option<Arc<ProfileRegistryLock>>,
 }
 
@@ -91,7 +103,7 @@ impl ProfileLock {
             )
         })?;
         Ok(Arc::new(Self {
-            _file: file,
+            _file: HeldLock(file),
             _registry_lock: registry_lock,
         }))
     }

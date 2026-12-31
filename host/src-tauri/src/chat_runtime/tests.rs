@@ -43,6 +43,7 @@ fn each_provider_failure_cause_has_its_own_sentence() {
         "provider_rate_limit",
         "provider_server",
         "provider_rejected",
+        "provider_images_unsupported",
         "provider_redirect",
         "provider_unreachable",
         "provider_disconnected",
@@ -221,6 +222,8 @@ fn a_cancelled_reply_keeps_the_streamed_text_and_says_it_is_incomplete() {
     }
 
     let explanation = ChatMessage {
+        attachments: vec![],
+        imported: None,
         message_id: String::new(),
         role: ChatMessageRole::Assistant,
         status: Some(ChatMessageStatus::Cancelled),

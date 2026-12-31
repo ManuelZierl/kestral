@@ -12,6 +12,11 @@ use app_host_kernel::ids::{AppId, SecretName, SecretRef};
 
 use crate::atomic_json::{persist_json_document, standard_writer, AtomicJsonError};
 
+#[cfg(all(not(test), not(target_os = "linux")))]
+use keyring::{Entry, Error};
+#[cfg(all(not(test), target_os = "linux"))]
+use keyring_core::{api::CredentialStoreApi, Entry, Error};
+
 /// Port for host secret storage, designed for a future OS keyring adapter.
 /// Every operation is keyed by `SecretRef` (owner app + local name).
 /// Mutation failures must leave the stored value unchanged.
@@ -77,9 +82,13 @@ struct OsCredentialBackend;
 
 #[cfg(not(test))]
 impl OsCredentialBackend {
-    fn entry(account: &str) -> Result<keyring::Entry, String> {
-        keyring::Entry::new("ai-app-host", account)
-            .map_err(|error| format!("open OS credential failed: {error}"))
+    fn entry(account: &str) -> Result<Entry, String> {
+        #[cfg(target_os = "linux")]
+        let entry = dbus_secret_service_keyring_store::Store::new()
+            .and_then(|store| store.build("ai-app-host", account, None));
+        #[cfg(not(target_os = "linux"))]
+        let entry = Entry::new("ai-app-host", account);
+        entry.map_err(|error| format!("open OS credential failed: {error}"))
     }
 }
 
@@ -88,7 +97,7 @@ impl CredentialBackend for OsCredentialBackend {
     fn read(&self, account: &str) -> Result<Option<String>, String> {
         match Self::entry(account)?.get_password() {
             Ok(value) => Ok(Some(value)),
-            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(Error::NoEntry) => Ok(None),
             Err(error) => Err(format!("read OS credential failed: {error}")),
         }
     }
@@ -101,9 +110,99 @@ impl CredentialBackend for OsCredentialBackend {
 
     fn clear(&self, account: &str) -> Result<(), String> {
         match Self::entry(account)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Ok(()) | Err(Error::NoEntry) => Ok(()),
             Err(error) => Err(format!("delete OS credential failed: {error}")),
         }
+    }
+}
+
+/// Splits a value that the credential store takes only in pieces. Windows
+/// refuses more than 2560 bytes, and a sign-in is often longer. The entry then
+/// names the set of pieces, so a write cut off halfway leaves the old value.
+#[cfg(any(windows, test))]
+struct LongValues<B> {
+    backend: B,
+    max_units: usize,
+}
+
+#[cfg(any(windows, test))]
+const PIECES: char = '\u{1}';
+
+#[cfg(any(windows, test))]
+impl<B: CredentialBackend> LongValues<B> {
+    /// The entries behind `entry`, when it names pieces.
+    fn pieces(account: &str, entry: &str) -> Option<Vec<String>> {
+        let (set, count) = entry.strip_prefix(PIECES)?.split_once(' ')?;
+        let count: usize = count.parse().ok()?;
+        Some(
+            (0..count)
+                .map(|index| format!("{account}-{set}-{index}"))
+                .collect(),
+        )
+    }
+
+    fn clear_pieces(&self, account: &str, entry: Option<&str>) -> Result<(), String> {
+        entry
+            .and_then(|entry| Self::pieces(account, entry))
+            .into_iter()
+            .flatten()
+            .try_for_each(|piece| self.backend.clear(&piece))
+    }
+}
+
+#[cfg(any(windows, test))]
+impl<B: CredentialBackend> CredentialBackend for LongValues<B> {
+    fn read(&self, account: &str) -> Result<Option<String>, String> {
+        let Some(entry) = self.backend.read(account)? else {
+            return Ok(None);
+        };
+        match Self::pieces(account, &entry) {
+            // A missing piece makes the whole value useless.
+            Some(pieces) => pieces
+                .iter()
+                .map(|piece| self.backend.read(piece))
+                .collect(),
+            None => Ok(Some(entry)),
+        }
+    }
+
+    fn write(&self, account: &str, value: &str) -> Result<(), String> {
+        let old = self.backend.read(account)?;
+        if value.encode_utf16().count() <= self.max_units {
+            self.backend.write(account, value)?;
+        } else {
+            let mut pieces = vec![String::new()];
+            let mut units = 0;
+            for character in value.chars() {
+                units += character.len_utf16();
+                if units > self.max_units {
+                    pieces.push(String::new());
+                    units = character.len_utf16();
+                }
+                pieces.last_mut().expect("never empty").push(character);
+            }
+            let entry = format!("{PIECES}{} {}", uuid::Uuid::new_v4().simple(), pieces.len());
+            let accounts = Self::pieces(account, &entry).expect("written above");
+            let written = accounts
+                .iter()
+                .zip(&pieces)
+                .try_for_each(|(piece, text)| self.backend.write(piece, text))
+                .and_then(|()| self.backend.write(account, &entry));
+            if let Err(error) = written {
+                let _ = self.clear_pieces(account, Some(&entry));
+                return Err(error);
+            }
+        }
+        if let Err(error) = self.clear_pieces(account, old.as_deref()) {
+            eprintln!("could not remove a replaced credential: {error}");
+        }
+        Ok(())
+    }
+
+    fn clear(&self, account: &str) -> Result<(), String> {
+        let old = self.backend.read(account)?;
+        self.clear_pieces(account, old.as_deref())?;
+        self.backend.clear(account)
     }
 }
 
@@ -153,7 +252,15 @@ impl OsProtectedSecretStore {
     }
 
     pub fn with_namespace(path: PathBuf, namespace: String) -> Result<Self, String> {
-        Self::with_backend(path, namespace, Box::new(OsCredentialBackend))
+        #[cfg(windows)]
+        let backend = LongValues {
+            backend: OsCredentialBackend,
+            // 2560 bytes of UTF-16, less some room.
+            max_units: 1200,
+        };
+        #[cfg(not(windows))]
+        let backend = OsCredentialBackend;
+        Self::with_backend(path, namespace, Box::new(backend))
     }
 
     fn with_backend(
@@ -282,8 +389,17 @@ impl SecretStorage for OsProtectedSecretStore {
 
     fn clear(&mut self, ref_: &SecretRef) -> Result<(), String> {
         let account = self.account(ref_);
+        if !self.refs.contains(ref_) {
+            // Nothing was stored under this name as far as Kestral knows. A
+            // computer without a credential store must still be able to remove
+            // an app that never had a key; an orphan of an interrupted write
+            // is removed where the store answers.
+            if let Err(error) = self.backend.clear(&account) {
+                eprintln!("clearing a credential that is not stored: {error}");
+            }
+            return Ok(());
+        }
         let previous = self.backend.read(&account)?;
-        let was_indexed = self.refs.contains(ref_);
         self.backend.clear(&account)?;
         self.refs.remove(ref_);
         if let Err(error) = self.persist() {
@@ -294,9 +410,7 @@ impl SecretStorage for OsProtectedSecretStore {
             // credential write used to skip the index restore entirely, so a
             // failed rollback left the index claiming the secret was gone
             // while the keyring still held it.
-            if was_indexed {
-                self.refs.insert(ref_.clone());
-            }
+            self.refs.insert(ref_.clone());
             let rollback = match previous {
                 Some(value) => self.backend.write(&account, &value),
                 None => Ok(()),

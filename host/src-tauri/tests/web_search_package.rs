@@ -46,7 +46,7 @@ fn search_package_is_intact_and_requires_explicit_approval() {
             request["scope"]["capability"].as_str().unwrap().to_string()
         })
         .collect();
-    assert_eq!(granted, ["web.search", "web.fetch"]);
+    assert_eq!(granted, ["web.research", "web.search", "web.fetch"]);
 }
 
 /// Approves everything and counts per-use capability approvals.

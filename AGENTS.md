@@ -200,6 +200,7 @@ kernel/
 │   │   ├── stdio.rs        # child-process stdio transport (newline JSON-RPC)
 │   │   ├── stdio/          # process launch + one OS sandbox launcher per platform
 │   │   ├── http.rs         # MCP Streamable HTTP: sessions, version headers, JSON+SSE
+│   │   ├── oauth.rs        # signing in to an HTTP server: discovery, registration, PKCE, renewal, revocation
 │   │   ├── client.rs       # session: initialize handshake, paginated tools/list, calls
 │   │   ├── bridge.rs       # degraded-mode bridge: tools → sealed manifest + handlers
 │   │   └── errors.rs       # McpError; all remote failures contained as invocation failures
@@ -218,6 +219,7 @@ kernel/
 │   │   │   ├── stuff/      # artifact browser, provenance display ("Artifacts" tab)
 │   │   │   ├── settings/   # connector config, LLM provider settings, permissions editor
 │   │   │   ├── system/     # run ledger + trusted notices (read-only inspector, not product)
+│   │   │   ├── usage/      # Settings → Usage: totals, chart, budgets
 │   │   │   ├── grants/     # GrantTable (embedded in Settings → Permissions)
 │   │   │   ├── provenance/ # session-reference helpers linking chat to artifacts
 │   │   │   ├── design/     # colors.ts: the single source of truth for all frontend colors
@@ -244,6 +246,7 @@ kernel/
 │   │   │   ├── kernel_state.rs  # lifetime profile/registry locks + checksummed SQLite kernel store (alpha JSON → SQLite conversion)
 │   │   │   ├── profile_migration.rs  # pre-open whole-profile migration coordinator, journal, and authority checks
 │   │   │   ├── atomic_json.rs   # atomic write-then-rename JSON persistence helper
+│   │   │   ├── owner_calls.rs   # one cancellable app call for something the owner pressed in Chat; dictation.rs and read_aloud.rs use it
 │   │   │   ├── microphone.rs    # one-shot desktop webview microphone permission for Chat dictation
 │   │   │   ├── surface_ui.rs    # sandboxed custom-surface UI bundle registry
 │   │   │   ├── surface_files.rs # one file an open surface hands to its own backend
@@ -256,9 +259,16 @@ kernel/
 │   │   │   ├── file_resources.rs   # host file-broker app: user-registered file/dir resources behind data-scoped grants
 │   │   │   ├── chat_app.rs      # Chat app: manifest, contracts; chat_app/planning.rs plans a request, session.rs executes it
 │   │   │   ├── approval_inbox.rs  # durable approvals for steps nested below an unattended routine Run
-│   │   │   ├── chat_runtime.rs  # drives a chat send through the phased action path off the kernel lock; planning.rs plans it first
+│   │   │   ├── chat_runtime.rs  # drives a chat send through the phased action path off the kernel lock; planning.rs plans it first, recall.rs and documents.rs ask apps for context; long_chats.rs fits and summarizes earlier messages, sizes from chat_app/context_budget.rs
+│   │   │   ├── usage.rs         # what each model request used, and budgets per provider profile (SQLite)
+│   │   │   ├── model_facts.rs   # what a model takes: context window, reply length, images; asked once per run
 │   │   │   ├── chat_threads.rs  # changes to stored threads (attach, profile, engine, delete) + their change events
+│   │   │   ├── chat_search.rs   # finds messages by their words, without an index
+│   │   │   ├── chat_import.rs   # chats taken over from ChatGPT and Claude; the page reads the export file
 │   │   │   ├── chat_store.rs    # persistent chat threads (JSON on disk)
+│   │   │   ├── chat_documents.rs    # documents in Chat messages: upload, hand-over to a document app, removal
+│   │   │   ├── chat_attachments.rs  # images in Chat messages: upload, checks, references, bytes for the model call
+│   │   │   ├── stored_files.rs  # files kept once by SHA-256 while a record refers to them
 │   │   │   ├── test_app.rs      # generic capability-provider fixture; test-only
 │   │   │   ├── grants.rs        # owner grant changes: prepare, trusted-chrome approval, commit
 │   │   │   ├── provider_settings.rs  # provider/credential changes admitted against running sends; OAuth login worker
@@ -269,14 +279,15 @@ kernel/
 │   │   │   ├── node_worker.rs   # generic bounded invocation-scoped Node worker transport
 │   │   │   ├── agent_worker_protocol.rs  # strict credential-free agent-worker bridge
 │   │   │   ├── agent_worker.rs  # agent.run adapter + phased child-invocation dispatcher
-│   │   │   ├── mcp.rs           # live MCP consumer connections; mcp/lifecycle.rs is the explicit connect/disconnect flow
+│   │   │   ├── agent_account.rs # host-defined approval/account capabilities of agent-worker packages
+│   │   │   ├── mcp.rs           # live MCP consumer connections; mcp/lifecycle.rs is the explicit connect/disconnect flow, mcp/sign_in.rs the owner's OAuth sign-ins
 │   │   │   ├── mcp_export.rs    # outbound MCP virtual-principal grants; mcp_export/lifecycle.rs edits and enables profiles
 │   │   │   ├── mcp_gateway.rs   # authenticated outbound Streamable HTTP MCP provider
 │   │   │   └── tool_mapping.rs  # CapabilityRef ↔ LLM tool name mapping (sanitized)
 │   │   └── tests/           # integration suites: chat.rs (E2E fake-LLM chat), app_manager.rs,
 │   │                        # mcp_gateway.rs, os_credentials.rs, packaged_app_lifecycle.rs, support/
 │   ├── provider-worker/    # bundled pi-ai Node worker: checksum-verified runtime, no ambient auth
-│   └── demo-mcp-server/server.mjs  # ~100-line zero-dep Node MCP server, test-only for mcp-adapter stdio conformance
+│   └── demo-mcp-server/    # test-only, no dependencies: server.mjs (stdio conformance), oauth-server.mjs (HTTP server with a sign-in)
 │
 ├── apps/                   # the maintainer's installable apps; each one builds and tests on its own
 ├── examples/action-script  # experimental script runner; its engine tests use the kernel crate, so it is not in apps/
@@ -755,8 +766,8 @@ and installability. Add a view here when it gets its own destination.
   `AppSurfaceFrame.svelte`); there is no headless wake-up.
 - Kernel declaration-only app upgrades preserve authority and history only when
   version/top-level presentation metadata changed, new extension points and
-  capabilities were only appended, and every other behavioral contract is
-  identical; provider-wide grants are pinned to the earlier capabilities
+  capabilities were only appended, closed input objects only gained optional
+  properties, and every other behavioral contract is identical; provider-wide grants are pinned to the earlier capabilities
   (`manifest.rs`, `services/registry.rs`). Dormant apps take that upgrade
   through `prepare_install`, which also re-requests missing manifest grants. Managed package updates remain a
   separate journaled host-level transition (`app_manager.rs`,

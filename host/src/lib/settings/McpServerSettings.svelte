@@ -6,6 +6,7 @@
     clearMcpHttpAuthSecret,
     deleteMcpServer,
     disconnectMcpServer,
+    getMcpSignInReturnAddress,
     hasMcpHttpAuthSecret,
     listMcpServers,
     putMcpHttpAuthSecret,
@@ -25,6 +26,7 @@
   import { openAppPermissions } from "$lib/stores/navigation";
   import { setSidebarDestinationHidden } from "$lib/stores/sidebarLayout";
   import LoadingIndicator from "$lib/shell/LoadingIndicator.svelte";
+  import McpSignIn from "$lib/settings/McpSignIn.svelte";
   import SecretInput from "$lib/settings/SecretInput.svelte";
 
   let servers = $state<McpServerStatusView[]>([]);
@@ -42,6 +44,15 @@
   let unisolatedOffers = $state<Record<string, true>>({});
   let cancellingId = $state<string | null>(null);
   let deleteConfirmId = $state<string | null>(null);
+  let returnAddress = $state<string | null>(null);
+
+  $effect(() => {
+    if (draft?.httpAuthKind !== "oauth" || returnAddress) return;
+    getMcpSignInReturnAddress().then(
+      (address) => (returnAddress = address),
+      (failure) => (error = String(failure)),
+    );
+  });
 
   onMount(() => void refreshServers());
 
@@ -236,7 +247,8 @@
         {:else}
           <button
             type="button"
-            disabled={busyServerId !== null}
+            disabled={busyServerId !== null || (server.sign_in != null && !server.sign_in.account)}
+            title={server.sign_in && !server.sign_in.account ? "Sign in first." : undefined}
             onclick={() => void connect(server)}
           >
             {busyServerId === server.id
@@ -284,6 +296,28 @@
           >
             Connect without isolation
           </button>
+        </div>
+      {/if}
+      {#if server.sign_in}
+        <div class="server-auth">
+          <McpSignIn
+            {server}
+            status={server.sign_in}
+            disabled={busyServerId === server.id}
+            onchange={refreshServers}
+          />
+        </div>
+      {/if}
+      {#if !server.connected && server.transport.kind === "streamable-http" && server.transport.authentication.kind === "oauth" && server.transport.authentication.client_id}
+        <div class="server-auth">
+          <SecretInput
+            owner="mcp-http"
+            secretName={server.id}
+            label="Client secret, if the provider gave you one"
+            checkStored={() => hasMcpHttpAuthSecret(server.id)}
+            saveStored={(value) => putMcpHttpAuthSecret(server.id, value)}
+            clearStored={() => clearMcpHttpAuthSecret(server.id)}
+          />
         </div>
       {/if}
       {#if !server.connected && server.transport.kind === "streamable-http" && server.transport.authentication.kind === "static-header"}
@@ -354,10 +388,21 @@
             HTTP authentication
             <select bind:value={draft.httpAuthKind}>
               <option value="none">None</option>
+              <option value="oauth">Sign in with your account</option>
               <option value="bearer">Bearer token</option>
               <option value="custom-header">Custom secret header</option>
             </select>
           </label>
+          {#if draft.httpAuthKind === "oauth"}
+            <label>
+              Client ID
+              <input bind:value={draft.oauthClientId} placeholder="Optional" autocomplete="off" />
+            </label>
+            <p class="hint">
+              Most servers need no client ID. If the provider wants you to register Kestral first,
+              give it this return address: <code>{returnAddress ?? "…"}</code>
+            </p>
+          {/if}
           {#if draft.httpAuthKind === "custom-header"}
             <label>
               Header name
@@ -403,6 +448,7 @@
     margin: 0;
     color: var(--color-text-muted);
     font-size: 0.88rem;
+    overflow-wrap: anywhere;
   }
   .server-row {
     display: flex;

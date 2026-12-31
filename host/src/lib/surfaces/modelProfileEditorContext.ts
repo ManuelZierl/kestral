@@ -8,6 +8,7 @@ import {
   type JsonObject,
   type ModelInfo,
 } from "$lib/api";
+import { isReservedAgentCapability } from "$lib/apps/agentAccount";
 
 export const MODEL_PROFILE_EXTENSION_POINT = "model-profile-editor";
 export const MODEL_PROFILE_CONTRACT_VERSION = 1;
@@ -83,7 +84,12 @@ export async function loadSurfaceHostContext(app: InstalledApp, surfaceName: str
   ]);
   const connectorContexts = await Promise.all(connectors.map(connectorContext));
   const tools = capabilities
-    .filter((view) => view.capability !== "llm.generate" && view.capability !== "agent.run")
+    .filter(
+      (view) =>
+        view.capability !== "llm.generate" &&
+        view.capability !== "agent.run" &&
+        !isReservedAgentCapability(view.capability),
+    )
     .map((view) => ({
       reference: `${view.provider_app_id}/${view.capability}`,
       provider: view.provider_display_name,

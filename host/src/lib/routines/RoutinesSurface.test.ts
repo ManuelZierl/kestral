@@ -241,6 +241,29 @@ describe("RoutinesSurface", () => {
     });
   });
 
+  it("asks for notifications and shows what became of them", async () => {
+    const run = { id: "failed:run-1", event: "failed" as const, run_id: "run-1", app: "com.example.workspace", at: "2026-01-01T10:00:00Z", expires_at: "2026-01-02T10:00:00Z" };
+    const spec = { ...routine().spec, notify: { events: ["failed" as const], show_name: false } };
+    listRoutines.mockResolvedValue([routine({ spec, notices: [{ ...run, state: { kind: "not-sent", reason: "No browser is registered." } }] })]);
+    render(RoutinesSurface);
+    expect(await screen.findByText("Notifies you when it fails or pauses.")).toBeTruthy();
+    expect(screen.getByText("The last notification was not sent. No browser is registered.")).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const form = screen.getByRole("button", { name: "Save changes" }).closest("form")!;
+    await fireEvent.click(within(form).getByLabelText("needs approval"));
+    await fireEvent.click(within(form).getByLabelText("Show the routine's name"));
+    await fireEvent.submit(form);
+    await waitFor(() => expect(updateRoutine.mock.calls[0]?.[1].notify).toEqual({ events: ["failed", "approval-needed"], show_name: true }));
+
+    // Without any event the request names no notifications at all.
+    await fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    await fireEvent.click(screen.getByLabelText("fails or pauses"));
+    await fireEvent.submit(screen.getByRole("button", { name: "Save changes" }).closest("form")!);
+    await waitFor(() => expect(updateRoutine).toHaveBeenCalledTimes(2));
+    expect(updateRoutine.mock.calls[1][1]).not.toHaveProperty("notify");
+  });
+
   it("edits and deletes a routine", async () => {
     vi.stubGlobal("confirm", () => true);
     render(RoutinesSurface);

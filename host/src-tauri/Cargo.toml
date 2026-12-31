@@ -22,7 +22,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-rusqlite = { version = "0.44", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"] }
 app-host-kernel = { path = "../../crates/kernel" }
 mcp-adapter = { path = "../../crates/mcp-adapter" }
 tauri = { version = "2", features = [] }
@@ -50,6 +50,9 @@ rand = "0.8"
 tauri-plugin-dialog = "2"
 tauri-plugin-mcp-bridge = { version = "=0.12.0", optional = true }
 webauthn-rs = "0.5.5"
+imagesize = "0.15"
+# Already in the tree through `idna`.
+icu_normalizer = "2.2"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -57,7 +60,9 @@ libc = "0.2"
 [target.'cfg(target_os = "linux")'.dependencies]
 # Same versions as tauri-runtime-wry: `microphone.rs` answers capture requests.
 webkit2gtk = "2.0"
-keyring = { version = "3.6.3", default-features = false, features = ["sync-secret-service", "crypto-rust"] }
+# `keyring` would also put an outdated zbus into Cargo.lock.
+dbus-secret-service-keyring-store = { version = "1.1", features = ["crypto-rust"] }
+keyring-core = "1.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3.6.3", default-features = false, features = ["apple-native"] }

@@ -259,7 +259,7 @@ pub(crate) async fn install_bundled_apps_phased(
         host.kernel.clone(),
         host.permission_memory.clone(),
         llm_manifest,
-        llm_provider::llm_provider_handlers(config),
+        llm_provider::llm_provider_handlers(config, host.usage.clone()),
         GrantOrigin::SystemBundled,
     )
     .await?;
@@ -301,6 +301,14 @@ pub(crate) async fn install_bundled_apps_phased(
         host.kernel.clone(),
         host.permission_memory.clone(),
         app_host_kernel::manifest::seal(routines::manifest(None)),
+        BTreeMap::new(),
+        GrantOrigin::SystemBundled,
+    )
+    .await?;
+    install_kernel_app_phased(
+        host.kernel.clone(),
+        host.permission_memory.clone(),
+        app_host_kernel::manifest::seal(routines::notices::manifest()),
         BTreeMap::new(),
         GrantOrigin::SystemBundled,
     )

@@ -47,9 +47,10 @@ rather than reported as an empty success.
 4. Choose **Local command (stdio)** and enter the executable under **Command**
    plus one argument per line under **Arguments**, or choose **Remote endpoint
    (HTTP)** and enter its MCP URL. Spaces within one argument are preserved.
-5. For an HTTP server, choose **None**, **Bearer token**, or **Custom secret
-   header** under **HTTP authentication**. Save the server first, then enter the
-   credential in the OS-backed field shown on its row.
+5. For an HTTP server, choose **None**, **Sign in with your account**, **Bearer
+   token**, or **Custom secret header** under **HTTP authentication**. Save the
+   server first. Then sign in, or enter the credential in the OS-backed field
+   shown on its row.
 6. Choose **Connect**.
 7. Review the tools discovered during the MCP handshake and answer the
    trusted-chrome permission requests.
@@ -106,9 +107,59 @@ and the form shows the header as it will be sent. For example, X's app-only endp
 remain attached to that server row with **Retry connection**, so a final status
 refresh does not erase the failure.
 
-Static headers do not implement MCP OAuth discovery, browser authorization,
-token refresh, mTLS, cookies, or request-signing schemes. Servers requiring
-those flows need a compatible local bridge or future adapter support.
+Static headers do not cover mTLS, cookies, or request-signing schemes. Servers
+requiring those need a compatible local bridge.
+
+## Sign in with your account
+
+Many hosted servers want you to sign in at their provider instead of giving you
+a token. Choose **Sign in with your account** under **HTTP authentication** and
+save.
+
+1. Choose **Sign in** on the server's row. Kestral asks the server where to sign
+   in. Nothing opens yet.
+2. Check the address and the access it asks for, then choose **Open sign-in
+   page**. Sign in there and allow the access. The provider's page is a normal
+   page in your browser; Kestral never sees your password.
+3. The browser returns to a short page of Kestral. Close it. The row now says
+   **Signed in at** and lists the access.
+4. Choose **Connect** and decide about the tools as with any other server.
+
+Signing in allows no tool by itself, and allowing a tool never signs you in.
+**Cancel sign-in** makes an open page useless, and a page is only good for ten
+minutes.
+
+Kestral renews the sign-in by itself while the provider permits it. When it has
+ended or was withdrawn, tools fail with a request to sign in again, and the row
+says so. When a tool needs more access than you gave, the row names it, and
+**Sign in again** asks the provider for it. You can do both while the server is
+connected, and its permissions stay as they are. If you sign in as someone else,
+the same tools act as that person from then on.
+
+**Sign out** deletes the sign-in from this computer and asks the provider to end
+it. The row tells you when the provider did not confirm that; remove Kestral
+from your account there in that case. Deleting the server or changing its
+address, or its kind of authentication, does the same without waiting for an
+answer.
+
+Some providers do not accept new programs by themselves. Register Kestral there
+with the return address shown in the form, enter the **Client ID** you get, save,
+and, if there is one, add the client secret on the row. In the desktop app the
+return address is `http://127.0.0.1:41739/callback`. In a browser it is
+`/api/mcp-oauth/callback` below the address you open Kestral at.
+
+This follows the authorization part of the MCP specification of 2025-11-25:
+protected resource metadata, OAuth or OpenID Connect server metadata, dynamic
+client registration, PKCE with S256, resource indicators, refresh, and
+revocation. Not supported:
+
+- servers that do not publish protected resource metadata, as older ones do;
+- providers without PKCE S256;
+- Client ID Metadata Documents, which need an address on the web for the
+  program itself;
+- client credentials, signed client assertions, and mTLS;
+- a choice between several sign-in providers: Kestral uses the first one the
+  server names.
 
 ## Request access from Chat
 
@@ -162,8 +213,8 @@ The saved server can be connected again later, but Kestral does not reconnect
 it on later startups. The seeded Kestral documentation shortcut follows the
 same rule: every connection begins with an explicit **Connect** action.
 
-Changing an authenticated server's endpoint or header configuration clears its
-stored credential. Enter the credential again before reconnecting; Kestral does
+Changing an authenticated server's endpoint or authentication clears its
+stored credential or sign-in. Enter it again before reconnecting; Kestral does
 not silently forward an existing secret to a changed destination.
 
 ## Security guidance
@@ -199,6 +250,11 @@ not silently forward an existing secret to a changed destination.
   through trusted chrome.
 - A hung, crashing, malformed, or protocol-incompatible server fails its
   invocation or connection; it is not treated as successful.
+- Everything a server says about signing in is checked first. Each address must
+  use HTTPS, a server on the internet cannot send Kestral into your own network,
+  redirects are not followed, and the details must be for exactly this server.
+  This cannot tell you whether the provider deserves your account: read the
+  address before you open the page.
 - A transport credential may authorize more remote behavior than a Kestral
   grant exposes. Grants mediate calls through Kestral; they do not narrow the
   token's server-side scope or undo an external side effect.

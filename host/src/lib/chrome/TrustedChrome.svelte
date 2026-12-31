@@ -165,6 +165,12 @@
     return !failed;
   }
 
+  // Read ahead, so that a request opens with names instead of ids.
+  const installedApps = $derived($apps.map((app) => app.manifest.app_id).join(" "));
+  $effect(() => {
+    if (installedApps) void loadDirectory(untrack(() => directory));
+  });
+
   const subjectKey = $derived(current?.request_id ?? currentRoutineApproval?.run_id);
   $effect(() => {
     if (subjectKey === undefined) return;
@@ -568,7 +574,8 @@
   });
 
   $effect(() => {
-    setPendingChromeRequests(queue.length + oauthQueue.length + routineApprovals.length);
+    // A parked routine request keeps nobody waiting until its dialog is open.
+    setPendingChromeRequests(queue.length + oauthQueue.length + (currentRoutineApproval ? 1 : 0));
   });
 
   $effect(() => {
@@ -798,7 +805,7 @@
           <h2 id="chrome-title">Allow this action once?</h2>
           <p>
             <strong>{holder.name}</strong> wants to
-            {#if title}<strong>{title.toLowerCase()}</strong>{:else}use its action <strong>{humanName(ref.capability)}</strong>{/if}{provider.id === holder.id ? "" : ` with ${provider.name}`},
+            {#if title}<strong>{title.toLowerCase()}</strong>{:else}use {provider.id === holder.id ? "its" : "the"} action <strong>{humanName(ref.capability)}</strong>{/if}{provider.id === holder.id ? "" : ` with ${provider.name}`},
             one time.
           </p>
           {@render origin(holder)}
@@ -993,7 +1000,7 @@
         {@const ref = currentRoutineApproval.capability}
         {@const provider = appSubject(ref.provider, ref.provider, directory)}
         {@const title = hostActionTitle(ref)}
-        <p><strong>{currentRoutineApproval.routine_name}</strong> wants to {#if title}<strong>{title.toLowerCase()}</strong>{:else}use its action <strong>{humanName(ref.capability)}</strong>{/if} with {provider.name}.</p>
+        <p><strong>{currentRoutineApproval.routine_name}</strong> wants to {#if title}<strong>{title.toLowerCase()}</strong>{:else}use the action <strong>{humanName(ref.capability)}</strong>{/if} with {provider.name}.</p>
         {@render origin(provider)}
         {#if currentRoutineApproval.origin === "step"}
           <p class="detail">This is one step of a running routine. The routine waits for your answer.</p>

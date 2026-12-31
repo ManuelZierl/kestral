@@ -1,0 +1,26 @@
+{
+  "name": "kestral-analysis",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test test.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "@e965/xlsx": "0.20.3",
+    "@jitl/quickjs-wasmfile-release-sync": "0.32.0",
+    "esbuild": "0.28.2",
+    "fflate": "0.8.4",
+    "marked": "18.4.5",
+    "papaparse": "5.7.2",
+    "pdfmake": "0.3.16",
+    "quickjs-emscripten-core": "0.32.0",
+    "unpdf": "3.1.1",
+    "vega": "6.4.6",
+    "vega-lite": "6.5.0"
+  }
+}

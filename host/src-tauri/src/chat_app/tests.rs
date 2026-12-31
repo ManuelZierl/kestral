@@ -19,8 +19,6 @@ use app_host_kernel::services::chrome::{
     ApprovalDecision, CapabilityApprovalPrompt, ChromeNotice, ChromeNoticeError,
     EventSubscriptionPrompt, GrantIssuancePrompt, TrustedChrome,
 };
-use base64::engine::general_purpose::STANDARD;
-use base64::Engine;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -283,6 +281,35 @@ fn install_agent_provider(kernel: &mut Kernel, app_id: AppId) {
     kernel.commit_install(prepared.await_approval()).unwrap();
 }
 
+fn install_reserved_agent_capability_granted_to_chat(kernel: &mut Kernel) {
+    let mut manifest = crate::agent_worker::test_agent_manifest();
+    let name = CapabilityName::new(crate::agent_account::APPROVE_ACTION);
+    manifest.app_id = AppId::new("com.example.native-agent");
+    manifest.capabilities[0].name = name.clone();
+    let provider = manifest.app_id.clone();
+    let handlers = BTreeMap::from([(
+        name.clone(),
+        Box::new(noop_agent_handler) as app_host_kernel::invocation::CapabilityHandler,
+    )]);
+    let prepared = kernel.prepare_install(seal(manifest), handlers).unwrap();
+    kernel.commit_install(prepared.await_approval()).unwrap();
+    kernel
+        .issue_grant(
+            &chat_app_id(),
+            &GrantRequest {
+                scope: GrantScope::ExactCapability {
+                    provider,
+                    capability: name,
+                },
+                data_scope: DataScope::None,
+                condition: GrantCondition::Silent,
+                reason: "fixture".into(),
+                duration: GrantDuration::NonExpiring,
+            },
+        )
+        .unwrap();
+}
+
 enum ToolOutcomeExpectation {
     Completed,
     Refused,
@@ -357,6 +384,7 @@ impl crate::agent_worker::AgentEngine for ToolCallingEngine {
             finish_reason: AgentFinishReason::Stop,
             turns: 2,
             transcript: vec![crate::llm_client::ChatMessage {
+                images: vec![],
                 role: "assistant".into(),
                 content: self.reply_text.into(),
                 tool_calls: None,
@@ -1081,6 +1109,7 @@ fn plain_llm_chat_uses_tools_without_an_agent_engine() {
     install_test_app(&mut kernel, Arc::new(Mutex::new(TestAppStore::default()))).unwrap();
     install_chat_app(&mut kernel).unwrap();
     issue_test_provider_grants_to_chat(&mut kernel);
+    install_reserved_agent_capability_granted_to_chat(&mut kernel);
 
     let reply = handle_message(&mut kernel, "list my notes").unwrap();
     assert_eq!(reply.text, "Listed notes.");
@@ -1098,6 +1127,7 @@ fn plain_llm_chat_uses_tools_without_an_agent_engine() {
     assert!(tool_names.iter().any(|name| *name == tool_name));
     assert!(!tool_names.contains(&"llm_provider__llm_generate"));
     assert!(!tool_names.contains(&"com_example_agent_engine__agent_run"));
+    assert!(!tool_names.iter().any(|name| name.contains("approve")));
 
     let second_messages = inputs[1]
         .get("messages")
@@ -1265,7 +1295,7 @@ fn plain_llm_chat_writes_only_to_a_granted_file_resource() {
             json!({
                 "resource_id": resource_id,
                 "relative_path": "plain.txt",
-                "content_base64": STANDARD.encode("plain file broker works")
+                "content_text": "plain file broker works"
             }),
             "Created the file.",
         ),
@@ -1666,6 +1696,7 @@ fn conversation_history_replays_prior_turns_to_the_llm() {
 
     let history = vec![
         LlmChatMessage {
+            images: vec![],
             role: "user".into(),
             content: "what is 10 + 16?".into(),
             tool_calls: None,
@@ -1673,6 +1704,7 @@ fn conversation_history_replays_prior_turns_to_the_llm() {
             name: None,
         },
         LlmChatMessage {
+            images: vec![],
             role: "assistant".into(),
             content: "10 + 16 = 26".into(),
             tool_calls: None,
@@ -1704,10 +1736,12 @@ fn conversation_history_replays_prior_turns_to_the_llm() {
 }
 
 #[test]
-fn conversation_history_filters_ui_records_and_caps_length() {
+fn conversation_history_filters_ui_records() {
     use crate::chat_store::{ChatMessage, ChatMessageRole, ChatMessageStatus};
 
     let message = |role: ChatMessageRole, status: ChatMessageStatus, text: &str| ChatMessage {
+        attachments: vec![],
+        imported: None,
         message_id: String::new(),
         role,
         text: text.into(),
@@ -1720,7 +1754,7 @@ fn conversation_history_filters_ui_records_and_caps_length() {
         completed_at: None,
     };
 
-    let mut transcript = vec![
+    let transcript = vec![
         message(ChatMessageRole::User, ChatMessageStatus::Completed, "hi"),
         // Completed status notices without a tool run stay out of the prompt.
         message(
@@ -1748,36 +1782,22 @@ fn conversation_history_filters_ui_records_and_caps_length() {
         ),
     ];
 
-    let history = conversation_history(&transcript);
+    let history = conversation_history(&transcript, &[]);
     assert_eq!(history.len(), 4);
-    assert_eq!(history[0].role, "user");
-    assert_eq!(history[0].content, "hi");
-    assert_eq!(history[1].role, "assistant");
+    assert_eq!(history[0].message.role, "user");
+    assert_eq!(history[0].message.content, "hi");
+    assert_eq!(history[1].message.role, "assistant");
     assert_eq!(
-        history[1].content,
+        history[1].message.content,
         "[tool error] notes / write failed: disk full"
     );
-    assert_eq!(history[2].role, "assistant");
+    assert_eq!(history[2].message.role, "assistant");
     assert_eq!(
-        history[2].content,
+        history[2].message.content,
         "[host status, not a model reply] Sorry, something went wrong"
     );
-    assert_eq!(history[3].role, "assistant");
-    assert_eq!(history[3].content, "hello!");
-
-    for index in 0..(MAX_HISTORY_MESSAGES * 2) {
-        transcript.push(message(
-            ChatMessageRole::User,
-            ChatMessageStatus::Completed,
-            &format!("turn {index}"),
-        ));
-    }
-    let capped = conversation_history(&transcript);
-    assert_eq!(capped.len(), MAX_HISTORY_MESSAGES);
-    assert_eq!(
-        capped.last().unwrap().content,
-        format!("turn {}", MAX_HISTORY_MESSAGES * 2 - 1)
-    );
+    assert_eq!(history[3].message.role, "assistant");
+    assert_eq!(history[3].message.content, "hello!");
 
     let stopped = vec![
         message(
@@ -1791,27 +1811,20 @@ fn conversation_history_filters_ui_records_and_caps_length() {
             "The reply above is incomplete. Request cancelled.",
         ),
     ];
-    let replayed = conversation_history(&stopped);
-    assert_eq!(replayed[0].content, "tok0 tok1");
+    let replayed = conversation_history(&stopped, &[]);
+    assert_eq!(replayed[0].message.content, "tok0 tok1");
     assert_eq!(
-        replayed[1].content,
+        replayed[1].message.content,
         "[host status, not a model reply] The reply above is incomplete. Request cancelled."
     );
-
-    let oversized = vec![message(
-        ChatMessageRole::User,
-        ChatMessageStatus::Completed,
-        &"x".repeat(MAX_HISTORY_CHARS + 10),
-    )];
-    let capped = conversation_history(&oversized);
-    assert!(capped[0].content.chars().count() <= MAX_HISTORY_CHARS);
-    assert!(capped[0].content.ends_with("[truncated by Chat]"));
 }
 
 #[test]
 fn conversation_history_replays_successful_tool_provenance() {
     let transcript = vec![
         ChatMessage {
+            attachments: vec![],
+            imported: None,
             message_id: "tool-1".into(),
             role: ChatMessageRole::ToolStatus,
             text: "Used com.example.thread-index / query.".into(),
@@ -1824,6 +1837,8 @@ fn conversation_history_replays_successful_tool_provenance() {
             completed_at: None,
         },
         ChatMessage {
+            attachments: vec![],
+            imported: None,
             message_id: "assistant-1".into(),
             role: ChatMessageRole::Assistant,
             text: "You read only the marked sentence.".into(),
@@ -1837,14 +1852,17 @@ fn conversation_history_replays_successful_tool_provenance() {
         },
     ];
 
-    let history = conversation_history(&transcript);
+    let history = conversation_history(&transcript, &[]);
 
     assert_eq!(history.len(), 2);
     assert_eq!(
-        history[0].content,
+        history[0].message.content,
         "[tool success] Used com.example.thread-index / query."
     );
-    assert_eq!(history[1].content, "You read only the marked sentence.");
+    assert_eq!(
+        history[1].message.content,
+        "You read only the marked sentence."
+    );
 }
 
 #[test]
@@ -2103,7 +2121,7 @@ fn agent_run_writes_only_to_a_granted_file_resource() {
             tool_arguments: json!({
                 "resource_id": resource_id,
                 "relative_path": "agent.txt",
-                "content_base64": STANDARD.encode("agent file broker works")
+                "content_text": "agent file broker works"
             }),
             expected: ToolOutcomeExpectation::Completed,
             reply_text: "Created the file through the agent.",
@@ -2528,7 +2546,7 @@ fn plain_and_delegated_inputs_use_the_exact_composed_prompt() {
     .clone();
     let preview = current_prompt_preview(&kernel, &config, &prompt_runtime()).unwrap();
 
-    let transcript = plain_llm_transcript(&[], "hello", &preview.system_prompt);
+    let transcript = plain_llm_transcript(&[LlmChatMessage::user("hello")], &preview.system_prompt);
     assert_eq!(transcript[0].role, "system");
     assert_eq!(transcript[0].content, preview.system_prompt);
 
@@ -2537,8 +2555,7 @@ fn plain_and_delegated_inputs_use_the_exact_composed_prompt() {
         capability: CapabilityName::new(AGENT_RUN),
     };
     let (_, delegated) = invocation_input(
-        &[],
-        "hello",
+        &[LlmChatMessage::user("hello")],
         &preview.system_prompt,
         3,
         &ChatModelSettings::default(),
@@ -2574,8 +2591,7 @@ fn model_settings_reach_plain_and_delegated_provider_calls() {
         capability: CapabilityName::new(AGENT_RUN),
     };
     let (_, delegated) = invocation_input(
-        &[],
-        "hello",
+        &[LlmChatMessage::user("hello")],
         "system",
         3,
         &settings,
@@ -2594,6 +2610,7 @@ fn model_settings_reach_plain_and_delegated_provider_calls() {
     );
 
     let transcript = vec![LlmChatMessage {
+        images: vec![],
         role: "user".into(),
         content: "hello".into(),
         tool_calls: None,
@@ -3216,6 +3233,7 @@ fn prompt_preview_includes_selected_profile_layers_and_custom_text() {
             custom_texts: vec!["Extra prompt text".into()],
         }),
         None,
+        vec![],
     )
     .unwrap();
     assert!(prompt.layers.iter().any(|layer| layer.id == "protocol"));

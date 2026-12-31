@@ -1,8 +1,12 @@
+pub(crate) mod app_call;
+mod documents;
+pub(crate) mod long_chats;
 mod planning;
+mod recall;
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use app_host_kernel::ids::{AppId, CapabilityName, ResourceId, RunId};
 use app_host_kernel::invocation::RefusalReason;
@@ -16,15 +20,19 @@ use sha2::Digest;
 
 use crate::agent_worker::KernelInvokerClient;
 use crate::chat_app;
+use crate::chat_attachments::ImageUploads;
+use crate::chat_import::ImportUploads;
 use crate::chat_operations::{Admission, ChatOperations};
 use crate::chat_store::{
-    AuthorizedChatInjectedContext, ChatCompositionReceipt, ChatContribution, ChatInjectedContext,
-    ChatMessage, ChatMessageRole, ChatMessageStatus, ChatPromptReceiptLayer, ChatStore,
-    ContributionIdentity,
+    AuthorizedChatInjectedContext, ChatAttachment, ChatCompositionReceipt, ChatContribution,
+    ChatInjectedContext, ChatMessage, ChatMessageRole, ChatMessageStatus, ChatPromptReceiptLayer,
+    ChatStore, ContributionIdentity,
 };
 use crate::config::HostConfigService;
 use crate::file_resources::SharedFileResources;
 use crate::kernel_access::with_kernel_blocking;
+use crate::stored_files::StoredFiles;
+use crate::surface_files::SurfaceFiles;
 use crate::{identities, ChatStreamEvent, ChatStreamEventKind, SendChatMessageResult};
 use planning::{plan_send, SendPlan};
 
@@ -37,6 +45,20 @@ pub(crate) struct ChatHost {
     pub(crate) chat_operations: Arc<ChatOperations>,
     pub(crate) file_resources: SharedFileResources,
     pub(crate) identities: Arc<Mutex<identities::Store>>,
+    pub(crate) files: StoredFiles,
+    pub(crate) image_uploads: ImageUploads,
+    pub(crate) chat_imports: ImportUploads,
+    pub(crate) known_models: crate::model_facts::KnownModels,
+    pub(crate) app_files: Arc<SurfaceFiles>,
+    pub(crate) usage: Arc<crate::usage::UsageStore>,
+}
+
+impl ChatHost {
+    pub(crate) fn store(&self) -> Result<MutexGuard<'_, ChatStore>, String> {
+        self.chat_store
+            .lock()
+            .map_err(|_| "chat store lock poisoned".to_string())
+    }
 }
 
 pub(crate) async fn send_chat_message_with_progress(
@@ -47,9 +69,6 @@ pub(crate) async fn send_chat_message_with_progress(
     on_event: Arc<dyn Fn(ChatStreamEvent) + Send + Sync>,
 ) -> Result<SendChatMessageResult, String> {
     let trimmed = message.trim().to_string();
-    if trimmed.is_empty() {
-        return Err("chat message must not be empty".into());
-    }
     if request_id.trim().is_empty() {
         return Err("chat request id must not be empty".into());
     }
@@ -68,6 +87,15 @@ pub(crate) async fn send_chat_message_with_progress(
         Admission::Started(guard) => guard,
         Admission::Completed(thread) => return Ok(SendChatMessageResult { thread: *thread }),
     };
+    if trimmed.is_empty()
+        && host
+            .store()?
+            .get_thread(&thread_id)?
+            .draft_attachments
+            .is_empty()
+    {
+        return Err("chat message must not be empty".into());
+    }
 
     let on_event: Arc<dyn Fn(ChatStreamEvent) + Send + Sync> = {
         let operations = host.chat_operations.clone();
@@ -81,13 +109,84 @@ pub(crate) async fn send_chat_message_with_progress(
     let SendPlan {
         contributions,
         contribution_receipt,
+        attachments,
         session,
     } = plan_send(&host, &thread_id).await?;
-    host.chat_store
-        .lock()
-        .map_err(|_| "chat store lock poisoned".to_string())?
-        .append_user_message(&thread_id, trimmed.clone(), request_id.clone())?;
-    let prepared_chat = session.start(&host, &thread_id, &trimmed).await;
+    let attachment_receipt: Vec<_> = attachments
+        .iter()
+        .map(|attachment| match attachment {
+            ChatAttachment::Image { sha256, .. } => format!("image/{sha256}"),
+            ChatAttachment::Document { sha256, .. } => format!("document/{sha256}"),
+            ChatAttachment::File { sha256, .. } => format!("file/{sha256}"),
+        })
+        .collect();
+    let earlier = host.store()?.get_thread(&thread_id)?.messages();
+    let recent = recall::last_exchange(&earlier);
+    let model_message = crate::chat_attachments::with_document_names(&trimmed, &attachments);
+    host.store()?.append_user_message_with(
+        &thread_id,
+        trimmed.clone(),
+        attachments.clone(),
+        request_id.clone(),
+    )?;
+    let holder = session.consumer_app_id();
+    let added = async {
+        let mut added = documents::excerpts_for_message(
+            &host,
+            &thread_id,
+            &trimmed,
+            &recent,
+            holder.clone(),
+            (&earlier, &attachments),
+            &cancelled,
+        )
+        .await?;
+        let recalled =
+            recall::recall_for_message(&host, &thread_id, &trimmed, &recent, holder, &cancelled)
+                .await?;
+        added.contexts.extend(recalled.contexts);
+        added.receipts.extend(recalled.receipts);
+        Ok::<_, String>(added)
+    }
+    .await;
+    let mut history_receipt = None;
+    let (prepared_chat, recalls) = match added {
+        Ok(added) => {
+            let earlier = session
+                .earlier_messages(
+                    &host,
+                    &thread_id,
+                    &model_message,
+                    &added.contexts,
+                    &cancelled,
+                    || {
+                        on_event(ChatStreamEvent {
+                            kind: ChatStreamEventKind::Summarizing,
+                            content: String::new(),
+                            reasoning: String::new(),
+                        })
+                    },
+                )
+                .await;
+            let prepared = match earlier {
+                Ok(earlier) => {
+                    history_receipt = earlier.receipt;
+                    session
+                        .start(
+                            &host,
+                            &thread_id,
+                            &model_message,
+                            earlier.messages,
+                            added.contexts,
+                        )
+                        .await
+                }
+                Err(error) => Err(error),
+            };
+            (prepared, added.receipts)
+        }
+        Err(error) => (Err(error), vec![]),
+    };
 
     // Kept here so a cancelled or failed reply does not lose what was shown.
     let partial = Arc::new(Mutex::new(PartialReply::default()));
@@ -153,7 +252,10 @@ pub(crate) async fn send_chat_message_with_progress(
                         receipt.attachment_refs = contribution_receipt
                             .iter()
                             .map(|item| format!("{}/{}", item.source_app_id, item.item_id))
+                            .chain(attachment_receipt)
                             .collect();
+                        receipt.recalls = recalls;
+                        receipt.history = history_receipt;
                         receipt
                     }),
                     &identities,
@@ -185,6 +287,8 @@ pub(crate) async fn send_chat_message_with_progress(
                 None => false,
             };
             let mut responses = vec![ChatMessage {
+                attachments: vec![],
+                imported: None,
                 message_id: String::new(),
                 role: ChatMessageRole::Assistant,
                 status: Some(status),
@@ -228,6 +332,12 @@ impl PartialReply {
     fn record(&mut self, event: &ChatStreamEvent) {
         if event.kind == ChatStreamEventKind::LlmStreamStart {
             *self = Self::default();
+        }
+        if matches!(
+            event.kind,
+            ChatStreamEventKind::AppCall | ChatStreamEventKind::Summarizing
+        ) {
+            return;
         }
         self.text.push_str(&event.content);
         self.reasoning.push_str(&event.reasoning);
@@ -346,6 +456,7 @@ async fn execute_chat_session(
     failed_run: &mut Option<app_host_kernel::ids::RunId>,
 ) -> Result<(Vec<ChatMessage>, Option<ChatCompositionReceipt>), String> {
     let prompt_receipt = prompt_receipt(&session);
+    let images = session.images();
     let mut prompt_was_sent = false;
     let session = Arc::new(Mutex::new(session));
     let parent_run_id = session
@@ -361,6 +472,7 @@ async fn execute_chat_session(
 
     host.chat_operations
         .track(&thread_id, parent_run_id.clone());
+    host.usage.link_thread(parent_run_id.as_str(), &thread_id);
 
     let mut reply = None;
     let mut failure = None;
@@ -422,10 +534,11 @@ async fn execute_chat_session(
                 }
 
                 let _chat_tool_context = if invocation.is_agent_run() {
-                    match host
-                        .kernel_invoker
-                        .bind_chat_thread(&child_run_id, &thread_id)
-                    {
+                    match host.kernel_invoker.bind_chat_thread(
+                        &child_run_id,
+                        &thread_id,
+                        images.clone(),
+                    ) {
                         Ok(binding) => Some(binding),
                         Err(error) => {
                             // The invocation is already prepared. Dropping it
@@ -463,6 +576,13 @@ async fn execute_chat_session(
                     .prepared
                     .take()
                     .expect("chat invocation token is present");
+                if let Some(app_id) = invocation.tool_provider() {
+                    on_event(ChatStreamEvent {
+                        kind: ChatStreamEventKind::AppCall,
+                        content: app_id.to_string(),
+                        reasoning: String::new(),
+                    });
+                }
                 let on_event = Arc::clone(&on_event);
                 let progress = app_host_kernel::ProgressReporter::new(move |value| {
                     let Some(Ok(kind)) = value
@@ -587,6 +707,8 @@ fn prompt_receipt(session: &chat_app::ChatSession) -> ChatCompositionReceipt {
             })
             .collect(),
         injected_context: session.injected_context_receipt(),
+        recalls: vec![],
+        history: None,
     }
 }
 
@@ -695,6 +817,8 @@ pub(crate) fn build_assistant_messages(
     let status = derive_run_status(records, run_id.as_deref());
     let truncated = reply.truncated;
     let assistant = ChatMessage {
+        attachments: vec![],
+        imported: None,
         message_id: String::new(),
         role: ChatMessageRole::Assistant,
         status: Some(status),
@@ -725,6 +849,8 @@ pub(crate) fn build_assistant_messages(
     messages.push(assistant);
     if truncated {
         messages.push(ChatMessage {
+            attachments: vec![],
+            imported: None,
             message_id: String::new(),
             role: ChatMessageRole::System,
             status: Some(ChatMessageStatus::Completed),
@@ -825,6 +951,8 @@ pub(crate) fn tool_feedback(records: &[LedgerRecord], root_run_id: &str) -> Vec<
                 if is_model_visible_tool(capability) =>
             {
                 messages.push(ChatMessage {
+                    attachments: vec![],
+                    imported: None,
                     message_id: String::new(),
                     role: ChatMessageRole::ToolStatus,
                     reasoning: None,
@@ -849,6 +977,8 @@ pub(crate) fn tool_feedback(records: &[LedgerRecord], root_run_id: &str) -> Vec<
                 data_scope,
                 ..
             } if is_model_visible_tool(capability) => messages.push(ChatMessage {
+                attachments: vec![],
+                imported: None,
                 message_id: String::new(),
                 role: ChatMessageRole::ToolStatus,
                 reasoning: None,
@@ -875,6 +1005,8 @@ pub(crate) fn tool_feedback(records: &[LedgerRecord], root_run_id: &str) -> Vec<
                 data_scope,
                 ..
             } if is_model_visible_tool(capability) => messages.push(ChatMessage {
+                attachments: vec![],
+                imported: None,
                 message_id: String::new(),
                 role: ChatMessageRole::ToolStatus,
                 reasoning: None,
@@ -894,6 +1026,8 @@ pub(crate) fn tool_feedback(records: &[LedgerRecord], root_run_id: &str) -> Vec<
             LedgerEvent::CapabilityFailed {
                 capability, error, ..
             } if is_model_visible_tool(capability) => messages.push(ChatMessage {
+                attachments: vec![],
+                imported: None,
                 message_id: String::new(),
                 role: ChatMessageRole::ToolStatus,
                 reasoning: None,
@@ -916,6 +1050,8 @@ fn is_model_visible_tool(
 ) -> bool {
     capability.provider != AppId::new("llm-provider")
         && capability.capability != app_host_kernel::ids::CapabilityName::new("agent.run")
+        // An approved native action is a permission, not a tool result.
+        && !crate::agent_account::is_reserved(capability.capability.as_str())
 }
 
 pub(crate) fn tool_refusal_message(
@@ -1017,6 +1153,8 @@ fn provider_failure_sentence(error: &str) -> &'static str {
         "provider_auth" => "The model provider refused the API key or sign-in. Check it in Settings -> Model providers.",
         "provider_rate_limit" => "The model provider is limiting requests (rate limit or quota). Wait before sending again, or check your plan with the provider.",
         "provider_server" => "The model provider had an internal error. Try again later.",
+        crate::chat_attachments::MODEL_WITHOUT_IMAGES => crate::chat_attachments::MODEL_WITHOUT_IMAGES_SENTENCE,
+        "provider_context_overflow" => "This request is longer than the model accepts. Under Model context, choose fewer earlier messages or a summary, shorten your message, or use a model that takes more.",
         "provider_rejected" => "The model provider rejected the request. Check the model and address in Settings -> Model providers.",
         "provider_redirect" => "The provider address redirects elsewhere, which Kestral does not follow. Enter the final address in Settings -> Model providers.",
         "provider_unreachable" => "Kestral could not reach the model provider. Check the address in Settings -> Model providers and that the server is running.",
@@ -1037,6 +1175,9 @@ fn user_facing_chat_error(error: &str, tools_ran: bool) -> String {
     // cause: the call may have had effects that no Run records.
     if error.contains("may have executed, but recording failed") {
         return "A model or tool call may have run, but Kestral could not record it. Restart Kestral and check System before retrying.".into();
+    }
+    if error.contains(crate::usage::USED_UP) {
+        return format!("The budget for this model provider is used up, so Kestral did not ask the model. Open Settings -> Usage to allow more or change the budget.{history}");
     }
     if provider_failure_code(error).is_some() {
         return format!("{}{history}", provider_failure_sentence(error));

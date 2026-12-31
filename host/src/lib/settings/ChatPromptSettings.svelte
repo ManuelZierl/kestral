@@ -9,6 +9,7 @@
   import { onDestroy, onMount } from "svelte";
   import type { ChatPromptPreview, ChatPromptSkillView, JsonObject } from "$lib/api";
   import { getChatPromptPreview } from "$lib/api";
+  import { LONG_CHAT_MODES } from "$lib/chat/longChats";
   import { appConfigEntry, hostConfig, saveAppConfig } from "$lib/stores/config";
 
   const MAX_CUSTOM_INSTRUCTIONS = 16 * 1024;
@@ -37,6 +38,9 @@
       show_metadata: settings.show_metadata === true,
       show_thinking: settings.show_thinking === true,
       record_injected_context: settings.record_injected_context === true,
+      long_chats: LONG_CHAT_MODES.find(({ value }) => value === settings.long_chats)?.value ?? "newest",
+      history_tokens: typeof settings.history_tokens === "number" ? settings.history_tokens : null,
+      reply_tokens: typeof settings.reply_tokens === "number" ? settings.reply_tokens : null,
     };
   }
 
@@ -70,8 +74,13 @@
   });
 
   function mergedSettings(): JsonObject {
+    const { history_tokens: _history, reply_tokens: _reply, ...others } = entry.settings ?? {};
     return {
-      ...entry.settings,
+      ...others,
+      long_chats: draft.long_chats,
+      // Left out, Kestral chooses by the size of the model.
+      ...(draft.history_tokens === null ? {} : { history_tokens: draft.history_tokens }),
+      ...(draft.reply_tokens === null ? {} : { reply_tokens: draft.reply_tokens }),
       max_iterations: draft.max_iterations,
       show_metadata: draft.show_metadata,
       show_thinking: draft.show_thinking,
@@ -157,6 +166,10 @@
     if (Number.isInteger(value) && value >= 1 && value <= 50) {
       draft.max_iterations = value;
     }
+  }
+
+  function updateTokens(name: "history_tokens" | "reply_tokens", input: HTMLInputElement) {
+    if (input.checkValidity()) draft[name] = Number.isNaN(input.valueAsNumber) ? null : input.valueAsNumber;
   }
 
   onDestroy(() => {
@@ -246,6 +259,33 @@
         <label class="number-setting" for="max-iterations">
           <span><strong>Maximum iterations</strong><small>Stop an agent loop after this many model turns.</small></span>
           <input id="max-iterations" type="number" min="1" max="50" required value={draft.max_iterations} oninput={(event) => updateMaxIterations(event.currentTarget)} />
+        </label>
+      </div>
+    </details>
+
+    <details class="card disclosure">
+      <summary class="chevron">
+        <span class="summary-title">Long chats</span>
+        <span class="summary-description">{LONG_CHAT_MODES.find(({ value }) => value === draft.long_chats)?.label}</span>
+      </summary>
+      <div class="disclosure-body">
+        <p class="help">A model takes only so much at once. Your messages always stay in the chat; this decides what the model gets of them. You can choose differently for one chat under Model context.</p>
+        <fieldset class="instruction-mode">
+          <legend>When a chat gets long, send</legend>
+          {#each LONG_CHAT_MODES as mode (mode.value)}
+            <label class="choice-row">
+              <input type="radio" name="long-chats" checked={draft.long_chats === mode.value} onchange={() => (draft.long_chats = mode.value)} />
+              <span><strong>{mode.label}</strong><small>{mode.description}</small></span>
+            </label>
+          {/each}
+        </fieldset>
+        <label class="number-setting" for="history-tokens">
+          <span><strong>Earlier messages, in tokens</strong><small>At most this much per message you send. Empty: 32,000, or 16,000 if the size of the model is unknown. A token is about four letters.</small></span>
+          <input id="history-tokens" type="number" min="1000" max="10000000" step="1" placeholder="Auto" value={draft.history_tokens} oninput={(event) => updateTokens("history_tokens", event.currentTarget)} />
+        </label>
+        <label class="number-setting" for="reply-tokens">
+          <span><strong>Room for the reply, in tokens</strong><small>Kept free in the model. Empty: 8,000, or a quarter of a small model.</small></span>
+          <input id="reply-tokens" type="number" min="100" max="1000000" step="1" placeholder="Auto" value={draft.reply_tokens} oninput={(event) => updateTokens("reply_tokens", event.currentTarget)} />
         </label>
       </div>
     </details>

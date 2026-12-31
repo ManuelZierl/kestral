@@ -240,3 +240,77 @@ fn an_appended_capability_cannot_hide_another_contract_change() {
         Err(KernelError::AppUpgradeContractChanged { .. })
     ));
 }
+
+fn with_input_schema(schema: serde_json::Value) -> AppManifest {
+    let mut manifest = notes_manifest(GrantCondition::Silent);
+    manifest.capabilities[0].input_schema = schema.as_object().unwrap().clone();
+    manifest
+}
+
+#[test]
+fn an_optional_input_keeps_grants_but_a_required_or_narrower_one_does_not() {
+    let released = with_input_schema(json!({
+        "type": "object",
+        "properties": {
+            "text": {"type": "string"},
+            "parts": {"type": "array", "items": {"oneOf": [
+                {"type": "object", "properties": {"kind": {"const": "a"}},
+                 "required": ["kind"], "additionalProperties": false},
+                {"type": "object", "properties": {"kind": {"const": "b"}}}
+            ]}}
+        },
+        "required": ["text"],
+        "additionalProperties": false
+    }));
+    let (mut kernel, _, _) = test_kernel();
+    kernel
+        .install(seal(released.clone()), notes_handlers())
+        .unwrap();
+    install_chat(&mut kernel);
+    let granted = grant_to_chat(
+        &mut kernel,
+        exact(create_note()),
+        GrantCondition::Silent,
+        DataScope::None,
+        GrantDuration::NonExpiring,
+    );
+    let edited = |edit: &dyn Fn(&mut serde_json::Value)| {
+        let mut schema = serde_json::Value::Object(released.capabilities[0].input_schema.clone());
+        edit(&mut schema);
+        with_input_schema(schema)
+    };
+
+    let required = edited(&|schema| {
+        schema["properties"]["title"] = json!({"type": "string"});
+        schema["required"] = json!(["text", "title"]);
+    });
+    let removed = edited(&|schema| {
+        schema["properties"]
+            .as_object_mut()
+            .unwrap()
+            .remove("parts");
+    });
+    let narrowed = edited(&|schema| schema["properties"]["text"]["maxLength"] = json!(5));
+    let on_an_open_object = edited(&|schema| {
+        schema["properties"]["parts"]["items"]["oneOf"][1]["properties"]["size"] =
+            json!({"type": "integer"});
+    });
+    let opened = edited(&|schema| schema["additionalProperties"] = json!(true));
+    for candidate in [required, removed, narrowed, on_an_open_object, opened] {
+        assert!(matches!(
+            kernel.upgrade_app(seal(candidate), notes_handlers()),
+            Err(KernelError::AppUpgradeContractChanged { .. })
+        ));
+    }
+
+    let mut optional = edited(&|schema| {
+        schema["properties"]["title"] = json!({"type": "string"});
+        schema["properties"]["parts"]["items"]["oneOf"][0]["properties"]["size"] =
+            json!({"type": "integer"});
+    });
+    optional.version = "1.1.0".into();
+    kernel
+        .upgrade_app(seal(optional), notes_handlers())
+        .unwrap();
+    assert!(kernel.grants_for(&chat_app()).contains(&&granted));
+}

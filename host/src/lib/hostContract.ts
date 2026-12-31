@@ -6,6 +6,20 @@ import type { JsonObject, JsonValue } from "./api";
 export type HostStateScope = "apps" | "artifacts" | "chat" | "config" | "grants" | "mcp-export" | "profiles" | "publisher-trust" | "records" | "routines" | "system-reset";
 
 export interface HostCommands {
+  add_chat_document: {
+    args: { threadId: string; uploadId: string };
+    result: ChatThread;
+    refreshes: ["chat"];
+  };
+  add_push_device: {
+    args: { appId: string; name: string; subscription: PushSubscription };
+    result: PushStatus;
+    refreshes: ["records", "routines"];
+  };
+  allow_usage_over_budget: {
+    args: { profile: string };
+    result: void;
+  };
   app_surface_events: {
     args: { appId: string };
     result: AppEventEnvelope[];
@@ -47,16 +61,33 @@ export interface HostCommands {
     result: void;
     refreshes: ["artifacts", "records"];
   };
+  cancel_chat_document: {
+    args: { uploadId: string };
+    result: void;
+  };
+  cancel_chat_image_upload: {
+    args: { uploadId: string };
+    result: void;
+  };
   cancel_chat_message: {
     args: { threadId: string };
     result: void;
     refreshes: ["artifacts", "chat", "records"];
+  };
+  cancel_chat_speech: {
+    args: { requestId: string };
+    result: void;
+    refreshes: ["artifacts", "records"];
   };
   cancel_llm_oauth: {
     args: { sessionId: string };
     result: void;
   };
   cancel_mcp_connect: {
+    args: { serverId: string };
+    result: void;
+  };
+  cancel_mcp_sign_in: {
     args: { serverId: string };
     result: void;
   };
@@ -69,6 +100,11 @@ export interface HostCommands {
     args: {};
     result: void;
     refreshes: ["system-reset"];
+  };
+  change_chat_history: {
+    args: { threadId: string; change: ChatHistoryChange };
+    result: ChatThread;
+    refreshes: ["chat"];
   };
   check_credential_store: {
     args: {};
@@ -83,6 +119,10 @@ export interface HostCommands {
     args: { owner: string; secretName: string };
     result: void;
     refreshes: ["config"];
+  };
+  clear_usage: {
+    args: {};
+    result: void;
   };
   close_surface: {
     args: { binding: SurfaceBinding };
@@ -183,6 +223,11 @@ export interface HostCommands {
     args: { destination: string; replaceExisting?: boolean | null };
     result: PortableExportResult;
   };
+  finish_chat_import: {
+    args: { request: ChatImportRequest };
+    result: ChatImportResult;
+    refreshes: ["chat"];
+  };
   get_active_kestral_profile: {
     args: {};
     result: ProfileView;
@@ -198,6 +243,30 @@ export interface HostCommands {
   get_approval_input: {
     args: { requestId: number };
     result: string | null;
+  };
+  get_artifact_file: {
+    args: { artifactId: string; sha256: string };
+    result: ArtifactFileContent;
+  };
+  get_chat_attachment: {
+    args: { threadId: string; sha256: string };
+    result: ChatAttachmentContent;
+  };
+  get_chat_context: {
+    args: { threadId: string };
+    result: ChatContextView;
+  };
+  get_chat_document_app: {
+    args: { threadId: string; name: string };
+    result: ChatDocumentApp | null;
+  };
+  get_chat_document_progress: {
+    args: { uploadId: string };
+    result: ChatDocumentProgress | null;
+  };
+  get_chat_image_input: {
+    args: { threadId: string };
+    result: ChatImageInput;
   };
   get_chat_prompt_preview: {
     args: { candidateConfig?: JsonObject | null; threadId?: string | null };
@@ -219,9 +288,17 @@ export interface HostCommands {
     args: {};
     result: HostConfig;
   };
+  get_mcp_sign_in_return_address: {
+    args: {};
+    result: string;
+  };
   get_portable_recovery_status: {
     args: {};
     result: RecoveryStatus | null;
+  };
+  get_push_status: {
+    args: { appId: string };
+    result: PushStatus;
   };
   get_surface_state: {
     args: { binding: SurfaceBinding; key: string };
@@ -238,6 +315,14 @@ export interface HostCommands {
   get_thread_identity: {
     args: { threadId: string };
     result: ThreadIdentityView;
+  };
+  get_usage: {
+    args: { range: UsageRange };
+    result: UsageReport;
+  };
+  get_usage_export: {
+    args: { from: string; to: string };
+    result: string;
   };
   grant_artifact_access: {
     args: { holder: string; target: ArtifactAccessTarget };
@@ -304,6 +389,10 @@ export interface HostCommands {
     args: {};
     result: ChatAgentEngineView[];
   };
+  list_chat_imports: {
+    args: {};
+    result: ChatImportView[];
+  };
   list_chat_model_profiles: {
     args: {};
     result: ChatModelProfileView[];
@@ -355,6 +444,10 @@ export interface HostCommands {
   list_mcp_shareable_capabilities: {
     args: {};
     result: McpExportedCapability[];
+  };
+  list_notice_channels: {
+    args: {};
+    result: NoticeChannel[];
   };
   list_package_permission_requests: {
     args: {};
@@ -417,6 +510,19 @@ export interface HostCommands {
     result: Artifact;
     refreshes: ["artifacts"];
   };
+  put_chat_document_part: {
+    args: { threadId: string; uploadId: string; part: ChatDocumentPart };
+    result: number;
+  };
+  put_chat_image_part: {
+    args: { threadId: string; uploadId: string; part: ChatImagePart };
+    result: ChatImageUpload;
+    refreshes: ["chat"];
+  };
+  put_chat_import_part: {
+    args: { part: ChatImportPart };
+    result: void;
+  };
   put_mcp_http_auth_secret: {
     args: { serverId: string; value: string };
     result: void;
@@ -445,6 +551,11 @@ export interface HostCommands {
     result: TrustedFileResourceView;
     refreshes: ["config", "grants"];
   };
+  remove_chat_attachment: {
+    args: { threadId: string; sha256: string };
+    result: ChatThread;
+    refreshes: ["chat"];
+  };
   remove_chat_contribution: {
     args: { threadId: string; sourceAppId: string; kind: ChatContributionKind; itemId: string };
     result: ChatThread;
@@ -454,6 +565,11 @@ export interface HostCommands {
     args: { resourceId: string };
     result: void;
     refreshes: ["config", "grants"];
+  };
+  remove_push_device: {
+    args: { appId: string; id: string };
+    result: PushStatus;
+    refreshes: ["records", "routines"];
   };
   rename_chat_thread: {
     args: { threadId: string; title: string };
@@ -502,6 +618,11 @@ export interface HostCommands {
     result: void;
     refreshes: ["artifacts", "records", "routines"];
   };
+  restore_chat_attachments: {
+    args: { threadId: string; messageId: string };
+    result: ChatThread;
+    refreshes: ["chat"];
+  };
   revoke_grant: {
     args: { grantId: string };
     result: void;
@@ -522,11 +643,20 @@ export interface HostCommands {
     result: string;
     refreshes: ["mcp-export"];
   };
+  search_chats: {
+    args: { search: ChatSearch };
+    result: ChatSearchPage;
+  };
   send_chat_message: {
     args: { threadId: string; message: string; requestId: string };
     result: SendChatMessageResult;
     progress: ChatStreamEvent;
     refreshes: ["artifacts", "chat", "grants", "records"];
+  };
+  send_test_notice: {
+    args: { appId: string };
+    result: string;
+    refreshes: ["records", "routines"];
   };
   set_app_enabled: {
     args: { appId: string; enabled: boolean };
@@ -568,6 +698,15 @@ export interface HostCommands {
     result: void;
     refreshes: ["routines"];
   };
+  set_usage_budget: {
+    args: { profile: string; budget?: UsageBudget | null };
+    result: void;
+  };
+  sign_out_mcp_server: {
+    args: { serverId: string };
+    result: boolean;
+    refreshes: ["config"];
+  };
   start_llm_oauth: {
     args: { connectorId: string };
     result: string;
@@ -576,6 +715,10 @@ export interface HostCommands {
     args: {};
     result: McpGatewayStatus;
     refreshes: ["mcp-export"];
+  };
+  start_mcp_sign_in: {
+    args: { serverId: string };
+    result: McpSignInRequest;
   };
   stop_mcp_gateway: {
     args: {};
@@ -598,6 +741,11 @@ export interface HostCommands {
     result: PermissionProposalSubmission;
     refreshes: ["grants", "records"];
   };
+  synthesize_chat_speech: {
+    args: { provider: string; requestId: string; part: SpeechPart };
+    result: SpeechAudio;
+    refreshes: ["artifacts", "records"];
+  };
   test_connector_config: {
     args: { connectorId: string };
     result: ConnectionTestResult;
@@ -616,6 +764,11 @@ export interface HostCommands {
     args: { request: TrustKeyRequest };
     result: TrustRecord[];
     refreshes: ["publisher-trust"];
+  };
+  undo_chat_import: {
+    args: { importId: string };
+    result: ChatImportUndone;
+    refreshes: ["chat"];
   };
   uninstall_app: {
     args: { appId: string; purgeSecrets: boolean; purgeData: boolean };
@@ -850,6 +1003,12 @@ export type ArtifactDataClass =
   | "local-only"
   | "standard";
 
+export interface ArtifactFileContent {
+  name: string;
+  mime_type: string;
+  content_base64: string;
+}
+
 export type ArtifactPurge =
   | { version: "1"; at: string; content_sha256: string };
 
@@ -884,6 +1043,11 @@ export type BackendAuthorityMode =
   | "sandboxed"
   | "unsandboxed";
 
+export type Billing =
+  | "per-use"
+  | "subscription"
+  | "local";
+
 export interface BinaryFacts {
   field: string;
   media_type: string | null;
@@ -897,6 +1061,14 @@ export interface Budget {
   max_children: number;
   max_failures: number;
 }
+
+export type BudgetPeriod =
+  | "day"
+  | "month";
+
+export type BudgetUnit =
+  | "dollars"
+  | "tokens";
 
 export interface CapabilityApprovalPrompt {
   app_id: string;
@@ -975,6 +1147,16 @@ export interface ChatAgentEngineView {
   availability_reason: string | null;
 }
 
+export type ChatAttachment =
+  | { kind: "image"; sha256: string; name: string; mime_type: string; byte_length: number; width: number; height: number }
+  | { kind: "document"; sha256: string; name: string; byte_length: number; app_id: string; app_name: string; document_id: string; size: number; unit: string; preview: ChatDocumentPassage[]; unread: ChatDocumentGap[]; unread_omitted: number }
+  | { kind: "file"; sha256: string; name: string; byte_length: number };
+
+export interface ChatAttachmentContent {
+  mime_type: string;
+  content_base64: string;
+}
+
 export interface ChatCompositionReceipt {
   system_prompt_digest: string;
   assistant_profile_ref: string;
@@ -993,6 +1175,22 @@ export interface ChatCompositionReceipt {
   system_prompt: string;
   layers: ChatPromptReceiptLayer[];
   injected_context: ChatInjectedContextReceipt | null;
+  recalls?: ChatRecallReceipt[];
+  history?: ChatHistoryReceipt;
+}
+
+export interface ChatContextView {
+  model: string;
+  mode: LongChats;
+  context_window: number;
+  reply_tokens: number;
+  other_tokens: number;
+  history_tokens: number;
+  messages: number;
+  history: ChatHistoryReceipt | null;
+  billing: Billing | null;
+  budget: UsageBudgetView | null;
+  usage: UsageSums;
 }
 
 export interface ChatContribution {
@@ -1028,6 +1226,135 @@ export type ChatContributionLifecycle =
   | "removed"
   | "stale"
   | "failed";
+
+export interface ChatDocumentApp {
+  app_id: string;
+  name: string;
+  allowed: boolean;
+}
+
+export interface ChatDocumentGap {
+  location: string;
+  reason: string;
+}
+
+export interface ChatDocumentPart {
+  name: string;
+  offsetBytes: number;
+  totalBytes: number;
+  contentBase64: string;
+}
+
+export interface ChatDocumentPassage {
+  location: string;
+  text: string;
+}
+
+export interface ChatDocumentProgress {
+  done: number;
+  total: number;
+  unit: string;
+}
+
+export type ChatHistoryChange =
+  | { kind: "set-mode"; mode?: LongChats | null }
+  | { kind: "pin"; message_id: string }
+  | { kind: "unpin"; message_id: string }
+  | { kind: "delete-summary" };
+
+export interface ChatHistoryReceipt {
+  first_message_id: string;
+  sent: number;
+  pinned: string[];
+  summarized: number;
+  summary_digest: string | null;
+  left_out: number;
+}
+
+export interface ChatHistoryState {
+  mode: LongChats | null;
+  pinned: string[];
+  summary: ChatHistorySummary | null;
+  problem: string | null;
+}
+
+export interface ChatHistorySummary {
+  text: string;
+  through_message_id: string;
+  messages: number;
+  model: string;
+  run_id: string;
+  created_at: string;
+}
+
+export interface ChatImageInput {
+  model: string;
+  image_input: ImageInput;
+}
+
+export interface ChatImagePart {
+  name: string;
+  offsetBytes: number;
+  totalBytes: number;
+  contentBase64: string;
+}
+
+export interface ChatImageUpload {
+  received_bytes: number;
+  thread: ChatThread | null;
+}
+
+export interface ChatImportOmissions {
+  other_versions: number;
+  tool_steps: number;
+  other: number;
+}
+
+export interface ChatImportOrigin {
+  import_id: string;
+  source: ChatImportSource;
+  source_id: string;
+  file_name: string;
+  imported_at: string;
+  message_count: number;
+  last_message_id: string;
+  omitted: ChatImportOmissions;
+}
+
+export interface ChatImportPart {
+  import_id: string;
+  index: number;
+  text: string;
+}
+
+export interface ChatImportRequest {
+  import_id: string;
+  source: ChatImportSource;
+  file_name: string;
+  identity_id?: string | null;
+}
+
+export interface ChatImportResult {
+  added: number;
+  already_there: number;
+}
+
+export type ChatImportSource =
+  | "chatgpt"
+  | "claude";
+
+export interface ChatImportUndone {
+  deleted: number;
+  kept: number;
+}
+
+export interface ChatImportView {
+  import_id: string;
+  source: ChatImportSource;
+  file_name: string;
+  imported_at: string;
+  chats: ImportedChatView[];
+}
 
 export interface ChatInjectedContext {
   source_app_id: string;
@@ -1072,10 +1399,17 @@ export interface ChatMessage {
   reasoning: string | null;
   run_id: string | null;
   artifact_ids: string[];
+  attachments?: ChatAttachment[];
   status: ChatMessageStatus | null;
   client_request_id: string | null;
   created_at: string;
   completed_at: string | null;
+  imported?: ChatMessageOrigin;
+}
+
+export interface ChatMessageOrigin {
+  source_id: string;
+  attachments: string[];
 }
 
 export type ChatMessageRole =
@@ -1230,11 +1564,67 @@ export interface ChatPromptSkillView {
   status_reason: string | null;
 }
 
+export type ChatRecallOutcome =
+  | { kind: "used"; memories: ChatRecalledMemory[] }
+  | { kind: "skipped"; reason: string }
+  | { kind: "not-allowed" }
+  | { kind: "timed-out" }
+  | { kind: "failed"; reason: string };
+
+export interface ChatRecallReceipt {
+  app_id: string;
+  app_name: string;
+  namespace: string | null;
+  run_id: string | null;
+  outcome: ChatRecallOutcome;
+  documents?: boolean;
+}
+
+export interface ChatRecalledMemory {
+  text: string;
+  source: string;
+}
+
 export type ChatRequestStatus =
-  | { state: "running"; text: string; reasoning: string }
+  | { state: "running"; text: string; reasoning: string; working_app: string | null; summarizing: boolean }
   | { state: "completed" }
   | { state: "interrupted" }
   | { state: "unknown" };
+
+export interface ChatSearch {
+  query: string;
+  from?: string | null;
+  until?: string | null;
+  identity: ChatSearchIdentity;
+  after?: ChatSearchPosition | null;
+}
+
+export type ChatSearchIdentity =
+  | { kind: "any" }
+  | { kind: "none" }
+  | { kind: "only"; identity_id: string };
+
+export interface ChatSearchMatch {
+  thread_id: string;
+  role: ChatMessageRole;
+  position: ChatSearchPosition;
+  snippet: ChatSnippetPart[];
+}
+
+export interface ChatSearchPage {
+  matches: ChatSearchMatch[];
+  next: ChatSearchPosition | null;
+}
+
+export interface ChatSearchPosition {
+  created_at: string;
+  message_id: string;
+}
+
+export interface ChatSnippetPart {
+  text: string;
+  matched: boolean;
+}
 
 export interface ChatStreamEvent {
   kind: ChatStreamEventKind;
@@ -1244,7 +1634,9 @@ export interface ChatStreamEvent {
 
 export type ChatStreamEventKind =
   | "llm-stream-start"
-  | "llm-stream-delta";
+  | "llm-stream-delta"
+  | "app-call"
+  | "summarizing";
 
 export interface ChatThread {
   id: string;
@@ -1254,9 +1646,12 @@ export interface ChatThread {
   created_at: string;
   updated_at: string;
   identity_id: string | null;
+  imported?: ChatImportOrigin;
+  history?: ChatHistoryState;
   messages: ChatMessage[];
   prompt_receipts: Record<string, ChatCompositionReceipt>;
   contributions: ChatContribution[];
+  draft_attachments?: ChatAttachment[];
   injected_contexts: ChatInjectedContext[];
   injected_context_tombstones: ChatInjectedContextTombstone[];
   assistant_profile_ref: string | null;
@@ -1300,6 +1695,7 @@ export type CommandErrorCode =
   | "kernel_busy"
   | "mcp_authentication_failed"
   | "mcp_isolated_start_failed"
+  | "mcp_sign_in_required"
   | "mcp_sandbox_unavailable"
   | "origin_not_allowed"
   | "pairing_code_rejected";
@@ -1590,6 +1986,18 @@ export interface IdentityView {
   model_access: ModelAccess;
 }
 
+export type ImageInput =
+  | "supported"
+  | "unsupported"
+  | "unknown";
+
+export interface ImportedChatView {
+  source_id: string;
+  message_count: number;
+  last_message_id: string;
+  continued: boolean;
+}
+
 export type Initiator =
   | { kind: "surface-action"; app_id: string; surface: string }
   | { kind: "app"; app_id: string; reason: string }
@@ -1650,6 +2058,11 @@ export interface LedgerRecord {
   recorded_at: string;
   event: LedgerEvent;
 }
+
+export type LongChats =
+  | "newest"
+  | "summary"
+  | "everything";
 
 export interface ManagedAppDataTransition {
   source_format_version: number | null;
@@ -1891,7 +2304,8 @@ export interface McpGatewayStatus {
 
 export type McpHttpAuthentication =
   | { kind: "none" }
-  | { kind: "static-header"; header_name: string; value_prefix: string };
+  | { kind: "static-header"; header_name: string; value_prefix: string }
+  | { kind: "oauth"; client_id: string | null };
 
 export interface McpServerConfig {
   display_name: string;
@@ -1910,6 +2324,25 @@ export interface McpServerStatusView {
   transport: McpTransportConfig;
   connected: boolean;
   access: McpToolAccess | null;
+  sign_in: McpSignInStatus | null;
+}
+
+export interface McpSignInRequest {
+  url: string;
+  resource: string;
+  scopes: string[];
+}
+
+export interface McpSignInStatus {
+  account: McpSignedIn | null;
+  waiting: boolean;
+  error: string | null;
+  missing_scopes: string[];
+}
+
+export interface McpSignedIn {
+  issuer: string;
+  scopes: string[];
 }
 
 export interface McpToolAccess {
@@ -1953,6 +2386,38 @@ export type ModelVariant =
   | "high"
   | "xhigh"
   | "max";
+
+export interface Notice {
+  id: string;
+  event: NoticeEvent;
+  run_id: string | null;
+  app: string | null;
+  at: string;
+  expires_at: string;
+  state: NoticeState;
+}
+
+export interface NoticeChannel {
+  app_id: string;
+  name: string;
+  allowed: boolean;
+  push: boolean;
+}
+
+export type NoticeEvent =
+  | "completed"
+  | "failed"
+  | "approval-needed";
+
+export type NoticeState =
+  | { kind: "waiting"; next_at: string; attempts: number; problem: string | null }
+  | { kind: "accepted"; at: string; detail: string }
+  | { kind: "not-sent"; reason: string };
+
+export interface Notify {
+  events: NoticeEvent[];
+  show_name: boolean;
+}
 
 export type OAuthPrompt =
   | { type: "text"; message: string; placeholder: string | null }
@@ -2118,6 +2583,23 @@ export interface PublisherView {
   key_id: string | null;
 }
 
+export interface PushDevice {
+  id: string;
+  name: string;
+  added_at: string;
+}
+
+export interface PushStatus {
+  public_key: string;
+  devices: PushDevice[];
+}
+
+export interface PushSubscription {
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+}
+
 export interface Recording {
   audio_base64: string;
   mime_type: string;
@@ -2167,6 +2649,7 @@ export interface Routine {
   active: string[];
   starts: string[];
   failures: number;
+  notices?: Notice[];
 }
 
 export interface RoutineSpec {
@@ -2178,6 +2661,7 @@ export interface RoutineSpec {
   trigger: Trigger;
   budget: Budget;
   approval_ttl_seconds: number;
+  notify?: Notify | null;
 }
 
 export type RunTerminalState =
@@ -2210,6 +2694,16 @@ export interface SkillDeclaration {
   instructions: string;
 }
 
+export interface SpeechAudio {
+  mime_type: string;
+  audio_base64: string;
+}
+
+export interface SpeechPart {
+  text: string;
+  sample: string;
+}
+
 export type StoredEntry =
   | { state: "found"; fields: StoredField[]; omitted: number; content_bytes: number | null }
   | { state: "missing" }
@@ -2224,6 +2718,8 @@ export interface StoredField {
 export interface StreamedReply {
   text: string;
   reasoning: string;
+  working_app: string | null;
+  summarizing: boolean;
 }
 
 export interface SurfaceActionOutcome {
@@ -2357,4 +2853,70 @@ export interface TrustedNoticeRecord {
   recorded_at: string;
   acknowledged_at: string | null;
   notice: ChromeNotice;
+}
+
+export interface UsageBudget {
+  period: BudgetPeriod;
+  unit: BudgetUnit;
+  amount: number;
+  stops: boolean;
+}
+
+export interface UsageBudgetView {
+  profile: string;
+  budget: UsageBudget;
+  used: number;
+  uncounted: number;
+  allowed: boolean;
+}
+
+export interface UsageProfile {
+  id: string;
+  billing: Billing;
+}
+
+export type UsageRange =
+  | "today"
+  | "week"
+  | "month"
+  | "this-month"
+  | "year";
+
+export interface UsageReport {
+  from: string;
+  to: string;
+  rows: UsageRow[];
+  profiles: UsageProfile[];
+  budgets: UsageBudgetView[];
+}
+
+export interface UsageRow {
+  day: string;
+  profile: string;
+  model: string;
+  billing: Billing;
+  app: string;
+  requests: number;
+  not_completed: number;
+  input: number;
+  output: number;
+  cache_read: number;
+  cache_write: number;
+  cost: number;
+  without_tokens: number;
+  without_cost: number;
+  total_ms: number;
+}
+
+export interface UsageSums {
+  requests: number;
+  not_completed: number;
+  input: number;
+  output: number;
+  cache_read: number;
+  cache_write: number;
+  cost: number;
+  without_tokens: number;
+  without_cost: number;
+  total_ms: number;
 }

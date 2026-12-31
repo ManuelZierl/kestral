@@ -144,6 +144,109 @@ pub enum ChatMessageStatus {
     Cancelled,
 }
 
+/// Something the owner attached to their own message. The record holds only a
+/// description; the bytes are in the profile's stored files.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum ChatAttachment {
+    Image {
+        sha256: String,
+        name: String,
+        mime_type: String,
+        byte_length: u64,
+        width: u32,
+        height: u32,
+    },
+    /// Read by an app, which keeps the text.
+    Document {
+        sha256: String,
+        name: String,
+        byte_length: u64,
+        app_id: String,
+        app_name: String,
+        document_id: String,
+        /// How long it is, counted in `unit`, for example pages.
+        size: u64,
+        unit: String,
+        preview: Vec<ChatDocumentPassage>,
+        /// What the app could not read, so nobody assumes it was seen.
+        unread: Vec<ChatDocumentGap>,
+        unread_omitted: u64,
+    },
+    /// Not read by anyone. An app that takes attached files can work with it.
+    File {
+        sha256: String,
+        name: String,
+        byte_length: u64,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChatDocumentPassage {
+    pub location: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChatDocumentGap {
+    pub location: String,
+    pub reason: String,
+}
+
+fn clipped(text: &str, limit: usize) -> String {
+    text.trim().chars().take(limit).collect()
+}
+
+impl ChatDocumentPassage {
+    pub(crate) fn clipped(self) -> Self {
+        Self {
+            location: clipped(&self.location, 100),
+            text: clipped(&self.text, 400),
+        }
+    }
+}
+
+impl ChatDocumentGap {
+    pub(crate) fn clipped(self) -> Self {
+        Self {
+            location: clipped(&self.location, 100),
+            reason: clipped(&self.reason, 200),
+        }
+    }
+}
+
+impl ChatAttachment {
+    pub fn is_image(&self) -> bool {
+        matches!(self, Self::Image { .. })
+    }
+
+    pub fn sha256(&self) -> &str {
+        match self {
+            Self::Image { sha256, .. }
+            | Self::Document { sha256, .. }
+            | Self::File { sha256, .. } => sha256,
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Image { name, .. } | Self::Document { name, .. } | Self::File { name, .. } => {
+                name
+            }
+        }
+    }
+
+    pub fn byte_length(&self) -> u64 {
+        match self {
+            Self::Image { byte_length, .. }
+            | Self::Document { byte_length, .. }
+            | Self::File { byte_length, .. } => *byte_length,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChatMessage {
@@ -156,6 +259,8 @@ pub struct ChatMessage {
     #[serde(deserialize_with = "deserialize_required_option")]
     pub run_id: Option<String>,
     pub artifact_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<ChatAttachment>,
     #[serde(deserialize_with = "deserialize_required_option")]
     pub status: Option<ChatMessageStatus>,
     #[serde(deserialize_with = "deserialize_required_option")]
@@ -163,6 +268,114 @@ pub struct ChatMessage {
     pub created_at: String,
     #[serde(deserialize_with = "deserialize_required_option")]
     pub completed_at: Option<String>,
+    /// Set for a message written in another assistant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported: Option<ChatMessageOrigin>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatMessageOrigin {
+    pub source_id: String,
+    /// Names of files that stayed behind.
+    pub attachments: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ChatImportSource {
+    Chatgpt,
+    Claude,
+}
+
+/// Where an imported thread comes from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatImportOrigin {
+    /// The same for all threads added in one import.
+    pub import_id: String,
+    pub source: ChatImportSource,
+    pub source_id: String,
+    pub file_name: String,
+    pub imported_at: String,
+    /// The first messages of the thread, which came with the import.
+    pub message_count: usize,
+    pub last_message_id: String,
+    pub omitted: ChatImportOmissions,
+}
+
+/// Messages of the source that are not in the thread.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatImportOmissions {
+    /// Of versions that were not shown any more after an edit or a new answer.
+    pub other_versions: usize,
+    pub tool_steps: usize,
+    /// Instructions, reasoning and content Kestral does not know.
+    pub other: usize,
+}
+
+/// What a request does with messages that do not fit into it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LongChats {
+    /// The newest messages within the owner's limit.
+    #[default]
+    Newest,
+    /// The same, with a summary of the older ones.
+    Summary,
+    /// As many as the model takes.
+    Everything,
+}
+
+/// How a thread's earlier messages reach the model. The messages themselves
+/// never change.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatHistoryState {
+    /// The owner's choice for this thread, or none to follow the setting.
+    pub mode: Option<LongChats>,
+    /// Messages that always go along.
+    pub pinned: Vec<String>,
+    pub summary: Option<ChatHistorySummary>,
+    /// Why the summary could not be brought up to date.
+    pub problem: Option<String>,
+}
+
+impl ChatHistoryState {
+    fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+/// Written by a model from the beginning of a thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatHistorySummary {
+    pub text: String,
+    /// The last message it covers.
+    pub through_message_id: String,
+    /// How many messages it covers.
+    pub messages: usize,
+    pub model: String,
+    pub run_id: String,
+    pub created_at: String,
+}
+
+/// What a request carried of the earlier messages, if that was not all.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatHistoryReceipt {
+    /// The first message sent word for word.
+    pub first_message_id: String,
+    /// Sent word for word.
+    pub sent: usize,
+    pub pinned: Vec<String>,
+    /// Older ones the summary stood for.
+    pub summarized: usize,
+    pub summary_digest: Option<String>,
+    /// Older ones the model did not get at all.
+    pub left_out: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -262,6 +475,51 @@ pub struct ChatCompositionReceipt {
     pub layers: Vec<ChatPromptReceiptLayer>,
     #[serde(deserialize_with = "deserialize_required_option")]
     pub injected_context: Option<ChatInjectedContextReceipt>,
+    /// What apps were asked to remember for this message, and what they said.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recalls: Vec<ChatRecallReceipt>,
+    /// Left out when all earlier messages went along.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<ChatHistoryReceipt>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChatRecallReceipt {
+    pub app_id: String,
+    pub app_name: String,
+    pub namespace: Option<String>,
+    pub run_id: Option<String>,
+    pub outcome: ChatRecallOutcome,
+    /// Passages of attached documents instead of memories.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub documents: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum ChatRecallOutcome {
+    /// Added to the request; empty when nothing matched.
+    Used {
+        memories: Vec<ChatRecalledMemory>,
+    },
+    /// The app left this conversation out, for the reason it gives.
+    Skipped {
+        reason: String,
+    },
+    /// Chat holds no usable permission, so nothing was asked.
+    NotAllowed,
+    TimedOut,
+    Failed {
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChatRecalledMemory {
+    pub text: String,
+    pub source: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -331,9 +589,16 @@ pub struct ChatThread {
     pub updated_at: String,
     #[serde(default)]
     pub identity_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported: Option<ChatImportOrigin>,
+    #[serde(default, skip_serializing_if = "ChatHistoryState::is_default")]
+    pub history: ChatHistoryState,
     messages: Vec<ChatMessage>,
     pub prompt_receipts: BTreeMap<String, ChatCompositionReceipt>,
     pub contributions: Vec<ChatContribution>,
+    /// Attached in the composer and not sent yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub draft_attachments: Vec<ChatAttachment>,
     pub injected_contexts: Vec<ChatInjectedContext>,
     pub injected_context_tombstones: Vec<ChatInjectedContextTombstone>,
     #[serde(deserialize_with = "deserialize_required_option")]
@@ -540,6 +805,15 @@ impl ChatStore {
                 ));
             }
             validate_loaded_injected_contexts(thread)?;
+            if !thread
+                .attachments()
+                .all(|attachment| crate::stored_files::is_sha256(attachment.sha256()))
+            {
+                return Err(format!(
+                    "chat thread {} has an invalid attachment",
+                    thread.id
+                ));
+            }
         }
         Ok(())
     }
@@ -622,6 +896,10 @@ impl ChatStore {
             .collect()
     }
 
+    pub(crate) fn threads(&self) -> &[ChatThread] {
+        &self.document.threads
+    }
+
     pub fn find_thread_by_resource_id(&self, resource_id: &str) -> Option<&ChatThread> {
         self.document
             .threads
@@ -672,8 +950,19 @@ impl ChatStore {
         engine_ref: Option<String>,
         engine_receipt: Option<ChatAgentEngineReceipt>,
     ) -> Result<ChatThread, String> {
+        let thread = self.new_thread(engine_ref.zip(engine_receipt));
+        self.document.threads.push(thread.clone());
+        Ok(thread)
+    }
+
+    /// An empty thread that is not in the store yet.
+    pub(crate) fn new_thread(
+        &self,
+        engine: Option<(String, ChatAgentEngineReceipt)>,
+    ) -> ChatThread {
         let now = now_iso();
-        let thread = ChatThread {
+        let (engine_ref, engine_receipt) = engine.unzip();
+        ChatThread {
             id: new_id("thread"),
             resource_id: new_id("chat-thread"),
             revision: 0,
@@ -681,9 +970,12 @@ impl ChatStore {
             created_at: now.clone(),
             updated_at: now,
             identity_id: None,
+            imported: None,
+            history: ChatHistoryState::default(),
             messages: vec![],
             prompt_receipts: BTreeMap::new(),
             contributions: vec![],
+            draft_attachments: vec![],
             injected_contexts: vec![],
             injected_context_tombstones: vec![],
             assistant_profile_ref: Some("chat/standard".into()),
@@ -693,9 +985,26 @@ impl ChatStore {
             chat_agent_engine_ref: engine_ref,
             chat_agent_engine_receipt: engine_receipt,
             chat_agent_engine_state: None,
-        };
-        self.document.threads.push(thread.clone());
-        Ok(thread)
+        }
+    }
+
+    /// Adds all of these threads or none.
+    pub(crate) fn add_threads(&mut self, threads: Vec<ChatThread>) -> Result<(), String> {
+        if threads.is_empty() {
+            return Ok(());
+        }
+        let mut candidate = self.document.clone();
+        candidate.threads.extend(threads);
+        self.commit(candidate)
+    }
+
+    pub(crate) fn delete_threads(&mut self, ids: &BTreeSet<String>) -> Result<(), String> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let mut candidate = self.document.clone();
+        candidate.threads.retain(|thread| !ids.contains(&thread.id));
+        self.commit(candidate)
     }
 
     pub fn bind_identity(
@@ -824,6 +1133,30 @@ impl ChatStore {
         Ok(snapshot)
     }
 
+    pub(crate) fn change_history(
+        &mut self,
+        thread_id: &str,
+        change: impl FnOnce(&mut ChatHistoryState, &[ChatMessage]) -> Result<(), String>,
+    ) -> Result<ChatThread, String> {
+        let current = self.get_thread(thread_id)?;
+        let mut history = current.history.clone();
+        change(&mut history, &current.messages)?;
+        if history == current.history {
+            return Ok(current);
+        }
+        let mut candidate = self.document.clone();
+        let thread = candidate
+            .threads
+            .iter_mut()
+            .find(|thread| thread.id == thread_id)
+            .ok_or_else(|| format!("unknown chat thread: {thread_id}"))?;
+        thread.history = history;
+        thread.revision += 1;
+        let snapshot = thread.clone();
+        self.commit(candidate)?;
+        Ok(snapshot)
+    }
+
     pub fn set_chat_agent_engine_state(
         &mut self,
         thread_id: &str,
@@ -913,6 +1246,46 @@ impl ChatStore {
         };
         self.commit(candidate)?;
         Ok(snapshot)
+    }
+
+    /// Change the attachments of the message that is being written.
+    pub fn update_draft_attachments(
+        &mut self,
+        thread_id: &str,
+        update: impl FnOnce(&mut Vec<ChatAttachment>) -> Result<(), String>,
+    ) -> Result<ChatThread, String> {
+        let mut candidate = self.document.clone();
+        let snapshot = {
+            let thread = candidate
+                .threads
+                .iter_mut()
+                .find(|thread| thread.id == thread_id)
+                .ok_or_else(|| format!("unknown chat thread: {thread_id}"))?;
+            update(&mut thread.draft_attachments)?;
+            thread.updated_at = now_iso();
+            thread.revision += 1;
+            thread.clone()
+        };
+        self.commit(candidate)?;
+        Ok(snapshot)
+    }
+
+    /// SHA-256 of every stored file some message or draft still shows.
+    pub(crate) fn attached_files(&self) -> BTreeSet<String> {
+        self.document
+            .threads
+            .iter()
+            .flat_map(ChatThread::attachments)
+            .map(|attachment| attachment.sha256().to_string())
+            .collect()
+    }
+
+    pub(crate) fn shows_document(&self, id: &str) -> bool {
+        self.document
+            .threads
+            .iter()
+            .flat_map(ChatThread::attachments)
+            .any(|attachment| matches!(attachment, ChatAttachment::Document { document_id, .. } if document_id == id))
     }
 
     pub fn remove_contribution(
@@ -1127,6 +1500,8 @@ impl ChatStore {
                 reasoning: None,
                 run_id,
                 artifact_ids,
+                attachments: vec![],
+                imported: None,
                 status,
                 client_request_id: None,
                 created_at: now_iso(),
@@ -1143,6 +1518,18 @@ impl ChatStore {
         text: String,
         client_request_id: String,
     ) -> Result<ChatThread, String> {
+        self.append_user_message_with(thread_id, text, vec![], client_request_id)
+    }
+
+    /// As [`Self::append_user_message`]; the attachments leave the draft in the
+    /// same step.
+    pub fn append_user_message_with(
+        &mut self,
+        thread_id: &str,
+        text: String,
+        attachments: Vec<ChatAttachment>,
+        client_request_id: String,
+    ) -> Result<ChatThread, String> {
         self.append_message_view(
             thread_id,
             ChatMessage {
@@ -1152,6 +1539,8 @@ impl ChatStore {
                 reasoning: None,
                 run_id: None,
                 artifact_ids: vec![],
+                attachments,
+                imported: None,
                 status: Some(ChatMessageStatus::Pending),
                 client_request_id: Some(client_request_id),
                 created_at: now_iso(),
@@ -1298,8 +1687,15 @@ impl ChatStore {
                 && thread.title == "New chat"
                 && matches!(message.role, ChatMessageRole::User)
             {
-                thread.title = title_from_first_message(&message.text);
+                let named_after = match message.attachments.first() {
+                    Some(attachment) if message.text.is_empty() => attachment.name(),
+                    _ => &message.text,
+                };
+                thread.title = title_from_first_message(named_after);
             }
+            thread
+                .draft_attachments
+                .retain(|draft| !message.attachments.contains(draft));
             thread.messages.push(message);
             thread.updated_at = now_iso();
             thread.revision += 1;
@@ -1331,12 +1727,37 @@ impl ChatThread {
         self.revision > 0
             || !self.messages.is_empty()
             || !self.contributions.is_empty()
+            || !self.draft_attachments.is_empty()
             || !self.injected_contexts.is_empty()
             || !self.injected_context_tombstones.is_empty()
     }
 
+    pub(crate) fn set_messages(&mut self, messages: Vec<ChatMessage>) {
+        self.messages = messages;
+    }
+
+    /// Whether the owner has worked in an imported thread since the import.
+    pub(crate) fn is_continued(&self) -> bool {
+        let imported = self.imported.as_ref().map(|origin| origin.message_count);
+        self.messages.len() > imported.unwrap_or(0)
+            || !self.contributions.is_empty()
+            || !self.draft_attachments.is_empty()
+    }
+
+    pub(crate) fn stored_messages(&self) -> &[ChatMessage] {
+        &self.messages
+    }
+
     pub fn messages(&self) -> Vec<ChatMessage> {
         self.messages.clone()
+    }
+
+    /// Everything attached to the messages and the draft of this thread.
+    pub fn attachments(&self) -> impl Iterator<Item = &ChatAttachment> {
+        self.messages
+            .iter()
+            .flat_map(|message| &message.attachments)
+            .chain(&self.draft_attachments)
     }
 
     fn public_messages(&self, cursor: Option<u64>, limit: usize) -> Vec<ChatMessageView> {
@@ -1421,7 +1842,7 @@ pub fn title_from_first_message(message: &str) -> String {
     }
 }
 
-fn new_id(prefix: &str) -> String {
+pub(crate) fn new_id(prefix: &str) -> String {
     format!("{prefix}-{}", Uuid::new_v4())
 }
 

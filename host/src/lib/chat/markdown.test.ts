@@ -156,3 +156,59 @@ describe("renderMarkdown safety", () => {
     expect(html).toContain("&lt;script&gt;x&lt;/script&gt;");
   });
 });
+
+describe("formulas", () => {
+  const inline = (source: string) => `<chat-formula>${source}</chat-formula>`;
+  const display = (source: string, open = "") => `<chat-formula data-display${open}>${source}</chat-formula>`;
+
+  it("keeps the source of inline formulas and formats nothing in them", () => {
+    expect(renderMarkdown("With $a_1 * b_1$ and \\(x_i < y_i\\) *here*.")).toBe(
+      `<p>With ${inline("$a_1 * b_1$")} and ${inline("\\(x_i &lt; y_i\\)")} <em>here</em>.</p>`,
+    );
+    expect(renderMarkdown("| $x$ | **$y$** |\n|---|---|\n| $n$th | $AB$ |")).toContain(`<td>${inline("$n$")}th</td><td>${inline("$AB$")}</td>`);
+    expect(renderMarkdown("So $$x^2$$ and \\[y\\] follow")).toBe(`<p>So ${display("$$x^2$$")} and ${display("\\[y\\]")} follow</p>`);
+    expect(renderMarkdown("$5$, $2x$, $2 \\text{ if } x$ and $\\$5$")).toBe(`<p>${inline("$5$")}, ${inline("$2x$")}, ${inline("$2 \\text{ if } x$")} and ${inline("$\\$5$")}</p>`);
+  });
+
+  it.each([
+    "It costs $5 and $10.",
+    "From $5-$10 a month, or US$20 and US$30.",
+    "Pay $5/month or 6$ a day.",
+    "About $20k in cash and 30$ later",
+    "$HOME/$PATH and $ x $",
+    "a \\( never closed and $x",
+  ])("leaves money and lone signs alone: %s", (text) => {
+    expect(renderMarkdown(text)).toBe(`<p>${text}</p>`);
+  });
+
+  it("shows an escaped dollar sign and leaves code alone", () => {
+    expect(renderMarkdown("Pay \\$5 and \\$6 with `$x$`")).toBe("<p>Pay $5 and $6 with <code>$x$</code></p>");
+    expect(renderMarkdown("```tex\n$$\nx\n$$\n```")).not.toContain("chat-formula");
+    expect(renderMarkdown("$a `b$ c`")).toBe("<p>$a <code>b$ c</code></p>");
+  });
+
+  it("takes a block with several lines, also inside a list", () => {
+    const matrix = "\\[\n\\begin{pmatrix}\n1 & 2 \\\\\n- 3 & 4\n\\end{pmatrix}\n\\]";
+    expect(renderMarkdown(`Before\n${matrix}\nAfter`)).toBe(`<p>Before</p>${display(matrix.replaceAll("&", "&amp;"))}<p>After</p>`);
+    expect(renderMarkdown("\\begin{align}\na &= b\n\\end{align}")).toBe(display("\\begin{align}\na &amp;= b\n\\end{align}"));
+    expect(renderMarkdown("1. One\n   $$x$$\n2. Two")).toBe(`<ol><li>One${display("$$x$$")}</li><li>Two</li></ol>`);
+    expect(renderMarkdown("$$x$$.")).toBe(display("$$x$$"));
+  });
+
+  it("does not format an unfinished block, and gives up at an empty line", () => {
+    expect(renderMarkdown("$$\na_1 + b_1")).toBe(display("$$\na_1 + b_1", " data-open"));
+    expect(renderMarkdown("$$\n\nNo _formula_")).toBe("<p>$$</p><p>No <em>formula</em></p>");
+  });
+
+  it("escapes hostile markup and keeps readable offsets", () => {
+    const hostile = "$</chat-formula><img src=x onerror=alert(1)>$";
+    expect(renderMarkdown(hostile)).toBe(`<p>${inline("$&lt;/chat-formula&gt;&lt;img src=x onerror=alert(1)&gt;$")}</p>`);
+    expect(markdownPlainText(`a ${hostile} b`)).toBe(`a ${hostile} b`);
+  });
+
+  it("stays fast with many opening signs", () => {
+    const started = performance.now();
+    for (const sign of ["\\(", "\\[", "$a ", "$$", "`"]) renderMarkdown(sign.repeat(20_000));
+    expect(performance.now() - started).toBeLessThan(3000);
+  });
+});

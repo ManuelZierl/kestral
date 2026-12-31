@@ -1,6 +1,8 @@
 <script lang="ts">
   import type { InstalledApp } from "$lib/api";
+  import { agentAccountSurface } from "$lib/apps/agentAccount";
   import { standaloneSurfaces } from "$lib/apps/standaloneSurfaces";
+  import AgentAccountSection from "$lib/settings/AgentAccountSection.svelte";
   import JsonSchemaForm from "$lib/settings/JsonSchemaForm.svelte";
   import SecretInput from "$lib/settings/SecretInput.svelte";
   import { supportsJsonSchemaForm } from "$lib/settings/jsonSchemaFormModel";
@@ -13,6 +15,7 @@
 
   let { app }: Props = $props();
   let entry = $derived(appConfigEntry($hostConfig, app.manifest.app_id));
+  let accountSurface = $derived(agentAccountSurface(app.manifest));
   let connectors = $derived(app.manifest.connectors.filter((connector) => connector.secret_names.length > 0));
   let hasStandaloneSurface = $derived(standaloneSurfaces(app.manifest).length > 0);
 
@@ -29,6 +32,9 @@
       <p>{app.manifest.description}</p>
     </div>
   </div>
+  {#if accountSurface}
+    <AgentAccountSection manifest={app.manifest} surface={accountSurface.name} />
+  {/if}
   {#each app.manifest.config_declarations as declaration}
     <div class="config-block">
       <h4>{declaration.title}</h4>
@@ -60,7 +66,7 @@
       {/each}
     </div>
   {/each}
-  {#if app.manifest.config_declarations.length === 0 && connectors.length === 0}
+  {#if app.manifest.config_declarations.length === 0 && connectors.length === 0 && !accountSurface}
     <p class="empty">This app has no configurable settings.</p>
   {/if}
 </section>

@@ -7,6 +7,11 @@ const mocks = vi.hoisted(() => ({
   cancelMcpConnect: vi.fn(),
   disconnectMcpServer: vi.fn(),
   refreshHost: vi.fn(async () => undefined),
+  startMcpSignIn: vi.fn(),
+  cancelMcpSignIn: vi.fn(async () => undefined),
+  signOutMcpServer: vi.fn(),
+  openExternalUrl: vi.fn(),
+  upsertMcpServer: vi.fn(async (server) => server),
 }));
 
 vi.mock("$lib/api", () => ({
@@ -18,9 +23,14 @@ vi.mock("$lib/api", () => ({
   hasMcpHttpAuthSecret: vi.fn(async () => false),
   listMcpServers: mocks.listMcpServers,
   putMcpHttpAuthSecret: vi.fn(async () => undefined),
-  upsertMcpServer: vi.fn(async (server) => server),
+  upsertMcpServer: mocks.upsertMcpServer,
+  startMcpSignIn: mocks.startMcpSignIn,
+  cancelMcpSignIn: mocks.cancelMcpSignIn,
+  signOutMcpServer: mocks.signOutMcpServer,
+  getMcpSignInReturnAddress: vi.fn(async () => "http://127.0.0.1:41739/callback"),
 }));
 
+vi.mock("$lib/hostTransport", () => ({ openExternalUrl: mocks.openExternalUrl }));
 vi.mock("$lib/stores/hostState", () => ({ refreshHost: mocks.refreshHost }));
 
 import { CommandError } from "$lib/commandError";
@@ -172,5 +182,91 @@ describe("McpServerSettings isolation choice", () => {
     expect(mocks.cancelMcpConnect).toHaveBeenCalledWith("local");
     await screen.findByRole("button", { name: "Connect" });
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+});
+
+describe("McpServerSettings sign-in", () => {
+  const signedOut = { account: null, waiting: false, error: null, missing_scopes: [] as string[] };
+  const withSignIn = (sign_in: object, connected = false) => ({
+    ...server,
+    connected,
+    transport: { ...server.transport, authentication: { kind: "oauth" as const, client_id: null } },
+    sign_in: { ...signedOut, ...sign_in },
+  });
+  const account = { issuer: "https://accounts.example/login", scopes: ["notes:read"] };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.startMcpSignIn.mockResolvedValue({
+      url: "https://accounts.example/authorize?state=x",
+      resource: "https://api.x.com/mcp",
+      scopes: ["notes:read"],
+    });
+  });
+
+  it("says where the page leads before it opens it", async () => {
+    mocks.listMcpServers.mockResolvedValue([withSignIn({})]);
+    render(McpServerSettings);
+    const connect = await screen.findByRole<HTMLButtonElement>("button", { name: "Connect" });
+    expect(connect.disabled).toBe(true);
+
+    mocks.listMcpServers.mockResolvedValue([withSignIn({ waiting: true })]);
+    await fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    const open = await screen.findByRole("button", { name: "Open sign-in page" });
+    expect(screen.getByText("accounts.example")).toBeTruthy();
+    expect(screen.getByText("Access asked for: notes:read")).toBeTruthy();
+    expect(mocks.openExternalUrl).not.toHaveBeenCalled();
+    await fireEvent.click(open);
+    expect(mocks.openExternalUrl).toHaveBeenCalledWith("https://accounts.example/authorize?state=x");
+
+    // The host learns the outcome, and the row follows.
+    mocks.listMcpServers.mockResolvedValue([withSignIn({ account })]);
+    await screen.findByRole("button", { name: "Sign out" }, { timeout: 3000 });
+    expect(connect.disabled).toBe(false);
+  });
+
+  it("cancels, and shows why a sign-in did not work", async () => {
+    mocks.listMcpServers.mockResolvedValue([withSignIn({ waiting: true })]);
+    render(McpServerSettings);
+    mocks.listMcpServers.mockResolvedValue([withSignIn({ error: "The sign-in was refused: No." })]);
+    await fireEvent.click(await screen.findByRole("button", { name: "Cancel sign-in" }));
+    expect(mocks.cancelMcpSignIn).toHaveBeenCalledWith("x");
+    expect((await screen.findByRole("alert")).textContent).toBe("The sign-in was refused: No.");
+
+    mocks.startMcpSignIn.mockRejectedValueOnce(new Error("accounts.example could not be reached."));
+    await fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("accounts.example could not be reached.");
+  });
+
+  it("reports a sign-out that the provider did not confirm", async () => {
+    mocks.listMcpServers.mockResolvedValue([withSignIn({ account })]);
+    mocks.signOutMcpServer.mockResolvedValue(false);
+    render(McpServerSettings);
+    const signOut = await screen.findByRole("button", { name: "Sign out" });
+    mocks.listMcpServers.mockResolvedValue([withSignIn({})]);
+    await fireEvent.click(signOut);
+    expect((await screen.findByRole("alert")).textContent).toContain("accounts.example did not confirm");
+  });
+
+  it("lets a connected server get more access without disconnecting it", async () => {
+    mocks.listMcpServers.mockResolvedValue([withSignIn({ account, missing_scopes: ["notes:write"] }, true)]);
+    render(McpServerSettings);
+    expect(await screen.findByText(/A tool needs more access: notes:write/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
+    await fireEvent.click(screen.getByRole("button", { name: "Sign in again" }));
+    expect(mocks.startMcpSignIn).toHaveBeenCalledWith("x");
+  });
+
+  it("keeps an entered client ID", async () => {
+    mocks.listMcpServers.mockResolvedValue([server]);
+    render(McpServerSettings);
+    await fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    await fireEvent.change(screen.getByLabelText("HTTP authentication"), { target: { value: "oauth" } });
+    expect(await screen.findByText("http://127.0.0.1:41739/callback")).toBeTruthy();
+    await fireEvent.input(screen.getByLabelText("Client ID"), { target: { value: " kestral-1 " } });
+    await fireEvent.click(screen.getByRole("button", { name: "Save server" }));
+    expect(mocks.upsertMcpServer).toHaveBeenCalledWith(expect.objectContaining({
+      transport: expect.objectContaining({ authentication: { kind: "oauth", client_id: "kestral-1" } }),
+    }));
   });
 });

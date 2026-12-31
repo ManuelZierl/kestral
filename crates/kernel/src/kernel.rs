@@ -154,6 +154,9 @@ fn panic_message(panic: &(dyn std::any::Any + Send)) -> &str {
 }
 
 const DEFAULT_INVOCATION_TIMEOUT: StdDuration = StdDuration::from_secs(60);
+/// Longer, because the owner sees the action run and can cancel it. A handler
+/// that waits for something else has its own limit.
+const SURFACE_ACTION_TIMEOUT: StdDuration = StdDuration::from_secs(10 * 60);
 static NEXT_INVOCATION_ID: AtomicU64 = AtomicU64::new(1);
 
 fn condition_rank(condition: GrantCondition) -> u8 {
@@ -2739,7 +2742,7 @@ impl Kernel {
                 input: intent.input,
                 data_scope: intent.data_scope,
             },
-            DEFAULT_INVOCATION_TIMEOUT,
+            SURFACE_ACTION_TIMEOUT,
             Some(binding),
         ) {
             Ok(prepared) => prepared,

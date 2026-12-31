@@ -18,7 +18,7 @@ test("bounded line reader rejects oversized commands", async () => {
 });
 
 test("event encoder reserves space for the NDJSON newline", () => {
-  assert.equal(encodeEvent({ type: "ready", protocol_version: 1 }), '{"type":"ready","protocol_version":1}\n');
+  assert.equal(encodeEvent({ type: "ready", protocol_version: 1, images: true }), '{"type":"ready","protocol_version":1,"images":true}\n');
   assert.throws(
     () => encodeEvent({ type: "failed", request_id: "r", code: "large", message: "x".repeat(MAX_OUTPUT_LINE_BYTES) }),
     /exceeds 2 MiB/,

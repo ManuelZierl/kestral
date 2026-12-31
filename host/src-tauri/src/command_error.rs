@@ -12,6 +12,8 @@ pub enum CommandErrorCode {
     McpAuthenticationFailed,
     /// The command could not start, or stopped, inside OS isolation.
     McpIsolatedStartFailed,
+    /// The server wants the owner to sign in, or to sign in again.
+    McpSignInRequired,
     /// This computer offers no OS isolation.
     McpSandboxUnavailable,
     /// The page's address is not the one the host was set up for.

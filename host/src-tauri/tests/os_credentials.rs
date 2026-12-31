@@ -22,6 +22,10 @@ fn native_credential_round_trip_keeps_json_status_only() {
     assert_eq!(store.read(&ref_).unwrap().as_deref(), Some(value.as_str()));
     let json = fs::read_to_string(path).unwrap();
     assert!(!json.contains(&value));
+    // A sign-in is often longer than one Windows credential may be.
+    let long = value.repeat(100);
+    store.write(&ref_, long.clone()).unwrap();
+    assert_eq!(store.read(&ref_).unwrap().as_deref(), Some(long.as_str()));
     store.clear(&ref_).unwrap();
     assert!(!store.check(&ref_).unwrap());
 }

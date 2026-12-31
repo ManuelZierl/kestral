@@ -74,6 +74,13 @@ hidden fallback behavior.
   `apps/` and `examples/` still declare `unsandboxed`, except Documents on Windows and macOS.
 - Configured stdio servers with relative script/asset paths require an explicit
   owner choice to run without isolation.
+- Google AI Pro and Ultra subscriptions cannot be used directly. Google allows
+  that only for listed apps, and Kestral is not one. The Antigravity app
+  uses the official CLI instead and has not been tested with a live Google
+  account. Its approval of native actions depends on the CLI honoring a
+  workspace hook; Kestral stops a task that skips it, but only after that action
+  ran. Model, billing source and quota are the CLI's own report. Kestral cannot
+  tell whether a Workspace or Google Cloud sign-in is billed per use.
 - Release builds require a user-level opt-in before any unsandboxed native app
   can activate. The opt-in is host-wide rather than scoped to one package.
 - Custom app UI is sandboxed in an opaque-origin iframe, but OS-level per-frame
@@ -114,11 +121,26 @@ hidden fallback behavior.
   Brave's documentation and has not been qualified with a paid key. Brave's
   standard terms do not allow storing results, while Kestral keeps every
   search result as an artifact.
+- Web Search cannot sign in, run JavaScript, read scanned PDFs or reach hosts
+  that have only an IPv6 address, and it does not check robots.txt or the terms of
+  a site. It chooses passages by words, so a page that answers in other words can
+  lose its best passage. In a small check with Wikipedia and one arXiv paper, the
+  text given to the model held all 18 expected facts of 12 questions at the
+  default budget, and 15 at 6,000 characters. Dates come from the page itself and
+  are often missing.
+- The same 2B model used **Web research** unreliably in the real Chat page. Of
+  four tries to summarize a PDF address, two sent the address, one left it out and
+  one answered from memory without a tool. It read a 16,000-character result too
+  slowly on four CPU cores to answer within the 120-second limit. Only small
+  local models were tried.
+- One **Web research** approval covers pages that are chosen only afterwards, from
+  the results of the approved searches. Those sites learn the address of the host.
 - Local-only content can reach a search service through model-written query
   text. The cloud attachment egress check covers artifact resources, not the
   text a model writes into a capability input with data scope `none`, so a
-  query such as Web Search's `web.search` can carry anything the model saw.
-  Only the per-use `requires-approval` review of each query protects it.
+  query or address given to Web Search's `web.search` or `web.research` can carry
+  anything the model saw. Only the per-use `requires-approval` review of each call
+  protects it.
 - The Hindsight Memory app (`apps/hindsight-memory`) binds each
   namespace to Chat or one named identity, and its memory tools require an
   exact `memory-ns:<namespace>` grant held by that principal. Its dashboard
@@ -148,7 +170,8 @@ These limits apply to the optional Documents app (`apps/documents`).
   other files or the network. macOS does not enforce a memory limit: the parser
   checks its own use twenty times a second and stops above 768 MiB, which a
   taken-over parser could disable.
-- Files are limited to the configured budget and an 8 MiB ceiling. A registered
+- Library files are limited to the configured budget and an 8 MiB ceiling,
+  files attached to a message to 32 MB. A registered
   file needs two separate answers, one for reading it from the File Broker and
   one for sending it to the Documents backend; a file chosen on the device needs
   only the latter. In browser-host mode that file is on the browser's machine.
@@ -159,8 +182,17 @@ These limits apply to the optional Documents app (`apps/documents`).
   timestamps; ranged reads also refuse a file modified within the last two seconds. A program
   that rewrites a file and restores all of these can go unnoticed. On Windows a
   ranged read refuses a file that another program holds open for writing.
-- Retrieval is keyword FTS5 search with English OCR. There is no semantic
-  search, visual reasoning, or language detection. Documents reports image
+- Whether a model reads images comes from the bundled model catalog or, for
+  Ollama, from the server. Other servers do not say, so Chat can only report the
+  provider's refusal. Image input through the desktop webviews and phone cameras
+  has not been checked on physical devices.
+- Retrieval compares words. Search by meaning needs an embedding server on the
+  same computer and works only for attached documents on Linux. Text recognition
+  covers printed text in the bundled languages. There is no visual reasoning.
+  In measurements on a 474-page German and a 2,067-page English PDF made from
+  public question sets, the right page was among the selected passages for 97 %
+  and 98 % of the questions; real scans, tables and layouts were not measured.
+  Documents reports image
   regions on PDF text pages, OCR-only pages and images, embedded DOCX images
   and objects, and XLSX charts or drawings as unread regions in previews and
   search results. Vector drawings and PDF table layout are not detected, and
@@ -169,8 +201,17 @@ These limits apply to the optional Documents app (`apps/documents`).
   Documents shows only which step is running. A parser that has started
   cannot be cancelled; it finishes within its limits and its result is not
   indexed.
-- Documents does not yet use the app settings that Kestral sends with each
+- If the document app is removed, its text goes with it. Chat keeps the file but
+  does not hand it over again; attach it again. If that app is not running when a chat is deleted, Chat cannot
+  have the text deleted; it stays in the app's own list.
+- Library search does not yet use the app settings that Kestral sends with each
   call. The excerpt-count budget therefore takes effect after the next indexing.
+- Attached documents were tried in the real Chat page with one 2B model on four
+  CPU cores, once per question: a scan, a Word table, a spreadsheet and a German
+  question were answered correctly with the right file, a value from a PDF table
+  came from the wrong column. In another run the same model called unrelated
+  tools until Chat's step limit instead of answering; Chat now tells the model
+  that no tool is needed.
 - Grounded Chat answers were qualified only with small local text models, nine
   questions and five short synthetic documents. The facts they gave were right,
   but they left the source out of some answers and one model never finished the
@@ -180,13 +221,55 @@ These limits apply to the optional Documents app (`apps/documents`).
   Kestral does not verify that a model quotes or attributes an excerpt
   correctly.
 
+## Created files
+
+These limits apply to the optional Analysis app (`apps/analysis`).
+
+- Programs are JavaScript. There is no Python and no library beyond charts, tables
+  and PDF. Whether a program answers the question depends on the model, and no
+  comparison of models was made.
+- Charts are SVG. There is no PNG, DOCX or PPTX output and no chart that a
+  spreadsheet program can edit. PDF fonts cover Latin, Greek and Cyrillic.
+- A program reads files attached to the current chat, not files from the File
+  Broker, attached images' text, or files that an earlier run created. Download
+  and attach those.
+- All files of one run travel through one message of the backend, so they are
+  limited to 5 MiB, and Kestral does not accept more than 6 MiB from any app.
+- Created files leave the workspace only through **Download**; there is no way to
+  write them to a folder on the host.
+
+## Images
+
+These limits apply to the optional Images app (`apps/images`).
+
+- Creating and changing a picture was tested with a local stable-diffusion.cpp
+  server and a small model. No provider was tested, neither its answers nor what
+  it charges.
+- The app knows no prices. The cost is the owner's own entry, and the monthly
+  limit counts requests, not money.
+- Only servers with the OpenAI-compatible image API work. The interfaces of
+  ComfyUI and Stable Diffusion WebUI do not.
+- There are no masks: a change always applies to the whole picture.
+- A chat model without image support cannot be asked to change an attached
+  picture, because Chat does not send it such a message.
+- Kestral does not mark a picture as made by a model once it was downloaded. What
+  the server writes into the file stays.
+
 ## Protocols and remote access
 
+- Progress reports extend the time for a tool call only for servers Kestral
+  starts itself. A call to a server over HTTP ends after 60 seconds.
 - MCP consumption imports tools only, not MCP resources, prompts, or MCP Apps
   UI.
-- MCP consumers support explicitly configured static Bearer or custom secret
-  headers. MCP OAuth protected-resource discovery, PKCE/DCR, token refresh,
-  mTLS, cookies, and signed per-request authentication are not implemented.
+- MCP consumers support static Bearer or custom secret headers and signing in
+  with OAuth. The sign-in is tested against Kestral's own conforming test
+  server, not against the providers of hosted MCP servers. Client ID Metadata
+  Documents, servers without protected resource metadata, client credentials,
+  signed client assertions, mTLS, cookies, and signed per-request authentication
+  are not implemented.
+- Behind an HTTP proxy, Kestral leaves the lookup of names to that proxy. A
+  sign-in provider's name that leads into the private network is then not
+  noticed; addresses written as numbers still are.
 - Outbound MCP uses bearer-token profiles. OAuth protected-resource and
   audience validation are not implemented.
 - Backend/client split mode is single-owner and has no tenant isolation.
@@ -275,12 +358,19 @@ These limits apply to the optional Documents app (`apps/documents`).
   traffic never follows HTTP redirects, so a provider that relies on one fails
   instead of working. Local or cloud classification reads the configured host
   name; it does not pin DNS resolution or network routing.
+- `npm run qualify:provider` has so far been run only with a local 2B model
+  (Qwen3.5, Q8) on four CPU cores. German, a table, reading an approved file
+  with a tool, cancelling and continuing worked; simple arithmetic was right in one
+  of four runs. The first text appeared after 1 to 3 seconds. No paid API and no
+  subscription was tested this way.
 - Kestral does not display remaining ChatGPT Codex subscription quota. OpenAI
   controls account eligibility, model access, quota limits, and revocation;
   exhausted or ineligible accounts fail as provider errors.
+- Local Dictation was also tried with a real Whisper model (faster-whisper,
+  `small`) and synthetic German and English speech, not with a human voice.
 - Chat dictation records a bounded clip only after **Dictate** and sends it to
   a granted `speech.transcribe` provider app; Kestral bundles no transcription
-  engine, speech synthesis, or playback. Capture is checked automatically in
+  or speech engine. Capture is checked automatically in
   Chromium, WebView2 and WebKitGTK, but only with synthetic microphones and a
   fake speech server: no physical microphone, no iOS Safari or Android Chrome,
   and no Firefox or macOS. WebKitGTK also offers AAC in MP4 but recorded empty
@@ -291,6 +381,20 @@ These limits apply to the optional Documents app (`apps/documents`).
   surfaces have no microphone authority. A future device contract must preserve
   visible activation, cancellation, attribution, bounded retention, and
   explicit provider egress rather than widening Chat's path.
+- **Read aloud** was tried with Piper 1.9.3 and one German and one English voice,
+  whose output a speech recognizer understood, and in Chromium only. The
+  OpenAI-compatible path was checked against a fake server. Playback on an
+  iPhone, with a locked screen or in the background, was not checked, nor in the
+  desktop webviews. The language is guessed from frequent words, so a very short
+  message can get the wrong voice.
+- Voice conversations were tried in Chromium with synthetic speech through a
+  simulated microphone, faster-whisper `small` and Piper on four CPU cores. From
+  the end of a sentence to the first sound took about four seconds without the
+  model's own time: 1.3 to notice the pause, 2.2 to transcribe and 0.3 to start
+  speaking. Interrupting a reply took 0.7 seconds, also in loud steady noise. No
+  person, room, loudspeaker, phone or desktop webview was involved, so echo, other
+  voices and accents are unknown. The end of speech is found by loudness alone,
+  and a reply is spoken only once it is complete.
 - Reading-opportunity observation is a coarse upper bound and has real blind
   spots. It cannot observe a response reached through a screen reader, a
   reader-mode view, or any path that does not scroll it through Chat's own log,
@@ -318,9 +422,33 @@ These limits apply to the optional Documents app (`apps/documents`).
   an agent in a routine waits for an approval, the waiting step can still be
   allowed and runs once, but the agent does not continue from there. Requests
   for tools of a connected tool server end with the restart.
+- Notifications from routines were tested in Chromium with a stand-in for the push
+  service of the browser's vendor: subscription, encryption, display, the link to
+  the run, repetition and sign-out. **No real push service, phone, locked screen,
+  iOS home-screen app or ntfy server has been checked.** Kestral only learns that a
+  service accepted a message, not that a device showed it.
+- The Kestral desktop window has no system notifications of its own. Use a browser
+  or ntfy.
 - An approved routine step must finish before the deadline shown in the inbox.
   A step allowed shortly before it can be cut off, and an external effect
   already started cannot be undone.
+- **Long chats**: all sizes are estimates, and for many own servers Kestral does not
+  know what the model takes. Older messages are not searched for what fits a question;
+  they are summarized, pinned or left out. In one measurement with a local 2B model
+  and a made-up chat of 38 messages, the model knew none of eight early facts without
+  older messages, seven with a summary (11 % more tokens sent) and eight with the whole chat (57 %
+  more). No larger or paid model was measured. A chat with an agent engine is
+  fitted by the tools of Chat; what the agent adds is not counted.
+- **Usage and budgets**: counts are what a provider reports. They were compared only
+  with a scripted server, not with the bill of a paid provider.
+  Prices come from the pinned model catalog and can be out of date. Remaining quota is
+  not shown for any provider. A budget is checked before a request, so it can be
+  exceeded by requests in progress.
+- **Chat import** was tried with made-up conversations in the shape of ChatGPT and
+  Claude exports, not with a real export. The providers do not document the format
+  and can change it; a chat that cannot be read is named, not guessed. Search and
+  every new message work on one file with all chats. Writing such a file with 50 MB
+  of text took about 0.15 seconds in a measurement.
 
 ## Intentionally absent
 

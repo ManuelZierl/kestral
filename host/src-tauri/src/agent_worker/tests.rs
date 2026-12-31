@@ -80,6 +80,7 @@ impl AgentEngine for ToolCallingEngine {
             finish_reason: agent_worker_protocol::AgentFinishReason::Stop,
             turns: 2,
             transcript: vec![ChatMessage {
+                images: vec![],
                 role: "assistant".into(),
                 content: "finished".into(),
                 tool_calls: None,
@@ -141,10 +142,13 @@ fn antigravity_app_matches_the_native_agent_contract() {
     assert!(chat_agent_engine_contract_matches(
         &document.manifest.capabilities[0]
     ));
-    assert_eq!(
-        document.consumer_grant_requests[0].request.condition,
-        app_host_kernel::primitives::grant::GrantCondition::RequiresApproval
-    );
+    // Chat needs one permission to start a task and one for native actions.
+    assert_eq!(document.consumer_grant_requests.len(), 2);
+    assert!(document
+        .consumer_grant_requests
+        .iter()
+        .all(|consumer| consumer.request.condition == GrantCondition::RequiresApproval));
+    assert_eq!(document.manifest.capabilities.len(), 5);
 }
 
 #[test]
@@ -339,7 +343,7 @@ fn trampoline_runs_tools_as_caller_attributed_grandchildren() {
         (parent, agent_run, prepared)
     };
     let _chat_context = invoker
-        .bind_chat_thread(&agent_run, "thread-agent")
+        .bind_chat_thread(&agent_run, "thread-agent", None)
         .unwrap();
     let approval = prepared.await_approval();
     let authorized = {

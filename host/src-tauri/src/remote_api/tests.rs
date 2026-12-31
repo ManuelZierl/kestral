@@ -806,10 +806,15 @@ fn commands_without_refresh_scopes_are_reads_or_deliberate_exceptions() {
         "mcp_gateway_status",
         "plan_managed_app_transition",
         "preview_routine",
+        "search_chats",
         "test_connector_config",
         "validate_extension_context",
         // Each window keeps a missed request until its reader dismisses it.
         "dismiss_timed_out_request",
+        // The usage page reads itself again while it is open.
+        "allow_usage_over_budget",
+        "clear_usage",
+        "set_usage_budget",
         // Private to one surface or caller.
         "arm_microphone_capture",
         "close_surface",
@@ -817,12 +822,19 @@ fn commands_without_refresh_scopes_are_reads_or_deliberate_exceptions() {
         "export_portable_profile",
         "managed_data_request",
         "open_surface",
+        "put_chat_import_part",
         "put_surface_file_part",
         "put_surface_state",
         // Ends in the result of the `connect_mcp_server` it stops.
         "cancel_mcp_connect",
+        "cancel_mcp_sign_in",
+        "start_mcp_sign_in",
         // Reported on their own event channel.
         "cancel_llm_oauth",
+        // The composer that uploads it knows.
+        "cancel_chat_image_upload",
+        "put_chat_document_part",
+        "cancel_chat_document",
         "resolve_approval",
         "resolve_install_approval",
         "resolve_llm_oauth_prompt",

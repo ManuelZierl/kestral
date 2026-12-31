@@ -13,10 +13,14 @@ import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
 import { anthropicOAuth } from "../../node_modules/@earendil-works/pi-ai/dist/utils/oauth/anthropic.js";
 import { githubCopilotOAuth } from "../../node_modules/@earendil-works/pi-ai/dist/utils/oauth/github-copilot.js";
 import { openaiCodexOAuth } from "../../node_modules/@earendil-works/pi-ai/dist/utils/oauth/openai-codex.js";
-import { validateOAuthCredential, type OAuthProviderConfig, type ProviderConfig, type TextVerbosity } from "./protocol.ts";
+import { validateOAuthCredential, type OAuthProviderConfig, type ImageInput, type ProviderConfig, type TextVerbosity } from "./protocol.ts";
 
 const NO_AMBIENT_AUTH: AuthContext = { env: async () => undefined, fileExists: async () => false };
-const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+/** The price of a model nobody described: unknown, not free. */
+const UNKNOWN_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+// pi-ai replaces images with a text note for models without "image". For a model
+// nobody described, the provider has to answer whether it accepts them.
+const UNDESCRIBED_INPUT: Model<Api>["input"] = ["text", "image"];
 const DISCOVERY_MODEL = "__kestral_discovery__";
 const TEXT_VERBOSITY_LEVELS: TextVerbosity[] = ["low", "medium", "high"];
 
@@ -25,7 +29,7 @@ function conservativeModel(provider: Provider, id: string, baseUrl?: string): Mo
   if (!template) throw new Error(`provider ${provider.id} has no known API for custom model ${id}`);
   // Leave contextWindow as 0 when the model's real window is unknown so pi-ai does not
   // clamp max_tokens down against a guessed 16k limit (which shrinks to 1 token around 12k).
-  return { id, name: id, api: template.api, provider: provider.id, baseUrl: baseUrl ?? provider.baseUrl ?? template.baseUrl, reasoning: false, input: ["text"], cost: ZERO_COST, contextWindow: 0, maxTokens: 4_096 };
+  return { id, name: id, api: template.api, provider: provider.id, baseUrl: baseUrl ?? provider.baseUrl ?? template.baseUrl, reasoning: false, input: UNDESCRIBED_INPUT, cost: UNKNOWN_COST, contextWindow: 0, maxTokens: 4_096 };
 }
 
 // Local servers such as Ollama need no key, but pi-ai refuses to send a request
@@ -37,7 +41,7 @@ function customOpenAiProvider(config: ProviderConfig, modelId: string): Provider
   if (!baseUrl) throw new Error("open-ai-compatible requires provider.base_url");
   // Leave contextWindow as 0 when the server's real window is unknown so pi-ai does not
   // clamp max_tokens down against a guessed 16k limit (which shrinks to 1 token around 12k).
-  const model: Model<"openai-completions"> = { id: modelId, name: modelId, api: "openai-completions", provider: config.kind, baseUrl, reasoning: false, input: ["text"], cost: ZERO_COST, contextWindow: 0, maxTokens: 4_096, compat: { supportsStore: false, supportsDeveloperRole: false, supportsReasoningEffort: false, supportsUsageInStreaming: false, maxTokensField: "max_tokens" } };
+  const model: Model<"openai-completions"> = { id: modelId, name: modelId, api: "openai-completions", provider: config.kind, baseUrl, reasoning: false, input: UNDESCRIBED_INPUT, cost: UNKNOWN_COST, contextWindow: 0, maxTokens: 4_096, compat: { supportsStore: false, supportsDeveloperRole: false, supportsReasoningEffort: false, maxTokensField: "max_tokens" } };
   return createProvider({
     id: config.kind,
     name: config.kind,
@@ -59,7 +63,7 @@ async function discoverOpenAiCompatibleModels(
 ): Promise<Model<"openai-completions">[]> {
   const configuredBase = config.base_url ?? "http://127.0.0.1:11434";
   const url = config.kind === "ollama"
-    ? `${configuredBase.replace(/\/v1\/?$/, "").replace(/\/$/, "")}/api/tags`
+    ? `${ollamaRoot(config)}/api/tags`
     : `${configuredBase.replace(/\/$/, "")}/models`;
   const headers = new Headers({ accept: "application/json" });
   if (config.api_key) headers.set("authorization", `Bearer ${config.api_key}`);
@@ -165,6 +169,11 @@ function canonicalJson(value: unknown): string {
   return JSON.stringify(sort(value));
 }
 
+/** Whether a cost calculated for this model means anything. */
+export function hasPrice(model: Model<Api>): boolean {
+  return model.cost !== UNKNOWN_COST && model.cost.input >= 0 && model.cost.output >= 0;
+}
+
 export interface ProviderScope {
   models: Models;
   providerId: string;
@@ -222,6 +231,98 @@ export function normalizedModels(scope: ProviderScope) {
     variants: getSupportedThinkingLevels(model).filter((level): level is ThinkingLevel => level !== "off"),
     text_verbosity: model.api === "openai-codex-responses" ? TEXT_VERBOSITY_LEVELS : [],
     context_window: model.contextWindow,
+    image_input: catalogImageInput(model),
     max_output_tokens: model.maxTokens,
   }));
+}
+
+function catalogImageInput(model: Model<Api>): ImageInput {
+  if (model.input === UNDESCRIBED_INPUT) return "unknown";
+  return model.input.includes("image") ? "supported" : "unsupported";
+}
+
+export interface ModelInfo {
+  image_input: ImageInput;
+  /** Tokens one request may hold with its reply; 0 when nobody says. */
+  context_window: number;
+  max_output_tokens: number;
+}
+
+const UNKNOWN_MODEL: ModelInfo = { image_input: "unknown", context_window: 0, max_output_tokens: 0 };
+
+/** What is known of a model: from pi-ai's catalog, or from a server that says it. */
+export async function modelInfo(config: ProviderConfig, modelId: string, signal?: AbortSignal): Promise<ModelInfo> {
+  if (config.kind === "ollama") return ollamaModelInfo(config, modelId, signal);
+  if (config.kind === "open-ai-compatible") return { ...UNKNOWN_MODEL, context_window: await serverContextWindow(config, modelId, signal) };
+  const model = builtinProvider(config).getModels().find((entry) => entry.id === modelId);
+  return model
+    ? { image_input: catalogImageInput(model), context_window: model.contextWindow, max_output_tokens: model.maxTokens }
+    : UNKNOWN_MODEL;
+}
+
+/** Whether a model accepts images. */
+export async function imageInput(config: ProviderConfig, modelId: string, signal?: AbortSignal): Promise<ImageInput> {
+  if (config.kind === "open-ai-compatible") return "unknown";
+  if (config.kind === "ollama") return ollamaImageInput(await showOllamaModel(config, modelId, signal));
+  return (await modelInfo(config, modelId, signal)).image_input;
+}
+
+function showOllamaModel(config: ProviderConfig, model: string, signal?: AbortSignal) {
+  return askServer(config, `${ollamaRoot(config)}/api/show`, { model }, signal);
+}
+
+function ollamaImageInput(shown: Record<string, unknown> | undefined): ImageInput {
+  // Servers before Ollama 0.6 do not report capabilities.
+  if (!Array.isArray(shown?.capabilities)) return "unknown";
+  return shown.capabilities.includes("vision") ? "supported" : "unsupported";
+}
+
+async function ollamaModelInfo(config: ProviderConfig, model: string, signal?: AbortSignal): Promise<ModelInfo> {
+  const [shown, running] = await Promise.all([
+    showOllamaModel(config, model, signal),
+    askServer(config, `${ollamaRoot(config)}/api/ps`, undefined, signal),
+  ]);
+  // Ollama cuts longer requests off without an error, at the size it loaded the
+  // model with. The size the model was trained for says nothing about that.
+  const loaded = listed(running?.models).find((entry) => entry.model === model || entry.name === model || entry.name === `${model}:latest`);
+  const configured = /^num_ctx\s+(\d+)$/m.exec(typeof shown?.parameters === "string" ? shown.parameters : "")?.[1];
+  return {
+    ...UNKNOWN_MODEL,
+    image_input: ollamaImageInput(shown),
+    context_window: tokenCount(loaded?.context_length) || tokenCount(Number(configured)),
+  };
+}
+
+/** llama.cpp, vLLM and several gateways name the size in their model list. */
+async function serverContextWindow(config: ProviderConfig, modelId: string, signal?: AbortSignal): Promise<number> {
+  if (!config.base_url) return 0;
+  const answer = await askServer(config, `${config.base_url.replace(/\/$/, "")}/models`, undefined, signal);
+  const entry = listed(answer?.data).find((model) => model.id === modelId);
+  const meta = entry?.meta as Record<string, unknown> | null | undefined;
+  return tokenCount(meta?.n_ctx) || tokenCount(entry?.max_model_len) || tokenCount(entry?.context_length) || tokenCount(entry?.context_window);
+}
+
+function listed(value: unknown): Record<string, unknown>[] {
+  return Array.isArray(value) ? value.filter((entry) => typeof entry === "object" && entry !== null) : [];
+}
+
+function tokenCount(value: unknown): number {
+  return Number.isSafeInteger(value) && (value as number) > 0 ? value as number : 0;
+}
+
+/** Ask a model server something it may not know. Never fails. */
+async function askServer(config: ProviderConfig, url: string, body: unknown, signal?: AbortSignal): Promise<Record<string, unknown> | undefined> {
+  const headers = new Headers({ "content-type": "application/json" });
+  if (config.api_key) headers.set("authorization", `Bearer ${config.api_key}`);
+  const timeout = AbortSignal.timeout(5_000);
+  try {
+    const response = await fetch(url, { ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }), headers, redirect: "error", signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+    return response.ok ? await response.json() as Record<string, unknown> ?? undefined : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function ollamaRoot(config: ProviderConfig): string {
+  return (config.base_url ?? "http://127.0.0.1:11434").replace(/\/v1\/?$/, "").replace(/\/$/, "");
 }

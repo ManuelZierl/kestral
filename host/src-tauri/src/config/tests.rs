@@ -992,6 +992,58 @@ fn mcp_http_authentication_stays_in_secret_storage_and_clears_on_endpoint_change
 }
 
 #[test]
+fn a_tool_server_sign_in_belongs_to_one_address() {
+    let mut service = HostConfigService::default();
+    let server = |url: &str, client_id: Option<&str>| McpServerConfigView {
+        id: "x".into(),
+        display_name: "X".into(),
+        transport: McpTransportConfig::StreamableHttp {
+            url: url.into(),
+            authentication: McpHttpAuthentication::OAuth {
+                client_id: client_id.map(Into::into),
+            },
+        },
+    };
+    let first = server("https://a.example/mcp", None);
+    service.upsert_mcp_server(first.clone()).unwrap();
+    let sign_in = Some("a sign-in".to_string());
+    service
+        .store_mcp_sign_in("x", &first.transport, sign_in.clone())
+        .unwrap();
+    // There is no client whose secret this could be.
+    assert!(service.put_mcp_http_auth_secret("x", "s".into()).is_err());
+    let mut renamed = first.clone();
+    renamed.display_name = "Y".into();
+    service.upsert_mcp_server(renamed).unwrap();
+    assert_eq!(service.mcp_sign_in("x").unwrap(), sign_in);
+    let document = serde_json::to_string(&service.get_host_config()).unwrap();
+    assert!(document.contains(r#"{"kind":"oauth","client_id":null}"#));
+    assert!(!document.contains("a sign-in"));
+
+    let second = server("https://a.example/mcp", Some("id"));
+    service.upsert_mcp_server(second.clone()).unwrap();
+    assert_eq!(service.mcp_sign_in("x").unwrap(), None);
+    service.put_mcp_http_auth_secret("x", "s".into()).unwrap();
+    // A sign-in that finished for the earlier settings is not kept.
+    assert!(service
+        .store_mcp_sign_in("x", &first.transport, sign_in.clone())
+        .is_err());
+    service
+        .store_mcp_sign_in("x", &second.transport, sign_in)
+        .unwrap();
+    service.delete_mcp_server("x").unwrap();
+    service.upsert_mcp_server(second).unwrap();
+    assert_eq!(service.mcp_sign_in("x").unwrap(), None);
+    assert_eq!(service.mcp_client_secret("x").unwrap(), None);
+    assert!(service
+        .upsert_mcp_server(server("https://a.example/mcp", Some(" ")))
+        .is_err());
+    assert!(service
+        .upsert_mcp_server(server("http://a.example/mcp", None))
+        .is_err());
+}
+
+#[test]
 fn invalid_mcp_server_configs_are_rejected() {
     let mut service = HostConfigService::default();
     let base = |transport: McpTransportConfig| McpServerConfigView {

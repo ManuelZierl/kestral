@@ -4,7 +4,7 @@ use super::{
     CapabilityHandler, CapabilityName, HostConfigService, McpClient, Mutex, Path, PathBuf,
     PreparedActivation, Weak,
 };
-use crate::agent_worker::{self, PackageWorkerAgentEngine, WorkerIsolation};
+use crate::agent_worker::{self, AgentEngine, PackageWorkerAgentEngine, WorkerIsolation};
 use crate::surface_files::SurfaceFiles;
 use app_host_kernel::errors::KernelError;
 use app_host_kernel::ids::{ArtifactTypeName, SecretName};
@@ -50,8 +50,9 @@ impl ActivationPreparation {
                 (handlers, None)
             }
             Backend::AgentWorker {
-                authority_mode,
                 entry,
+                protocol_version,
+                authority_mode,
                 ..
             } => {
                 let kernel_invoker = self.kernel_invoker.ok_or_else(|| {
@@ -64,18 +65,22 @@ impl ActivationPreparation {
                     },
                     package::BackendAuthorityMode::Unsandboxed => WorkerIsolation::Unsandboxed,
                 };
-                let engine = Arc::new(PackageWorkerAgentEngine::new(
+                let engine: Arc<dyn AgentEngine> = Arc::new(PackageWorkerAgentEngine::new(
                     payload_dir.join(entry),
+                    *protocol_version,
                     isolation,
                 )?);
-                (
-                    agent_worker::agent_worker_handlers(
-                        translated.app_id.clone(),
-                        kernel_invoker,
-                        engine,
-                    ),
-                    None,
-                )
+                let capabilities = &document.manifest.capabilities;
+                let mut handlers = crate::agent_account::handlers(
+                    capabilities.iter().map(|capability| &capability.name),
+                    &engine,
+                );
+                handlers.extend(agent_worker::agent_worker_handlers(
+                    translated.app_id.clone(),
+                    kernel_invoker,
+                    engine,
+                ));
+                (handlers, None)
             }
             backend => {
                 let data_dir = match self.data_dir_override {
@@ -263,6 +268,14 @@ fn resolve_sandboxed_command(command: &str, payload_dir: &Path) -> Result<String
         }
     }
 
+    // Kestral ships Node, so a sandboxed app needs no installation of its own.
+    if command == "node" {
+        let node = crate::agent_worker_protocol::package_node()?;
+        if node.is_file() {
+            return Ok(node.to_string_lossy().to_string());
+        }
+    }
+
     for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
         for name in &probe_names {
             let resolved = dir.join(name);
@@ -440,8 +453,10 @@ fn handlers_for_capabilities(
         .map(|declaration| {
             let name = &declaration.name;
             let memory = crate::memory_contract::enabled(&declaration.input_schema);
-            let files =
-                crate::surface_files::enabled(&declaration.input_schema).then(|| files.clone());
+            let takes_file = crate::surface_files::enabled(&declaration.input_schema);
+            let takes_attached = crate::app_files::takes_attached(&declaration.input_schema);
+            let creates_files = crate::app_files::creates_files(&declaration.input_schema);
+            let files = files.clone();
             let tool = name.to_string();
             let call = call.clone();
             let artifact_type = artifact_type.clone();
@@ -452,20 +467,35 @@ fn handlers_for_capabilities(
                 }
                 let bound;
                 let arguments = if memory {
-                    bound = crate::memory_contract::bind(&tool, input, context)?;
+                    let mut with_receipt = crate::memory_contract::bind(&tool, input, context)?;
+                    if tool == crate::memory_contract::DOCUMENT_ADD {
+                        files
+                            .documents
+                            .bind(&app_id, input, context, &mut with_receipt)?;
+                    }
+                    bound = with_receipt;
                     &bound
-                } else if let Some(files) = &files {
+                } else if takes_file {
                     bound = files.bind(&app_id, input, context)?;
+                    &bound
+                } else if takes_attached {
+                    bound = files.app_files.bind(input, context)?;
                     &bound
                 } else {
                     input
                 };
                 let result = call(&tool, arguments, context).map_err(HandlerFailure)?;
+                let (result, title, content) = if creates_files {
+                    let created = files.app_files.keep(result, context)?;
+                    (created.result, created.title, created.content)
+                } else {
+                    (result.clone(), None, result)
+                };
                 let artifacts = match &artifact_type {
                     Some(kind) => vec![ArtifactDraft {
                         artifact_type: kind.clone(),
-                        title: format!("{tool} result"),
-                        content: result.clone(),
+                        title: title.unwrap_or_else(|| format!("{tool} result")),
+                        content,
                     }],
                     None => Vec::new(),
                 };

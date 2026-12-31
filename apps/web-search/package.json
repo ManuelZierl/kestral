@@ -1,6 +1,6 @@
 {
   "name": "kestral-web-search",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "private": true,
   "license": "MIT",
   "scripts": {
@@ -9,5 +9,9 @@
   },
   "engines": {
     "node": ">=22"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "unpdf": "3.1.1"
   }
 }

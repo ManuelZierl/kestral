@@ -121,7 +121,8 @@ the API address its account token names, not to the profile's endpoint.
 **Google AI (Gemini API key)** uses Gemini API billing, which is separate
 from Google AI Pro and Ultra subscriptions. Direct subscription sign-in is
 unavailable. The [optional Antigravity agent]({{ internal_link_prefix }}{% link agent-workers.md %}#optional-antigravity-acp-example)
-delegates tasks to the official CLI with its own login, model and quota.
+delegates tasks to the official CLI with its own login, model and quota. Its
+login and billing source appear under **Settings → Apps**.
 
 Fresh Kestral profiles have no provider profile and no Chat default. Kestral
 does not assume Ollama or another local service is running, probe common local
@@ -159,12 +160,182 @@ show or send the control for adapters that cannot enforce it. Changing provider
 kind clears the old model, reasoning variant, and text-verbosity selection so
 discovery cannot present a model from the previous provider as current.
 
+### Usage and budgets
+
+**Settings → Usage** shows what models used: requests, tokens sent and received,
+how much of it the provider read from its cache, cost and time. Choose a stretch of
+time, and group by model, by app or identity, or by day. Days start at midnight UTC.
+
+Kestral keeps three kinds of use apart:
+
+- **Billed per use**: providers with an API key. The cost is worked out from list
+  prices, so the bill of the provider counts.
+- **Subscriptions**: Claude, ChatGPT and GitHub Copilot sign-ins. These providers do
+  not tell Kestral how much of your subscription is left, so no limit is shown.
+- **Local models**: servers on this computer or in its network.
+
+A number the provider did not report is shown as **Unknown**, never as zero. A sum
+that lacks such numbers says **At least**, and a line below the table says how many
+requests it lacks. A request that fails or is cancelled is listed too, though the
+provider may have charged for its beginning without a report.
+
+**Set budget** limits one model provider per day or month, in US dollars or tokens.
+Choose what happens when it is used up:
+
+- **Stop requests until I allow more**: Chat, apps, agents and routines get an error
+  instead of an answer. **Allow more** lets them go on until the day or month ends.
+- **Only warn**: requests go on.
+
+Chat warns from 80 % on. Kestral checks a budget before each request, so the last one
+can go over it, and it cannot count requests without a known price or token count.
+It never switches to another model by itself. For a limit that holds in every case,
+set one with the provider.
+
+**Export as CSV** saves the requests as a table without any text of your chats.
+**Delete records** removes them; budgets then count from zero. In a chat,
+**Model context** shows what that chat used so far. Deleting a chat keeps the numbers
+but removes what connects them to it.
+
 ## Chat
 
 Create, rename, and delete threads from the thread list, which is grouped by
-date. With more than five chats, **Search chats** filters it by title. Deleting
-a chat is permanent. An untouched new chat is kept in the list; choosing **New
+date. Deleting a chat is permanent. An untouched new chat is kept in the list; choosing **New
 chat** again while it is still empty reuses it.
+
+### Search
+
+**Search chats**, above the list, finds chats by title and by what you and the
+assistant wrote. All words must occur in the same message; put words in quotation
+marks to find them next to each other. Upper case, accents and German spelling
+make no difference: `strasse` finds `Straße`.
+
+Choosing a message opens its chat at that place, with the words marked. You can
+limit the messages to a time and, if you use identities, to one identity. Newest
+messages come first.
+
+The search runs on the host over the chats of the open profile. It builds no
+index and sends nothing to a model, so a deleted chat is gone from it at once.
+Tool activity, reasoning, attached files and artifacts are not searched, and
+apps and models cannot use this search.
+
+### Import chats from ChatGPT or Claude
+
+Ask ChatGPT or Claude for an export of your data. Then open **Settings → Chat →
+Import chats** and choose the ZIP file you received, or the `conversations.json`
+inside it. Kestral reads the file on the device you are using, also in a browser,
+and lists the chats in it. Only the ones you select are stored. You can choose
+the identity they act as.
+
+Imported chats are ordinary chats: they keep their title, dates and messages, can
+be searched, and you can continue them with any model. Nothing is sent to a model
+before you do. No tool runs again, and no permission comes with them.
+
+Some things stay behind, and Kestral counts them before the import and at the top
+of each chat:
+
+- answers and questions you replaced by editing or trying again,
+- steps in which the other assistant used a tool, and their results,
+- hidden instructions, such as custom instructions, and reasoning,
+- the content of images and files; their names stay.
+
+Documents that Claude wrote beside a chat are taken over as text in the chat.
+
+Importing the same file again adds only the chats that are not there yet, so an
+interrupted import can simply be repeated. A chat that has changed since is added
+as a second chat if you select it. **Undo import** deletes the chats of one import,
+except those you have continued. One import can hold up to 64 MB of text; for more,
+import in several steps.
+
+This differs from importing an export into
+[Hindsight Memory]({{ internal_link_prefix }}{% link hindsight-memory.md %}), which
+learns facts from it and creates no chats.
+
+### Long chats
+
+A model takes only so much text at once, and everything sent costs tokens, a
+token being about four letters. Kestral therefore sends the newest messages in
+full, up to about 32,000 tokens, or 16,000 if it does not know how much the model
+takes. Your messages always stay in the chat. A line in the conversation shows
+from where on the model gets them word for word.
+
+**Settings → Chat → Long chats** decides what happens to the older ones, and
+**Model context** in the chat decides it for one chat:
+
+- **Newest messages only**: older messages are not sent.
+- **Newest messages and a summary**: before it answers, the selected model writes
+  a summary of the older messages and extends it as the chat grows. This is
+  an extra request to the same provider, recorded as its own activity. If it
+  fails, the reply comes without the summary and the line says why.
+- **As much as the model takes**: only what no longer fits stays behind.
+
+**Pin** under a message sends it along word for word every time, whatever its age.
+The button appears once a chat is too long; you can pin up to 20 messages.
+Pinned messages take at most a quarter of the space, the newest first.
+
+**Model context** shows about how many tokens the next message brings along, how
+many the model takes, how many messages are sent, the summary with its date and
+model, and the pinned messages. A summary can be incomplete or wrong. **Delete
+summary** removes it, and the next message has a new one written. Expand
+**App context used** or **System prompt used** under a sent message to see what
+went along with that message.
+
+A message that is too long for the model is pointed out before you send it. All
+sizes are estimates. If the provider still refuses a request as too long, Chat
+says so; nothing is lost, and you can shorten the message, choose another model or
+set a smaller number under **Long chats**.
+
+### Images in a message
+
+The **+** button beside the message box attaches images; on a phone it offers
+the camera and the photo library. You can also paste an image or drop files on
+the conversation. A message holds up to eight PNG, JPEG, WebP or GIF images,
+together at most 10 MB, and can consist of images alone.
+
+- The browser scales an image down to 2048 pixels per side and encodes it again
+  before the upload. That drops everything except the picture, such as the
+  place a photo was taken. An animation keeps only its first frame.
+- Images go to the model that answers the message and nowhere else. With a cloud
+  profile they leave your device like the text does.
+- Before you send, Chat says so if the selected model cannot read images. For
+  models that Kestral has no description of, for example on your own server, it
+  says that it does not know. It never sends the text without the images.
+- Later questions in the same chat include the earlier images, newest first, as
+  far as they fit into one request (16 images, 10 MB). For older ones the model
+  is told that they are no longer included.
+- **Retry**, **Edit** and **Send again** attach the images of that message again.
+- An agent engine has to support images. Agent Engine (pi) does from 0.1.5.
+
+Kestral keeps the scaled images in the profile until you delete the chat or
+remove them from an unsent message. Apps that may read chats see the text of a
+message, not its images.
+
+### Documents in a message
+
+With a document app installed, for example
+[Documents](#search-local-documents), the same **+** button, pasting and
+dropping also attach documents: PDF, DOCX, XLSX, CSV, Markdown and text, up to
+32 MB each and eight per message. Without an app that can use the file, Chat says
+so and opens **Apps**. For files that no app reads as text, such as JSON, see
+[Analysis and files](#optional-analysis-and-files).
+
+- The app reads the file while Chat shows the progress. **×** cancels. You can
+  send once every document is read or removed.
+- Open the card to check how the text begins and which parts the app could not
+  read, for example a picture on a page. The model does not know what is there.
+- For this and every later question in the chat, the app selects the passages
+  that fit the question. Only those go to the model, with their page, row or
+  line. With a cloud profile they leave your device like the text does.
+- **… passages from your documents used** under your message lists exactly what
+  the model received. The model can still leave out or misquote a source.
+- If the app is missing, may not answer or takes longer than 20 seconds, Chat
+  answers without the documents and says so under the message.
+
+Kestral keeps the file and the document app its text until you delete the chat or
+remove the document from an unsent message. While the app is not installed or not
+running, it cannot be told to delete the text; use its own list later.
+
+### Sending and replies
+
 Enter sends a message; use Shift+Enter for a line break. A running send can be cancelled, although
 blocking network work may finish before cancellation takes effect. Late results
 from a cancelled Run are not committed.
@@ -282,6 +453,14 @@ not run, and wide tables scroll inside the reply rather than widening the page.
 This presentation belongs only to Chat: external app surfaces keep their own
 sandboxed HTML and do not inherit Markdown rendering unless the app implements
 it itself.
+
+Chat draws LaTeX formulas in replies: `$x$` and `\(x\)` within a sentence,
+`$$x$$` and `\[x\]` on lines of their own, and the environments `equation`,
+`align` and `gather`. Amounts such as $5 stay text, and so do formulas in code.
+Wide formulas scroll inside the reply. While a formula is still being written, or if it cannot be drawn, you see
+its source. Copying a reply or a selection gives the source too. Formulas are drawn
+on your device without loading anything from the internet; commands that link, load
+images or change styles are refused. Screen readers receive them as MathML.
 
 The **Tools** disclosure shows capabilities active for the current model
 profile. Which tools can appear depends on installed apps and active grants, not
@@ -418,7 +597,10 @@ To check a phone, open Kestral through its HTTPS address, then:
 The [Local Dictation app](https://github.com/ManuelZierl/kestral/tree/main/apps/dictation)
 requires Node.js 22 on the host. Run a trusted Whisper-compatible server
 that accepts multipart `file`, `model=whisper-1` and optional `language`
-and returns JSON with a `text` field. The app posts to
+and returns JSON with a `text` field. The server must also be able to read
+WebM, Ogg and MP4 audio, which is what browsers record. For whisper.cpp's
+`whisper-server`, install FFmpeg and add `--convert`. Mozilla's `whisperfile`
+reads none of the three and always returns an empty result. The app posts to
 `http://127.0.0.1:8080/v1/audio/transcriptions`. For another loopback port
 or path, rebuild the package before installing it, for example
 `node apps/dictation/build.mjs --endpoint http://127.0.0.1:9000/inference`.
@@ -426,8 +608,7 @@ The address is shown in the package review, in the permission Chat asks for
 and in the backend arguments. Only `http`
 or `https` URLs on `127.0.0.1` or `[::1]` are accepted; the build and the
 backend refuse any other host, credentials or fragments. To change it later,
-uninstall the app and install the rebuilt package. Choose a server that
-accepts WebM, MP4 or Ogg audio, as listed above. Install the app's `dist`
+uninstall the app and install the rebuilt package. Install the app's `dist`
 directory under **Apps → Install an app**.
 It requires the unsafe native backend opt-in. Review its unsandboxed authority
 and grant Chat the requested approval-required transcription permission.
@@ -452,13 +633,73 @@ threads discards the clip. Cancellation cannot undo already transmitted
 audio. The host records the Run and input digest; trusted approval may show
 a bounded preview of encoded audio.
 
+### Listen to a message
+
+The [Read Aloud app](https://github.com/ManuelZierl/kestral/tree/main/apps/read-aloud)
+adds **Read aloud** to completed replies. It needs Node.js 22 on the Kestral host
+and a speech server. The default is [Piper](https://github.com/OHF-Voice/piper1-gpl),
+which runs on an ordinary CPU. Set it up once on the host:
+
+```sh
+pip install "piper-tts[http]"
+python -m piper.download_voices en_US-lessac-medium de_DE-thorsten-medium
+python -m piper.http_server --host 127.0.0.1 --port 5000 -m en_US-lessac-medium
+```
+
+Keep `--host 127.0.0.1`: without it Piper answers everyone on your network. Then
+install the app through **Apps → Install an app → Public Git URL** with
+`https://github.com/ManuelZierl/kestral/tree/main/apps/read-aloud`, review its
+unsandboxed authority and grant Chat the permission it asks for.
+
+- **Read aloud** starts with the first sentences while the rest is prepared.
+  Headings, lists and tables are read as sentences, links by their name. Code
+  and formulas on lines of their own are left out, and the player says so.
+- Above the message box you can pause, move to another part, change the speed or
+  stop. Opening another chat or leaving **Chat** stops it too.
+- With Piper, the app picks an installed voice in the language of the message. It
+  recognizes German, English, French, Spanish, Italian, Portuguese and Dutch;
+  otherwise it uses the server's default voice. Enter a **Voice** in the app's
+  settings to always use that one.
+- Only a [conversation](#talk-with-chat) reads replies without a press. Kestral
+  stores no audio.
+
+The app's settings also accept any server that offers the OpenAI-compatible
+`/audio/speech`, with its address, voice, model and API key. For an address that
+is not the Kestral host you must turn on **Send messages to another computer** and
+use `https://`: the text of every reply you listen to then leaves your device, and
+that provider's terms decide what happens to it.
+
+### Talk with Chat
+
+With an app for dictation and one for reading aloud, **Talk** appears next to
+**Dictate**. It is a trial: you speak, Kestral sends what you said as a message
+after a pause of about a second, reads the reply aloud and listens again.
+
+1. Choose the language next to **Talk**. Short sentences are often misheard with
+   **Detect language**.
+2. Local Dictation asks for every recording. To talk without touching the screen,
+   choose **Change permission** and set it to **Tell me** or **Don’t ask**.
+3. Choose **Start**. The microphone stays on until you choose **End conversation**,
+   open another chat or view, hide the window, lock the phone, or say nothing for a
+   minute.
+
+- The bar says whether the microphone is on or paused. It is paused while your
+  words are written down and the reply is made, so nothing you say then is sent,
+  and speaking never answers a permission request.
+- Speak to interrupt the reply. If it was only a noise, the reply goes on. If the
+  reply keeps interrupting itself, Kestral stops reacting to sound; press
+  **Stop**, or use headphones.
+- **Send now** does not wait for the pause. One turn can last two minutes.
+- What you say and the replies stay in the chat as ordinary messages. Kestral
+  keeps no sound. You can type at any time.
+
 ### Optional web search
 
 The [Web Search app](https://github.com/ManuelZierl/kestral/tree/main/apps/web-search)
 searches English Wikipedia articles, Stack Overflow questions, or the general
 web through a [SearXNG](https://docs.searxng.org/) instance you choose or the
-[Brave Search API](https://brave.com/search/api/), and can read the text of a
-page a search returned. It is not a crawler. On the host,
+[Brave Search API](https://brave.com/search/api/). It reads the pages it finds
+and the public addresses you name, PDFs included. It is not a crawler. On the host,
 install Node.js 22. In **Apps → Install an app → Public Git URL**, enter
 `https://github.com/ManuelZierl/kestral/tree/main/apps/web-search`. This unsigned network backend runs
 **unsandboxed** and requires the host's unsafe native backend opt-in. Review
@@ -475,6 +716,10 @@ limits**, then select **Save**. Chat and the model cannot change it.
 | **Time limit in seconds** | Limit for one search or page read | 10, from 1 to 30 |
 | **Response size limit in KiB** | Most data one search or page read downloads. A larger search response fails; a larger page is read up to this point. | 512, from 16 to 2048 |
 | **Page text limit in characters** | Most page text one read keeps | 6000, from 500 to 20000 |
+| **PDF size limit in MiB** | A larger PDF is refused, because half a PDF cannot be read. | 10, from 1 to 30 |
+| **Pages read per research** | Most pages one research run reads | 4, from 1 to 8 |
+| **Time limit per research in seconds** | A run then returns what it has read so far. | 45, from 10 to 55 |
+| **Page text per research in characters** | How much page text one run may give the model, shared between the pages | 16000, from 2000 to 40000. If a local model without a graphics card runs into the 120-second limit, try 5000. |
 
 The `brave` service needs your own API key. Enter it under
 **brave-search credentials** in the same settings and select **Save key**.
@@ -484,6 +729,24 @@ never after a redirect. Brave may charge for requests. Its
 [standard terms](https://api-dashboard.search.brave.com/terms-of-service) do not
 allow storing search results, and Kestral keeps results as artifacts, so use a
 plan with storage rights or choose another service.
+
+With a tool-capable model, ask for example “Research on the web how deep Lake
+Baikal is and cite your sources” or “Summarize https://arxiv.org/pdf/1706.03762”.
+Chat then asks once for the whole **Web research** run and shows every search and
+address that would be sent. After **Allow once** the app
+
+1. runs up to four searches with the service you selected,
+2. reads the addresses you named and then the best results, up to the limit of
+   pages. If one cannot be read, the next result takes its place,
+3. gives the model the passages that fit your question, with page numbers for a
+   PDF. The question itself goes to
+   no website when the run names searches or addresses. If it names neither, the
+   question is the search.
+
+You approve the searches, not each result page: the app contacts the sites the
+search service returned. If you want to approve every page yourself, deny
+**Web research** and use the separate **Web search** and **Web fetch** actions
+described below. Another run needs another approval.
 
 Open **Web Search → Search** to submit a public query directly, or **Read a
 result** with the exact URL of a source an earlier search returned. To let
@@ -502,19 +765,99 @@ excerpts and page text, which are untrusted and may contain misleading
 instructions. Wikipedia, Stack Overflow and Brave Search are contacted only
 through their fixed HTTPS APIs. The SearXNG address is your own configuration: it may be on
 your local network, and query text cannot change it. Search redirects are
-refused. Pages are read only over HTTPS from public addresses, only when a
-search since Web Search last started returned that exact URL, and follow at
-most three redirects within the same site. When a page marks its main content,
+refused. Pages are read only over HTTPS from public addresses and follow at most
+three redirects within the same site, for example from `example.org` to
+`www.example.org`. A redirect to another site is not followed; the answer names
+its address, so you can ask for that one. **Web fetch** reads only a URL that a
+search returned since Web Search last started. Sign-in pages, paywalls, pages
+that need JavaScript and scanned PDFs cannot be read. When a page marks its main content,
 its menus, sidebars and footers are left out of the text. Each excerpt is limited to 900
 characters. Cancellation cannot recall an already transmitted query. Network
 errors, rate limits, invalid settings and missing tools do not produce
 evidence, and neither does a missing or refused Brave key.
 
-**Retrieved sources** shows provider-supplied excerpts, authors, timestamps
-and links from search and page artifacts attached to that reply. Matching
-`[src:…]` markers link to those sources. A match does not establish that the
-source supports the answer. Search and page artifacts persist with the
-workspace.
+Numbers such as [1] in the answer link to the source. **[unmatched source]** marks
+a citation that belongs to nothing retrieved for this reply; do not rely on it.
+**Retrieved sources** lists the sources with the passage that fits best, the date
+the page gives for itself and, for pages that were read, **Text the model
+received**. **Not available** lists searches without results and pages that could
+not be read, with the reason. A citation does not establish that the source
+supports the statement: open the text and check. Search and page artifacts
+persist with the workspace.
+
+### Optional analysis and files
+
+The [Analysis app](https://github.com/ManuelZierl/kestral/tree/main/apps/analysis)
+lets Chat calculate with the files you attach and create new ones: charts,
+spreadsheets, PDF documents, CSV, Markdown, text and ZIP archives. In **Apps →
+Install an app → Public Git URL**, enter
+`https://github.com/ManuelZierl/kestral/tree/main/apps/analysis`. It runs in
+Kestral's backend sandbox and needs nothing else on the host.
+
+Attach a file and ask, for example "Compare the months and make a chart" or "Give
+me this as an Excel file with totals". Besides the document formats, you can
+attach JSON, TSV, ODS, XLS and XML. The card then says that the model does not see
+the content: it writes a program, and only what the program prints reaches the
+model.
+
+The files appear below the reply. Pictures show at once, **Preview** opens text,
+**Attach** puts a picture into your next message, and **Download** saves a file. **How these files were made** shows the program and
+the files it read, so you can check a calculation. The model can still ask the
+wrong question of your data.
+
+- Nothing in the app can use the network or reach other files on the host. Chat
+  hands over only the files that the program names, and only from this chat.
+- One run ends after 30 seconds or at 512 MiB of memory. You can change both under
+  **Settings → Apps → Analysis**. It reads up to 6 MB and creates up to 20 files
+  with 5 MB together.
+- Created files belong to an artifact. They stay when you delete the chat;
+  **Purge content** on its card in **Artifacts** deletes them.
+- Each run shows a notice. Choose another behavior under **Settings →
+  Permissions**.
+
+It does not create Word or PowerPoint files, PNG pictures or charts that Excel can
+edit, and its PDF fonts have no Chinese, Japanese or Korean characters.
+
+### Optional images
+
+The [Images app](https://github.com/ManuelZierl/kestral/tree/main/apps/images)
+creates a picture from a description and changes pictures you attach. In **Apps →
+Install an app → Public Git URL**, enter
+`https://github.com/ManuelZierl/kestral/tree/main/apps/images`. It needs Node.js 22
+on the Kestral host and runs unsandboxed.
+
+It brings no model. It needs an image server that offers the OpenAI-compatible
+`/images/generations` and, for changes, `/images/edits`:
+
+- **On the same computer**, for example the server of
+  [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp), whose
+  default address `http://127.0.0.1:1234/v1` is preset. Nothing leaves the
+  computer. Without a suitable graphics card one picture takes minutes.
+- **A provider.** Under **Settings → Apps → Images**, enter its address and a
+  model, save the API key, and turn on **Send prompts and images to another
+  computer**. The app never picks a model or a provider for you. The provider can
+  charge you, and its terms decide what you may create and what it keeps.
+
+Ask in Chat, for example "Draw a lighthouse at dusk, as a woodcut", or use the
+form under **Images**. Every picture needs your **Allow once**, which shows the
+exact description and the names of the pictures that are sent. If you prefer
+fewer questions, change that under **Settings → Permissions**.
+
+To change a picture, attach it and say what should be different. For one that was
+created in the chat, choose **Attach** below it. The app sends the pictures the
+model names, up to four and 6 MB together, and never others. The chat model must
+accept images.
+
+- **Most images per month** stops requests to a provider at a number you choose.
+  A request that fails without a clear refusal counts, because it may be charged.
+- **Price per image** is your own entry. It is shown with each picture and is not
+  part of **Settings → Usage**, which counts model requests only.
+- **How these files were made** shows the description, server, model and the usage
+  the server reported.
+- **Cancel** stops waiting. The server may still finish the picture, and a
+  provider may charge for it. The app waits at most nine minutes.
+- Pictures belong to an artifact. They stay when you delete the chat; **Purge
+  content** on its card in **Artifacts** deletes them.
 
 ### Search local documents
 
@@ -550,6 +893,11 @@ curl -fL https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/874164186
 "$envdir/bin/python" build.py chat "$envdir/eng.traineddata"
 ```
 
+Scans in other languages need their own model. `deu`, `fra`, `ita` and `spa` are
+accepted from the same address; download the ones you need and add each file to
+the last command. An English model alone reads German scans without their
+umlauts.
+
 On macOS, start with your own `python3.13` instead of `/usr/bin/python3`. In
 PowerShell on Windows:
 
@@ -560,6 +908,10 @@ py -3.13 -m venv $envdir
 curl.exe -fL https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416418657359cb625c412a48b6e1d6d41c29bd/eng.traineddata -o "$envdir\eng.traineddata"
 & "$envdir\Scripts\python.exe" build.py chat "$envdir\eng.traineddata"
 ```
+
+To ask about a document in one chat, attach it to a message as described under
+[Documents in a message](#documents-in-a-message). To keep documents for all
+chats, use the library:
 
 1. Use `chat` for ordinary Chat threads or replace it with a named identity's
    exact `identity.…` app ID. Install `dist` from **Apps**. Keep the
@@ -616,6 +968,18 @@ of memory. Kestral
 holds the chosen file in memory until you leave Documents, choose another file
 or ten minutes pass; the library streams parser output to disk.
 
+For attached documents, **Attached documents per message (characters)** limits
+how much of their text one question may send to the model (4,000–24,000, default
+16,000).
+Attached files may have 32 MB and 40,000 text parts, and long PDFs are read in
+several parser runs, so the page limit above does not apply to them.
+
+Search compares words, including other forms of a word that the documents do not
+contain literally. On Linux it can also find passages by meaning: enter the
+address and model of an embedding server on this computer, for example Ollama,
+under **Embeddings server** and **Embeddings model**. Documents accepts only
+loopback addresses. If the server does not answer, it falls back to word search.
+
 Documents reports regions it did not read instead of guessing them. The preview
 lists them under **Not read (needs vision)**, up to 256 per file. Each search
 returns up to eight for every matched file, those at the cited locations first,
@@ -623,8 +987,8 @@ with a count of the rest, so the model can say what is missing. Preview and
 index files again if you indexed them with version 0.1.0; it did not record
 unread regions. They cover image
 regions on PDF pages that have a text layer (PDF text takes precedence, so
-those images skip OCR), OCR-only pages and PNG/JPEG files (printed English text
-only; figures, charts, photos and handwriting are not interpreted), embedded
+those images skip OCR), OCR-only pages and PNG/JPEG files (printed text in the
+bundled languages only; figures, charts, photos and handwriting are not interpreted), embedded
 DOCX images and objects, and XLSX charts, images or drawings. Vector drawings
 and table layout in PDFs are not detected. OCR can misread values. UTF-8 text
 and Markdown use line numbers, DOCX uses paragraph order and table rows, CSV and
@@ -636,6 +1000,16 @@ cached values only. Macros and formulas are never run.
 
 See
 [Alpha limitations]({{ internal_link_prefix }}{% link honest-gaps.md %}#document-retrieval).
+
+### Memories in a reply
+
+A memory app such as
+[Hindsight Memory]({{ internal_link_prefix }}{% link hindsight-memory.md %}) can
+look up related memories for each message before Chat answers. It is off until
+you turn it on in the app's settings. The line below your message shows how many
+memories were used. Open it to read them and where they come from. If
+the lookup fails or takes more than 10 seconds, Chat answers without memories
+and says so there.
 
 ### Scoped memory
 
@@ -686,6 +1060,10 @@ Enter 1–36500 days since production and choose **Apply retention**. This
 immediately purges expired content of that type across **all** apps, even
 when other filters hide it. Kestral checks again at host startup, not
 continuously. Leave the field blank and apply to disable the rule.
+
+Files that an app created, such as those of the
+[Analysis app](#optional-analysis-and-files), can be previewed and saved on the
+card. Purging deletes them from the workspace as well.
 
 Purging doesn't remove existing copies in Chat, derived artifacts, app
 stores, in-flight reads, backups or exports. Restoring an older backup

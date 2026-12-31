@@ -12,6 +12,6 @@
     "moduleResolution": "bundler"
   },
   // `$lib` is a SvelteKit alias configured in vite.config.js.
-  "include": ["src", "test", "e2e", "*"],
+  "include": ["src", "test", "e2e", "qualify", "*"],
   "exclude": ["src/service-worker"]
 }

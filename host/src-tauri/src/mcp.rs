@@ -22,16 +22,18 @@ use serde::Serialize;
 use app_host_kernel::ids::AppId;
 use app_host_kernel::kernel::Kernel;
 use app_host_kernel::primitives::capability::CapabilityRef;
+use mcp_adapter::oauth::AccessTokens;
 use mcp_adapter::{
     handlers_for_mcp_server, manifest_for_mcp_server, CancelProbe, McpClient, McpError,
     McpToolDefinition, McpTransport, StderrTail, StdioTransport, StreamableHttpTransport,
 };
 
 use crate::command_error::{CommandError, CommandErrorCode};
-use crate::config::{McpServerConfig, McpTransportConfig};
+use crate::config::{McpHttpAuthentication, McpServerConfig, McpTransportConfig};
 
 pub(crate) mod lifecycle;
 pub(crate) mod remembered_access;
+pub(crate) mod sign_in;
 
 const SANDBOX_UNAVAILABLE: &str = "MCP stdio sandbox unavailable";
 const ISOLATION_CANNOT_RUN: &str = "MCP stdio isolation cannot run this command";
@@ -331,6 +333,8 @@ pub struct McpServerStatusView {
     pub connected: bool,
     /// For a connected server, when the kernel is free to say.
     pub access: Option<McpToolAccess>,
+    /// Only for a server the owner signs in to.
+    pub sign_in: Option<sign_in::McpSignInStatus>,
 }
 
 /// How many of a connected server's tools its own app may still use.
@@ -395,10 +399,17 @@ pub fn stdio_data_dir(profile_root: &std::path::Path, server_id: &str) -> std::p
         .join(format!("{readable}-{}", &digest[..16]))
 }
 
+/// What a request to an HTTP server carries.
+pub enum HttpCredential {
+    None,
+    Header(String, String),
+    SignIn(Arc<dyn AccessTokens>),
+}
+
 pub fn dial_server(
     stdio_data_dir: &Path,
     config: &McpServerConfig,
-    http_auth_header: Option<(String, String)>,
+    credential: HttpCredential,
     allow_unsafe_stdio: bool,
     cancel: CancelProbe,
 ) -> Result<(Arc<McpClient>, Vec<McpToolDefinition>), CommandError> {
@@ -428,9 +439,16 @@ pub fn dial_server(
                 (Box::new(transport), Some((tail, isolated)))
             }
             McpTransportConfig::StreamableHttp { url, .. } => {
-                let headers = http_auth_header.into_iter().collect();
-                let transport = StreamableHttpTransport::with_headers(url, headers)
-                    .map_err(|error| error.to_string())?;
+                let transport = match credential {
+                    HttpCredential::None => StreamableHttpTransport::new(url),
+                    HttpCredential::Header(name, value) => {
+                        StreamableHttpTransport::with_headers(url, vec![(name, value)])
+                    }
+                    HttpCredential::SignIn(tokens) => {
+                        StreamableHttpTransport::with_access_tokens(url, tokens)
+                    }
+                }
+                .map_err(|error| error.to_string())?;
                 (Box::new(transport), None)
             }
         };
@@ -454,7 +472,7 @@ pub fn dial_server(
         match receiver.recv_timeout(Duration::from_millis(100)) {
             Ok(Ok(dialed)) => return Ok(dialed),
             Ok(Err(McpError::Cancelled)) => return Err(CANCELLED.to_string().into()),
-            Ok(Err(error)) => return Err(dial_failure(&error, launched.as_ref())),
+            Ok(Err(error)) => return Err(dial_failure(&error, config, launched.as_ref())),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 return Err("MCP dial task failed".to_string().into())
@@ -528,17 +546,37 @@ fn find_program(command: &str, working_dir: &Path) -> Option<PathBuf> {
 }
 
 /// For a local process, its last output says far more than the transport error.
-fn dial_failure(error: &McpError, launched: Option<&(StderrTail, bool)>) -> CommandError {
+fn dial_failure(
+    error: &McpError,
+    config: &McpServerConfig,
+    launched: Option<&(StderrTail, bool)>,
+) -> CommandError {
     let Some((tail, isolated)) = launched else {
-        return if matches!(error, McpError::HttpStatus(status) if *status == reqwest::StatusCode::UNAUTHORIZED)
-        {
-            CommandError::new(
+        let without_credential = matches!(
+            &config.transport,
+            McpTransportConfig::StreamableHttp {
+                authentication: McpHttpAuthentication::None,
+                ..
+            }
+        );
+        return match error {
+            McpError::SignInRequired => CommandError::new(
+                CommandErrorCode::McpSignInRequired,
+                "Sign in to this server first.",
+            ),
+            McpError::HttpStatus(reqwest::StatusCode::UNAUTHORIZED) if without_credential => {
+                CommandError::new(
+                    CommandErrorCode::McpSignInRequired,
+                    "This server does not work without a sign-in or a token. \
+                     Edit it and choose one under HTTP authentication.",
+                )
+            }
+            McpError::HttpStatus(reqwest::StatusCode::UNAUTHORIZED) => CommandError::new(
                 CommandErrorCode::McpAuthenticationFailed,
                 "The server rejected the credential (HTTP 401 Unauthorized). \
                  Add or update it, then retry.",
-            )
-        } else {
-            error.to_string().into()
+            ),
+            _ => error.to_string().into(),
         };
     };
     let (code, how) = if *isolated {

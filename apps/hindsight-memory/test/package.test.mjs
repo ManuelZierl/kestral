@@ -55,7 +55,7 @@ test("integrity covers exactly the payload and the manifest declares the backend
   for (const surface of manifest.manifest.surfaces) {
     for (const intent of surface.intents) {
       if (intent.provider === manifest.id) assert.ok(declared.has(intent.capability), `${surface.name} → ${intent.capability}`);
-      else assert.deepEqual([intent.provider, ["chat.read_thread", "chat.inject_user_context"].includes(intent.capability)], ["chat", true]);
+      else assert.deepEqual([intent.provider, intent.capability], ["chat", "chat.read_thread"]);
     }
   }
 });
@@ -84,9 +84,9 @@ test("authority defaults are explicit and conservative", async () => {
   // namespace, identity, put, and delete needs its own exact grant.
   const chat = manifest.consumer_grant_requests.map(({ holder, request }) => [holder, request.scope.capability, request.condition, request.data_scope]);
   const personal = { kind: "resources", resource_ids: ["memory-ns:personal"] };
-  assert.deepEqual(chat, [["chat", "memory.query", "notify", personal], ["chat", "memory.summarize", "notify", personal]]);
+  assert.deepEqual(chat, [["chat", "memory.recall", "silent", personal], ["chat", "memory.query", "notify", personal], ["chat", "memory.summarize", "notify", personal]]);
   const scoped = manifest.manifest.capabilities.filter((entry) => entry.input_schema["x-kestral-memory-v1"] === true);
-  assert.deepEqual(scoped.map((entry) => entry.name), ["memory.query", "memory.summarize", "memory.put", "memory.delete"]);
+  assert.deepEqual(scoped.map((entry) => entry.name), ["memory.recall", "memory.query", "memory.summarize", "memory.put", "memory.delete"]);
   for (const capability of scoped) {
     const { properties, required, additionalProperties } = capability.input_schema;
     assert.equal(additionalProperties, false, capability.name);

@@ -55,6 +55,7 @@ const BUNDLED_APPS = new Set([
   "chat",
   "llm-provider",
   "routines",
+  "routines.notices",
   FILE_BROKER,
   ARTIFACTS,
   "com.ma-zierl.host.permissions",

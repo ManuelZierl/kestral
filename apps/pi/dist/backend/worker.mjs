@@ -181582,7 +181582,10 @@ var init_dist3 = __esm({
 function fromHostMessages(messages) {
   return messages.flatMap((message) => {
     if (message.role === "system") throw new Error("system messages must be moved to the agent system prompt");
-    if (message.role === "user") return [{ role: "user", content: message.content, timestamp: Date.now() }];
+    if (message.role === "user") return [{ role: "user", content: message.images?.length ? [
+      ...message.images.map((image) => ({ type: "image", data: image.data, mimeType: image.mime_type })),
+      ...message.content ? [{ type: "text", text: message.content }] : []
+    ] : message.content, timestamp: Date.now() }];
     if (message.role === "tool") {
       if (!message.tool_call_id || !message.name) throw new Error("tool messages require tool_call_id and name");
       return [{ role: "toolResult", toolCallId: message.tool_call_id, toolName: message.name, content: [{ type: "text", text: message.content }], isError: false, timestamp: Date.now() }];
@@ -181595,7 +181598,11 @@ function fromHostMessages(messages) {
 }
 function toHostMessages(messages) {
   return messages.map((message) => {
-    if (message.role === "user") return { role: "user", content: typeof message.content === "string" ? message.content : message.content.filter((part) => part.type === "text").map((part) => part.text).join("\n") };
+    if (message.role === "user") {
+      if (typeof message.content === "string") return { role: "user", content: message.content };
+      const images = message.content.filter((part) => part.type === "image").map((part) => ({ mime_type: part.mimeType, data: part.data }));
+      return { role: "user", content: message.content.filter((part) => part.type === "text").map((part) => part.text).join("\n"), ...images.length ? { images } : {} };
+    }
     if (message.role === "toolResult") return { role: "tool", content: message.content.filter((part) => part.type === "text").map((part) => part.text).join("\n"), tool_call_id: message.toolCallId, name: message.toolName };
     return { role: "assistant", content: message.content.filter((part) => part.type === "text").map((part) => part.text).join(""), tool_calls: message.content.filter((part) => part.type === "toolCall").map((call) => ({ id: call.id, type: "function", function: { name: call.name, arguments: JSON.stringify(call.arguments) } })) };
   });
@@ -181740,7 +181747,7 @@ var init_agent_service = __esm({
     init_dist2();
     init_build();
     init_conversion();
-    modelFor = (id) => ({ id, name: id, api: "kestral", provider: "kestral", baseUrl: "", reasoning: true, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 1e6, maxTokens: 1e5 });
+    modelFor = (id) => ({ id, name: id, api: "kestral", provider: "kestral", baseUrl: "", reasoning: true, input: ["text", "image"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 1e6, maxTokens: 1e5 });
   }
 });
 
@@ -181768,8 +181775,19 @@ function validateMessage(value) {
   const raw = object2(value, "message");
   const role = string4(raw.role, "message role", 16);
   text(raw.content, "message content");
-  if (role === "system" || role === "user") {
+  if (role === "system") {
     exactKeys(raw, ["role", "content"]);
+  } else if (role === "user") {
+    exactKeys(raw, ["role", "content", "images"]);
+    if (raw.images !== void 0) {
+      if (!Array.isArray(raw.images) || raw.images.length > 16) throw new ProtocolError("invalid-command", "user images must be an array of up to 16 images");
+      for (const value2 of raw.images) {
+        const image = object2(value2, "image");
+        exactKeys(image, ["mime_type", "data"]);
+        string4(image.mime_type, "image mime_type", 64);
+        string4(image.data, "image data", MAX_IMAGE_DATA);
+      }
+    }
   } else if (role === "assistant") {
     exactKeys(raw, ["role", "content", "tool_calls"]);
     if (raw.tool_calls !== void 0) {
@@ -181855,7 +181873,7 @@ function parseCommand(value) {
   }
   return raw;
 }
-var PROTOCOL_VERSION, ProtocolError, object2, exactKeys, string4, text, optionalText;
+var PROTOCOL_VERSION, ProtocolError, MAX_IMAGE_DATA, object2, exactKeys, string4, text, optionalText;
 var init_protocol = __esm({
   "src/protocol.ts"() {
     "use strict";
@@ -181867,6 +181885,7 @@ var init_protocol = __esm({
         this.code = code;
       }
     };
+    MAX_IMAGE_DATA = 2 * 1024 * 1024;
     object2 = (value, label) => {
       if (typeof value !== "object" || value === null || Array.isArray(value)) throw new ProtocolError("invalid-command", `${label} must be an object`);
       return value;
@@ -182018,7 +182037,7 @@ async function runWorker(run, input2 = process.stdin, output2 = process.stdout) 
     job.fail(error62);
     return true;
   };
-  emit({ type: "ready", protocol_version: PROTOCOL_VERSION });
+  emit({ type: "ready", protocol_version: PROTOCOL_VERSION, images: true });
   try {
     for await (const line of readBoundedLines(input2)) {
       if (!line.trim()) continue;

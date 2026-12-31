@@ -4,7 +4,7 @@ use std::sync::Arc;
 use mcp_adapter::{McpClient, McpError, McpTransport, RequestOptions};
 use serde_json::{json, Value};
 
-use super::{McpConnections, Slot};
+use super::{HttpCredential, McpConnections, Slot};
 use crate::config::{McpHttpAuthentication, McpServerConfig, McpTransportConfig};
 
 struct TestTransport;
@@ -158,30 +158,40 @@ fn stdio_data_dirs_stay_inside_the_profile_and_never_collide() {
 
 #[test]
 fn a_rejected_http_credential_has_a_stable_code() {
-    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/mcp", server.server_addr().to_ip().unwrap());
-    let respond = std::thread::spawn(move || {
-        let request = server.recv().unwrap();
-        request.respond(tiny_http::Response::empty(401)).unwrap();
-    });
-    let failure = dial_failure(
-        &McpServerConfig {
+    let refused = |authentication, credential| {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/mcp", server.server_addr().to_ip().unwrap());
+        let respond = std::thread::spawn(move || {
+            let request = server.recv().unwrap();
+            request.respond(tiny_http::Response::empty(401)).unwrap();
+        });
+        let config = McpServerConfig {
             display_name: "Test".into(),
             transport: McpTransportConfig::StreamableHttp {
                 url,
-                authentication: McpHttpAuthentication::None,
+                authentication,
             },
+        };
+        let failure = dial_failure_with(&config, credential, false);
+        respond.join().unwrap();
+        failure
+    };
+    let failure = refused(
+        McpHttpAuthentication::StaticHeader {
+            header_name: "X-Key".into(),
+            value_prefix: String::new(),
         },
-        false,
+        HttpCredential::Header("X-Key".into(), "wrong".into()),
     );
-    respond.join().unwrap();
-
     assert_eq!(failure["code"], "mcp_authentication_failed");
     assert_eq!(failure["retryable"], false);
     assert_eq!(
         failure["message"],
         "The server rejected the credential (HTTP 401 Unauthorized). Add or update it, then retry."
     );
+    // Without a credential there is none to update.
+    let failure = refused(McpHttpAuthentication::None, HttpCredential::None);
+    assert_eq!(failure["code"], "mcp_sign_in_required");
 }
 
 fn stdio_config(command: &str, args: Vec<String>) -> McpServerConfig {
@@ -195,10 +205,24 @@ fn stdio_config(command: &str, args: Vec<String>) -> McpServerConfig {
 }
 
 fn dial_failure(config: &McpServerConfig, without_isolation: bool) -> Value {
+    dial_failure_with(config, HttpCredential::None, without_isolation)
+}
+
+fn dial_failure_with(
+    config: &McpServerConfig,
+    credential: HttpCredential,
+    without_isolation: bool,
+) -> Value {
     let data = crate::tests::startup_test_dir("mcp-dial");
-    let error = super::dial_server(&data, config, None, without_isolation, Arc::new(|| false))
-        .err()
-        .expect("dial fails");
+    let error = super::dial_server(
+        &data,
+        config,
+        credential,
+        without_isolation,
+        Arc::new(|| false),
+    )
+    .err()
+    .expect("dial fails");
     let _ = std::fs::remove_dir_all(data);
     json!(error)
 }
@@ -270,7 +294,7 @@ fn a_connect_to_a_silent_server_can_be_cancelled() {
     let error = super::dial_server(
         &data,
         &stdio_config("sleep", vec!["30".into()]),
-        None,
+        HttpCredential::None,
         true,
         probe,
     )

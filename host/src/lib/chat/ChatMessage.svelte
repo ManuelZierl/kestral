@@ -2,12 +2,18 @@
   import { onDestroy, tick } from "svelte";
   import { commentOperation } from "./commentOperation";
   import type { ChatMessageView, JsonObject } from "$lib/api";
+  import AttachedDocument from "$lib/chat/AttachedDocument.svelte";
+  import AttachedImage from "$lib/chat/AttachedImage.svelte";
+  import AttachedFile from "$lib/chat/AttachedFile.svelte";
+  import { documentsOf, filesOf, imagesOf } from "$lib/chat/documents";
   import ArtifactInlineCard from "$lib/chat/ArtifactInlineCard.svelte";
   import PermissionProposalCard from "$lib/chat/PermissionProposalCard.svelte";
+  import { copiedText } from "$lib/chat/formula";
   import { renderMarkdown } from "$lib/chat/markdown";
   import { chatRemedy } from "$lib/chat/chatRemedy";
-  import { openAppPermissions, openAppSettings } from "$lib/stores/navigation";
-  import { documentSources, linkSources, searchSources } from "$lib/chat/searchSources";
+  import { openAppPermissions, openAppSettings, openUsage } from "$lib/stores/navigation";
+  import RetrievedSources from "$lib/chat/RetrievedSources.svelte";
+  import { documentSources, linkSources, searchSources, unreadSources } from "$lib/chat/searchSources";
   import ChatExtensionSlot from "$lib/chat/ChatExtensionSlot.svelte";
   import {
     MAX_TEXT_COMMENT_CHARACTERS,
@@ -49,11 +55,15 @@
     isRunAvailable,
   } from "$lib/provenance/sessionReferences";
   import { artifacts, artifactsLoaded } from "$lib/stores/artifacts";
+  import CreatedFiles from "$lib/stuff/CreatedFiles.svelte";
+  import { createdFiles } from "$lib/stuff/createdFiles";
   import { openActivity, openArtifact } from "$lib/stores/navigation";
   import { currentTab, records, recordsLoaded } from "$lib/stores/hostState";
 
   interface Props {
     message: ChatMessageView;
+    /** Attaches a picture of this message to the next one. */
+    onAttach?: (file: File) => void;
     threadId?: string;
     threadResourceId?: string;
     assistantMessageNumber?: number;
@@ -61,7 +71,7 @@
     showThinking?: boolean;
     /// Offered only for the latest turn when it was interrupted. Sending it
     /// again is the owner's explicit choice; nothing is replayed by itself.
-    onSendAgain?: (text: string) => void;
+    onSendAgain?: () => void;
     /// Who needs the permission a refused reply lacked: Chat or its identity.
     permissionHolder?: string;
     /// Offered on the latest reply an agent engine failed to produce.
@@ -70,6 +80,12 @@
     onRetry?: () => void;
     onEdit?: () => void;
     onContinue?: () => void;
+    /** Starts or stops reading this message aloud. */
+    onReadAloud?: () => void;
+    /** Keeps the message in every request, or stops that. */
+    onPin?: () => void;
+    pinned?: boolean;
+    beingRead?: boolean;
     /// Chat's single observation controller. A message registers its rendered
     /// body and forwards the aggregates it receives to the asking extension;
     /// it never observes anything itself.
@@ -90,6 +106,7 @@
 
   let {
     message,
+    onAttach,
     authorName = null,
     threadId = "",
     threadResourceId = "",
@@ -102,14 +119,24 @@
     onRetry,
     onEdit,
     onContinue,
+    onReadAloud,
+    onPin,
+    pinned = false,
+    beingRead = false,
     incompleteNote = null,
     readingObservation,
   }: Props = $props();
 
-  const sources = $derived($artifactsLoaded ? searchSources(message, $artifacts) : []);
+  const sources = $derived($artifactsLoaded ? searchSources(message, $artifacts) : null);
+  const unread = $derived($artifactsLoaded ? unreadSources(message, $artifacts) : []);
+  const withSources = (html: string) => (sources ? linkSources(html, sources) : html);
   const documents = $derived($artifactsLoaded ? documentSources(message, $artifacts) : []);
+  const created = $derived($artifacts
+    .filter((artifact) => message.artifact_ids.includes(artifact.artifact_id))
+    .flatMap((artifact) => createdFiles(artifact) ?? []));
   const artifactCards = $derived(
-    chatArtifactCards(message, $artifactsLoaded, $artifacts, showMetadata),
+    chatArtifactCards(message, $artifactsLoaded, $artifacts, showMetadata)
+      .filter((card) => !created.some(({ artifactId }) => artifactId === card.id)),
   );
   const permissionProposals = $derived(
     chatPermissionProposals(message, $artifactsLoaded, $artifacts),
@@ -133,6 +160,13 @@
   async function copyMessage() {
     copyState = (await copyText(message.text)) ? "copied" : "failed";
     setTimeout(() => (copyState = "idle"), 2000);
+  }
+
+  function copySelection(event: ClipboardEvent) {
+    const text = copiedText(window.getSelection());
+    if (text === null || !event.clipboardData) return;
+    event.clipboardData.setData("text/plain", text);
+    event.preventDefault();
   }
 
   /** The renderer puts a copy button in every code block. */
@@ -516,7 +550,7 @@
     {/if}
 
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-    <div class="bubble" onclick={(event) => void copyCode(event)}>
+    <div class="bubble" onclick={(event) => void copyCode(event)} oncopy={copySelection}>
       {#if message.status === "pending" && message.role !== "user" && !message.text && !message.reasoning}
         <div class="status status-pending" role="status" aria-live="polite">Thinking</div>
       {:else if message.status === "failed" || message.status === "interrupted" || message.status === "cancelled"}
@@ -569,13 +603,12 @@
           </p>
         {:else if annotators.length > 0 && parts.length > 0}
           <div class="text markdown" bind:this={messageBody} use:trackTextSelection>
-            {@html linkSources(
+            {@html withSources(
               renderMarkdownWithMarks(message.text, renderedMarkRanges(annotators, parts, partOffsets)),
-              sources,
             )}
           </div>
         {:else}
-          <div class="text markdown">{@html linkSources(renderMarkdown(message.text), sources)}</div>
+          <div class="text markdown">{@html withSources(renderMarkdown(message.text))}</div>
         {/if}
         {#if documents.length}
           <details class="search-sources">
@@ -590,18 +623,8 @@
             {/each}
           </details>
         {/if}
-        {#if sources.length}
-          <details class="search-sources">
-            <summary>Retrieved sources ({sources.length})</summary>
-            {#each sources as source (source.id)}
-              <p>
-                <a href={source.url} target="_blank" rel="noreferrer noopener">{source.title}</a>
-                · {new URL(source.url).hostname} · {source.author}
-                <br />{source.excerpt}
-                <br /><small>[src:{source.id}] · {source.provider} · {source.retrieved_at}</small>
-              </p>
-            {/each}
-          </details>
+        {#if sources?.length || unread.length}
+          <RetrievedSources sources={sources ?? []} {unread} />
         {/if}
         {/if}
         {#if presentationActive}
@@ -615,7 +638,23 @@
           </button>
         {/if}
       {:else}
-        <p class="text">{message.text}</p>
+        {#if message.imported?.attachments.length}
+          <p class="left-behind">Not imported: {message.imported.attachments.join(", ")}</p>
+        {/if}
+        {#if message.attachments?.length}
+          <div class="attachments">
+            {#each imagesOf(message.attachments) as image (image.sha256)}
+              <AttachedImage {threadId} {image} />
+            {/each}
+            {#each documentsOf(message.attachments) as document (document.document_id)}
+              <AttachedDocument {document} />
+            {/each}
+            {#each filesOf(message.attachments) as file (file.sha256)}
+              <AttachedFile {file} />
+            {/each}
+          </div>
+        {/if}
+        {#if message.text}<p class="text">{message.text}</p>{/if}
       {/if}
 
       {#if selectionActions.length > 0 || selectionCommentActions.length > 0}
@@ -708,7 +747,7 @@
           have had effects.
         </p>
         {#if onSendAgain}
-          <button type="button" class="send-again" onclick={() => onSendAgain(message.text)}>
+          <button type="button" class="send-again" onclick={onSendAgain}>
             Send again
           </button>
         {/if}
@@ -753,6 +792,9 @@
         />
       {/if}
 
+      {#each created as files (files.artifactId)}
+        <CreatedFiles created={files} openArtifact={() => openArtifact(files.artifactId)} attach={onAttach} />
+      {/each}
       {#each artifactCards as artifact (artifact.id)}
         <ArtifactInlineCard {artifact} openArtifacts={() => openArtifact(artifact.id)} />
       {/each}
@@ -765,6 +807,8 @@
         <button type="button" class="artifact-link" onclick={() => openAppSettings("llm-provider", "LLM Provider")}>
           Open Model providers
         </button>
+      {:else if remedy === "usage"}
+        <button type="button" class="artifact-link" onclick={openUsage}>Open Usage</button>
       {:else if remedy === "permissions"}
         <button type="button" class="artifact-link" onclick={() => openAppPermissions(permissionHolder)}>Open Permissions</button>
       {:else if remedy === "engine" && onRetryPlain}
@@ -775,7 +819,7 @@
         <button type="button" class="artifact-link" onclick={() => openActivity(runId)}>View activity in System</button>
       {/if}
 
-      {#if copyable || onRetry || onEdit || onContinue}
+      {#if copyable || onRetry || onEdit || onContinue || onReadAloud || onPin}
         <div class="message-actions">
           {#if onRetry}
             <button type="button" title="Sends your message again. Actions the earlier attempt already ran are not undone." onclick={onRetry}>Retry</button>
@@ -790,6 +834,12 @@
             <button type="button" aria-label="Copy message" onclick={() => void copyMessage()}>
               {copyState === "copied" ? "Copied" : copyState === "failed" ? "Copy failed" : "Copy"}
             </button>
+          {/if}
+          {#if onReadAloud}
+            <button type="button" onclick={onReadAloud}>{beingRead ? "Stop reading" : "Read aloud"}</button>
+          {/if}
+          {#if onPin}
+            <button type="button" title="A pinned message goes to the model even when the chat is too long for it" aria-pressed={pinned} onclick={onPin}>{pinned ? "Pinned" : "Pin"}</button>
           {/if}
         </div>
       {/if}
@@ -810,6 +860,20 @@
 </article>
 
 <style>
+  .attachments {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+  .left-behind {
+    margin: 0 0 0.4rem;
+    font-size: 0.82rem;
+    color: var(--color-text-muted);
+    overflow-wrap: anywhere;
+  }
+  .attachments + .text {
+    margin-top: 0.6rem;
+  }
   .search-sources {
     overflow-wrap: anywhere;
     margin-block: 0.75rem;
@@ -817,9 +881,6 @@
   .search-sources summary {
     cursor: pointer;
     min-height: 1.5rem;
-  }
-  .search-sources a {
-    color: var(--color-text);
   }
   .entry {
     display: flex;
@@ -947,6 +1008,16 @@
     flex-direction: column;
     gap: 0.25rem;
   }
+  .markdown :global(.citation) {
+    font-size: 0;
+  }
+  .markdown :global(.citation::before) {
+    content: attr(data-label);
+    font-size: 0.85rem;
+  }
+  .markdown :global(.citation.unmatched::before) {
+    color: var(--color-warning-text);
+  }
   .markdown :global(a) {
     color: var(--color-accent);
     text-decoration: underline;
@@ -962,9 +1033,25 @@
     border-radius: 6px;
     overflow-wrap: anywhere;
   }
-  .markdown :global(pre) {
+  /* Until it is drawn, and if it cannot be, a formula shows its source. */
+  .markdown :global(chat-formula) {
+    font-family: Consolas, "SF Mono", monospace;
+    font-size: 0.9em;
+    overflow-wrap: anywhere;
+  }
+  .markdown :global(chat-formula[data-display]) {
+    display: block;
     margin: 0 0 0.7rem;
-    padding: 0.8rem 0.9rem;
+    white-space: pre-wrap;
+  }
+  .markdown :global(chat-formula:has(mark)) {
+    background: var(--color-success-soft);
+  }
+  .markdown :global(pre) {
+    position: relative;
+    margin: 0 0 0.7rem;
+    /* The copy button has a row of its own, or it would hide the end of the first line. */
+    padding: 2.1rem 0.9rem 0.8rem;
     background: var(--color-surface-muted);
     border: 1px solid var(--color-border);
     border-radius: 10px;
@@ -1310,9 +1397,6 @@
     background: transparent;
     color: var(--color-text-muted);
     font-size: 0.75rem;
-  }
-  .markdown :global(pre) {
-    position: relative;
   }
   .markdown :global(.copy-code) {
     position: absolute;

@@ -1,7 +1,7 @@
 {
   "format_version": 1,
   "id": "com.ma-zierl.hindsight-memory",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "display_name": "Hindsight Memory",
   "description": "Durable, provider-independent memory backed by your own Hindsight server. Import ChatGPT, Claude, and Gemini history, optionally capture Kestral chats, and recall relevant context in any conversation.",
   "icon": {
@@ -9,7 +9,7 @@
     "name": "book-open"
   },
   "license": "MIT",
-  "min_host_version": "0.1.0-alpha.1",
+  "min_host_version": "0.1.0-alpha.2",
   "manifest": {
     "surfaces": [
       {
@@ -84,7 +84,7 @@
         "name": "conversation-memory",
         "kind": "card",
         "title": "Memory",
-        "description": "Automatic capture and recall for the conversation you are viewing, in memory that belongs to that conversation's identity, with a per-conversation off switch.",
+        "description": "Automatic capture and the memory switch for the conversation you are viewing, in memory that belongs to that conversation's identity.",
         "intents": [
           {
             "provider": "com.ma-zierl.hindsight-memory",
@@ -101,10 +101,6 @@
           {
             "provider": "chat",
             "capability": "chat.read_thread"
-          },
-          {
-            "provider": "chat",
-            "capability": "chat.inject_user_context"
           }
         ],
         "ui": {
@@ -142,8 +138,8 @@
             },
             "auto_recall": {
               "type": "boolean",
-              "title": "Add recalled memories to Chat",
-              "description": "Recall related memories after each update and add them as context for your next message."
+              "title": "Recall memories before Chat answers",
+              "description": "Send each message to your Hindsight server before Chat answers it, and give the model the related memories. The message shows which ones."
             }
           }
         },
@@ -292,7 +288,7 @@
           "kind": "none"
         },
         "condition": "silent",
-        "reason": "When automatic capture or recall is on, send the visible conversation to your Hindsight server after each update and fetch related memories. Conversations you turn memory off for are never sent.",
+        "reason": "When automatic capture is on, send the visible conversation to your Hindsight server after each update. Conversations you turn memory off for are never sent.",
         "duration": {
           "kind": "non-expiring"
         }
@@ -416,25 +412,31 @@
         "duration": {
           "kind": "non-expiring"
         }
-      },
-      {
-        "scope": {
-          "kind": "exact-capability",
-          "provider": "chat",
-          "capability": "chat.inject_user_context"
-        },
-        "data_scope": {
-          "kind": "all-resources"
-        },
-        "condition": "silent",
-        "reason": "Add recalled memories as context for the next message in the conversation you are viewing. This may influence Chat to use tools Chat already has. Covers every current and future conversation.",
-        "duration": {
-          "kind": "non-expiring"
-        }
       }
     ]
   },
   "consumer_grant_requests": [
+    {
+      "holder": "chat",
+      "request": {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.hindsight-memory",
+          "capability": "memory.recall"
+        },
+        "data_scope": {
+          "kind": "resources",
+          "resource_ids": [
+            "memory-ns:personal"
+          ]
+        },
+        "condition": "silent",
+        "reason": "Before Chat answers, send your message to your Hindsight server and add related memories from the Personal namespace. They go to Chat's model provider. Happens only while automatic recall is on; each message shows what was used.",
+        "duration": {
+          "kind": "non-expiring"
+        }
+      }
+    },
     {
       "holder": "chat",
       "request": {

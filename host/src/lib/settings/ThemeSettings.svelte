@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { download } from "$lib/stuff/createdFiles";
   import { reveal, revealForm } from "$lib/a11y/reveal";
   import {
     themeColorGroups,
@@ -220,16 +221,8 @@
   }
 
   function exportProfile(profile: CustomThemeProfile) {
-    const blob = new Blob([exportCustomThemeProfile(profile)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `${profile.name.toLocaleLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "kestral-theme"}.json`;
-    document.body.append(link);
-    link.click();
-    link.remove();
-    // Webviews may resolve the object URL after the click handler returns.
-    setTimeout(() => URL.revokeObjectURL(url), 1_000);
+    const name = profile.name.toLocaleLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "kestral-theme";
+    download(`${name}.json`, exportCustomThemeProfile(profile), "application/json");
     status = `${profile.name} exported as JSON.`;
     error = null;
   }

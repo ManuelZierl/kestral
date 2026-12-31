@@ -1,8 +1,16 @@
 export const PROTOCOL_VERSION = 1;
 
+/** `data` is opaque here: base64, or a reference that Kestral resolves. */
+export interface HostImage {
+  mime_type: string;
+  data: string;
+}
+
 export interface HostMessage {
   role: "system" | "user" | "assistant" | "tool";
   content: string;
+  /** User messages only. */
+  images?: HostImage[];
   tool_calls?: HostToolCall[];
   tool_call_id?: string;
   name?: string;
@@ -45,7 +53,7 @@ export interface HostLlmResponse {
 }
 
 export type WorkerEvent =
-  | { type: "ready"; protocol_version: number }
+  | { type: "ready"; protocol_version: number; images: true }
   | { type: "llm-request"; request_id: string; call_id: string; model: string; messages: HostMessage[]; tools: HostTool[]; reasoning?: string }
   | { type: "tool-request"; request_id: string; tool_call_id: string; tool_name: string; arguments: Record<string, unknown> }
   | { type: "agent-event"; request_id: string; event: string; tool_call_id?: string; tool_name?: string }
@@ -61,6 +69,8 @@ export class ProtocolError extends Error {
     this.code = code;
   }
 }
+
+const MAX_IMAGE_DATA = 2 * 1024 * 1024;
 
 const object = (value: unknown, label: string): Record<string, unknown> => {
   if (typeof value !== "object" || value === null || Array.isArray(value)) throw new ProtocolError("invalid-command", `${label} must be an object`);
@@ -110,8 +120,19 @@ function validateMessage(value: unknown): HostMessage["role"] {
   const raw = object(value, "message");
   const role = string(raw.role, "message role", 16);
   text(raw.content, "message content");
-  if (role === "system" || role === "user") {
+  if (role === "system") {
     exactKeys(raw, ["role", "content"]);
+  } else if (role === "user") {
+    exactKeys(raw, ["role", "content", "images"]);
+    if (raw.images !== undefined) {
+      if (!Array.isArray(raw.images) || raw.images.length > 16) throw new ProtocolError("invalid-command", "user images must be an array of up to 16 images");
+      for (const value of raw.images) {
+        const image = object(value, "image");
+        exactKeys(image, ["mime_type", "data"]);
+        string(image.mime_type, "image mime_type", 64);
+        string(image.data, "image data", MAX_IMAGE_DATA);
+      }
+    }
   } else if (role === "assistant") {
     exactKeys(raw, ["role", "content", "tool_calls"]);
     if (raw.tool_calls !== undefined) {

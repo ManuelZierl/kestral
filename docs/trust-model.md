@@ -129,6 +129,42 @@ authority. A sandboxed app surface does not sandbox its backend.
   other apps, bridged tool servers or native backends that can reach the
   network do not, so a holder with only local model access can still pass
   local-only content to such a capability under its ordinary grant.
+- **Automatic recall:** before a reply, Chat may send the message and the last
+  exchange to a memory app. That needs the app's own setting, which is off by
+  default, and a standing permission of Chat or of the conversation's identity
+  for the exact namespace. Every call is a Run. Recalled text reaches the model as
+  supplemental context below the owner's message, is used for that message only,
+  and is stored with it. A cloud model receives it like the rest of the chat.
+- **Images in Chat:** only the owner attaches an image. The host decides its type
+  from the content, bounds its size, and stores it under its SHA-256. A message
+  refers to it by that hash, and so does everything an agent engine receives.
+  The host puts the bytes into the request of the granted `llm.generate`
+  call and only for images of the same conversation, so a worker can neither
+  read them nor name an image of another chat. The ledger records a hash of the
+  request, not the image. Images follow the message: a cloud model permission
+  sends them to that cloud provider. Text inside an image can try to instruct the
+  model like any other content; what the model may do is still limited by grants.
+- **Documents in Chat:** only the owner attaches a document. The host checks its
+  size and file name extension and hands the bytes to the document app the owner's
+  permission names, in a call
+  that states the file's SHA-256. It keeps the file with the chat. The ledger records that hash, not the content.
+  The host does not parse documents; the app does, and a hostile file meets
+  whatever isolation that app has. Its text reaches the model as supplemental
+  context for one message, so a document can try to instruct the model like any
+  other content. Models and agents are never offered these capabilities. Kestral
+  asks the app to delete the text with the chat, but cannot verify that it did.
+- **Files an app works with:** a tool that declares it can be given the files of a
+  chat by name. The model chooses the names. The host looks them up only in the
+  chat of the current turn, and only when Chat or that chat's identity is the
+  caller, so a model cannot name another chat and another app cannot ask for the
+  files. A permission for the tool therefore includes every file attached to a
+  chat that uses it. The Run records the names, not the content.
+- **Files an app creates:** the host checks name, type, count and size, stores each
+  file under its SHA-256, and records name and hash in the artifact, which has the
+  usual provenance. The caller learns names and sizes. Previews show only pictures
+  through an image element, which runs no scripts, and plain text; everything else
+  can only be downloaded. A created file can still be harmful once it is opened in
+  another program, like any download.
 - **Artifact snapshots:** handlers receive only a read-only snapshot resolver
   scoped to the exact artifact resource IDs authorized for that invocation.
   Query can list only metadata and provenance; read returns bounded content for
@@ -165,6 +201,19 @@ authority. A sandboxed app surface does not sandbox its backend.
   in the OS credential vault. They are resolved only for an explicit connect,
   marked sensitive in the HTTP client, applied to every request, and never
   copied into the kernel broker, frontend stores, config JSON, ledger, or logs.
+- **Tool server sign-ins:** tokens and the registered client live in the same
+  vault under the server's ID and never reach the frontend, an app, a Run, or
+  the ledger. The frontend sees the provider's address, the access, and the page
+  to open. A token is bound to one server address by a resource indicator and
+  goes to that address only; changing it or the authentication removes the token.
+  Metadata, redirects, and answers are untrusted: addresses must be HTTPS and,
+  for a server on the internet, public; the issuer and resource must match; PKCE
+  S256 is required; an answer counts once, for ten minutes, and only with the
+  random state of that sign-in. The return address of a remote client needs no
+  owner session, because the provider's redirect carries none, and accepts
+  nothing else. A sign-in is not authority inside Kestral: tools still need their
+  exact grants. It is authority at the provider, and Kestral's grants do not
+  narrow it there.
 - **Teardown:** uninstall revokes grants in both directions, closes surfaces,
   cancels active Runs, releases leases, and drops event inboxes. Reinstalling
   the same ID inherits no kernel authority by identity alone.
@@ -180,7 +229,8 @@ authority. A sandboxed app surface does not sandbox its backend.
 - **Microphone access:** only the Kestral shell can open the microphone, for
   Chat dictation. In the desktop app the host answers the webview's permission
   request itself on Windows and Linux: it allows one audio-only request from
-  the shell document within ten seconds of a **Dictate** press, refuses every
+  the shell document within ten seconds of pressing **Dictate**, or **Start** for a
+  voice conversation, refuses every
   other microphone request, and stores no permission. No second dialog appears,
   so the press is the consent; the shell is trusted to report it. A macOS build,
   which Kestral does not ship, has no such check. WebKitGTK remembers an allowed
@@ -188,6 +238,20 @@ authority. A sandboxed app surface does not sandbox its backend.
   again before then without another press. App frames have an opaque origin and
   an empty `allow` attribute, and the webviews refused them even while the
   shell's permission was armed. In a browser, the browser owns the permission.
+- **Voice conversation:** the microphone stays open from **Start** until the
+  conversation ends, which leaving the chat, hiding the window and a minute without
+  speech also do. Sound without speech is dropped in the page every few seconds.
+  Each utterance goes to the transcription app under Chat's permission for it, and
+  its text is sent without review as the owner's message, so a loudspeaker or
+  another person in the room can write messages too. They cannot approve anything:
+  approvals need a press in trusted chrome, and the microphone is off meanwhile.
+- **Reading aloud:** pressing **Read aloud** sends the text of that reply, in
+  parts, to the app that holds `speech.synthesize`, and a longer piece of the same
+  reply so that it can tell the language. The app's own setting decides where the
+  text goes from there. Only the owner's press starts it, or the start of a voice
+  conversation: Chat never offers the capability to a model or an agent. The audio
+  stays in the memory of the page until its part is over, and the Run keeps only
+  the input's and the result's digest.
 - **Chat message presenters:** a `message-presentation` surface renders
   app-authored content *in place of* the assistant answer. Kestral does not
   check that this content faithfully represents the answer: a presenter can
@@ -253,6 +317,11 @@ authority. A sandboxed app surface does not sandbox its backend.
   the original initiating app's grants. The agent worker has no kernel handle,
   credentials, or direct capability path. A callback that its agent stopped
   waiting for never starts, even if its approval prompt is answered later.
+- **Native agent actions:** an engine with its own tools can ask Kestral before
+  each one. The question is a child Run that needs the initiating app's grant
+  and, by default, your approval of the complete command and paths. Kestral
+  enforces its answer to the worker, not the engine's obedience: an unsandboxed
+  engine that acts without asking remains outside the grant boundary.
 - **Prompt transparency:** the host's Chat system prompt is assembled from a
   visible immutable protocol layer, assistant instructions, explicit skills,
   and optional runtime context. Skills are descriptive only; they never confer
@@ -441,12 +510,32 @@ step an agent requests inside a routine: the owner reviews its exact stored
 input, the answer covers that input once, and no answer means it never runs.
 The agent can propose further steps, but each needs its own permission.
 
+A notification about a routine is a hint, never a decision. The host writes its
+text from a fixed set, adds the routine's name only if the owner chose so, and
+never passes inputs, results or errors to the app. It links to
+`#/run/<run id>`. The link carries no credential: opening it needs an owner
+session, and it can at most open the trusted approval dialog. The app that sends
+learns when routines run and holds the addresses of the owner's browsers, with
+which it can send them any text and Kestral links. In a browser that was turned on,
+a service worker shows the message. It has no access to the session cookie, answers
+no page requests, caches nothing and accepts only links inside Kestral.
+
 No provider is selected in a fresh profile. An unconfigured `llm.generate`
 invocation fails visibly without reading a credential, starting the provider
 worker, probing local ports, or contacting a network endpoint. Chat translates
 that specific failure into fixed host-authored setup guidance. The invocation
 produces no provider-response artifact or provider metrics and is never recorded
 as a successful model call.
+
+Usage records hold time, model provider, model, calling app, Run, outcome, token
+counts, cost and duration of each `llm.generate` request, and which chat a Run belongs
+to. They hold no prompt, reply or credential, and no app can read them. A budget
+is checked by the LLM Provider before a request, so it covers every caller of
+`llm.generate`, including agents and routines. It is a cost control, not a security
+boundary: a request in progress is not cut off, requests at the same moment can pass
+together, unreported numbers are not counted, and a backend that contacts a provider
+by itself is not seen. Only the owner can change or lift a budget; no app has a
+capability for it.
 
 Provider text verbosity is separate from reasoning effort. The host exposes it
 only when the pinned adapter advertises and enforces the control for the selected
@@ -561,6 +650,18 @@ or cancelled Runs never become model-visible. Revocation, expiry, uninstall, or
 replacement makes stored text inert, and a later grant cannot revive it. This is
 the security boundary; the model is not asked to classify an untrusted block
 with trusted exceptions.
+
+Chats imported from another assistant are text without authority. The page takes
+the export apart without running or loading anything in it; the host accepts only
+messages of the person and the assistant, never system instructions or tool
+results, and adds no grant, Run or artifact. Their text does reach the model as
+history once the owner continues such a chat, like any earlier message.
+
+A summary of older messages is written by the model that answers, under the same
+grant and data scope, so it reaches no provider that would not have received the
+messages themselves. It is text without authority. Text inside the chat can still
+influence it, for example a quoted web page, and it then lasts longer than the
+message it came from. The owner can read and delete it under **Model context**.
 
 Authorized text is supplemental user-level input in a late, attributed message.
 The next visible user message wins conflicts. It cannot override the immutable

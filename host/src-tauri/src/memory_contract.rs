@@ -8,9 +8,40 @@ use app_host_kernel::{
 use serde_json::{json, Value};
 
 const MARKER: &str = "x-kestral-memory-v1";
+/// Names the app's own boolean setting that turns automatic recall on.
+const RECALL_SETTING: &str = "x-kestral-recall-setting";
+/// Chat calls this before it answers. It is never offered to a model.
+pub const RECALL: &str = "memory.recall";
+/// Together these let the owner attach documents to a Chat message. Only Chat
+/// calls them, for a file the owner chose.
+pub const DOCUMENT_ADD: &str = "document.add";
+pub const DOCUMENT_EXCERPTS: &str = "document.excerpts";
+pub const DOCUMENT_REMOVE: &str = "document.remove";
+
+/// Whether a capability of this name is for Chat itself and not for a model.
+pub fn only_for_chat(capability: &str) -> bool {
+    [RECALL, DOCUMENT_ADD, DOCUMENT_EXCERPTS, DOCUMENT_REMOVE].contains(&capability)
+}
 
 pub fn enabled(schema: &JsonObject) -> bool {
     schema.get(MARKER) == Some(&Value::Bool(true))
+}
+
+/// The setting that turns automatic recall on, for a capability that offers it.
+pub fn recall_setting<'a>(capability: &str, schema: &'a JsonObject) -> Option<&'a str> {
+    (capability == RECALL && enabled(schema))
+        .then(|| schema.get(RECALL_SETTING)?.as_str())
+        .flatten()
+}
+
+/// The namespaces a permission names.
+pub fn namespaces(scope: &DataScope) -> impl Iterator<Item = &str> {
+    let ids = match scope {
+        DataScope::Resources { resource_ids } => resource_ids.as_slice(),
+        DataScope::AllResources | DataScope::None => &[],
+    };
+    ids.iter()
+        .filter_map(|id| id.as_str().strip_prefix("memory-ns:"))
 }
 
 pub fn scope(tool: &str, input: &JsonObject) -> Option<DataScope> {
@@ -26,7 +57,8 @@ pub fn scope(tool: &str, input: &JsonObject) -> Option<DataScope> {
     let mut ids = vec![ResourceId::new(format!("memory-ns:{namespace}"))];
     match tool {
         "memory.put" => ids.push(ResourceId::new(input.get("artifact_id")?.as_str()?)),
-        "memory.query" | "memory.summarize" | "memory.delete" => (),
+        RECALL | DOCUMENT_ADD | DOCUMENT_EXCERPTS | DOCUMENT_REMOVE | "memory.query"
+        | "memory.summarize" | "memory.delete" => (),
         _ => return None,
     }
     DataScope::resources(ids).ok()

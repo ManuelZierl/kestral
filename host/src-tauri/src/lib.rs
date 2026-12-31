@@ -15,9 +15,11 @@
 #[cfg(all(feature = "dev-mcp", not(debug_assertions)))]
 compile_error!("the dev-mcp feature must not be enabled in production builds");
 
+mod agent_account;
 mod agent_worker;
 mod agent_worker_protocol;
 mod app_data;
+mod app_files;
 mod app_lifecycle;
 pub mod app_manager;
 mod approval_facts;
@@ -25,9 +27,13 @@ mod approval_inbox;
 mod artifacts_app;
 mod atomic_json;
 pub mod chat_app;
+mod chat_attachments;
+mod chat_documents;
+mod chat_import;
 pub mod chat_model_profiles;
 mod chat_operations;
 mod chat_runtime;
+mod chat_search;
 pub mod chat_store;
 mod chat_threads;
 mod chrome;
@@ -54,9 +60,11 @@ pub mod mcp_export;
 pub mod mcp_gateway;
 mod memory_contract;
 mod microphone;
+mod model_facts;
 mod node_worker;
 mod startup;
 use startup::Startup;
+mod owner_calls;
 mod permissions_app;
 mod portable;
 mod profile_migration;
@@ -65,10 +73,12 @@ pub mod package;
 pub(crate) mod profiles;
 mod provider_settings;
 pub mod publisher_trust;
+mod read_aloud;
 pub mod remote_api;
 mod remote_auth;
 mod routines;
 mod startup_grants;
+mod stored_files;
 mod surface_actions;
 mod surface_files;
 mod surface_state;
@@ -77,6 +87,7 @@ mod system_reset;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod test_app;
 mod tool_mapping;
+mod usage;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -92,7 +103,7 @@ use file_resources::{
     file_resource_grant_request, file_resource_registry_path, FileResourceGrantOperation,
     FileResourceRegistryService, FileResourceView, FileResourceWatcher, TrustedFileResourceView,
 };
-use mcp::{McpConnections, McpServerStatusView};
+use mcp::{sign_in::McpSignInRequest, McpConnections, McpServerStatusView};
 use mcp_gateway::{AuditLog, BearerProfileAuth, GatewayContext, RunningGateway};
 use serde::Serialize;
 use serde_json::Value;
@@ -152,11 +163,13 @@ pub(crate) struct Host {
     /// and startup see the whole Host.
     chat: Arc<chat_runtime::ChatHost>,
     routines: Arc<routines::RoutineHost>,
-    dictation: Arc<dictation::DictationHost>,
+    dictation: Arc<owner_calls::OwnerCalls>,
+    read_aloud: Arc<owner_calls::OwnerCalls>,
     pub(crate) identities: Arc<identities::IdentityHost>,
     lifecycle: Arc<app_lifecycle::LifecycleHost>,
     kernel: Arc<Mutex<Kernel>>,
     config: Arc<Mutex<HostConfigService>>,
+    usage: Arc<usage::UsageStore>,
     chat_store: Arc<Mutex<ChatStore>>,
     chat_operations: Arc<chat_operations::ChatOperations>,
     microphone: Arc<microphone::MicrophoneGate>,
@@ -168,6 +181,7 @@ pub(crate) struct Host {
     permission_memory: Arc<startup_grants::PermissionMemory>,
     mcp_export_transition: tauri::async_runtime::Mutex<()>,
     mcp_connections: Arc<McpConnections>,
+    mcp_sign_ins: Arc<mcp::sign_in::McpSignIns>,
     mcp_gateway: Mutex<Option<RunningGateway>>,
     /// Shared MCP-gateway audit log. Owned by the Host (not the transient
     /// running gateway) so its in-memory recent-activity window survives
@@ -231,6 +245,10 @@ struct SendChatMessageResult {
 enum ChatStreamEventKind {
     LlmStreamStart,
     LlmStreamDelta,
+    /// The model waits for an app; `content` is the app's ID.
+    AppCall,
+    /// Earlier messages are being summarized before the reply starts.
+    Summarizing,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -338,6 +356,50 @@ async fn set_routine_paused(host: HostState<'_>, id: String, paused: bool) -> Re
 async fn test_routine(host: HostState<'_>, id: String) -> Result<(), String> {
     let host = host.routines.clone();
     routines::blocking(move || routines::test(&host, &id)).await
+}
+
+#[tauri::command]
+async fn list_notice_channels(
+    host: HostState<'_>,
+) -> Result<Vec<routines::notices::NoticeChannel>, String> {
+    let host = host.routines.clone();
+    routines::blocking(move || routines::notices::channels(&host)).await
+}
+
+#[tauri::command]
+async fn send_test_notice(host: HostState<'_>, app_id: AppId) -> Result<String, String> {
+    let host = host.routines.clone();
+    routines::blocking(move || routines::notices::test(&host, app_id)).await
+}
+
+#[tauri::command]
+async fn get_push_status(
+    host: HostState<'_>,
+    app_id: AppId,
+) -> Result<routines::notices::PushStatus, String> {
+    let host = host.routines.clone();
+    routines::blocking(move || routines::notices::push_status(&host, app_id)).await
+}
+
+#[tauri::command]
+async fn add_push_device(
+    host: HostState<'_>,
+    app_id: AppId,
+    name: String,
+    subscription: routines::notices::PushSubscription,
+) -> Result<routines::notices::PushStatus, String> {
+    let host = host.routines.clone();
+    routines::blocking(move || routines::notices::add_push(&host, app_id, name, subscription)).await
+}
+
+#[tauri::command]
+async fn remove_push_device(
+    host: HostState<'_>,
+    app_id: AppId,
+    id: String,
+) -> Result<routines::notices::PushStatus, String> {
+    let host = host.routines.clone();
+    routines::blocking(move || routines::notices::remove_push(&host, app_id, id)).await
 }
 
 #[tauri::command]
@@ -1238,22 +1300,55 @@ async fn set_artifact_retention(
     kind: String,
     days: Option<u32>,
 ) -> Result<(), String> {
+    let files = host.surface_files.clone();
     with_kernel_blocking(host.kernel.clone(), move |kernel| {
         kernel
             .apply_artifact_retention(Some((kind, days)))
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        collect_artifact_files(&files, kernel);
+        Ok(())
     })
     .await
 }
 
 #[tauri::command]
 async fn purge_artifact(host: HostState<'_>, artifact_id: ArtifactId) -> Result<Artifact, String> {
+    let files = host.surface_files.clone();
     with_kernel_blocking(host.kernel.clone(), move |kernel| {
-        kernel
+        let purged = kernel
             .purge_artifact(&artifact_id)
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        collect_artifact_files(&files, kernel);
+        Ok(purged)
     })
     .await
+}
+
+/// A failure only delays this to the next change or start.
+fn collect_artifact_files(files: &surface_files::SurfaceFiles, kernel: &Kernel) {
+    if let Err(error) = files.app_files.collect(kernel) {
+        eprintln!("could not delete the files of removed artifacts: {error}");
+    }
+}
+
+/// One file an app created, for a preview or a download.
+#[tauri::command]
+async fn get_artifact_file(
+    host: HostState<'_>,
+    artifact_id: ArtifactId,
+    sha256: String,
+) -> Result<app_files::ArtifactFileContent, String> {
+    let artifact = with_kernel_blocking(host.kernel.clone(), move |kernel| {
+        kernel
+            .artifact(&artifact_id)
+            .cloned()
+            .map_err(|error| error.to_string())
+    })
+    .await?;
+    let files = host.surface_files.clone();
+    tauri::async_runtime::spawn_blocking(move || files.app_files.read(&artifact, &sha256))
+        .await
+        .map_err(|error| format!("file task failed: {error}"))?
 }
 
 #[tauri::command]
@@ -1482,12 +1577,12 @@ async fn submit_permission_proposal(
 
 #[tauri::command]
 fn list_mcp_servers(host: HostState<'_>) -> Result<Vec<McpServerStatusView>, String> {
-    let config = host
+    let servers = host
         .config
         .lock()
-        .map_err(|_| "config lock poisoned".to_string())?;
-    config
-        .list_mcp_servers()
+        .map_err(|_| "config lock poisoned".to_string())?
+        .list_mcp_servers();
+    servers
         .into_iter()
         .map(|server| {
             Ok(McpServerStatusView {
@@ -1497,6 +1592,7 @@ fn list_mcp_servers(host: HostState<'_>) -> Result<Vec<McpServerStatusView>, Str
                     .try_lock()
                     .ok()
                     .and_then(|kernel| mcp::tool_access(&kernel, &server.id)),
+                sign_in: host.mcp_sign_ins.status(&server.id, &server.transport),
                 id: server.id,
                 display_name: server.display_name,
                 transport: server.transport,
@@ -1511,15 +1607,20 @@ fn upsert_mcp_server(
     server: McpServerConfigView,
 ) -> Result<McpServerConfigView, String> {
     let _reservation = host.mcp_connections.reserve(&server.id)?;
+    let leaving = host.mcp_sign_ins.leaving(&server.id);
     let mut config = host
         .config
         .lock()
         .map_err(|_| "config lock poisoned".to_string())?;
     let previous = config.mcp_server(&server.id);
     let saved = config.upsert_mcp_server(server)?;
+    drop(config);
     // A different command or address is a different server: whatever another
     // app could do with the old one is not offered for it.
     if previous.is_some_and(|previous| previous.transport != saved.transport) {
+        if let Some(leaving) = leaving {
+            host.mcp_sign_ins.forget(leaving);
+        }
         mcp::remembered_access::forget(host.paths.root(), &saved.id)?;
     }
     Ok(saved)
@@ -1528,10 +1629,14 @@ fn upsert_mcp_server(
 #[tauri::command]
 fn delete_mcp_server(host: HostState<'_>, server_id: String) -> Result<(), String> {
     let _reservation = host.mcp_connections.reserve(&server_id)?;
+    let leaving = host.mcp_sign_ins.leaving(&server_id);
     host.config
         .lock()
         .map_err(|_| "config lock poisoned".to_string())?
         .delete_mcp_server(&server_id)?;
+    if let Some(leaving) = leaving {
+        host.mcp_sign_ins.forget(leaving);
+    }
     mcp::remembered_access::forget(host.paths.root(), &server_id)
 }
 
@@ -1565,6 +1670,43 @@ fn has_mcp_http_auth_secret(host: HostState<'_>, server_id: String) -> Result<bo
         .has_mcp_http_auth_secret(&server_id)
 }
 
+/// Find out where to sign in. The page opens only when the owner asks for it.
+/// Allowed while the server is connected: its tools then use the new sign-in.
+#[tauri::command]
+async fn start_mcp_sign_in(
+    host: HostState<'_>,
+    server_id: String,
+) -> Result<McpSignInRequest, String> {
+    let sign_ins = host.mcp_sign_ins.clone();
+    tauri::async_runtime::spawn_blocking(move || sign_ins.start(&server_id))
+        .await
+        .map_err(|error| format!("MCP sign-in task failed: {error}"))?
+}
+
+#[tauri::command]
+fn cancel_mcp_sign_in(host: HostState<'_>, server_id: String) {
+    host.mcp_sign_ins.cancel(&server_id);
+}
+
+/// Returns whether the provider confirmed that the access is over.
+#[tauri::command]
+async fn sign_out_mcp_server(host: HostState<'_>, server_id: String) -> Result<bool, String> {
+    let reservation = host.mcp_connections.reserve(&server_id)?;
+    let sign_ins = host.mcp_sign_ins.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _reservation = reservation;
+        sign_ins.sign_out(&server_id)
+    })
+    .await
+    .map_err(|error| format!("MCP sign-out task failed: {error}"))?
+}
+
+/// What the owner enters at a provider to get a client ID for Kestral.
+#[tauri::command]
+fn get_mcp_sign_in_return_address(host: HostState<'_>) -> String {
+    host.mcp_sign_ins.return_address()
+}
+
 #[tauri::command]
 async fn connect_mcp_server(
     host: HostState<'_>,
@@ -1575,6 +1717,7 @@ async fn connect_mcp_server(
         host.kernel.clone(),
         host.config.clone(),
         host.mcp_connections.clone(),
+        host.mcp_sign_ins.clone(),
         host.paths.root().to_path_buf(),
         server_id,
         allow_unsafe_stdio,
@@ -1728,6 +1871,54 @@ fn list_chat_threads(host: HostState<'_>) -> Result<Vec<ChatThreadSummary>, Stri
 }
 
 #[tauri::command]
+fn put_chat_import_part(
+    host: HostState<'_>,
+    part: chat_import::ChatImportPart,
+) -> Result<(), String> {
+    host.chat
+        .chat_imports
+        .append(part, std::time::Instant::now())
+}
+
+#[tauri::command]
+async fn finish_chat_import(
+    host: HostState<'_>,
+    request: chat_import::ChatImportRequest,
+) -> Result<chat_import::ChatImportResult, String> {
+    chat_import::finish(&host.chat, request).await
+}
+
+#[tauri::command]
+fn list_chat_imports(host: HostState<'_>) -> Result<Vec<chat_import::ChatImportView>, String> {
+    host.chat.store().map(|store| chat_import::list(&store))
+}
+
+/// Delete the chats of one import, except those continued since.
+#[tauri::command]
+async fn undo_chat_import(
+    host: HostState<'_>,
+    import_id: String,
+) -> Result<chat_import::ChatImportUndone, String> {
+    chat_import::undo(&host.chat, import_id).await
+}
+
+#[tauri::command]
+async fn search_chats(
+    host: HostState<'_>,
+    search: chat_search::ChatSearch,
+) -> Result<chat_search::ChatSearchPage, String> {
+    let store = host.chat_store.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = store
+            .lock()
+            .map_err(|_| "chat store lock poisoned".to_string())?;
+        chat_search::search(store.threads(), &search)
+    })
+    .await
+    .map_err(|error| format!("the search stopped: {error}"))?
+}
+
+#[tauri::command]
 fn get_chat_thread(host: HostState<'_>, thread_id: String) -> Result<ChatThread, String> {
     host.chat_operations
         .read_thread(&host.chat_store, &thread_id)
@@ -1819,6 +2010,170 @@ async fn delete_chat_thread(host: HostState<'_>, thread_id: String) -> Result<()
     chat_threads::delete_thread(&host.chat, thread_id).await
 }
 
+/// Upload one part of an image for the message being written.
+#[tauri::command]
+async fn put_chat_image_part(
+    host: HostState<'_>,
+    thread_id: String,
+    upload_id: String,
+    part: chat_attachments::ChatImagePart,
+) -> Result<chat_attachments::ChatImageUpload, String> {
+    chat_attachments::put_image_part(&host.chat, thread_id, upload_id, part).await
+}
+
+#[tauri::command]
+fn cancel_chat_image_upload(host: HostState<'_>, upload_id: String) {
+    chat_attachments::cancel_upload(&host.chat, &upload_id);
+}
+
+#[tauri::command]
+async fn remove_chat_attachment(
+    host: HostState<'_>,
+    thread_id: String,
+    sha256: String,
+) -> Result<ChatThread, String> {
+    chat_attachments::remove(&host.chat, thread_id, sha256).await
+}
+
+#[tauri::command]
+async fn restore_chat_attachments(
+    host: HostState<'_>,
+    thread_id: String,
+    message_id: String,
+) -> Result<ChatThread, String> {
+    chat_attachments::restore(&host.chat, thread_id, message_id).await
+}
+
+#[tauri::command]
+async fn get_chat_attachment(
+    host: HostState<'_>,
+    thread_id: String,
+    sha256: String,
+) -> Result<chat_attachments::ChatAttachmentContent, String> {
+    chat_attachments::read(&host.chat, thread_id, sha256).await
+}
+
+/// Hand over one part of a document. Returns the bytes received so far.
+#[tauri::command]
+fn put_chat_document_part(
+    host: HostState<'_>,
+    thread_id: String,
+    upload_id: String,
+    part: chat_documents::ChatDocumentPart,
+) -> Result<usize, String> {
+    chat_documents::put_part(&host.chat, &thread_id, &upload_id, &part)
+}
+
+/// Let the app that reads documents add a complete upload to the draft.
+#[tauri::command]
+async fn add_chat_document(
+    host: HostState<'_>,
+    thread_id: String,
+    upload_id: String,
+) -> Result<ChatThread, String> {
+    chat_documents::add(&host.chat, thread_id, upload_id).await
+}
+
+#[tauri::command]
+fn get_chat_document_progress(
+    host: HostState<'_>,
+    upload_id: String,
+) -> Option<chat_documents::ChatDocumentProgress> {
+    host.surface_files.documents.progress(&upload_id)
+}
+
+#[tauri::command]
+fn cancel_chat_document(host: HostState<'_>, upload_id: String) {
+    host.surface_files.documents.cancel(&upload_id);
+}
+
+#[tauri::command]
+async fn get_chat_document_app(
+    host: HostState<'_>,
+    thread_id: String,
+    name: String,
+) -> Result<Option<chat_documents::ChatDocumentApp>, String> {
+    chat_documents::app_for(&host.chat, &thread_id, &name).await
+}
+
+/// How much of the conversation the next request of a thread carries.
+#[tauri::command]
+async fn get_chat_context(
+    host: HostState<'_>,
+    thread_id: String,
+) -> Result<chat_runtime::long_chats::ChatContextView, String> {
+    chat_runtime::long_chats::view(&host.chat, thread_id).await
+}
+
+/// Every configured model provider with who pays for it.
+fn usage_profiles(host: &Host) -> Result<Vec<usage::UsageProfile>, String> {
+    let config = host
+        .config
+        .lock()
+        .map_err(|_| "config lock poisoned".to_string())?;
+    config
+        .list_connector_configs()
+        .iter()
+        .map(|connector| {
+            let profile = config.llm_profile(&connector.id)?;
+            Ok(usage::UsageProfile {
+                billing: usage::Billing::of(profile.kind, profile.egress_zone),
+                id: profile.connector_id,
+            })
+        })
+        .collect()
+}
+
+#[tauri::command]
+fn get_usage(host: HostState<'_>, range: usage::UsageRange) -> Result<usage::UsageReport, String> {
+    usage::report(&host.usage, usage_profiles(&host)?, range, usage::now().1)
+}
+
+#[tauri::command]
+fn get_usage_export(
+    host: HostState<'_>,
+    from: chrono::NaiveDate,
+    to: chrono::NaiveDate,
+) -> Result<String, String> {
+    Ok(usage::csv(&host.usage.records(from, to)?))
+}
+
+#[tauri::command]
+fn clear_usage(host: HostState<'_>) -> Result<(), String> {
+    host.usage.clear()
+}
+
+#[tauri::command]
+fn set_usage_budget(
+    host: HostState<'_>,
+    profile: String,
+    budget: Option<usage::UsageBudget>,
+) -> Result<(), String> {
+    host.usage.set_budget(&profile, budget)
+}
+
+#[tauri::command]
+fn allow_usage_over_budget(host: HostState<'_>, profile: String) -> Result<(), String> {
+    host.usage.allow_over_budget(&profile, usage::now().1)
+}
+
+#[tauri::command]
+async fn change_chat_history(
+    host: HostState<'_>,
+    thread_id: String,
+    change: chat_runtime::long_chats::ChatHistoryChange,
+) -> Result<ChatThread, String> {
+    chat_runtime::long_chats::change(&host.chat, thread_id, change).await
+}
+
+#[tauri::command]
+async fn get_chat_image_input(
+    host: HostState<'_>,
+    thread_id: String,
+) -> Result<model_facts::ChatImageInput, String> {
+    model_facts::image_input(&host.chat, thread_id).await
+}
+
 /// Called by the desktop shell when the owner presses Dictate, right before it
 /// opens the microphone. Browser clients ask their own browser instead.
 #[tauri::command]
@@ -1835,7 +2190,7 @@ async fn transcribe_chat_audio(
 ) -> Result<String, String> {
     let host = host.dictation.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        dictation::transcribe(host, provider, request_id, recording)
+        dictation::transcribe(&host, provider, request_id, recording)
     })
     .await
     .map_err(|error| format!("Transcription task failed: {error}"))?
@@ -1845,7 +2200,31 @@ async fn transcribe_chat_audio(
 async fn cancel_chat_audio(host: HostState<'_>, request_id: String) -> Result<(), String> {
     let owner = host.dictation.clone();
     with_kernel_blocking(host.kernel.clone(), move |kernel| {
-        dictation::cancel(&owner, kernel, &request_id)
+        owner.cancel(kernel, &request_id)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn synthesize_chat_speech(
+    host: HostState<'_>,
+    provider: AppId,
+    request_id: String,
+    part: read_aloud::SpeechPart,
+) -> Result<read_aloud::SpeechAudio, String> {
+    let calls = host.read_aloud.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        read_aloud::synthesize(&calls, provider, request_id, part)
+    })
+    .await
+    .map_err(|error| format!("Reading aloud failed: {error}"))?
+}
+
+#[tauri::command]
+async fn cancel_chat_speech(host: HostState<'_>, request_id: String) -> Result<(), String> {
+    let calls = host.read_aloud.clone();
+    with_kernel_blocking(host.kernel.clone(), move |kernel| {
+        calls.cancel(kernel, &request_id)
     })
     .await
 }
@@ -2352,6 +2731,7 @@ fn build_host_with_lock(
         paths.profile_id().to_string(),
     )?;
     let chat_store = ChatStore::new(paths.chat_store_path().to_path_buf())?;
+    let usage = Arc::new(usage::UsageStore::open(paths.root())?);
     let identities = identities::Store::open(paths.root().join("identities.json"))?;
     let file_resources = Arc::new(Mutex::new(FileResourceRegistryService::new(
         file_resource_registry_path(paths.root()).to_path_buf(),
@@ -2426,7 +2806,22 @@ fn build_host_with_lock(
             .map_err(|_| "file resource registry lock poisoned".to_string())?
             .reconcile_with_kernel(&mut kernel_guard)?;
     }
+    let files = stored_files::StoredFiles::new(paths.root());
+    if let Err(error) = files.collect(|| Ok(chat_store.attached_files())) {
+        eprintln!("could not delete unused stored files: {error}");
+    }
     let chat_store = Arc::new(Mutex::new(chat_store));
+    surface_files.app_files.connect(
+        chat_store.clone(),
+        files.clone(),
+        stored_files::StoredFiles::of_artifacts(paths.root()),
+    );
+    collect_artifact_files(
+        &surface_files,
+        &*kernel
+            .lock()
+            .map_err(|_| "kernel lock poisoned".to_string())?,
+    );
     let identity_store = Arc::new(Mutex::new(identities));
     let chat_operations = Arc::<chat_operations::ChatOperations>::default();
     let app_manager = Arc::new(Mutex::new(app_manager));
@@ -2450,6 +2845,7 @@ fn build_host_with_lock(
         identities: identity_store.clone(),
         permission_memory: permission_memory.clone(),
         approval_sources,
+        notice_calls: owner_calls::OwnerCalls::new(kernel.clone(), routines::notices::holder(), 8),
     });
     Ok(Arc::new(Host {
         chat: Arc::new(chat_runtime::ChatHost {
@@ -2460,12 +2856,24 @@ fn build_host_with_lock(
             chat_operations: chat_operations.clone(),
             file_resources: file_resources.clone(),
             identities: identity_store,
+            files,
+            image_uploads: Default::default(),
+            chat_imports: Default::default(),
+            known_models: Default::default(),
+            app_files: surface_files.clone(),
+            usage: usage.clone(),
         }),
         routines: routines.clone(),
-        dictation: Arc::new(dictation::DictationHost {
-            kernel: kernel.clone(),
-            active: Mutex::new(None),
-        }),
+        dictation: Arc::new(owner_calls::OwnerCalls::new(
+            kernel.clone(),
+            chat_app::chat_app_id(),
+            1,
+        )),
+        read_aloud: Arc::new(owner_calls::OwnerCalls::new(
+            kernel.clone(),
+            chat_app::chat_app_id(),
+            read_aloud::MAX_PARTS,
+        )),
         lifecycle: Arc::new(app_lifecycle::LifecycleHost {
             kernel: kernel.clone(),
             kernel_invoker,
@@ -2480,7 +2888,9 @@ fn build_host_with_lock(
         }),
         identities,
         kernel,
+        mcp_sign_ins: Arc::new(mcp::sign_in::McpSignIns::new(config.clone())),
         config,
+        usage,
         chat_store,
         chat_operations,
         microphone: Arc::default(),
@@ -2649,6 +3059,11 @@ pub fn run() {
             create_routine,
             set_routine_paused,
             test_routine,
+            list_notice_channels,
+            send_test_notice,
+            get_push_status,
+            add_push_device,
+            remove_push_device,
             list_routine_approvals,
             update_routine,
             delete_routine,
@@ -2656,6 +3071,10 @@ pub fn run() {
             resolve_routine_approval,
             attach_chat_artifact,
             clear_secret,
+            start_mcp_sign_in,
+            cancel_mcp_sign_in,
+            sign_out_mcp_server,
+            get_mcp_sign_in_return_address,
             connect_mcp_server,
             cancel_mcp_connect,
             create_chat_thread,
@@ -2669,7 +3088,27 @@ pub fn run() {
             cancel_chat_message,
             arm_microphone_capture,
             transcribe_chat_audio,
+            put_chat_image_part,
+            cancel_chat_image_upload,
+            remove_chat_attachment,
+            restore_chat_attachments,
+            get_chat_attachment,
+            get_chat_image_input,
+            get_chat_context,
+            change_chat_history,
+            get_usage,
+            get_usage_export,
+            clear_usage,
+            set_usage_budget,
+            allow_usage_over_budget,
+            put_chat_document_part,
+            add_chat_document,
+            get_chat_document_progress,
+            cancel_chat_document,
+            get_chat_document_app,
             cancel_chat_audio,
+            synthesize_chat_speech,
+            cancel_chat_speech,
             cancel_llm_oauth,
             cancel_surface_action,
             compare_and_update_app_config,
@@ -2711,6 +3150,11 @@ pub fn run() {
             list_apps,
             list_trusted_notices,
             list_chat_threads,
+            search_chats,
+            put_chat_import_part,
+            finish_chat_import,
+            list_chat_imports,
+            undo_chat_import,
             list_connector_configs,
             list_grants,
             list_mcp_servers,
@@ -2718,6 +3162,7 @@ pub fn run() {
             ledger_records,
             list_artifacts,
             purge_artifact,
+            get_artifact_file,
             artifact_retention,
             set_artifact_retention,
             list_app_artifacts,

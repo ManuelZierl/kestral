@@ -14,7 +14,9 @@ export function toPiContext(messages: HostMessage[], tools: HostTool[] | undefin
     const timestamp = index;
     if (message.role === "system") return;
     if (message.role === "user") {
-      converted.push({ role: "user", content: message.content, timestamp });
+      const images = message.images?.map((image) => ({ type: "image" as const, data: image.data, mimeType: image.mime_type })) ?? [];
+      const text = message.content ? [{ type: "text" as const, text: message.content }] : [];
+      converted.push({ role: "user", content: images.length ? [...images, ...text] : message.content, timestamp });
       return;
     }
     if (message.role === "tool") {
@@ -55,7 +57,7 @@ export function mapStopReason(reason: AssistantMessage["stopReason"]): string {
   }
 }
 
-export function toHostResponse(message: AssistantMessage): HostLlmResponse {
+export function toHostResponse(message: AssistantMessage, priced: boolean): HostLlmResponse {
   const content = message.content.filter((part) => part.type === "text").map((part) => part.text).join("");
   const reasoning = message.content.filter((part) => part.type === "thinking").map((part) => part.thinking).join("");
   const tool_calls = message.content.filter((part) => part.type === "toolCall").map((part): HostToolCall => ({ id: part.id, type: "function", function: { name: part.name, arguments: JSON.stringify(part.arguments) } }));
@@ -63,14 +65,15 @@ export function toHostResponse(message: AssistantMessage): HostLlmResponse {
   return {
     message: { role: "assistant", content, ...(tool_calls.length ? { tool_calls } : {}) },
     ...(reasoning ? { reasoning } : {}),
-    usage: {
+    // pi-ai starts at zero, so zero means that the provider said nothing.
+    ...(usage.totalTokens > 0 ? { usage: {
       prompt_tokens: usage.input + usage.cacheRead + usage.cacheWrite,
       completion_tokens: usage.output,
       total_tokens: usage.totalTokens,
       cache_read_tokens: usage.cacheRead,
       cache_write_tokens: usage.cacheWrite,
-      ...(Number.isFinite(usage.cost.total) ? { cost: usage.cost.total } : {}),
-    },
+      ...(priced && Number.isFinite(usage.cost.total) ? { cost: usage.cost.total } : {}),
+    } } : {}),
     finish_reason: mapStopReason(message.stopReason),
   };
 }

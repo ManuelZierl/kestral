@@ -10,6 +10,19 @@ import {
   resolveHostResourceUrl,
 } from "$lib/hostTransport";
 import type {
+  ChatAttachment,
+  ArtifactFileContent,
+  ChatAttachmentContent,
+  ChatDocumentApp,
+  ChatDocumentPart,
+  ChatDocumentProgress,
+  ChatSearch,
+  ChatSearchPage,
+  SpeechAudio,
+  ChatImageInput,
+  ChatImagePart,
+  ChatImageUpload,
+  ChatRecallReceipt,
   FileReadFacts,
   GrantEditorRequest,
   ManagedAppTransitionRequest,
@@ -19,6 +32,29 @@ import type {
   SurfaceFileRequest,
   SurfaceFileResource,
   SurfaceFileStatus,
+  ChatImportOmissions,
+  ChatImportOrigin,
+  ChatImportPart,
+  ChatImportRequest,
+  ChatImportResult,
+  ChatImportSource,
+  ChatImportUndone,
+  ChatImportView,
+  ChatContextView,
+  ChatHistoryChange,
+  ChatHistoryReceipt,
+  ChatHistoryState,
+  LongChats,
+  Billing,
+  UsageBudget,
+  UsageBudgetView,
+  UsageRange,
+  UsageReport,
+  UsageRow,
+  UsageSums,
+  ChatMessageOrigin,
+  McpSignInRequest,
+  McpSignInStatus,
 } from "./hostContract";
 
 // Bundled app adapters may use the same typed host transport without
@@ -28,6 +64,15 @@ export { invoke };
 // The compiler compares the types below with `hostContract.ts`, which is
 // generated from Rust. New types need no copy here; re-export them like these.
 export type {
+  ChatAttachment,
+  ChatDocumentProgress,
+  SpeechAudio,
+  ChatImageInput,
+  ChatRecallReceipt,
+  ChatSearch,
+  ChatSearchIdentity,
+  ChatSearchMatch,
+  ChatSearchPage,
   FileReadFacts,
   GrantEditorRequest,
   ManagedAppTransitionRequest,
@@ -42,6 +87,29 @@ export type {
   SurfaceFileRequest,
   SurfaceFileResource,
   SurfaceFileStatus,
+  ChatImportOmissions,
+  ChatImportOrigin,
+  ChatImportPart,
+  ChatImportRequest,
+  ChatImportResult,
+  ChatImportSource,
+  ChatImportUndone,
+  ChatImportView,
+  ChatContextView,
+  ChatHistoryChange,
+  ChatHistoryReceipt,
+  ChatHistoryState,
+  LongChats,
+  Billing,
+  UsageBudget,
+  UsageBudgetView,
+  UsageRange,
+  UsageReport,
+  UsageRow,
+  UsageSums,
+  ChatMessageOrigin,
+  McpSignInRequest,
+  McpSignInStatus,
 } from "./hostContract";
 
 export type JsonValue =
@@ -309,7 +377,8 @@ export type McpTransportConfig =
 
 export type McpHttpAuthentication =
   | { kind: "none" }
-  | { kind: "static-header"; header_name: string; value_prefix: string };
+  | { kind: "static-header"; header_name: string; value_prefix: string }
+  | { kind: "oauth"; client_id: string | null };
 
 export interface McpServerConfig {
   display_name: string;
@@ -359,6 +428,8 @@ export interface McpServerStatusView extends McpServerConfigView {
   connected: boolean;
   /** For a connected server: how many of its tools its app may still use. */
   access?: { tools: number; allowed: number } | null;
+  /** Only for a server the owner signs in to. */
+  sign_in?: McpSignInStatus | null;
 }
 
 export type ConnectorKind =
@@ -1264,6 +1335,7 @@ export interface ChatMessageView {
   reasoning?: string | null;
   run_id: string | null;
   artifact_ids: string[];
+  attachments?: ChatAttachment[];
   status: ChatMessageStatus | null;
   /** Client idempotency key; present on user messages sent by this UI. */
   client_request_id?: string | null;
@@ -1274,6 +1346,8 @@ export interface ChatMessageView {
    * only while a message is still pending.
    */
   completed_at: string | null;
+  /** Set for a message written in another assistant. */
+  imported?: ChatMessageOrigin;
 }
 
 export interface ChatThread {
@@ -1283,9 +1357,15 @@ export interface ChatThread {
   title: string;
   created_at: string;
   updated_at: string;
+  /** Set for a thread taken over from another assistant. */
+  imported?: ChatImportOrigin;
+  /** Left out while the owner changed nothing and no summary exists. */
+  history?: ChatHistoryState;
   messages: ChatMessageView[];
   prompt_receipts?: Record<string, ChatCompositionReceipt>;
   contributions?: ChatContribution[];
+  /** Attached to the message being written. */
+  draft_attachments?: ChatAttachment[];
   injected_contexts: ChatInjectedContext[];
   injected_context_tombstones?: { source_app_id: string; item_id: string; revision: number }[];
   assistant_profile_ref?: string | null;
@@ -1378,6 +1458,8 @@ export interface ChatCompositionReceipt {
   system_prompt: string;
   layers: { id: string; kind: string; title: string; source: string | null; content: string }[];
   injected_context: ChatInjectedContextReceipt | null;
+  history?: ChatHistoryReceipt;
+  recalls?: ChatRecallReceipt[];
 }
 
 export interface ChatInjectedContext {
@@ -1514,7 +1596,8 @@ export interface SendChatMessageResult {
 }
 
 export interface ChatStreamEvent {
-  kind: "llm-stream-start" | "llm-stream-delta";
+  /** `app-call`: the model waits for the app whose ID is the content. */
+  kind: "llm-stream-start" | "llm-stream-delta" | "app-call" | "summarizing";
   content: string;
   reasoning: string;
 }
@@ -1532,6 +1615,11 @@ export const importPortableProfile = (archivePath: string, target: PortableImpor
   invoke<PortableImportResult>("import_portable_profile", { archivePath, target });
 export const getPortableRecoveryStatus = () =>
   invoke<PortableRecoveryStatus | null>("get_portable_recovery_status");
+export const putChatImportPart = (part: ChatImportPart) => invoke<void>("put_chat_import_part", { part });
+export const finishChatImport = (request: ChatImportRequest) => invoke<ChatImportResult>("finish_chat_import", { request });
+export const listChatImports = () => invoke<ChatImportView[]>("list_chat_imports");
+export const undoChatImport = (importId: string) => invoke<ChatImportUndone>("undo_chat_import", { importId });
+export const searchChats = (search: ChatSearch) => invoke<ChatSearchPage>("search_chats", { search });
 export const listChatThreads = () => invoke<ChatThreadSummary[]>("list_chat_threads");
 export const listIdentities = () => invoke<Identity[]>("list_identities");
 export const getThreadIdentity = (threadId: string) =>
@@ -1583,17 +1671,56 @@ export const sendChatMessage = (
   onStream,
 );
 export type ChatRequestStatus =
-  | { state: "running"; text: string; reasoning: string }
+  | { state: "running"; text: string; reasoning: string; working_app: string | null; summarizing: boolean }
   | { state: "completed" }
   | { state: "interrupted" }
   | { state: "unknown" };
 /// Reads what the host knows about a send. Never starts or repeats one.
 export const getChatRequestStatus = (threadId: string, requestId: string) =>
   invoke<ChatRequestStatus>("get_chat_request_status", { threadId, requestId });
+export const putChatImagePart = (threadId: string, uploadId: string, part: ChatImagePart) =>
+  invoke<ChatImageUpload>("put_chat_image_part", { threadId, uploadId, part });
+export const cancelChatImageUpload = (uploadId: string) =>
+  invoke<void>("cancel_chat_image_upload", { uploadId });
+export const removeChatAttachment = (threadId: string, sha256: string) =>
+  invoke<ChatThread>("remove_chat_attachment", { threadId, sha256 });
+export const restoreChatAttachments = (threadId: string, messageId: string) =>
+  invoke<ChatThread>("restore_chat_attachments", { threadId, messageId });
+export const getChatAttachment = (threadId: string, sha256: string) =>
+  invoke<ChatAttachmentContent>("get_chat_attachment", { threadId, sha256 });
+export const putChatDocumentPart = (threadId: string, uploadId: string, part: ChatDocumentPart) =>
+  invoke<number>("put_chat_document_part", { threadId, uploadId, part });
+/** Resolves once an app has read the whole document. */
+export const addChatDocument = (threadId: string, uploadId: string) =>
+  invoke<ChatThread>("add_chat_document", { threadId, uploadId });
+export const getChatDocumentProgress = (uploadId: string) =>
+  invoke<ChatDocumentProgress | null>("get_chat_document_progress", { uploadId });
+export const cancelChatDocument = (uploadId: string) =>
+  invoke<void>("cancel_chat_document", { uploadId });
+/** The app that a file with this name would go to. */
+export const getChatDocumentApp = (threadId: string, name: string) =>
+  invoke<ChatDocumentApp | null>("get_chat_document_app", { threadId, name });
+export const getChatContext = (threadId: string) =>
+  invoke<ChatContextView>("get_chat_context", { threadId });
+export const changeChatHistory = (threadId: string, change: ChatHistoryChange) =>
+  invoke<ChatThread>("change_chat_history", { threadId, change });
+export const getUsage = (range: UsageRange) => invoke<UsageReport>("get_usage", { range });
+export const exportUsage = (from: string, to: string) => invoke<string>("get_usage_export", { from, to });
+export const clearUsage = () => invoke<void>("clear_usage");
+/** Null removes the budget. */
+export const setUsageBudget = (profile: string, budget: UsageBudget | null) =>
+  invoke<void>("set_usage_budget", { profile, budget });
+export const allowUsageOverBudget = (profile: string) =>
+  invoke<void>("allow_usage_over_budget", { profile });
+export const getChatImageInput = (threadId: string) =>
+  invoke<ChatImageInput>("get_chat_image_input", { threadId });
 export const transcribeChatAudio = (provider: string, requestId: string, recording: {
   audio_base64: string; mime_type: string; language: string;
 }) => invoke<string>("transcribe_chat_audio", { provider, requestId, recording });
 export const cancelChatAudio = (requestId: string) => invoke<void>("cancel_chat_audio", { requestId });
+export const synthesizeChatSpeech = (provider: string, requestId: string, part: { text: string; sample: string }) =>
+  invoke<SpeechAudio>("synthesize_chat_speech", { provider, requestId, part });
+export const cancelChatSpeech = (requestId: string) => invoke<void>("cancel_chat_speech", { requestId });
 export const cancelChatMessage = (threadId: string) =>
   invoke<void>("cancel_chat_message", { threadId });
 export const listApps = () => invoke<InstalledApp[]>("list_apps");
@@ -1701,6 +1828,15 @@ export const hasMcpHttpAuthSecret = (serverId: string) =>
   invoke<boolean>("has_mcp_http_auth_secret", { serverId });
 export const connectMcpServer = (serverId: string, allowUnsafeStdio = false) =>
   invoke<void>("connect_mcp_server", { serverId, allowUnsafeStdio });
+export const startMcpSignIn = (serverId: string) =>
+  invoke<McpSignInRequest>("start_mcp_sign_in", { serverId });
+export const cancelMcpSignIn = (serverId: string) =>
+  invoke<void>("cancel_mcp_sign_in", { serverId });
+/** Whether the provider confirmed that the access is over. */
+export const signOutMcpServer = (serverId: string) =>
+  invoke<boolean>("sign_out_mcp_server", { serverId });
+export const getMcpSignInReturnAddress = () =>
+  invoke<string>("get_mcp_sign_in_return_address");
 export const cancelMcpConnect = (serverId: string) =>
   invoke<void>("cancel_mcp_connect", { serverId });
 export const disconnectMcpServer = (serverId: string) =>
@@ -1748,6 +1884,8 @@ export const validateExtensionContext = (
 export const listGrants = () => invoke<GrantView[]>("list_grants");
 export const ledgerRecords = () => invoke<LedgerRecord[]>("ledger_records");
 export const listArtifacts = () => invoke<Artifact[]>("list_artifacts");
+export const getArtifactFile = (artifactId: string, sha256: string) =>
+  invoke<ArtifactFileContent>("get_artifact_file", { artifactId, sha256 });
 export const purgeArtifact = (artifactId: string) => invoke<Artifact>("purge_artifact", { artifactId });
 export const artifactRetention = () => invoke<Record<string, number>>("artifact_retention");
 export const setArtifactRetention = (kind: string, days: number | null) =>

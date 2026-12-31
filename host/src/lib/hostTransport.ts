@@ -599,7 +599,7 @@ export async function invokeHostWithProgress<T, TEvent>(
 }
 
 /** The desktop shell answers its own webview's microphone request, once per
- * Dictate press. A browser asks its user instead. */
+ * press of Dictate or Start. A browser asks its user instead. */
 export async function armMicrophoneCapture(): Promise<void> {
   if (isTauriRuntime()) await tauriInvoke("arm_microphone_capture");
 }
@@ -635,8 +635,12 @@ export async function openExternalUrl(url: string): Promise<void> {
     await tauriOpenUrl(parsed.href);
     return;
   }
-  const opened = window.open(parsed.href, "_blank", "noopener,noreferrer");
+  // With "noopener" the browser returns null for a window that did open. So
+  // open an empty one, cut its way back, and only then leave this origin.
+  const opened = window.open("about:blank", "_blank");
   if (!opened) throw new Error("The browser blocked the sign-in window");
+  opened.opener = null;
+  opened.location.replace(parsed.href);
 }
 
 function requireCurrentConnection(generation: number): void {

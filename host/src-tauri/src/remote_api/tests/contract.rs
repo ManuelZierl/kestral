@@ -497,7 +497,7 @@ impl<'a> Contract<'a> {
             _ => panic!("unsupported wire type in {}", module.join("::")),
         };
         let name = path.segments.last().unwrap().ident.to_string();
-        if name == "DateTime" {
+        if name == "DateTime" || name == "NaiveDate" {
             return "string".into();
         }
         let arguments: Vec<String> = type_arguments(ty)

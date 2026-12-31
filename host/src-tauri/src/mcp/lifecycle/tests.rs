@@ -61,6 +61,7 @@ fn cancelling_mcp_dial_or_approval_releases_the_slot_for_retry() {
                 host.kernel.clone(),
                 host.config.clone(),
                 host.mcp_connections.clone(),
+                host.mcp_sign_ins.clone(),
                 host.paths.root().to_path_buf(),
                 id.into(),
                 true,

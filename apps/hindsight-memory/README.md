@@ -22,7 +22,7 @@ Kestral → Hindsight Memory example**).
 - Idempotent, resumable imports with deterministic Hindsight document and
   operation IDs and a source ledger with provenance.
 - Namespaces mapped to separate Hindsight banks, each bound to Chat or one
-  named identity. The `memory.query`, `memory.summarize`, `memory.put`, and
+  named identity. The `memory.recall`, `memory.query`, `memory.summarize`, `memory.put`, and
   `memory.delete` tools implement Kestral's scoped memory contract
   (`x-kestral-memory-v1`), so every call needs an exact
   `memory-ns:<namespace>` grant, and the backend also checks the namespace's
@@ -31,12 +31,12 @@ Kestral → Hindsight Memory example**).
 - An optional server API key declared as a connector secret. Kestral delivers it
   with each call; the backend keeps it out of its state and errors and sends it
   only to the confirmed address.
-- A Chat `thread-principal-actions` contribution for opt-in automatic capture and
-  recall. Each conversation uses only its own principal's namespaces, with a
+- Opt-in recall before Chat answers through `memory.recall`, which Chat calls with
+  the message just sent. Chat shows the memories used, or why there were none.
+- A Chat `thread-principal-actions` contribution for opt-in automatic capture. Each conversation uses only its own principal's namespaces, with a
   per-conversation off switch. Host-managed config holds the switches.
-  The strip injects context through `chat.inject_user_context`, withdraws it
-  when recall stops applying, and saves a completed-message fingerprint before
-  each context update so its own update cannot cause a sync loop.
+  The strip saves a fingerprint of the completed messages, so a remount does not
+  store them again.
 - Inspect, correct, forget, reindex, retention, and namespace deletion, each
   with a truthful capability effect and grant condition.
 

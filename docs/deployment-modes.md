@@ -148,7 +148,7 @@ kestral.example {
   }
   handle {
     header {
-      Content-Security-Policy "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; frame-src 'self'; form-action 'none'; img-src 'self' data:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'"
+      Content-Security-Policy "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; frame-src 'self'; form-action 'none'; img-src 'self' data:; media-src blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'"
       X-Frame-Options "DENY"
     }
     root * /home/kestral/browser-client
@@ -305,6 +305,10 @@ browser-client ZIP is built without this override, so its default remains the
 page origin. The setting supplies only a UI default, never an owner credential;
 it does not configure the backend, allowed browser origin, or proxy.
 
+Signing in to a tool server ends on `/api/mcp-oauth/callback` of the page origin.
+If the page and the API have different origins, forward that path from the page
+origin to the backend.
+
 ## Minimal Windows-to-Ubuntu release test
 
 An SSH tunnel is the smallest safe test before configuring DNS and HTTPS. It
@@ -445,9 +449,11 @@ window has its own cookie storage, sign in with your passkey again. While the
 session is valid, a new tab or a relaunched app at the same address opens
 without another sign-in.
 
-Kestral needs a network connection. It installs no service worker and marks
-API responses `no-store`, so the browser keeps no copy of conversations,
-credentials or the session for offline use.
+Kestral needs a network connection. It marks API responses `no-store`, so the
+browser keeps no copy of conversations, credentials or the session for offline
+use. A service worker is installed only if you turn on
+[notifications]({{ internal_link_prefix }}{% link permissions-and-files.md %}#notifications-from-routines)
+in that browser. It shows them and stores nothing; signing out removes it.
 
 #### When the phone locks or changes networks
 

@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
+
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
@@ -24,6 +25,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
+
+pub(crate) mod as_text;
 
 use crate::atomic_json::{
     persist_json_document, standard_writer, AtomicFileWriter, AtomicJsonError,

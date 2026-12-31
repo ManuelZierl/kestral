@@ -17,6 +17,7 @@ li { display: flex; flex-wrap: wrap; gap: .5rem; align-items: baseline; justify-
 li span { overflow-wrap: anywhere; min-width: 0 }
 </style>
 <h1>Documents</h1>
+<p>Attach documents to a message in Chat to ask about them there. This library is for documents that every chat may search.</p>
 <p>Preview a registered file or a file on this device locally. A preview is kept for 2 minutes; index it in that time. Indexing replaces the copy of the same file. Previews and search results also persist as artifacts. Budgets are in this app's settings.</p>
 <form>
 <fieldset><legend>Source</legend>
@@ -57,6 +58,7 @@ function source() {
   return path && !path.endsWith("/") ? { resource_id: resource.resource_id, path } : null;
 }
 function label(ref) {
+  if (ref.resource_id.startsWith("attachment:")) return `${ref.path} (attached to a chat message)`;
   if (ref.resource_id === "device") return `${ref.path} (from this device)`;
   const name = resources.find(entry => entry.resource_id === ref.resource_id)?.display_name ?? `Unlisted resource ${ref.resource_id}`;
   return ref.path ? `${name}/${ref.path}` : name;

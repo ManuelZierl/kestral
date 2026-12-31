@@ -14,6 +14,8 @@
 //! - [`client`] — one MCP session over any transport: initialize handshake,
 //!   protocol-version negotiation, paginated `tools/list` with schema
 //!   validation, `tools/call` with contained error mapping, clean shutdown.
+//! - [`oauth`] — signing in to an HTTP server: discovery, PKCE, client
+//!   registration, renewal and revocation. The host stores the result.
 //! - [`bridge`] — the degraded-mode bridge: advertised tools
 //!   become a sealed kernel manifest (capabilities, form surfaces, result
 //!   cards, requires-approval grants) plus bound capability handlers.
@@ -30,6 +32,7 @@ pub mod bridge;
 pub mod client;
 pub mod errors;
 pub mod http;
+pub mod oauth;
 pub mod protocol;
 pub mod stdio;
 pub mod transport;

@@ -91,7 +91,7 @@ pub enum CompareAppConfigResult {
     Conflict { current: JsonObject },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Hash)]
 #[serde(rename_all = "kebab-case")]
 pub enum ConnectorKind {
     Ollama,

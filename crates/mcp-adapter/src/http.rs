@@ -18,13 +18,15 @@
 use std::io::{BufRead, BufReader, Read};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use reqwest::StatusCode;
 use serde_json::{json, Value};
 
 use crate::errors::McpError;
+use crate::oauth::{AccessTokens, Challenge};
 use crate::protocol::requires_protocol_version_header;
 use crate::transport::{McpTransport, RequestOptions};
 
@@ -35,6 +37,7 @@ pub struct StreamableHttpTransport {
     endpoint: String,
     http: reqwest::blocking::Client,
     request_headers: HeaderMap,
+    access_tokens: Option<Arc<dyn AccessTokens>>,
     session_id: Mutex<Option<String>>,
     negotiated_version: Mutex<Option<String>>,
     next_request_id: AtomicU64,
@@ -61,11 +64,24 @@ impl StreamableHttpTransport {
             endpoint: endpoint.to_string(),
             http,
             request_headers,
+            access_tokens: None,
             session_id: Mutex::new(None),
             negotiated_version: Mutex::new(None),
             next_request_id: AtomicU64::new(1),
             closed: AtomicBool::new(false),
         })
+    }
+
+    /// Authorize every request with the owner's sign-in to this server.
+    pub fn with_access_tokens(
+        endpoint: &str,
+        tokens: Arc<dyn AccessTokens>,
+    ) -> Result<Self, McpError> {
+        // The placeholder applies the rules for credentials to the address.
+        Self::validate_settings(endpoint, &[("Authorization".into(), "Bearer".into())])?;
+        let mut transport = Self::new(endpoint)?;
+        transport.access_tokens = Some(tokens);
+        Ok(transport)
     }
 
     /// Validate endpoint and header policy without constructing an HTTP
@@ -104,16 +120,7 @@ impl StreamableHttpTransport {
         if let Some(session) = self.session_id.lock().unwrap().as_deref() {
             request = request.header("Mcp-Session-Id", session);
         }
-        let response = request.body(body.to_string()).send().map_err(|error| {
-            if error.is_timeout() {
-                McpError::Timeout {
-                    method: method.to_string(),
-                    timeout,
-                }
-            } else {
-                transport_error("MCP endpoint unreachable", &error)
-            }
-        })?;
+        let response = self.send_authorized(request.body(body.to_string()), method, timeout)?;
         if response.status().as_u16() == 404 && self.session_id.lock().unwrap().is_some() {
             return Err(McpError::Transport(
                 "MCP session expired (server answered 404); reconnect the server".into(),
@@ -123,6 +130,52 @@ impl StreamableHttpTransport {
             return Err(McpError::HttpStatus(response.status()));
         }
         Ok(response)
+    }
+
+    /// Send with the current token, and once more with a new one if the server
+    /// refuses it: a request answered with 401 was not carried out.
+    fn send_authorized(
+        &self,
+        request: reqwest::blocking::RequestBuilder,
+        method: &str,
+        timeout: Duration,
+    ) -> Result<reqwest::blocking::Response, McpError> {
+        let send = |request: reqwest::blocking::RequestBuilder| {
+            request.send().map_err(|error| {
+                if error.is_timeout() {
+                    McpError::Timeout {
+                        method: method.to_string(),
+                        timeout,
+                    }
+                } else {
+                    transport_error("MCP endpoint unreachable", &error)
+                }
+            })
+        };
+        let Some(tokens) = &self.access_tokens else {
+            return send(request);
+        };
+        let again = request
+            .try_clone()
+            .expect("a request with a text body can be repeated");
+        let token = tokens.token()?;
+        let mut response = send(request.bearer_auth(&token))?;
+        if response.status() == StatusCode::UNAUTHORIZED {
+            response = send(again.bearer_auth(tokens.renew(&token)?))?;
+        }
+        match response.status() {
+            StatusCode::UNAUTHORIZED => Err(McpError::SignInRequired),
+            StatusCode::FORBIDDEN => match Challenge::from_headers(response.headers()) {
+                Some(challenge) if challenge.error.as_deref() == Some("insufficient_scope") => {
+                    tokens.needs_scopes(&challenge.scopes);
+                    Err(McpError::MoreAccessRequired {
+                        scopes: challenge.scopes,
+                    })
+                }
+                _ => Ok(response),
+            },
+            _ => Ok(response),
+        }
     }
 
     /// Best-effort `notifications/cancelled` so the server can stop working
@@ -284,6 +337,10 @@ impl McpTransport for StreamableHttpTransport {
                 request.header("MCP-Protocol-Version", version)
             } else {
                 request
+            };
+            let request = match self.access_tokens.as_ref().map(|tokens| tokens.token()) {
+                Some(Ok(token)) => request.bearer_auth(token),
+                _ => request,
             };
             let _ = request.send();
         }

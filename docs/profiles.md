@@ -70,7 +70,7 @@ an existing file is replaced only after you confirm it.
 
 Portable archives include durable kernel state, configuration, Chat threads,
 trusted notices, publisher trust, gateway audit history, and bytes under
-`apps/.data`. They deliberately exclude OS-vault secret values, remote-owner
+`apps/.data`, and images attached in Chat. They deliberately exclude OS-vault secret values, remote-owner
 passkeys, app package binaries, external file contents and absolute paths,
 locks, temporary trees, and in-progress transitions.
 

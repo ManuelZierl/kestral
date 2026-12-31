@@ -66,12 +66,59 @@ impl std::error::Error for LlmProviderError {}
 pub struct ChatMessage {
     pub role: String,
     pub content: String,
+    /// Only on user messages.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ChatImage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_calls: Option<Vec<ToolCall>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+}
+
+impl ChatMessage {
+    pub fn user(content: impl Into<String>) -> Self {
+        Self {
+            role: "user".into(),
+            content: content.into(),
+            images: vec![],
+            tool_calls: None,
+            tool_call_id: None,
+            name: None,
+        }
+    }
+}
+
+/// One image for the model. `data` is base64, or a reference that the host
+/// replaces before the model call (see `chat_attachments`).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatImage {
+    pub mime_type: String,
+    pub data: String,
+}
+
+impl std::fmt::Debug for ChatImage {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "ChatImage({}, {} characters)",
+            self.mime_type,
+            self.data.len()
+        )
+    }
+}
+
+/// Whether a model accepts images. `Unknown` is for models nobody described,
+/// such as those of a custom server.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ImageInput {
+    Supported,
+    Unsupported,
+    #[default]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -153,6 +200,17 @@ pub struct NormalizedModel {
     #[serde(default)]
     pub variants: Vec<ModelVariant>,
     pub text_verbosity: Vec<TextVerbosity>,
+    #[serde(default)]
+    pub image_input: ImageInput,
+    pub context_window: u64,
+    pub max_output_tokens: u64,
+}
+
+/// What a provider or its server says about a model; zero is unknown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub struct ModelFacts {
+    pub image_input: ImageInput,
+    /// Tokens one request may hold together with its reply.
     pub context_window: u64,
     pub max_output_tokens: u64,
 }
@@ -404,6 +462,11 @@ enum WorkerCommand {
         request_id: String,
         provider: ProviderConfig,
     },
+    ModelInfo {
+        request_id: String,
+        provider: ProviderConfig,
+        model: String,
+    },
     OauthLogin {
         request_id: String,
         provider: OAuthProviderConfig,
@@ -431,6 +494,7 @@ impl WorkerCommand {
         let provider = match self {
             Self::Generate { provider, .. }
             | Self::ModelsList { provider, .. }
+            | Self::ModelInfo { provider, .. }
             | Self::ModelsRefresh { provider, .. } => Some(provider),
             _ => None,
         };
@@ -469,7 +533,7 @@ enum WorkerEvent {
     },
     Completed {
         request_id: String,
-        response: WorkerResponse,
+        response: Box<WorkerResponse>,
         #[serde(default)]
         credential: Option<OAuthCredential>,
     },
@@ -478,6 +542,11 @@ enum WorkerEvent {
         models: Vec<NormalizedModel>,
         #[serde(default)]
         credential: Option<OAuthCredential>,
+    },
+    ModelInfo {
+        request_id: String,
+        #[serde(flatten)]
+        facts: ModelFacts,
     },
     Failed {
         request_id: String,
@@ -671,7 +740,7 @@ impl PiAiWorkerBackend {
                         credential,
                     } if event_request_id == request_id => {
                         self.store_credential_update(credential)?;
-                        return Ok(response.into());
+                        return Ok((*response).into());
                     }
                     WorkerEvent::Failed {
                         request_id: event_request_id,
@@ -736,6 +805,29 @@ impl PiAiWorkerBackend {
                 }
                 _ => Err(LlmProviderError(
                     "pi-ai worker emitted an unexpected models event".into(),
+                )),
+            }
+        })
+    }
+
+    fn describe_model(&self, model: &str) -> Result<ModelFacts, LlmProviderError> {
+        self.with_worker(|worker| {
+            let request_id = Uuid::new_v4().to_string();
+            worker.send(&WorkerCommand::ModelInfo {
+                request_id: request_id.clone(),
+                provider: self.provider.clone(),
+                model: model.into(),
+            })?;
+            match worker.recv(RESPONSE_TIMEOUT)? {
+                WorkerEvent::ModelInfo {
+                    request_id: event_request_id,
+                    facts,
+                } if event_request_id == request_id => Ok(facts),
+                WorkerEvent::Failed { code, message, .. } => {
+                    Err(LlmProviderError(format!("{code}: {message}")))
+                }
+                _ => Err(LlmProviderError(
+                    "pi-ai worker emitted an unexpected model event".into(),
                 )),
             }
         })
@@ -1233,6 +1325,18 @@ pub fn models_from_config(
     let refresh = refresh && !kind.defaults().oauth_credential_required;
     PiAiWorkerBackend::new(kind, base_url, api_key, None)?
         .models(refresh)
+        .map_err(|error| error.to_string())
+}
+
+/// Ask what is known of a model. This needs no credential: the answer comes
+/// from the worker's model catalog, or from the server that runs the model.
+pub(crate) fn describe_model(
+    kind: ConnectorKind,
+    base_url: String,
+    model: &str,
+) -> Result<ModelFacts, String> {
+    PiAiWorkerBackend::new(kind, base_url, None, None)?
+        .describe_model(model)
         .map_err(|error| error.to_string())
 }
 

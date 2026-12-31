@@ -62,7 +62,7 @@ test("built worker completes a correlated model round trip", async () => {
   const worker = startWorker();
   try {
     const ready = await worker.next();
-    assert.deepEqual(ready, { type: "ready", protocol_version: 1 });
+    assert.deepEqual(ready, { type: "ready", protocol_version: 1, images: true });
     worker.send({ command: "agent-run", request_id: "run-1", messages: [{ role: "user", content: "hello" }], tools: [], max_turns: 2 });
     const request = await worker.nextWhere((event) => event.type === "llm-request");
     worker.send({ command: "llm-completed", request_id: "reply-1", call_id: request.call_id, response: { message: { role: "assistant", content: "hello back" }, finish_reason: "stop" } });
@@ -82,7 +82,7 @@ test("tool results are correlated by job when tool call ids collide", async () =
   const worker = startWorker();
   const tool = { type: "function", function: { name: "read", description: "Read", parameters: { type: "object", properties: {}, additionalProperties: false } } };
   try {
-    assert.deepEqual(await worker.next(), { type: "ready", protocol_version: 1 });
+    assert.deepEqual(await worker.next(), { type: "ready", protocol_version: 1, images: true });
     worker.send({ command: "agent-run", request_id: "run-a", messages: [{ role: "user", content: "a" }], tools: [tool], max_turns: 2 });
     worker.send({ command: "agent-run", request_id: "run-b", messages: [{ role: "user", content: "b" }], tools: [tool], max_turns: 2 });
 

@@ -1,0 +1,298 @@
+{
+  "format_version": 1,
+  "id": "com.ma-zierl.notifications",
+  "version": "0.1.0",
+  "display_name": "Push Notifications",
+  "description": "Tells you how routines went: in the browsers you choose, in the ntfy app, or through a webhook.",
+  "license": "MIT",
+  "min_host_version": "0.1.0-alpha.2",
+  "manifest": {
+    "capabilities": [
+      {
+        "name": "notification.send",
+        "description": "Send one notification about a routine to the browsers and the address you chose.",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "event",
+            "title",
+            "body",
+            "link",
+            "expires_at"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "event": {
+              "type": "string",
+              "enum": [
+                "completed",
+                "failed",
+                "approval-needed",
+                "test"
+              ]
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "body": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1000
+            },
+            "link": {
+              "type": "string",
+              "pattern": "^#/",
+              "maxLength": 500
+            },
+            "expires_at": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          }
+        },
+        "effect": "external-write"
+      },
+      {
+        "name": "notification.push-status",
+        "description": "List the browsers that receive notifications.",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [],
+          "properties": {}
+        },
+        "effect": "read-only"
+      },
+      {
+        "name": "notification.push-add",
+        "description": "Notify one more browser.",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "subscription"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "subscription": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "endpoint",
+                "p256dh",
+                "auth"
+              ],
+              "properties": {
+                "endpoint": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2048
+                },
+                "p256dh": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                },
+                "auth": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                }
+              }
+            }
+          }
+        },
+        "effect": "local-write"
+      },
+      {
+        "name": "notification.push-remove",
+        "description": "Stop notifying one browser.",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          }
+        },
+        "effect": "local-write"
+      }
+    ],
+    "connectors": [
+      {
+        "name": "notification-address",
+        "secret_names": [
+          "notification_token"
+        ],
+        "description": "Access token for the ntfy or webhook address, if it needs one. It is sent only to that address."
+      }
+    ],
+    "config_declarations": [
+      {
+        "name": "notifications",
+        "title": "ntfy or webhook",
+        "description": "Where notifications go besides the browsers you registered under Routines.",
+        "json_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "url",
+            "format",
+            "kestral_address"
+          ],
+          "properties": {
+            "url": {
+              "type": "string",
+              "title": "Address to send to",
+              "maxLength": 2048,
+              "description": "Optional, in addition to browsers. For ntfy the address with the topic, for example https://ntfy.sh/a-long-random-name. Whoever knows an ntfy topic can read it."
+            },
+            "format": {
+              "type": "string",
+              "title": "Kind of address",
+              "enum": [
+                "ntfy",
+                "webhook"
+              ],
+              "description": "ntfy shows the message in the ntfy app. webhook posts JSON to any address."
+            },
+            "kestral_address": {
+              "type": "string",
+              "title": "Your Kestral address",
+              "maxLength": 2048,
+              "description": "The address you open Kestral with, for example https://kestral.example.net/. Messages to ntfy or a webhook then link to the run. Browsers do not need it."
+            }
+          }
+        },
+        "default": {
+          "url": "",
+          "format": "ntfy",
+          "kestral_address": ""
+        }
+      }
+    ]
+  },
+  "consumer_grant_requests": [
+    {
+      "holder": "routines.notices",
+      "request": {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.notifications",
+          "capability": "notification.send"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "silent",
+        "duration": {
+          "kind": "non-expiring"
+        },
+        "reason": "Send one notification about a routine to the browsers and the address you chose."
+      }
+    },
+    {
+      "holder": "routines.notices",
+      "request": {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.notifications",
+          "capability": "notification.push-status"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "silent",
+        "duration": {
+          "kind": "non-expiring"
+        },
+        "reason": "List the browsers that receive notifications."
+      }
+    },
+    {
+      "holder": "routines.notices",
+      "request": {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.notifications",
+          "capability": "notification.push-add"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "silent",
+        "duration": {
+          "kind": "non-expiring"
+        },
+        "reason": "Notify one more browser."
+      }
+    },
+    {
+      "holder": "routines.notices",
+      "request": {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.notifications",
+          "capability": "notification.push-remove"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "silent",
+        "duration": {
+          "kind": "non-expiring"
+        },
+        "reason": "Stop notifying one browser."
+      }
+    }
+  ],
+  "backend": {
+    "kind": "mcp-stdio",
+    "authority_mode": "unsandboxed",
+    "command": "node",
+    "args": [
+      "backend/server.mjs"
+    ]
+  },
+  "data": {
+    "kind": "versioned",
+    "format_version": 1,
+    "migration": {
+      "protocol_version": 1,
+      "command": "node",
+      "entry": "backend/migrate.mjs",
+      "args": [
+        "backend/migrate.mjs"
+      ],
+      "transitions": []
+    }
+  },
+  "integrity": {
+    "algorithm": "sha256",
+    "assets": {
+      "backend/THIRD-PARTY-NOTICES.txt": "sha256-a22ae5abf97e33e577c946c63dd39106a161e6e3f1e8f894a3d0e8a48000c60a",
+      "backend/migrate.mjs": "sha256-191c6a7c0669af84f26d1ffd620aa0319b00bfb9a42d9558b001da99da5b5b40",
+      "backend/server.mjs": "sha256-745093c4b605af08de6c6c52975f149946c1e2ed9d193b8abb5eb1ac271f17e2"
+    }
+  }
+}

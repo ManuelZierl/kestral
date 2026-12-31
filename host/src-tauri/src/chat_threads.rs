@@ -170,16 +170,20 @@ pub(crate) async fn prompt_preview(
     candidate_config: Option<app_host_kernel::JsonObject>,
     thread_id: Option<String>,
 ) -> Result<ChatPromptPreview, String> {
-    let (model_profile_receipt, identity_id) = match thread_id {
+    let (model_profile_receipt, identity_id, assistant_profile) = match thread_id {
         Some(thread_id) => {
             let thread = host
                 .chat_store
                 .lock()
                 .map_err(|_| "chat store lock poisoned".to_string())?
                 .get_thread(&thread_id)?;
-            (thread.model_profile_receipt, thread.identity_id)
+            (
+                thread.model_profile_receipt,
+                thread.identity_id,
+                thread.assistant_profile_ref,
+            )
         }
-        None => (None, None),
+        None => (None, None, None),
     };
     // A bound thread sends its identity's pinned model and instructions.
     let identity = identity_id
@@ -249,12 +253,18 @@ pub(crate) async fn prompt_preview(
             .unwrap_or_default(),
     };
     with_kernel_blocking(host.kernel.clone(), move |kernel| {
+        // A profile that is gone falls back to the standard one, without skills.
+        let profile_skills = assistant_profile
+            .and_then(|profile| chat_app::resolve_profile_selection(kernel, &profile).ok())
+            .map(|(_, skills)| skills)
+            .unwrap_or_default();
         chat_app::current_prompt_preview_for(
             kernel,
             &config,
             &runtime,
             selected_prompt.as_ref(),
             identity.as_ref(),
+            profile_skills,
         )
     })
     .await
@@ -279,6 +289,7 @@ pub(crate) async fn list_model_profiles(
             .filter(|view| {
                 view.capability.as_str() != "llm.generate"
                     && view.capability.as_str() != chat_app::CHAT_AGENT_ENGINE_CONTRACT
+                    && !crate::agent_account::is_reserved(view.capability.as_str())
             })
             .map(|view| format!("{}/{}", view.provider_app_id, view.capability))
             .collect::<std::collections::BTreeSet<_>>();
@@ -567,13 +578,15 @@ pub(crate) async fn create_thread(
 
 pub(crate) async fn delete_thread(host: &Arc<ChatHost>, thread_id: String) -> Result<(), String> {
     let _reservation = host.chat_operations.reserve_delete(&thread_id)?;
-    let (resource_id, revision) = {
+    let holder = crate::chat_documents::holder_id(host, &thread_id)?;
+    let (resource_id, revision, attachments) = {
         let store = host
             .chat_store
             .lock()
             .map_err(|_| "chat store lock poisoned".to_string())?;
         let thread = store.get_thread(&thread_id)?;
-        (thread.resource_id, thread.revision)
+        let attachments = thread.attachments().cloned().collect();
+        (thread.resource_id, thread.revision, attachments)
     };
     let resource_id_for_kernel = resource_id.clone();
     with_kernel_blocking(host.kernel.clone(), move |kernel| {
@@ -589,6 +602,9 @@ pub(crate) async fn delete_thread(host: &Arc<ChatHost>, thread_id: String) -> Re
             .map_err(|_| "chat store lock poisoned".to_string())?;
         store.delete_thread(&thread_id)?;
     }
+    host.usage.unlink_thread(&thread_id);
+    crate::chat_attachments::collect_unused(host).await;
     publish_chat_thread_change(host, resource_id, revision, AppDataChangeKind::Deleted).await;
+    crate::chat_documents::forget_unused(host, &holder, attachments).await;
     Ok(())
 }

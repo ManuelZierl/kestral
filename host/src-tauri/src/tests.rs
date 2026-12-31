@@ -120,7 +120,7 @@ fn existing_alpha_profile_upgrades_chat_when_extension_points_are_added() {
             host.kernel.clone(),
             host.permission_memory.clone(),
             seal(llm_provider::llm_provider_manifest()),
-            llm_provider::llm_provider_handlers(host.config.clone()),
+            llm_provider::llm_provider_handlers(host.config.clone(), host.usage.clone()),
             bundled,
         )
         .await
@@ -420,7 +420,7 @@ fn restored_chat_is_asked_later_for_a_lost_grant_when_it_upgrades() {
             host.kernel.clone(),
             host.permission_memory.clone(),
             seal(released_llm),
-            llm_provider::llm_provider_handlers(host.config.clone()),
+            llm_provider::llm_provider_handlers(host.config.clone(), host.usage.clone()),
             bundled,
         )
         .await
@@ -510,7 +510,7 @@ fn restored_chat_is_asked_later_for_a_lost_grant_when_it_upgrades() {
                 .unwrap()
                 .manifest
                 .version,
-            "0.5.0"
+            "0.6.0"
         );
         assert_eq!(
             kernel.installed_app(&chat).unwrap().manifest.version,
@@ -993,7 +993,7 @@ fn harmless_bundled_app_manifest_upgrade_preserves_authority() {
         let prepared = kernel
             .prepare_install(
                 seal(old_provider),
-                llm_provider::llm_provider_handlers(host.config.clone()),
+                llm_provider::llm_provider_handlers(host.config.clone(), host.usage.clone()),
             )
             .unwrap();
         kernel.commit_install(prepared.await_approval()).unwrap();
@@ -1133,6 +1133,19 @@ fn tool_feedback_excludes_agent_runtime_but_keeps_descendants() {
         record(
             LedgerEvent::CapabilityCompleted {
                 run_id: note_run.clone(),
+                capability: CapabilityRef {
+                    provider: AppId::new("com.example.agent-worker"),
+                    capability: CapabilityName::new("agent.approve-action"),
+                },
+                grant_id: GrantId::new("grant-approve"),
+                result_sha256: "digest".into(),
+                data_scope: DataScope::None,
+            },
+            3,
+        ),
+        record(
+            LedgerEvent::CapabilityCompleted {
+                run_id: note_run.clone(),
                 capability: tool_capability(),
                 grant_id: GrantId::new("grant-note"),
                 result_sha256: "digest".into(),
@@ -1170,6 +1183,8 @@ fn build_assistant_messages_prepends_tool_status_hint() {
         truncated: false,
     };
     let hint = crate::chat_store::ChatMessage {
+        attachments: vec![],
+        imported: None,
         message_id: String::new(),
         role: ChatMessageRole::ToolStatus,
         text: "restore permission".into(),

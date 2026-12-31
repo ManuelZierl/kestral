@@ -266,6 +266,19 @@ fn chat_hides_and_overrides_host_bound_thread_input() {
             .unwrap()
             .is_none()
     );
+
+    // A tool that also works without a chat is offered, but the model cannot
+    // name one.
+    let mut optional = view;
+    optional.input_schema["required"] = json!(["query"]);
+    let tool = capability_view_to_chat_tool(&optional, "reading__list".into(), None)
+        .unwrap()
+        .unwrap();
+    assert!(tool.definition.function.parameters["properties"]
+        .get("thread_id")
+        .is_none());
+    let forged = JsonObject::from_iter([("thread_id".into(), json!("forged"))]);
+    assert!(tool.binding.bind(forged).is_empty());
 }
 
 #[test]

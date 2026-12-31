@@ -80,7 +80,9 @@ npm run test:e2e
 Set `KESTRAL_E2E_HOST_SERVER` to test another binary,
 `KESTRAL_E2E_CHANNEL=chrome` to use an installed Chrome instead of a download,
 and `KESTRAL_E2E_SCREENSHOTS` to an existing directory to keep a picture of
-every view.
+every view. The tool server sign-in test needs a credential store. On a Linux
+computer without a desktop session, install `dbus` and `gnome-keyring` and run
+`../scripts/with-keyring.sh npm run test:e2e`.
 
 The **Qualify Chat on phone browsers** workflow repeats the main paths in
 Safari on simulated iPhones and in Chrome on emulated Android phones, through
@@ -125,6 +127,23 @@ docker run --rm -v "${PWD}/docs:/site" -w /site ruby:3.3 `
   sh -lc "bundle install && bundle exec jekyll build --strict_front_matter"
 node scripts/check-doc-links.mjs docs/_site /kestral
 ```
+
+`npm run qualify:provider` asks a real model everyday questions through the same
+page: reasoning, a follow-up, German, a table, a file read through a tool, and
+cancelling. It checks one fact in every answer and prints the times, so a new
+provider or model can be compared before it is recommended. It is not part of CI:
+
+```sh
+KESTRAL_QUALIFY_URL=http://127.0.0.1:8080/v1 KESTRAL_QUALIFY_MODEL=MODEL npm run qualify:provider
+```
+
+`KESTRAL_QUALIFY_KIND` selects another provider kind and
+`KESTRAL_QUALIFY_API_KEY` its key; the key needs a system credential store, and a
+paid provider bills these questions. `KESTRAL_QUALIFY_DOCUMENTS` (a built
+Documents package) and `KESTRAL_QUALIFY_FILES` (its fixtures) add questions about
+attached documents. `-- longChat` compares what the model still knows of a long chat
+without older messages, with a summary and with everything. The web research questions contact Wikipedia and arXiv; add
+`-- qualify/provider.spec.ts` to run only the everyday questions.
 
 The **Dictation qualification** workflow runs `scripts/qualify-dictation.mjs`
 when dictation code changes. It drives Chat dictation in Chromium through

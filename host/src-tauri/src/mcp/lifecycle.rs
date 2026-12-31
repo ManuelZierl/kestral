@@ -9,13 +9,15 @@ use app_host_kernel::primitives::grant::GrantOrigin;
 use crate::command_error::CommandError;
 use crate::config::{HostConfigService, McpTransportConfig};
 use crate::kernel_access::with_kernel_blocking;
-use crate::mcp::{self, McpConnections};
+use crate::mcp::sign_in::McpSignIns;
+use crate::mcp::{self, HttpCredential, McpConnections};
 use crate::surface_ui::SurfaceUiRegistry;
 
 pub(crate) async fn connect(
     kernel: Arc<Mutex<Kernel>>,
     config: Arc<Mutex<HostConfigService>>,
     connections: Arc<McpConnections>,
+    sign_ins: Arc<McpSignIns>,
     profile_root: PathBuf,
     server_id: String,
     allow_unsafe_stdio: bool,
@@ -33,6 +35,13 @@ pub(crate) async fn connect(
         }
     }?;
 
+    let credential = match http_auth_header {
+        Some((name, value)) => HttpCredential::Header(name, value),
+        None => sign_ins
+            .access_tokens(&server_id, &server_config.transport)?
+            .map_or(HttpCredential::None, HttpCredential::SignIn),
+    };
+
     // Dial + handshake + tool discovery with no host lock held.
     let (client, tools) = {
         let server_config = server_config.clone();
@@ -42,7 +51,7 @@ pub(crate) async fn connect(
             mcp::dial_server(
                 &stdio_data_dir,
                 &server_config,
-                http_auth_header,
+                credential,
                 allow_unsafe_stdio,
                 cancel,
             )

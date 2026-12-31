@@ -51,3 +51,12 @@ test("agent run rejects duplicate tool names", () => {
     /tool names must be unique/,
   );
 });
+
+test("only user messages may carry images", () => {
+  const run = (message: Record<string, unknown>) => () => parseCommand({ command: "agent-run", request_id: "r", messages: [message, { role: "user", content: "go" }], tools: [], max_turns: 2 });
+  const image = { mime_type: "image/png", data: "kestral-image:00ff" };
+  assert.doesNotThrow(run({ role: "user", content: "", images: [image] }));
+  assert.throws(run({ role: "assistant", content: "", images: [image] }), /unknown field images/);
+  assert.throws(run({ role: "user", content: "", images: [{ ...image, url: "https://example.com" }] }), /unknown field url/);
+  assert.throws(run({ role: "user", content: "", images: Array(17).fill(image) }), /up to 16/);
+});

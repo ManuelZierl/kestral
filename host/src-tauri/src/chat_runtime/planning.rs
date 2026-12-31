@@ -1,15 +1,22 @@
 //! Planning one Chat send: which model, engine, assistant profile, tools and
 //! context it uses. This runs before the message is stored, so an error here
 //! leaves no message behind.
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
 
 use app_host_kernel::ids::AppId;
 
+use super::long_chats::{self, Sending, SentHistory};
 use super::{authorize_injected_contexts, receipt_for_contributions, ChatHost};
 use crate::chat_app;
+use crate::chat_app::context_budget::{estimate_tokens, message_tokens};
+use crate::chat_attachments;
 use crate::chat_model_profiles::{ChatModelProfilePrompt, ChatModelProfileReceipt};
-use crate::chat_store::{ChatAgentEngineReceipt, ChatAgentEngineState, ChatContribution};
+use crate::chat_store::{
+    AuthorizedChatInjectedContext, ChatAgentEngineReceipt, ChatAgentEngineState, ChatAttachment,
+    ChatContribution,
+};
 use crate::config::{HostConfigService, LlmProfileRuntime};
 use crate::identities::{self, Identity};
 use crate::kernel_access::with_kernel_blocking;
@@ -18,18 +25,20 @@ use crate::llm_client;
 pub(super) struct SendPlan {
     pub(super) contributions: Vec<ChatContribution>,
     pub(super) contribution_receipt: Vec<ChatContribution>,
+    pub(super) attachments: Vec<ChatAttachment>,
     pub(super) session: SessionPlan,
 }
 
 /// The inputs of one Chat session, ready to start once the message is stored.
 pub(super) struct SessionPlan {
-    history: Vec<llm_client::ChatMessage>,
+    history: Vec<chat_app::HistoryTurn>,
+    images: Vec<llm_client::ChatImage>,
     model_contributions: Vec<ChatContribution>,
     assistant_profile_ref: String,
     assistant_profile_digest: String,
     assistant_capability_refs: Vec<String>,
     assistant_profile_skills: Vec<chat_app::ChatSkillSelection>,
-    injected_context: Option<chat_app::PreparedChatInjectedContext>,
+    injected_contexts: Vec<AuthorizedChatInjectedContext>,
     prompt_config: chat_app::ChatPromptConfig,
     runtime_input: chat_app::ChatPromptRuntimeInput,
     selected_prompt: Option<ChatModelProfilePrompt>,
@@ -134,7 +143,7 @@ pub(super) async fn plan_send(host: &Arc<ChatHost>, thread_id: &str) -> Result<S
             .set_model_profile(thread_id, None, None)?;
     }
 
-    let (transcript, contributions, injected_contexts, thread_resource_id) = {
+    let (transcript, contributions, attachments, injected_contexts, thread_resource_id) = {
         let store = host
             .chat_store
             .lock()
@@ -143,6 +152,7 @@ pub(super) async fn plan_send(host: &Arc<ChatHost>, thread_id: &str) -> Result<S
         (
             thread.messages(),
             thread.contributions.clone(),
+            thread.draft_attachments.clone(),
             thread.injected_contexts.clone(),
             thread.resource_id.clone(),
         )
@@ -235,20 +245,17 @@ pub(super) async fn plan_send(host: &Arc<ChatHost>, thread_id: &str) -> Result<S
         authorize_injected_contexts(kernel, &thread_resource_id, injected_contexts)
     })
     .await?;
-    let injected_context = chat_app::prepare_injected_context(
-        &authorized_injected_contexts,
-        prompt_config.records_injected_context(),
-    )?;
     Ok(SendPlan {
         contributions,
         session: SessionPlan {
-            history: chat_app::conversation_history(&transcript),
+            history: chat_app::conversation_history(&transcript, &attachments),
+            images: chat_attachments::references(&attachments),
             model_contributions: contribution_receipt.clone(),
             assistant_profile_ref,
             assistant_profile_digest,
             assistant_capability_refs,
             assistant_profile_skills,
-            injected_context,
+            injected_contexts: authorized_injected_contexts,
             prompt_config,
             runtime_input,
             selected_prompt,
@@ -259,32 +266,80 @@ pub(super) async fn plan_send(host: &Arc<ChatHost>, thread_id: &str) -> Result<S
             consumer_app_id,
         },
         contribution_receipt,
+        attachments,
     })
 }
 
 impl SessionPlan {
+    pub(super) fn consumer_app_id(&self) -> AppId {
+        self.consumer_app_id.clone()
+    }
+
+    /// The earlier messages this request carries. `recalled` and `message` take
+    /// their room first.
+    pub(super) async fn earlier_messages(
+        &self,
+        host: &Arc<ChatHost>,
+        thread_id: &str,
+        message: &str,
+        recalled: &[AuthorizedChatInjectedContext],
+        cancelled: &AtomicBool,
+        on_summary: impl FnOnce(),
+    ) -> Result<SentHistory, String> {
+        let new = llm_client::ChatMessage {
+            images: self.images.clone(),
+            ..llm_client::ChatMessage::user(message)
+        };
+        let recalled: usize = recalled
+            .iter()
+            .map(|recalled| estimate_tokens(&recalled.context.content))
+            .sum();
+        long_chats::earlier_messages(
+            host,
+            Sending {
+                thread_id,
+                holder: &self.consumer_app_id,
+                model: &self.model_settings,
+                turns: self.history.clone(),
+                new_tokens: message_tokens(&new) + recalled,
+                cancelled,
+            },
+            on_summary,
+        )
+        .await
+    }
+
     /// Open the parent Run and prepare the first step.
     pub(super) async fn start(
         self,
         host: &Arc<ChatHost>,
         thread_id: &str,
         message: &str,
+        history: Vec<llm_client::ChatMessage>,
+        recalled: Vec<AuthorizedChatInjectedContext>,
     ) -> Result<chat_app::ChatStart, String> {
+        let contexts = [self.injected_contexts, recalled].concat();
+        let injected_context = chat_app::prepare_injected_context(
+            &contexts,
+            self.prompt_config.records_injected_context(),
+        )?;
         let thread_id = thread_id.to_owned();
         let message = message.to_owned();
         let file_resources = host.file_resources.clone();
+        let files = host.files.clone();
         with_kernel_blocking(host.kernel.clone(), move |kernel| {
             chat_app::prepare_chat_message_with_prompt_for_consumer(
                 kernel,
-                &self.history,
+                &history,
                 &message,
+                self.images,
                 &thread_id,
                 self.assistant_profile_ref,
                 self.assistant_profile_digest,
                 self.assistant_capability_refs,
                 self.assistant_profile_skills,
                 self.model_contributions,
-                self.injected_context,
+                injected_context,
                 &self.prompt_config,
                 &self.runtime_input,
                 self.selected_prompt.as_ref(),
@@ -293,6 +348,7 @@ impl SessionPlan {
                 self.model_settings,
                 self.execution_engine,
                 Some(&file_resources),
+                Some(files),
                 self.consumer_app_id,
             )
         })

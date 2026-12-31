@@ -216,6 +216,9 @@ describe("ChatMessage", () => {
     }) });
     expect(container.querySelectorAll(".markdown a")).toHaveLength(1);
     expect(container.querySelector(".markdown a")?.getAttribute("href")).toBe(item.url);
+    expect(container.querySelector<HTMLElement>(".markdown a")?.dataset.label).toBe("[1]");
+    expect(container.querySelector(".markdown")?.textContent).toContain("[src:0123456789abcdef] [src:aaaaaaaaaaaaaaaa]");
+    expect(container.querySelectorAll(".markdown .unmatched")).toHaveLength(2);
     expect(container.querySelector(".search-sources img")).toBeNull();
     expect(screen.getByText("Retrieved sources (1)")).toBeTruthy();
   });
@@ -241,6 +244,38 @@ describe("ChatMessage", () => {
     expect(container.querySelectorAll(".markdown a")).toHaveLength(1);
     expect(container.querySelector(".markdown a")?.getAttribute("href")).toBe(item.url);
     expect(screen.getByText("Retrieved sources (1)")).toBeTruthy();
+  });
+
+  it("numbers sources as they are cited and lists what research could not read", () => {
+    const item = {
+      id: "0123456789abcdef", title: "First found", author: "a.example", url: "https://a.example/",
+      excerpt: "Best passage", text: "Everything the model received", retrieved_at: "2026-07-01T10:00:00Z", published_at: "2020-02-03",
+    };
+    const { text: _, published_at: __, ...result } = item;
+    const found = artifact("research");
+    found.artifact_type = "web-sources";
+    found.provenance.produced_by = "web";
+    found.provenance.capability = { provider: "web", capability: "web.research" };
+    found.content = {
+      sources: [item, { ...result, id: "123456789abcdef0", title: "Cited first", url: "https://b.example/" }],
+      searches: [{ query: "harbour", results: 2 }, { query: "quay", results: 0 }, { query: "pier", error: "Limited" }],
+      unread: [{ url: "https://c.example/", reason: "The site refused automated reading (HTTP 403)" }, { url: 7 }],
+    };
+    artifacts.set([found]);
+    artifactsLoaded.set(true);
+    const { container } = render(ChatMessage, { message: message({
+      artifact_ids: ["research"], text: "B [src:123456789abcdef0] then A [src:0123456789abcdef].",
+    }) });
+    expect([...container.querySelectorAll<HTMLElement>(".markdown a")].map((link) => [link.dataset.label, link.getAttribute("href")]))
+      .toEqual([["[1]", "https://b.example/"], ["[2]", "https://a.example/"]]);
+    expect(screen.getByText("Retrieved sources (2, 3 failed)")).toBeTruthy();
+    const [first, second] = [...container.querySelectorAll(".search-sources ol > li")].map((entry) => entry.textContent);
+    expect(first).toContain("search result only");
+    expect(second).toMatch(/dated .*2020/);
+    expect(second).toContain("Everything the model received");
+    const failed = container.querySelector(".search-sources ul")!.textContent;
+    expect(failed).toMatch(/quay: No results.*pier: Limited.*c\.example.*HTTP 403/s);
+    expect(failed).not.toContain("harbour");
   });
 
   it("shows only attached document query evidence as inert text", () => {

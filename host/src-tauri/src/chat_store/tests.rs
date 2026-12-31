@@ -225,6 +225,8 @@ fn prompt_receipt_is_recorded_for_the_exact_request_and_survives_reload() {
             &thread.id,
             "request-1",
             vec![ChatMessage {
+                attachments: vec![],
+                imported: None,
                 message_id: String::new(),
                 role: ChatMessageRole::Assistant,
                 text: "done".into(),
@@ -237,6 +239,8 @@ fn prompt_receipt_is_recorded_for_the_exact_request_and_survives_reload() {
                 completed_at: None,
             }],
             Some(ChatCompositionReceipt {
+                recalls: vec![],
+                history: None,
                 system_prompt_digest: "abc".into(),
                 assistant_profile_ref: "assistant-profile".into(),
                 assistant_profile_digest: "assistant-digest".into(),
@@ -287,6 +291,8 @@ fn prompt_receipt_and_response_fail_atomically_for_an_unknown_request() {
             "missing",
             vec![],
             Some(ChatCompositionReceipt {
+                recalls: vec![],
+                history: None,
                 system_prompt_digest: "abc".into(),
                 assistant_profile_ref: "assistant-profile".into(),
                 assistant_profile_digest: "assistant-digest".into(),
@@ -337,6 +343,8 @@ fn request_lifecycle_rejects_content_mismatch_and_completes_atomically() {
             &thread.id,
             "request-1",
             vec![ChatMessage {
+                attachments: vec![],
+                imported: None,
                 message_id: String::new(),
                 role: ChatMessageRole::Assistant,
                 text: "done".into(),
@@ -841,4 +849,76 @@ fn generated_chat_ids_are_uuid_based_and_distinct() {
 
     assert_ne!(first, second);
     assert!(Uuid::parse_str(first.strip_prefix("thread-").unwrap()).is_ok());
+}
+
+fn image(name: &str) -> ChatAttachment {
+    ChatAttachment::Image {
+        sha256: format!("{:x}", Sha256::digest(name.as_bytes())),
+        name: name.into(),
+        mime_type: "image/png".into(),
+        byte_length: 10,
+        width: 4,
+        height: 3,
+    }
+}
+
+#[test]
+fn attachments_move_from_the_draft_into_the_sent_message_and_survive_a_restart() {
+    let path = std::env::temp_dir().join(format!("chat-store-{}.json", new_id("test")));
+    let mut store = ChatStore::new(path.clone()).unwrap();
+    let id = store.create_thread().unwrap().id;
+    store
+        .update_draft_attachments(&id, |draft| {
+            draft.push(image("photo.png"));
+            Ok(())
+        })
+        .unwrap();
+    // A draft that only holds an image is kept like one with text.
+    let mut store = ChatStore::new(path.clone()).unwrap();
+    let draft = store.get_thread(&id).unwrap().draft_attachments;
+    assert_eq!(draft, [image("photo.png")]);
+
+    // An image added after the request was planned waits for the next message.
+    store
+        .update_draft_attachments(&id, |draft| {
+            draft.push(image("later.png"));
+            Ok(())
+        })
+        .unwrap();
+    store
+        .append_user_message_with(&id, String::new(), draft, "request".into())
+        .unwrap();
+    let thread = ChatStore::new(path).unwrap().get_thread(&id).unwrap();
+    assert_eq!(thread.title, "photo.png");
+    assert_eq!(thread.messages()[0].attachments, [image("photo.png")]);
+    assert_eq!(thread.draft_attachments, [image("later.png")]);
+    assert_eq!(
+        store.attached_files(),
+        BTreeSet::from([
+            image("photo.png").sha256().to_string(),
+            image("later.png").sha256().to_string()
+        ])
+    );
+    store.delete_thread(&id).unwrap();
+    assert!(store.attached_files().is_empty());
+}
+
+#[test]
+fn a_thread_that_names_a_path_as_attachment_is_refused() {
+    let path = std::env::temp_dir().join(format!("chat-store-{}.json", new_id("test")));
+    let mut store = ChatStore::new(path.clone()).unwrap();
+    let id = store.create_thread().unwrap().id;
+    store
+        .update_draft_attachments(&id, |draft| {
+            draft.push(image("photo.png"));
+            Ok(())
+        })
+        .unwrap();
+    let stored = std::fs::read_to_string(&path).unwrap();
+    let changed = stored.replace(image("photo.png").sha256(), "../host-config.json");
+    std::fs::write(&path, changed).unwrap();
+    assert!(ChatStore::new(path)
+        .err()
+        .unwrap()
+        .contains("invalid attachment"));
 }

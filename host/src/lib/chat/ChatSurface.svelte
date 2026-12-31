@@ -9,7 +9,12 @@
     getThreadIdentity,
     availableCapabilitiesFor,
     type CapabilityUseView,
+    type ChatCompositionReceipt,
+    type ChatInjectedContext,
+    getChatContext,
+    type ChatContextView,
     type ChatPromptPreview,
+    type ChatSearchMatch,
     type ChatMessageView,
     type ChatThreadSummary,
     type Provenance,
@@ -19,7 +24,15 @@
   import { mostInteractiveCondition } from "$lib/apps/capabilityAccess";
   import { actionTitle } from "$lib/chrome/approvalSubjects";
   import ChatMessage from "$lib/chat/ChatMessage.svelte";
+  import RecallNote from "$lib/chat/RecallNote.svelte";
+  import ComposerDocuments from "$lib/chat/ComposerDocuments.svelte";
+  import ComposerImages from "$lib/chat/ComposerImages.svelte";
+  import { DOCUMENT_EXTENSIONS } from "$lib/chat/documents";
+  import { IMAGE_TYPES, isImageFile } from "$lib/chat/images";
   import Dictation from "$lib/chat/Dictation.svelte";
+  import VoiceConversation from "$lib/chat/VoiceConversation.svelte";
+  import ReadAloudBar from "$lib/chat/ReadAloudBar.svelte";
+  import { readAloud, reading, stopReading } from "$lib/stores/readAloud";
   import { newChatEngine, setNewChatEngine } from "$lib/stores/newChatEngine";
   import {
     attachChatReadingObserver,
@@ -43,14 +56,23 @@
   import { pendingChromeRequests } from "$lib/stores/chromeState";
   import { apps } from "$lib/stores/apps";
   import { appConfigEntry, hostConfig } from "$lib/stores/config";
-  import { openAppPermissions, openAppSettings } from "$lib/stores/navigation";
+  import { openAppPermissions, openAppSettings, openUsage } from "$lib/stores/navigation";
   import { grantsRevision } from "$lib/stores/grants";
+  import { omissionText, SOURCE_NAMES } from "$lib/chat/import/origin";
+  import ConversationContext from "$lib/chat/ConversationContext.svelte";
+  import LongChatNote from "$lib/chat/LongChatNote.svelte";
+  import { tooLongText } from "$lib/chat/longChats";
+  import { budgetText, profileName } from "$lib/usage/usageModel";
+  import { foldText } from "$lib/textFold";
+  import ChatSearchResults from "$lib/chat/ChatSearchResults.svelte";
+  import { clearSearchMarks, markWords } from "$lib/chat/searchMarks";
   import ModelAccessBadge from "$lib/identities/ModelAccessBadge.svelte";
   import { modelAccessCopy } from "$lib/identities/modelAccess";
   import { identities, refreshIdentities } from "$lib/stores/identities";
   import {
     activeChatThread,
     chatDrafts,
+    changeHistory,
     chatSendNotices,
     chatThreads,
     cancelMessageForActiveThread,
@@ -61,6 +83,7 @@
     deleteExistingChatThread,
     followOpenReply,
     renameExistingChatThread,
+    restoreMessageAttachments,
     removeChatContributionFromThread,
     selectChatAgentEngine,
     selectModelProfile,
@@ -73,6 +96,8 @@
     sendingChatThreadIds,
     streamingChatReplies,
   } from "$lib/stores/chatThreads";
+  import { attachDocuments, readingThreadIds } from "$lib/stores/documentUploads";
+  import { attachImages, uploadingThreadIds } from "$lib/stores/imageUploads";
   import { CONDITION_NAMES } from "$lib/chrome/approvalLanguage";
 
   let optionsOpen = $state(false);
@@ -91,6 +116,10 @@
   let sendErrorIdentity = $state<string | null>(null);
   let availableTools = $state<CapabilityUseView[]>([]);
   let speechProviders = $state<CapabilityUseView[]>([]);
+  /** The app that reads messages aloud. */
+  let voiceProvider = $state<CapabilityUseView>();
+  /** The voice conversation that is open in this chat. */
+  let talking = $state<{ threadId: string; listener: CapabilityUseView; language: string } | null>(null);
   let toolsError = $state<string | null>(null);
   let toolsOpen = $state(false);
   let modelContextOpen = $state(false);
@@ -136,6 +165,8 @@
     },
   };
   let promptPreview = $state<ChatPromptPreview | null>(null);
+  /** How the next request of the open thread is put together. */
+  let chatContext = $state<{ threadId: string; view: ChatContextView } | null>(null);
   let promptPreviewError = $state<string | null>(null);
   let promptPreviewStatus = $state<"idle" | "loading" | "error" | "ready">("idle");
   const promptPreviewRequest = latestRequest();
@@ -155,6 +186,13 @@
     choices.invalidate();
     tools.invalidate();
   }
+  // Leaving the chat ends it, so there is never a voice without its controls.
+  onDestroy(stopReading);
+  $effect(() => {
+    if ($reading && $reading.threadId !== $activeChatThread?.id) stopReading();
+    if (talking && talking.threadId !== $activeChatThread?.id) talking = null;
+  });
+
   onDestroy(() => {
     invalidateConfiguration();
     promptPreviewRequest.invalidate();
@@ -190,6 +228,7 @@
   // Name the engine that was sent the message, from the receipt the host stored with it.
   function replyAuthor(messages: ChatMessageView[], index: number): string | null {
     if (messages[index]?.role !== "assistant") return null;
+    if (messages[index].imported && $activeChatThread?.imported) return SOURCE_NAMES[$activeChatThread.imported.source];
     for (let previous = index - 1; previous >= 0; previous -= 1) {
       if (messages[previous].role !== "user") continue;
       const appId = receiptFor(messages[previous])?.agent_engine_ref?.split("/")[0];
@@ -256,6 +295,13 @@
       .sort((left, right) => left.name.localeCompare(right.name));
   });
   const waitingForApproval = $derived($pendingChromeRequests > 0);
+  /** Recalled memories have their own note above. */
+  const hasStoredContext = (receipt: ChatCompositionReceipt) =>
+    receipt.injected_context?.entries.some((entry) => !entry.item_id.startsWith("recall:")) ?? false;
+  // The host sends stored context only while the app that wrote it is unchanged.
+  const contextIsStale = (context: ChatInjectedContext) =>
+    $apps.find((app) => app.manifest.app_id === context.source_app_id)?.content_hash !==
+    context.source_app_content_hash;
   const chatInstalled = $derived($apps.some((app) => app.manifest.app_id === "chat"));
   const modelProviderConfigured = $derived(
     $activeChatThread?.identity_id != null
@@ -309,6 +355,10 @@
   const replyPhase = $derived(
     waitingForApproval
       ? "Waiting for approval"
+      : streamingReply?.summarizing && !streamingReply.text
+        ? "Summarizing earlier messages"
+      : streamingReply?.workingApp
+        ? `Using ${appName(streamingReply.workingApp)}`
       : streamingReply?.text
         ? "Writing the reply"
         : streamingReply?.reasoning
@@ -467,6 +517,7 @@
     } else {
       availableTools = [];
       speechProviders = [];
+      voiceProvider = undefined;
       availableProfiles = [];
       availableModelProfiles = [];
       availableAgentEngines = [];
@@ -492,6 +543,44 @@
     // trigger it, or it would restart itself forever.
     if (modelContextOpen) untrack(() => void loadPromptPreview());
   });
+
+  $effect(() => {
+    promptInputs;
+    const thread = untrack(() => $activeChatThread);
+    if (!thread?.messages.length || activeThreadWorking) return;
+    let current = true;
+    getChatContext(thread.id).then(
+      (view) => { if (current) chatContext = { threadId: thread.id, view }; },
+      // Only this overview is missing; the host fits the request in any case.
+      (error) => console.error("Could not read the size of the conversation", error),
+    );
+    return () => { current = false; };
+  });
+  const context = $derived(chatContext && chatContext.threadId === $activeChatThread?.id ? chatContext.view : null);
+  const pinnedMessages = $derived(new Set($activeChatThread?.history?.pinned));
+
+  async function togglePin(messageId: string) {
+    if (!$activeChatThread) return;
+    pinError = "";
+    try {
+      await changeHistory($activeChatThread.id, { kind: pinnedMessages.has(messageId) ? "unpin" : "pin", message_id: messageId });
+    } catch (error) {
+      pinError = String(error);
+    }
+  }
+  let pinError = $state("");
+  const budgetNote = $derived.by(() => {
+    if (!context?.budget) return null;
+    const { level, text } = budgetText(context.budget);
+    return level === "ok" ? null : `Budget for ${profileName(context.budget.profile)}: ${text}`;
+  });
+  const tooLong = $derived(tooLongText(activeDraft.text, context));
+
+  function showModelContext() {
+    modelContextOpen = true;
+    toolsOpen = false;
+    void tick().then(() => document.getElementById("chat-model-context-inspector")?.focus());
+  }
 
   async function loadChatConfiguration() {
     const current = configuration.begin();
@@ -539,7 +628,7 @@
     }
   }
 
-  function engineName(appId: string): string {
+  function appName(appId: string): string {
     return $apps.find((app) => app.manifest.app_id === appId)?.manifest.display_name ?? appId;
   }
 
@@ -559,9 +648,11 @@
       const chatTools =
         holder === "chat" ? result : await retryKernelBusy(() => availableCapabilitiesFor("chat"), current);
       if (!current() || holder !== threadPrincipal()) return;
-      speechProviders = chatTools.filter(tool => tool.capability === "speech.transcribe" &&
+      const speech = (capability: string) => chatTools.filter(tool => tool.capability === capability &&
         tool.authorizations.some(grant => grant.data_scope.kind === "none"));
-      availableTools = result.filter(tool => tool.capability !== "speech.transcribe");
+      speechProviders = speech("speech.transcribe");
+      voiceProvider = speech("speech.synthesize")[0];
+      availableTools = result.filter(tool => !["speech.transcribe", "speech.synthesize"].includes(tool.capability));
       toolsError = null;
     } catch (error) {
       if (!current()) return;
@@ -671,7 +762,7 @@
     // otherwise a slow reply in one thread would block sending in every other.
     if (!threadId || $sendingChatThreadIds.has(threadId) || !chatInstalled || identityDeleted) return;
     const submittedDraft = activeDraft;
-    if (submittedDraft.text.trim() === "" && submittedDraft.contributions.length === 0) return;
+    if (composerIsEmpty || imagesBlocked || filesPending(threadId)) return;
     forceScrollToBottom = true;
     sendError = null;
     sendErrorIdentity = null;
@@ -730,18 +821,82 @@
     }
   }
 
-  function editLastMessage() {
+  /** Send what the owner said. Words that could not be sent end up in the message box. */
+  async function sendSpoken(text: string): Promise<ChatMessageView | null> {
+    const threadId = $activeChatThread?.id;
+    if (!threadId || $sendingChatThreadIds.has(threadId) || imagesBlocked || filesPending(threadId)) {
+      insertTranscript(text);
+      return null;
+    }
+    const before = $activeChatThread?.messages.at(-1)?.id;
+    await sendAgain(text);
+    const reply = $activeChatThread?.id === threadId ? $activeChatThread.messages.at(-1) : undefined;
+    return reply && reply.id !== before && reply.role === "assistant" && reply.status === "completed" ? reply : null;
+  }
+
+  /** Send a message of this conversation again, with the attachments it had. */
+  async function resend(message: ChatMessageView | undefined) {
+    const thread = $activeChatThread;
+    if (!thread || !message) return;
+    if (message.attachments?.length && !(await restoreAttachments(thread.id, message))) return;
+    await sendAgain(message.text);
+  }
+
+  async function restoreAttachments(threadId: string, message: ChatMessageView): Promise<boolean> {
+    try {
+      await restoreMessageAttachments(threadId, message);
+      return true;
+    } catch (error) {
+      sendError = `The attachments of that message could not be attached again. ${String(error)}`;
+      return false;
+    }
+  }
+
+  let fileInput = $state<HTMLInputElement | null>(null);
+  let imagesBlocked = $state(false);
+  let draggingFiles = $state(false);
+  const filesPending = (threadId: string) => $uploadingThreadIds.has(threadId) || $readingThreadIds.has(threadId);
+  const composerIsEmpty = $derived(
+    activeDraft.text.trim() === ""
+      && activeDraft.contributions.length === 0
+      && !(composerThreadId && $activeChatThread?.draft_attachments?.length),
+  );
+
+  function attachFiles(files: File[]) {
+    const threadId = composerThreadId;
+    if (!threadId || files.length === 0) return;
+    void attachImages(threadId, files.filter(isImageFile));
+    void attachDocuments(threadId, files.filter((file) => !isImageFile(file)));
+    composer?.focus();
+  }
+
+  function pasteFiles(event: ClipboardEvent) {
+    const files = [...(event.clipboardData?.files ?? [])];
+    // Copied text can come with a picture of itself.
+    if (files.length === 0 || event.clipboardData?.types.includes("text/plain")) return;
+    event.preventDefault();
+    attachFiles(files);
+  }
+
+  function dragFiles(event: DragEvent) {
+    if (!event.dataTransfer?.types.includes("Files")) return;
+    event.preventDefault();
+    draggingFiles = event.type === "dragover";
+    if (event.type === "drop") attachFiles([...event.dataTransfer.files]);
+  }
+
+  async function editLastMessage() {
     const thread = $activeChatThread;
     const message = thread?.messages[lastUserMessageIndex];
     if (!thread || !message) return;
+    if (message.attachments?.length && !(await restoreAttachments(thread.id, message))) return;
     // What is already typed stays, after the message being edited.
     updateDraftText([message.text, activeDraft.text].filter((text) => text !== "").join("\n\n"));
     composer?.focus();
   }
 
   function retryLastMessage() {
-    const message = $activeChatThread?.messages[lastUserMessageIndex];
-    if (message) void sendAgain(message.text);
+    void resend($activeChatThread?.messages[lastUserMessageIndex]);
   }
 
   /** Whether the reply at `index` ends the conversation by failing or being cancelled. */
@@ -764,7 +919,7 @@
       console.error(error);
       return;
     }
-    await sendAgain(message.text);
+    await resend(message);
   }
 
   async function send(event: SubmitEvent) {
@@ -1048,12 +1203,43 @@
     }
   }
 
+  const importDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+
   let threadQuery = $state("");
-  const listedThreads = $derived(
+  let allTitlesShown = $state(false);
+  const TITLES_SHOWN = 5;
+  const searching = $derived(threadQuery.trim() !== "");
+  const titleMatches = $derived(
     $chatThreads
-      .filter((thread) => thread.title.toLocaleLowerCase().includes(threadQuery.trim().toLocaleLowerCase()))
+      .filter((thread) => foldText(thread.title).includes(foldText(threadQuery.trim())))
       .toSorted((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at)),
   );
+  // Found messages are listed below the titles and must stay in reach.
+  const listedThreads = $derived(searching && !allTitlesShown ? titleMatches.slice(0, TITLES_SHOWN) : titleMatches);
+
+  $effect(() => {
+    if (searching) return;
+    allTitlesShown = false;
+    clearSearchMarks();
+  });
+  onDestroy(clearSearchMarks);
+
+  async function openMatch(match: ChatSearchMatch) {
+    if ($activeChatThread?.id !== match.thread_id) {
+      await handleSelectThread(match.thread_id);
+      if ($activeChatThread?.id !== match.thread_id) return;
+    }
+    threadListOpen = false;
+    await tick();
+    // Opening a chat goes to its end; the found message comes instead.
+    scrollRequest.invalidate();
+    const message = log?.querySelector<HTMLElement>(`[data-message="${CSS.escape(match.position.message_id)}"]`);
+    if (!log || !message) return;
+    const words = match.snippet.filter((part) => part.matched).map((part) => part.text);
+    const place = markWords(message, words)?.getBoundingClientRect() ?? message.getBoundingClientRect();
+    log.scrollTop += place.top - log.getBoundingClientRect().top - log.clientHeight / 4;
+    message.focus({ preventScroll: true });
+  }
 
   function dateGroup(iso: string): string {
     const today = new Date();
@@ -1111,7 +1297,7 @@
 
 <svelte:window onkeydown={closePanelOnEscape} />
 
-<section class="chat">
+<section class="chat" role="presentation" ondragover={dragFiles} ondragleave={dragFiles} ondrop={dragFiles}>
   <aside class="threads">
     <div class="threads-header">
       <button type="button" class="new-chat" onclick={() => void handleNewChat()}>
@@ -1136,14 +1322,17 @@
         <button type="button" class="mini-btn ghost" onclick={() => (threadActionError = null)}>Dismiss</button>
       </div>
     {/if}
-    <div id="chat-thread-list" class="thread-list" class:mobile-open={threadListOpen}>
-      {#if $chatThreads.length > 5 || threadQuery !== ""}
-        <input class="thread-search" type="search" bind:value={threadQuery} placeholder="Search chats" aria-label="Search chats" />
-        {#if listedThreads.length === 0}<p class="no-match">No chat title matches.</p>{/if}
+    <div id="chat-thread-list" class="thread-list" class:mobile-open={threadListOpen} class:searching>
+      {#if $chatThreads.length > 1 || threadQuery !== ""}
+        <input class="thread-search" type="search" maxlength="200" bind:value={threadQuery} placeholder="Search chats" aria-label="Search chats" />
+        {#if searching}
+          <h3 class="thread-group">Titles</h3>
+          {#if titleMatches.length === 0}<p class="no-match">No chat title matches.</p>{/if}
+        {/if}
       {/if}
       {#each listedThreads as thread, threadIndex (thread.id)}
         {@const group = dateGroup(thread.updated_at)}
-        {#if threadIndex === 0 || dateGroup(listedThreads[threadIndex - 1].updated_at) !== group}
+        {#if !searching && (threadIndex === 0 || dateGroup(listedThreads[threadIndex - 1].updated_at) !== group)}
           <h3 class="thread-group">{group}</h3>
         {/if}
         <div class="thread-item" data-thread={thread.id} class:active={$activeChatThread?.id === thread.id}>
@@ -1236,6 +1425,12 @@
           {/if}
         </div>
       {/each}
+      {#if listedThreads.length < titleMatches.length}
+        <button type="button" class="mini-btn ghost all-titles" onclick={() => (allTitlesShown = true)}>
+          Show all {titleMatches.length} titles
+        </button>
+      {/if}
+      {#if searching}<ChatSearchResults query={threadQuery.trim()} onOpen={(match) => void openMatch(match)} />{/if}
     </div>
   </aside>
 
@@ -1380,8 +1575,12 @@
         id="chat-model-context-inspector"
         class="tools-inspector"
         aria-labelledby="chat-model-context-title"
+        tabindex="-1"
       >
         <h3 id="chat-model-context-title">Model context</h3>
+        {#if context && $activeChatThread}
+          <ConversationContext thread={$activeChatThread} {context} />
+        {/if}
         <p class="tools-empty">Stored app context is revalidated against its original Run and grant before every send. Tools remain independently grant-controlled.</p>
         <p class="tools-empty">The selected provider or delegated agent may apply behavior outside the payload Kestral sends.</p>
         {#if promptPreviewStatus === "loading"}<p role="status">Refreshing prompt context…</p>{/if}
@@ -1411,6 +1610,7 @@
                 <strong>{context.source_app_id} · {context.source_app_version}</strong>
                 <small>{context.item_id} · revision {context.revision}</small>
                 <small>Source Run {context.source_run_id}</small>
+                {#if contextIsStale(context)}<small>Not sent any more: the app was updated or removed.</small>{/if}
                 <pre>{context.content}</pre>
               </div>
             {:else}
@@ -1463,12 +1663,22 @@
         {:else}
           <div class="sr-only" role="status">{replyAnnouncement}</div>
           <div class="messages">
+            {#if $activeChatThread?.imported}
+              {@const origin = $activeChatThread.imported}
+              {@const leftBehind = omissionText(origin.omitted)}
+              <p class="import-note">
+                Imported from {SOURCE_NAMES[origin.source]} on {importDate.format(new Date(origin.imported_at))}.{leftBehind ? ` Not taken over: ${leftBehind}.` : ""}
+              </p>
+            {/if}
             {#each ($activeChatThread?.messages ?? []) as message, messageIndex (message.id)}
               {#if (showMetadata || message.role !== "tool-status") && !isIncompleteReplyNote($activeChatThread?.messages ?? [], messageIndex)}
                 {@const note = incompleteReplyNote($activeChatThread?.messages ?? [], messageIndex)}
                 {@const unfinished = !activeThreadWorking && chatInstalled
                   && isUnfinishedReply($activeChatThread?.messages ?? [], messageIndex, note !== null)}
-                <div class="message-stack">
+                {#if context?.history?.first_message_id === message.id && $activeChatThread && !activeThreadWorking}
+                  <LongChatNote thread={$activeChatThread} {context} showContext={showModelContext} />
+                {/if}
+                <div class="message-stack" data-message={message.id} tabindex="-1">
                   <ChatMessage
                     message={message}
                     authorName={replyAuthor($activeChatThread?.messages ?? [], messageIndex)}
@@ -1479,8 +1689,9 @@
                     {showThinking}
                     {readingObservation}
                     incompleteNote={note}
+                    onAttach={chatInstalled ? (file) => attachFiles([file]) : undefined}
                     onSendAgain={!activeThreadWorking && chatInstalled && messageIndex === lastUserMessageIndex
-                      ? sendAgain
+                      ? () => void resend(message)
                       : undefined}
                     permissionHolder={threadPrincipal()}
                     onRetryPlain={!activeThreadWorking
@@ -1498,11 +1709,24 @@
                       && messageIndex === ($activeChatThread?.messages.length ?? 0) - 1
                       ? () => void sendAgain("Continue from where you stopped.")
                       : undefined}
+                    pinned={pinnedMessages.has(message.id)}
+                    onPin={(context?.history || pinnedMessages.has(message.id)) && message.role !== "tool-status" && message.status === "completed" && message.text.trim()
+                      ? () => void togglePin(message.id)
+                      : undefined}
+                    beingRead={$reading?.messageId === message.id}
+                    onReadAloud={$reading?.messageId === message.id
+                      ? stopReading
+                      : voiceProvider && message.role === "assistant" && message.status === "completed" && message.text.trim()
+                        ? () => readAloud(voiceProvider!.provider_app_id, $activeChatThread?.id ?? "", message)
+                        : undefined}
                   />
                   {#if message.role === "user"}
                     {@const receipt = receiptFor(message)}
                     {@const receiptLabel = promptReceiptLabel($activeChatThread?.messages ?? [], messageIndex)}
-                    {#if receipt && (receiptLabel || receipt.injected_context)}
+                    {#if receipt?.recalls?.length}
+                      <RecallNote recalls={receipt.recalls} permissionHolder={threadPrincipal()} />
+                    {/if}
+                    {#if receipt && (receiptLabel || hasStoredContext(receipt))}
                       <details class="prompt-receipt">
                         <summary>
                           {receiptLabel ?? "App context used"}
@@ -1511,6 +1735,12 @@
                           {/if}
                         </summary>
                         <p class="receipt-meta"><time datetime={receipt.created_at}>{localTime(receipt.created_at)}</time></p>
+                        {#if receipt.history}
+                          <p class="receipt-meta">
+                            Earlier messages: {receipt.history.sent} word for word, {receipt.history.pinned.length} pinned,
+                            {receipt.history.summarized} in the summary, {receipt.history.left_out} not sent.
+                          </p>
+                        {/if}
                         <details class="receipt-hash">
                           <summary>Details</summary>
                           <code>{receipt.system_prompt_digest}</code>
@@ -1591,7 +1821,7 @@
 
     <!-- Safari does not focus a button that is tapped. The form takes the focus
          instead, so the layout for typing stays until the click arrives. -->
-    <form class="composer" tabindex="-1" onsubmit={send}>
+    <form class="composer" class:dragging={draggingFiles} tabindex="-1" onsubmit={send}>
       {#if $hostConfig && !modelProviderConfigured}
         <div class="provider-setup" role="status">
           <span>No model provider is configured. Chat will return setup guidance until you choose one.</span>
@@ -1635,6 +1865,26 @@
             </details>
           {/each}
         </div>
+      {/if}
+      {#if talking && voiceProvider}
+        <VoiceConversation {...talking} speaker={voiceProvider} send={sendSpoken} onClose={() => (talking = null)} />
+      {/if}
+      {#if $reading}<ReadAloudBar reading={$reading} />{/if}
+      {#if composerThreadId && $activeChatThread}
+        <ComposerImages
+          thread={$activeChatThread}
+          modelKey={JSON.stringify([$activeChatThread.identity_id, $activeChatThread.model_profile_receipt, $hostConfig?.host.default_llm_profile, $hostConfig?.connectors])}
+          bind:blocked={imagesBlocked}
+        />
+        {#if tooLong}<p class="composer-warning" role="status">{tooLong}</p>{/if}
+        {#if budgetNote}
+          <p class="composer-warning" role="status">
+            {budgetNote}
+            <button type="button" class="mini-btn" onclick={openUsage}>Open Usage</button>
+          </p>
+        {/if}
+        {#if pinError}<p class="send-error" role="alert">{pinError}</p>{/if}
+        <ComposerDocuments thread={$activeChatThread} permissionHolder={threadPrincipal()} />
       {/if}
       {#if chatChoicesError && !$hostUnreachable}
         <p class="send-error" role="alert">
@@ -1682,7 +1932,7 @@
         {#if $activeChatThread?.identity_id}
           {#if activeIdentity}
             <p class="pinned-setup">
-              {activeIdentity.display_name} always uses {engineName(activeIdentity.agent_app_id)} with {activeIdentity.profile_id}.
+              {activeIdentity.display_name} always uses {appName(activeIdentity.agent_app_id)} with {activeIdentity.profile_id}.
             </p>
           {/if}
         {:else if availableModelProfiles.length > 0 || $activeChatThread?.model_profile_receipt}
@@ -1759,7 +2009,14 @@
           {/if}
           {#if $activeChatThread && speechProviders.length}
             {#key JSON.stringify([$activeChatThread.id, speechProviders.map(item => item.provider_app_id)])}
-              <Dictation providers={speechProviders} insert={insertTranscript} />
+              <Dictation
+                providers={speechProviders}
+                insert={insertTranscript}
+                onTalk={voiceProvider ? (listener, language) => {
+                  talking = { threadId: $activeChatThread.id, listener, language };
+                  optionsOpen = false;
+                } : undefined}
+              />
             {/key}
           {/if}
           {#if $activeChatThread}
@@ -1791,12 +2048,36 @@
           </p>
         {/if}
         <div class="composer-entry">
+          <input
+            bind:this={fileInput}
+            type="file"
+            accept={[...IMAGE_TYPES, ...DOCUMENT_EXTENSIONS].join(",")}
+            multiple
+            hidden
+            onchange={(event) => {
+              attachFiles([...(event.currentTarget.files ?? [])]);
+              event.currentTarget.value = "";
+            }}
+          />
+          <button
+            type="button"
+            class="attach-btn"
+            disabled={!composerThreadId || !chatInstalled || identityDeleted}
+            aria-label="Attach images or documents"
+            title="Attach images or documents"
+            onclick={() => fileInput?.click()}
+          >
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+              <path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" />
+            </svg>
+          </button>
           <textarea
             bind:this={composer}
             value={activeDraft.text}
             placeholder="Message Chat…"
             aria-label="chat message"
             onkeydown={handleComposerKeydown}
+            onpaste={pasteFiles}
             oninput={(event) => {
               updateDraftText(event.currentTarget.value);
               resizeComposer();
@@ -1806,7 +2087,7 @@
           <button
             type="submit"
             class="send-btn"
-            disabled={activeThreadWorking || !chatInstalled || identityDeleted || !composerThreadId || (activeDraft.text.trim() === "" && activeDraft.contributions.length === 0) || activeDraft.contributions.some((contribution) => contribution.completeness === "unavailable" || (contribution.kind === "resource-ref" && contribution.lifecycle !== "accepted"))}
+            disabled={activeThreadWorking || !chatInstalled || identityDeleted || !composerThreadId || composerIsEmpty || imagesBlocked || filesPending(composerThreadId) || activeDraft.contributions.some((contribution) => contribution.completeness === "unavailable" || (contribution.kind === "resource-ref" && contribution.lifecycle !== "accepted"))}
             aria-label="send message"
           >
             <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
@@ -1973,6 +2254,14 @@
     font-size: 0.72rem;
     font-weight: 700;
     color: var(--color-text-muted);
+  }
+  .all-titles {
+    align-self: start;
+    margin-left: 0.6rem;
+  }
+  :global(::highlight(chat-search)) {
+    background-color: var(--color-warning-soft);
+    color: var(--color-text);
   }
   .no-match,
   .rename-hint {
@@ -2317,6 +2606,18 @@
     display: flex;
     flex-direction: column;
   }
+  .composer-warning {
+    width: 100%;
+    max-width: 46rem;
+    margin: 0;
+    font-size: 0.85rem;
+    color: var(--color-warning-text);
+  }
+  .import-note {
+    margin: 0;
+    font-size: 0.82rem;
+    color: var(--color-text-muted);
+  }
   .message-stack {
     min-width: 0;
   }
@@ -2480,6 +2781,32 @@
     display: flex;
     align-items: flex-end;
     gap: 0.5rem;
+  }
+  .attach-btn {
+    flex-shrink: 0;
+    width: 2.5rem;
+    height: 2.5rem;
+    display: grid;
+    place-items: center;
+    margin-inline-start: -0.6rem;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--color-text-muted);
+    cursor: pointer;
+  }
+  .attach-btn:hover:not(:disabled) {
+    background: var(--color-accent-soft);
+    color: var(--color-accent-text);
+  }
+  .attach-btn:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+  .dragging .composer-box {
+    border-color: var(--color-accent);
+    background: var(--color-accent-soft);
   }
   .provider-setup {
     width: 100%;
@@ -2707,6 +3034,7 @@
   }
   textarea {
     flex: 1;
+    min-width: 0;
     border: none;
     outline: none;
     resize: none;
@@ -2857,6 +3185,10 @@
       flex-direction: column;
       align-items: stretch;
     }
+    .thread-list.searching {
+      max-height: 60vh;
+      max-height: 60dvh;
+    }
     .thread-item {
       width: 100%;
       max-width: none;
@@ -2877,17 +3209,6 @@
     }
     .composer-box {
       border-radius: 1rem;
-    }
-    .composer-entry {
-      flex-wrap: wrap;
-    }
-    .composer-box textarea {
-      order: 1;
-      flex-basis: calc(100% - 3rem);
-      min-width: 0;
-    }
-    .composer-box .send-btn {
-      order: 2;
     }
   }
   /* While typing above a phone keyboard, the conversation and the composer

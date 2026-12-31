@@ -1,8 +1,8 @@
 import { observeProvider, providerFailureCode, type ProviderObservation } from "./runtime.ts";
 import { randomUUID } from "node:crypto";
-import { type AssistantMessage, type AuthEvent, type AuthPrompt, type OAuthAuth, type OAuthCredential } from "@earendil-works/pi-ai";
+import { isContextOverflow, type AssistantMessage, type AuthEvent, type AuthPrompt, type OAuthAuth, type OAuthCredential } from "@earendil-works/pi-ai";
 import { toHostResponse, toPiContext } from "./conversion.ts";
-import { createProviderScope, normalizedModels, oauthAdapter, type ProviderScope } from "./providers.ts";
+import { createProviderScope, hasPrice, imageInput, modelInfo, normalizedModels, oauthAdapter, type ProviderScope } from "./providers.ts";
 import { validateOAuthCredential, type InboundCommand, type OAuthProviderConfig, type ProviderConfig } from "./protocol.ts";
 
 export type Emit = (message: Record<string, unknown>) => void;
@@ -162,6 +162,17 @@ export function providerPayload(
   return object;
 }
 
+/** Nothing was sent: the model would have answered without the images. */
+class ImagesUnsupportedError extends Error {}
+
+/** The request holds more than the model accepts. */
+class ContextOverflowError extends Error {}
+
+/** An answer without a body says nothing about the cause. */
+function isTooLong(message: AssistantMessage): boolean {
+  return isContextOverflow(message) && !message.errorMessage?.includes("(no body)");
+}
+
 export class WorkerService {
   readonly #active = new Map<string, AbortController>();
   readonly #pendingPrompts = new Map<string, Map<string, PendingPrompt>>();
@@ -285,6 +296,14 @@ export class WorkerService {
       }
       return false;
     }
+    if (command.command === "model-info") {
+      try {
+        emit({ type: "model-info", request_id: command.request_id, ...await modelInfo(command.provider, command.model) });
+      } catch (error) {
+        emit({ type: "failed", request_id: command.request_id, code: "models_error", message: redactedError(error, providerSecrets(command.provider)) });
+      }
+      return false;
+    }
     if (this.#active.has(command.request_id)) {
       emit({ type: "failed", request_id: command.request_id, code: "duplicate_request", message: "request_id is already active" });
       return false;
@@ -304,10 +323,14 @@ export class WorkerService {
     try {
       scope = this.#providerScope(command.provider, command.model);
       if (!scope.model) throw new Error(`unknown model ${command.model}`);
+      if (command.messages.some((message) => message.role === "user" && message.images)
+        && await imageInput(command.provider, command.model, controller.signal) === "unsupported") {
+        throw new ImagesUnsupportedError(`model ${command.model} does not accept images`);
+      }
       const context = toPiContext(command.messages, command.tools, scope.model);
       const startedAt = performance.now();
       const { models, model } = scope;
-      const stream = observeProvider(seen, () => models.streamSimple(model, context, {
+      const request = (askForUsage: boolean) => observeProvider(seen, () => models.streamSimple(model, context, {
         signal: controller.signal,
         apiKey: command.provider.api_key,
         env: command.provider.env,
@@ -317,11 +340,26 @@ export class WorkerService {
         maxTokens: command.max_output_tokens,
         timeoutMs: command.timeout_ms,
         maxRetries: 0,
-        onPayload: (payload, model) => providerPayload(command.response_format, command.text_verbosity, payload, model.api),
+        onPayload: (payload, model) => {
+          const sent = providerPayload(command.response_format, command.text_verbosity, payload, model.api);
+          if (askForUsage) return sent;
+          const { stream_options: _refused, ...others } = (sent ?? payload) as Record<string, unknown>;
+          return others;
+        },
       }));
       let final: AssistantMessage | undefined;
       let firstTokenAt: number | undefined;
-      for await (const event of stream) {
+      const answer = async function* () {
+        for await (const event of request(true)) {
+          // A server that does not know the option refuses before it writes anything.
+          if (event.type === "error" && event.reason !== "aborted" && event.error.errorMessage?.includes("stream_options")) {
+            yield* request(false);
+            return;
+          }
+          yield event;
+        }
+      };
+      for await (const event of answer()) {
         if (event.type === "text_delta") {
           if (event.delta && firstTokenAt === undefined) firstTokenAt = performance.now();
           emit({ type: "stream-delta", request_id: command.request_id, content: event.delta, reasoning: "" });
@@ -331,11 +369,12 @@ export class WorkerService {
           emit({ type: "stream-delta", request_id: command.request_id, content: "", reasoning: event.delta });
         }
         if (event.type === "done") final = event.message;
+        if (event.type === "error" && event.reason !== "aborted" && isTooLong(event.error)) throw new ContextOverflowError(event.error.errorMessage);
         if (event.type === "error") throw Object.assign(new Error(event.error.errorMessage ?? "provider stream failed"), { name: event.reason === "aborted" ? "AbortError" : "ProviderError" });
       }
-      final ??= await stream.result();
+      if (!final) throw new Error("provider stream ended without a result");
       const credential = await scope.updatedCredential();
-      const response = toHostResponse(final);
+      const response = toHostResponse(final, hasPrice(model));
       response.provider_metrics = {
         ...(firstTokenAt === undefined
           ? {}
@@ -346,7 +385,7 @@ export class WorkerService {
     } catch (error) {
       const cancelled = controller.signal.aborted || errorCode(error) === "cancelled";
       const credential = await scope?.updatedCredential();
-      emit({ type: "failed", request_id: command.request_id, code: cancelled ? "cancelled" : providerFailureCode(seen), message: cancelled ? "request cancelled" : redactedError(error, [...providerSecrets(command.provider), ...credentialStrings(credential)]), ...(credential ? { credential } : {}) });
+      emit({ type: "failed", request_id: command.request_id, code: cancelled ? "cancelled" : error instanceof ImagesUnsupportedError ? "provider_images_unsupported" : error instanceof ContextOverflowError ? "provider_context_overflow" : providerFailureCode(seen), message: cancelled ? "request cancelled" : redactedError(error, [...providerSecrets(command.provider), ...credentialStrings(credential)]), ...(credential ? { credential } : {}) });
     } finally {
       await cleanupRequestResources(command.request_id);
       this.#active.delete(command.request_id);

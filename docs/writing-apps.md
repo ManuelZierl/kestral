@@ -754,7 +754,7 @@ or the only way to build a Kestral app.
 ### Current-conversation tool input
 
 A Chat tool that must be scoped to the active conversation can declare a
-required top-level string property with the host annotation:
+top-level string property with the host annotation:
 
 ```json
 {
@@ -766,12 +766,12 @@ required top-level string property with the host annotation:
 }
 ```
 
-The property must also appear in the capability schema's `required` array.
 Chat removes it from the model-visible tool schema and injects the active
 thread ID immediately before kernel input validation. A model-supplied value
 cannot override it. Delegated agent runs receive the same binding; callers
-without a current Chat conversation are not offered a capability that requires
-this input. The annotation is context binding, not authority: Chat still needs
+without a current Chat conversation, such as a routine, are not offered a
+capability that lists the property as `required`. When it is optional, they are
+offered the capability and the property is left out. The annotation is context binding, not authority: Chat still needs
 an approved grant for the capability.
 
 Extension contributions may be installed before their target app. They remain
@@ -1045,7 +1045,8 @@ parts. Ranges inside a group must be continuous in rendered reading order.
 Strictly overlapping groups belong to one group; exactly adjacent groups remain
 separate because they represent separate user actions. Chat validates the
 groups, then highlights them on the canonical message text without splitting a
-Markdown list into separately rendered items. Native text selection remains
+Markdown list into separately rendered items. In the readable text, a LaTeX
+formula counts as its source with delimiters. Native text selection remains
 passive so users can copy normally.
 After a pointer or keyboard selection, Chat shows the app-provided mark or
 unmark label in a viewport-fixed action tray, so the action remains reachable
@@ -1141,20 +1142,79 @@ or a two-letter lowercase code). The result must contain a non-empty `text`
 string of at most 32,000 bytes. The input is always owner-recorded composer
 audio: `speech.transcribe` is never offered to Chat's model or a delegated
 agent as a tool. Request `requires-approval` and describe in the capability
-where audio is sent.
+where audio is sent. In a [voice conversation]({{ internal_link_prefix }}{% link user-guide.md %}#talk-with-chat)
+Chat calls the same capability once for each utterance.
+
+### Speech synthesis providers
+
+Chat shows **Read aloud** on completed replies when it holds an app's
+`speech.synthesize` capability under a grant with data scope `none`; with several
+such apps it uses the first. For each part of the reply the host invokes it as
+Chat with exactly `text` (plain text, at most 1,000 characters) and `sample` (up
+to 2,000 characters of the same reply, for detecting its language). The result
+must contain exactly `mime_type` (`audio/wav`, `audio/mpeg`, `audio/ogg`,
+`audio/flac` or `audio/mp4`) and `audio_base64` (standard base64, at most 7 MiB).
+At most two parts are requested ahead, each within 90 seconds, and a part the
+owner no longer wants is cancelled. The capability is never offered to a model or
+agent. The press on **Read aloud** is the owner's decision, so request `silent`:
+any other condition interrupts every part. State in the capability's description
+or settings where the text is sent.
+
+### Notification senders
+
+An app with the capability `notification.send` can tell the owner how routines
+went. Kestral calls it as the holder `routines.notices`, so request the grant for
+that holder, with data scope `none` and the condition `silent`: nobody is there to
+answer a question, and a grant with `requires-approval` is not used. The input is:
+
+| Field | Meaning |
+|---|---|
+| `id` | The same for every attempt at one notification. Drop a repetition. |
+| `event` | `completed`, `failed`, `approval-needed` or `test`. |
+| `title`, `body` | Short plain text written by Kestral. |
+| `link` | An address inside Kestral that starts with `#/`. Append it to the address the owner opens Kestral with. |
+| `expires_at` | RFC 3339 time after which the notification is useless. |
+
+Answer within 30 seconds with exactly one of these results:
+
+- `{"status": "accepted", "detail": "Accepted for Phone"}` when a service took it.
+  Do not claim that a person or device received it.
+- `{"status": "not-sent", "reason": "No browser is registered."}` when another
+  attempt would not help.
+
+Fail the call when a later attempt may succeed. Kestral repeats it with the same
+`id` until `expires_at`. The owner sees `detail`, `reason` and the error.
+
+To notify browsers, also offer these three capabilities. Each returns
+`{"public_key": string, "devices": [{"id", "name", "added_at"}]}`, where
+`public_key` is your VAPID key in base64url and `id` is the lowercase hexadecimal
+SHA-256 of the subscription's `endpoint`:
+
+- `notification.push-status` with `{}`;
+- `notification.push-add` with `name` and `subscription`
+  (`endpoint`, `p256dh`, `auth`, the keys in base64url);
+- `notification.push-remove` with `id`.
+
+The message to a browser is the encrypted JSON `{"id", "title", "body", "link"}`.
+Kestral's own service worker shows it.
+
+App IDs that start with `routines.` are reserved.
 
 ### Search source citations
 
 Chat renders **Retrieved sources** from `web-sources` artifacts attached to an
 assistant reply when the artifact was produced by the provider's own
-`web.search` or `web.fetch` capability. Content is
-`{ "backend": string, "sources": [...] }` with at most five sources. Each
+`web.search`, `web.fetch` or `web.research` capability. Content is
+`{ "backend": string, "sources": [...] }` with at most 16 sources. Each
 source has a 16-character lowercase hex `id`, `title` (at most 240
 characters), canonical `https://` `url` without credentials, `excerpt` (at
 most 900 characters), `author` (at most 100 characters) and parseable
-`retrieved_at`; invalid sources are skipped. Other fields, such as the full
-page `text` a `web.fetch` result gives the model, are not displayed. Markers
-`[src:<id>]` in the rendered reply link to a matching source. A search query
+`retrieved_at`; invalid sources are skipped. Optional are `text` (what the model
+received of the page, at most 50,000 characters) and `published_at`
+(`YYYY-MM-DD`). Beside the sources, `searches` (`query` with `results` or
+`error`) and `unread` (`url` and `reason`), each with at most 16 entries, tell the
+owner what gave nothing. Markers `[src:<id>]` in the reply are shown as the number
+of the matching source, or as **[unmatched source]**. A search query
 leaves Kestral as model-written input with data scope `none`, so local-only
 artifact egress checks do not apply to it; request `requires-approval` so the
 owner reviews each query.
@@ -1334,6 +1394,147 @@ is the authorized artifact snapshot with content, provenance, class and
 derivation links. Purged, unknown and oversized sources fail. The backend
 must accept these additional host fields, never declare them as user inputs.
 
+### Recall before Chat answers
+
+A memory app can also offer `memory.recall`. Chat calls it for every message the
+owner sends, before the model answers. It is never offered to a model or agent.
+
+```json
+{
+  "name": "memory.recall",
+  "effect": "read-only",
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["namespace", "thread_id", "query", "recent"],
+    "properties": {
+      "namespace": {"type": "string"},
+      "thread_id": {"type": "string"},
+      "query": {"type": "string", "maxLength": 2000},
+      "recent": {"type": "string", "maxLength": 2100}
+    },
+    "x-kestral-memory-v1": true,
+    "x-kestral-recall-setting": "auto_recall"
+  }
+}
+```
+
+- `x-kestral-recall-setting` names a boolean in the app's own settings. Chat asks
+  only while it is `true`, so declare it with the default `false`.
+- Chat asks for each namespace that a permission of Chat, or of the
+  conversation's identity, names. A permission that asks every time, or covers
+  all resources, does not count. Request `memory-ns:<namespace>` for `chat` in
+  `consumer_grant_requests`, with condition `silent`: each message already shows
+  what was used.
+- `query` is the message. `recent` is the last question and answer, or empty.
+- Answer `{"status": "ok", "memories": [{"text": "…", "source": "…"}]}`, best
+  match first, or `{"status": "skipped", "reason": "…"}` to leave the
+  conversation out. `source` tells the owner where the memory comes from.
+
+Chat keeps at most 25 memories and 12,000 characters per answer, and gives all
+apps together 10 seconds. A failure or a late answer never stops the reply. It is
+shown with the message, so return errors the owner can act on.
+
+### Documents attached in Chat
+
+An app that declares all three capabilities below can read the documents an
+owner attaches to a message. All three carry `"x-kestral-memory-v1": true`,
+accept the host's memory fields and return JSON objects. Chat calls them itself
+and never offers them to a model or agent.
+
+| Capability | Input | Answer |
+|---|---|---|
+| `document.add` | `namespace`, `document_id`, `name`, `format`, `file`, `offset_bytes` | progress or the finished document |
+| `document.excerpts` | `namespace`, `document_ids`, `query`, `recent`, `max_chars` | passages for one question |
+| `document.remove` | `namespace`, `document_id` | any object |
+
+- `format` is `pdf`, `docx`, `xlsx`, `csv`, `md` or `txt`, taken from the file
+  name; check the content yourself. `file` is the SHA-256 of the whole file.
+- Kestral adds the content to `document.add` as `_kestral.file`:
+  `{"size_bytes": …, "content_base64": "…"}`. A file above 6 MiB arrives in
+  several calls, in order. Each part starts at `offset_bytes`, and `size_bytes` is
+  the size of the whole file. The Run records the checksum, not the content.
+- Until the document is finished, answer
+  `{"status": "reading", "done": 3, "total": 12, "unit": "pages"}`. Chat shows
+  that and calls again. Once all parts were sent, `offset_bytes` equals
+  `size_bytes` and the content is empty. One call may
+  take 90 seconds, so split long work. Chat gives up when calls stop making
+  progress.
+- Finish with `{"status": "ready", "size": 12, "unit": "pages", "preview":
+  [{"location": "page 1", "text": "…"}], "unread": [{"location": "page 4",
+  "reason": "a picture"}]}`. List every part you could not read; the owner sees
+  it before sending.
+- `document.excerpts` answers `{"complete": false, "excerpts": [{"text": "…",
+  "source": "report.pdf, page 2"}]}` within 20 seconds and `max_chars`.
+  `complete` says that the passages are the whole text; otherwise Chat tells the
+  model that more exists.
+- `document.remove` deletes the text. Chat calls it when the owner removes the
+  attachment or deletes the chat, and when reading failed or was cancelled.
+- Request `memory-ns:chat` for `chat` in `consumer_grant_requests` with condition
+  `silent`. A permission that asks every time is not used, because every question
+  would ask again.
+
+Kestral accepts `.pdf`, `.docx`, `.xlsx`, `.csv`, `.md`, `.markdown` and `.txt`
+up to 32 MB. An error message is shown to the owner next to the file.
+
+### Files as input and output
+
+A capability of a package's own backend can work with files without a bridge of
+its own. Both markers go at the root of its input schema.
+
+```json
+{
+  "name": "convert",
+  "effect": "local-write",
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "files": {"type": "array", "maxItems": 4, "items": {"type": "string"},
+                "description": "Exact names of the files attached to this chat."},
+      "chat_thread_id": {"type": "string",
+                         "x-kestral-host-input": "current-chat-thread-id"}
+    },
+    "x-kestral-attached-files-v1": true,
+    "x-kestral-file-output-v1": true
+  }
+}
+```
+
+**`x-kestral-attached-files-v1`** hands over files the owner attached to the chat.
+
+- Declare `files` as an array of strings and `chat_thread_id` as shown. The model
+  gives the names it was told; if two files share one, it gets the newer.
+- Kestral removes `chat_thread_id` and adds the content as `_kestral.files`:
+  `[{"name": "…", "size_bytes": 3, "content_base64": "…"}]`, in the order of
+  `files`, up to 20 files and 6 MiB together. Wrong names and too many bytes fail the
+  call with a message for the model, before your backend runs.
+- Only Chat and the identity of that chat can hand over files. A call without
+  `files` works for any caller with a permission.
+- While Chat may call such a tool, owners can also attach JSON, TSV, ODS, XLS and
+  XML files, which no document app reads.
+
+**`x-kestral-file-output-v1`** turns files in the answer into an artifact.
+
+- Declare an artifact type; its schema has to accept your answer with `files` and
+  `record`. The artifact is named after the files.
+- Answer with a JSON object that has
+  `files: [{"name": "report.pdf", "mime_type": "application/pdf",
+  "content_base64": "…"}]`, up to 20 files and, because one answer carries them
+  all, about 6 MiB together. An empty list is fine. Names are file names without a path, and each only once.
+- An optional object `record` says how the files were made, such as a program or
+  the checksums of the input. The owner sees it; the caller does not.
+- The caller gets your answer with name, type and size of each file, but not the
+  content. Put what a model needs to know into other fields.
+- Chat, form surfaces and **Artifacts** show pictures, preview text and offer every file as a
+  download. Purging the artifact deletes the files.
+
+The [Analysis app](https://github.com/ManuelZierl/kestral/tree/main/apps/analysis)
+and the [Images app](https://github.com/ManuelZierl/kestral/tree/main/apps/images)
+use both.
+
+### The Scoped Memory app
+
 Its SQLite FTS5 index stores a copy per namespace and artifact.
 Repeated put replaces it. Searches match all 1–16 keyword tokens, returning
 up to eight ranked facts with `artifact_id`, `source_run`, `writer`,
@@ -1350,10 +1551,10 @@ See [using memory]({{ internal_link_prefix }}{% link user-guide.md %}#scoped-mem
 | `mcp-stdio` | Starts a command already available on the host and speaks MCP over stdio. |
 | `mcp-streamable-http` | Connects to an MCP Streamable HTTP endpoint. |
 | `executable` | Selects a checksummed packaged executable for the host platform; it speaks MCP over stdio. Supported keys are `windows-x86_64`, `windows-aarch64`, `macos-x86_64`, `macos-aarch64`, `linux-x86_64`, and `linux-aarch64`. |
-| `agent-worker` | Runs the version 1 callback protocol used by a headless agent engine. It must declare exactly `agent.run` and an `agent-transcript` artifact type. |
+| `agent-worker` | Runs the callback protocol used by a headless agent engine. It must declare `agent.run` and an `agent-transcript` artifact type. `protocol_version` 2 may add the reserved agent capabilities. |
 
-See [Agent workers]({{ internal_link_prefix }}{% link agent-workers.md %}) for the complete version 1
-message contract, limits, callback mediation, progress, and cancellation rules.
+See [Agent workers]({{ internal_link_prefix }}{% link agent-workers.md %}) for the complete
+message contract, reserved capabilities, limits, callback mediation, progress, and cancellation rules.
 
 Native backend kinds declare `authority_mode`. `"sandboxed"` is available for
 `mcp-stdio`, `executable`, and `agent-worker` backends and for app-data migration
@@ -1386,8 +1587,9 @@ start child processes with `stdio: "inherit"`, because a piped call does not
 return and an ignored stream prevents the start. A payload or app-data directory
 that contains a symbolic link or junction is refused there.
 
-Kestral supplies the Node.js runtime for a sandboxed `agent-worker`. Bundle the
-worker's dependencies in the payload.
+Kestral supplies the Node.js runtime for a sandboxed `agent-worker` and for a
+sandboxed `mcp-stdio` backend with the command `node`, so owners need no Node.js of
+their own. It is version 22. Bundle all dependencies in the payload.
 
 If the sandbox is not available, activation or launch is refused with the
 reason; there is no fallback. Production packages using `"unsandboxed"` still
@@ -1397,6 +1599,13 @@ absolute. An owner may explicitly choose the visible **Connect without
 isolation** action when that policy cannot run. See
 [Backend sandbox]({{ internal_link_prefix }}{% link trust-model.md %}#backend-sandbox)
 for the exact boundary and its limits.
+
+A tool call to an `mcp-stdio` or `executable` backend ends after 60 seconds
+without a sign of life. Work that takes longer reports progress: send
+`notifications/progress` with the `progressToken` from `params._meta` at least
+every 30 seconds. Each report starts the 60 seconds again, up to ten minutes in
+total. Kestral does not show the reported values. Always handle
+`notifications/cancelled`.
 
 At activation, MCP-backed packages must advertise tools matching their static
 capability declarations. A mismatch blocks activation.

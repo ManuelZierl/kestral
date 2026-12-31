@@ -37,6 +37,7 @@ use app_host_kernel::primitives::surface::{SurfaceDeclaration, SurfaceKind};
 use app_host_kernel::JsonObject;
 use app_host_kernel::KernelResult;
 
+use crate::chat_attachments::MAX_REQUEST_IMAGES;
 use crate::config::{
     active_llm_api_key_secret, HostConfigService, LlmEgressZone, LlmProfileRuntime,
     LLM_PROFILE_SECRET_PREFIX,
@@ -45,6 +46,7 @@ use crate::llm_client::{
     backend_from_profile_secrets, models_from_profile_secrets, ChatMessage, CompletionRequest,
     LlmBackend, LlmProviderError, NormalizedModel, OAuthCredential, ToolDefinition,
 };
+use crate::usage::{Billing, Outcome, UsageRecord, UsageStore};
 
 fn parse_required_array<T: serde::de::DeserializeOwned>(
     input: &JsonObject,
@@ -295,7 +297,20 @@ fn message_schema() -> Value {
                 "type": "object",
                 "properties": {
                     "role": {"const": "user"},
-                    "content": {"type": "string"}
+                    "content": {"type": "string"},
+                    "images": {
+                        "type": "array",
+                        "maxItems": MAX_REQUEST_IMAGES,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "mime_type": {"enum": crate::chat_attachments::IMAGE_TYPES},
+                                "data": {"type": "string", "minLength": 1, "description": "Base64"}
+                            },
+                            "required": ["mime_type", "data"],
+                            "additionalProperties": false
+                        }
+                    }
                 },
                 "required": ["role", "content"],
                 "additionalProperties": false
@@ -460,7 +475,7 @@ fn connector_declaration(
 pub fn llm_provider_manifest() -> AppManifest {
     AppManifest {
         app_id: llm_provider_app_id(),
-        version: "0.5.0".into(),
+        version: "0.6.0".into(),
         display_name: "LLM Provider".into(),
         description: "Provides generation and model discovery through broker-mediated secrets"
             .into(),
@@ -545,10 +560,11 @@ pub fn llm_provider_manifest() -> AppManifest {
 /// Build handlers for the LLM provider app.
 ///
 /// The default model is used when the input does not specify one.
-pub fn llm_provider_handlers(
+pub(crate) fn llm_provider_handlers(
     host_config: Arc<Mutex<HostConfigService>>,
+    usage: Arc<UsageStore>,
 ) -> BTreeMap<CapabilityName, CapabilityHandler> {
-    llm_provider_handlers_with_backend(host_config, |secrets, profile, oauth_credential| {
+    llm_provider_handlers_with_backend(host_config, usage, |secrets, profile, oauth_credential| {
         backend_from_profile_secrets(
             secrets,
             &profile.connector_id,
@@ -565,6 +581,7 @@ pub fn llm_provider_handlers(
 /// lock. Tests substitute it to observe refresh coordination without a worker.
 fn llm_provider_handlers_with_backend(
     host_config: Arc<Mutex<HostConfigService>>,
+    usage: Arc<UsageStore>,
     make_backend: impl Fn(
             &app_host_kernel::services::broker::SecretResolver,
             &LlmProfileRuntime,
@@ -583,6 +600,9 @@ fn llm_provider_handlers_with_backend(
             return Err(HandlerFailure(NO_PROVIDER_CONFIGURED_ERROR.into()));
         };
         enforce_authorized_profile_scope(&context.authorized_data_scope, &profile)?;
+        usage
+            .require_budget(&profile.connector_id, crate::usage::now().1)
+            .map_err(HandlerFailure)?;
         let model = input
             .get("model")
             .and_then(Value::as_str)
@@ -629,6 +649,7 @@ fn llm_provider_handlers_with_backend(
         };
 
         context.progress.report(json!({"kind": "llm-stream-start"}));
+        let started = std::time::Instant::now();
         let response = complete_provider_request_and_persist(
             backend.as_ref(),
             &request,
@@ -644,6 +665,19 @@ fn llm_provider_handlers_with_backend(
             &profile,
             oauth_credential.as_deref(),
         );
+        let cancelled = context.cancellation.is_cancelled();
+        let record = usage_record(
+            &profile,
+            &request.model,
+            context,
+            response.as_ref().ok(),
+            cancelled,
+            started.elapsed(),
+        );
+        // The answer was paid for already, so losing the record must not lose it.
+        if let Err(error) = usage.add(&record) {
+            eprintln!("could not record model usage: {error}");
+        }
         let response = response?;
         if context.cancellation.is_cancelled() {
             return Err(HandlerFailure("LLM request cancelled".into()));
@@ -673,6 +707,44 @@ fn llm_provider_handlers_with_backend(
             models_handler(host_config, true),
         ),
     ])
+}
+
+fn usage_record(
+    profile: &LlmProfileRuntime,
+    model: &str,
+    context: &app_host_kernel::invocation::InvocationContext,
+    response: Option<&crate::llm_client::LlmResponse>,
+    cancelled: bool,
+    elapsed: std::time::Duration,
+) -> UsageRecord {
+    let billing = Billing::of(profile.kind, profile.egress_zone);
+    let used = response.and_then(|response| response.usage.as_ref());
+    let metrics = response.and_then(|response| response.provider_metrics.as_ref());
+    let (at, day) = crate::usage::now();
+    UsageRecord {
+        at,
+        day,
+        profile: profile.connector_id.clone(),
+        model: model.to_owned(),
+        billing,
+        app: context.invoked_by.to_string(),
+        run: context.run_id.to_string(),
+        outcome: match response {
+            _ if cancelled => Outcome::Cancelled,
+            Some(_) => Outcome::Completed,
+            None => Outcome::Failed,
+        },
+        input: used.and_then(|used| used.prompt_tokens),
+        output: used.and_then(|used| used.completion_tokens),
+        cache_read: used.and_then(|used| used.cache_read_tokens),
+        cache_write: used.and_then(|used| used.cache_write_tokens),
+        // A list price says nothing about a subscription or an own server.
+        cost: used
+            .and_then(|used| used.cost)
+            .filter(|_| billing == Billing::PerUse),
+        first_text_ms: metrics.and_then(|metrics| metrics.time_to_first_token_ms),
+        total_ms: elapsed.as_millis() as u64,
+    }
 }
 
 fn reasoning_for_request(
@@ -912,7 +984,7 @@ pub fn install_llm_provider(
 ) -> KernelResult<()> {
     let prepared = kernel.prepare_install_with_grant_origin(
         seal(llm_provider_manifest()),
-        llm_provider_handlers(host_config),
+        llm_provider_handlers(host_config, Arc::new(UsageStore::in_memory())),
         GrantOrigin::SystemBundled,
     )?;
     kernel.commit_install(prepared.await_approval()).map(|_| ())

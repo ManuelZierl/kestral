@@ -140,6 +140,7 @@ new candidate and new external evidence.
 | App-data active revision and backup index | v1 |
 | Profile migration journal | v1 |
 | Chat threads | v4 |
+| Stored files | One file per SHA-256, no version |
 | Trusted notices | v1 |
 | Declined permissions (`declined-permissions.json`) | v1 |
 | Publisher trust store | v1 |
@@ -158,12 +159,13 @@ new candidate and new external evidence.
 | Browser opt-in unsent text | v1, tab session only |
 | Named identities (`identities.json`) | v1 |
 | Routine definitions, budgets and history (`routines-v1.json`) | v1 |
+| Model usage and budgets (`usage-v1.sqlite3`; `usage-v1.json` in portable archives) | v1, new after alpha.1 |
 | Private surface state | v2 |
 | Host-managed app data | v1 records; v2 records, receipts, staged batches, and content-addressed document blobs |
 | App package | format 1 |
 | Surface bridge | protocol 3 |
 | Provider worker | protocol 2 |
-| Agent worker | protocol 1 |
+| Agent worker | protocols 1 and 2 |
 
 ## Migration ownership
 
@@ -176,8 +178,10 @@ One owner parses and evolves each durable representation:
 | Secret-reference index and derived vault account identities | `config` | Profile root and OS credential vault |
 | Checksummed kernel projection | `kernel_state` with the kernel durable types | Profile root |
 | Chat threads and pending backend send markers | `chat_store` | Profile root |
+| Stored files, such as images in Chat messages (`stored-files/`) | `stored_files` | Profile root |
 | Refused, revoked and replaced permissions; absent means none, and portable archives leave it behind | `startup_grants` | Profile root |
 | Named identities and routine state | `identities`, `routines` | Profile root |
+| Model usage and budgets | `usage` | Profile root |
 | Installed-app registry, revision records, payloads, and update journal | `app_manager` | Profile root |
 | App-data active revision and backup index | `app_data` | Profile root |
 | Opaque records inside an app-data revision | Its app publisher; host copies bytes only | Profile root |
@@ -232,6 +236,9 @@ these values refuses a profile that contains them and leaves it untouched.
 Identity and routine files default to empty when absent. Existing threads
 without `identity_id` remain unbound; missing folder `watch_enabled` is false.
 A stored event trigger without `change_kinds` accepts every change kind.
+A routine's notification choice (`notify`) and its last notices (`notices`) are
+optional and left out while unused. Kestral 0.1.0-alpha.1 refuses to open a
+routines file that contains them and leaves it untouched.
 Unscoped model grants are not converted to wider authority. They stay stored
 but no longer authorize a model profile: Chat asks for its exact profile on the
 next interactive send, and an installed app holding only an unscoped
@@ -257,9 +264,11 @@ whose internal domain version is v2. Its app, connector, MCP, transition,
 gateway, and cloud-egress collections are required. Provider profiles require
 `default_variant` and `default_text_verbosity`; `null` means to use the
 provider's default for that independent control. Streamable HTTP MCP entries
-require an explicit authentication shape: `none` or static-header metadata.
-Secret header values remain only in the OS credential vault and are not part of
-the document. `host.default_llm_profile` is also required and nullable: `null`
+require an explicit authentication shape: `none`, static-header metadata, or, new
+after alpha.1, `oauth` with a required nullable `client_id`. Kestral
+0.1.0-alpha.1 refuses a config that has an `oauth` server and leaves it untouched.
+Secret header values, client secrets, and sign-ins remain only in the OS
+credential vault and are not part of the document. `host.default_llm_profile` is also required and nullable: `null`
 means Chat has no selected model provider. A fresh config uses `null` and an
 empty connector map; a string must resolve to a configured profile.
 
@@ -270,7 +279,32 @@ remain runtime drafts and are omitted from the document; draft contributions
 give an otherwise message-free thread meaningful persisted content. Contributions
 are keyed by `source_app_id` plus
 `item_id`, deduplicated on that pair, and removed only through host-owned
-commands so persistence stays authoritative. A composition receipt records the
+commands so persistence stays authoritative. A message and an unsent draft may list attachments: SHA-256, name, type, size and
+pixel dimensions. The list is left out while it is empty, so v4 files without
+images are unchanged; Kestral 0.1.0-alpha.1 refuses to open a chat file that has
+one and leaves it untouched. The bytes are in `stored-files/`, one file named by
+its SHA-256 and checked against it on every read. A file that no message or
+draft refers to is deleted at startup and after a chat or draft image is
+deleted. A missing file does not make a chat unreadable: the image is shown as
+unavailable, and the model is told that it could not be sent.
+An attached document is stored as SHA-256, name, size, the app that keeps its
+text with that app's document ID, a short preview and the parts it could not
+read. Any other attached file is stored as SHA-256, name and size.
+Files that apps created are in `stored-files/artifacts/`, named the same way. The
+artifact holds name, type, size and SHA-256. A file that no artifact and no active
+Run refers to is deleted at startup and after a purge.
+An imported thread stores its source, source ID, file name, import ID and what was
+left out, and each of its messages the source ID and the names of files that stayed
+behind. Both are left out for all other threads, with the same effect on older
+versions as an attachment list.
+A thread may store how it handles older messages, its pinned messages, the summary
+with its last covered message, model, Run and time, and why the last summary
+failed. A composition receipt may state which earlier messages went along. Both
+are left out while there is nothing to say, with the same effect on older versions.
+A composition receipt may also list what memory and document apps contributed to
+the message; the list is left out while it is empty, with the same effect on
+older versions.
+A composition receipt records the
 system-prompt digest, profile, reviewed skill digests, context and attachment
 references, available capability refs, provider profile, selected agent engine,
 agent-engine features, and creation time. Chat also retains its exact prompt and
@@ -495,7 +529,7 @@ duplicate, unmanifested, or missing entries, unsafe paths, size or digest
 mismatches, and malformed current store documents before registration or
 overwrite.
 
-The archive carries profile-owned durable stores and `apps/.data`, but not
+The archive carries profile-owned durable stores, `stored-files/` and `apps/.data`, but not
 package payloads, OS-vault values, remote-owner authentication, external file
 targets, lock files, temporary or transition trees, or live runtime state.
 Secret owner/name references become a re-entry checklist. File resources become
@@ -545,7 +579,10 @@ The v2 secret store is a status-only owner/name reference index. Values live in
 Windows Credential Manager, macOS Keychain, or Linux Secret Service through one
 host storage boundary. Secret values are never persisted in profile JSON. A
 headless Linux host does not fall back to plaintext when Secret Service is
-unavailable or locked; it reports an error.
+unavailable or locked; it reports an error. Windows accepts at most 2,560 bytes
+per credential, so a longer value is kept there as several credentials, and the
+first one names them. A tool server sign-in is one JSON value; one that a later
+version cannot read counts as signed out.
 
 ## App code and data
 
@@ -645,7 +682,15 @@ grant stays in the history. Surfaces, grant requests, connectors, config,
 artifacts, contributions, subscriptions, and all other behavioral declarations
 must remain identical.
 
-File Broker 0.2.0 uses this rule to add `file.read-range`. Profiles written by
+An existing capability may also gain **optional** input properties, because
+every input that was valid stays valid and means the same. The object must have
+refused unknown properties before (`additionalProperties: false`), its
+`required` list must not change, and nothing else in the schema may differ. This
+cannot be used below `not` or `if`. Existing grants on that capability remain.
+LLM Provider 0.6.0 uses it to add `images` to the user messages of
+`llm.generate`.
+
+File Broker 0.2.0 uses the rule for new capabilities to add `file.read-range`. Profiles written by
 0.1.0-alpha.1 keep their file permissions, and reading in parts needs a new one.
 An older Kestral that opens such a profile again does not know the added
 capability and replaces File Broker, which revokes every file permission.

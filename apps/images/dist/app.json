@@ -1,0 +1,283 @@
+{
+  "format_version": 1,
+  "id": "com.ma-zierl.images",
+  "version": "0.1.0",
+  "display_name": "Images",
+  "description": "Creates and edits pictures with an image server you run, or one you choose.",
+  "license": "MIT",
+  "min_host_version": "0.1.0-alpha.2",
+  "manifest": {
+    "capabilities": [
+      {
+        "name": "images.generate",
+        "description": "Create one picture from a description, with the image server chosen in the settings. Describe subject, style, light and composition in full sentences, and put text that must appear in quotes. The result names the picture and does not contain it.",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "prompt"
+          ],
+          "properties": {
+            "prompt": {
+              "type": "string",
+              "title": "Description",
+              "minLength": 1,
+              "maxLength": 4000,
+              "x-kestral-input": "multiline"
+            },
+            "shape": {
+              "type": "string",
+              "title": "Shape",
+              "enum": [
+                "square",
+                "wide",
+                "tall"
+              ],
+              "description": "Square when not set."
+            }
+          },
+          "x-kestral-file-output-v1": true
+        },
+        "effect": "external-write"
+      },
+      {
+        "name": "images.edit",
+        "description": "Change a picture attached to this chat, or combine up to four, as described. Say what changes and what stays. A picture created earlier has to be attached first, with the Attach button below it.",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "prompt",
+            "files"
+          ],
+          "properties": {
+            "prompt": {
+              "type": "string",
+              "title": "Description",
+              "minLength": 1,
+              "maxLength": 4000,
+              "x-kestral-input": "multiline"
+            },
+            "files": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 4,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "description": "Exact names of the pictures attached to this chat. Only these are sent to the image server."
+            },
+            "chat_thread_id": {
+              "type": "string",
+              "x-kestral-host-input": "current-chat-thread-id"
+            }
+          },
+          "x-kestral-attached-files-v1": true,
+          "x-kestral-file-output-v1": true
+        },
+        "effect": "external-write"
+      }
+    ],
+    "artifact_types": [
+      {
+        "name": "image",
+        "description": "A picture, with its description and where it was made",
+        "json_schema": {
+          "type": "object"
+        }
+      }
+    ],
+    "grant_requests": [
+      {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.images",
+          "capability": "images.generate"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "requires-approval",
+        "duration": {
+          "kind": "non-expiring"
+        },
+        "reason": "Create a picture from the form of this app, through the image server in the Images settings."
+      }
+    ],
+    "surfaces": [
+      {
+        "name": "create",
+        "kind": "form",
+        "title": "Create an image",
+        "description": "Describe a picture. To change one, attach it in Chat and say what should be different.",
+        "intents": [
+          {
+            "provider": "com.ma-zierl.images",
+            "capability": "images.generate"
+          }
+        ]
+      }
+    ],
+    "connectors": [
+      {
+        "name": "image-server",
+        "secret_names": [
+          "image_api_key"
+        ],
+        "description": "API key for the image server, if it needs one. It is sent only to the server address in the settings."
+      }
+    ],
+    "config_declarations": [
+      {
+        "name": "images",
+        "title": "Image server",
+        "description": "Where descriptions and pictures go, and what it may cost.",
+        "json_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "url",
+            "model",
+            "other_computer",
+            "size",
+            "quality",
+            "price_per_image",
+            "images_per_month"
+          ],
+          "properties": {
+            "url": {
+              "type": "string",
+              "title": "Server address",
+              "maxLength": 2048,
+              "description": "A server with /images/generations and /images/edits, including the version, for example http://127.0.0.1:1234/v1 for stable-diffusion.cpp."
+            },
+            "model": {
+              "type": "string",
+              "title": "Model",
+              "maxLength": 200,
+              "description": "Required for another computer, where it also decides the price. This app never picks one for you."
+            },
+            "other_computer": {
+              "type": "boolean",
+              "title": "Send prompts and images to another computer",
+              "description": "Needed for an address that is not this computer. Every prompt, and every image you have edited, then leaves it. The provider may charge you, and may keep or use them under its own terms."
+            },
+            "size": {
+              "type": "string",
+              "title": "Shorter side in pixels",
+              "enum": [
+                "512",
+                "768",
+                "1024"
+              ],
+              "description": "Choose what the model was made for. Wide and tall images are half as long again."
+            },
+            "quality": {
+              "type": "string",
+              "title": "Quality",
+              "enum": [
+                "server default",
+                "low",
+                "medium",
+                "high"
+              ],
+              "description": "Only for servers that offer it. It can change the price."
+            },
+            "price_per_image": {
+              "type": "number",
+              "title": "Price per image",
+              "minimum": 0,
+              "maximum": 1000,
+              "description": "What your provider charges for one image, in its currency. It is shown with each image and never sent."
+            },
+            "images_per_month": {
+              "type": "integer",
+              "title": "Most images per month",
+              "minimum": 1,
+              "maximum": 100000,
+              "description": "Counted for another computer only. This app refuses to send more until the next month."
+            }
+          }
+        },
+        "default": {
+          "url": "http://127.0.0.1:1234/v1",
+          "model": "",
+          "other_computer": false,
+          "size": "1024",
+          "quality": "server default",
+          "price_per_image": 0,
+          "images_per_month": 50
+        }
+      }
+    ]
+  },
+  "consumer_grant_requests": [
+    {
+      "holder": "chat",
+      "request": {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.images",
+          "capability": "images.generate"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "requires-approval",
+        "duration": {
+          "kind": "non-expiring"
+        },
+        "reason": "Send a description to the image server in the Images settings, and keep the picture as an artifact."
+      }
+    },
+    {
+      "holder": "chat",
+      "request": {
+        "scope": {
+          "kind": "exact-capability",
+          "provider": "com.ma-zierl.images",
+          "capability": "images.edit"
+        },
+        "data_scope": {
+          "kind": "none"
+        },
+        "condition": "requires-approval",
+        "duration": {
+          "kind": "non-expiring"
+        },
+        "reason": "Send the named pictures of this chat and a description to the image server in the Images settings, and keep the result as an artifact."
+      }
+    }
+  ],
+  "backend": {
+    "kind": "mcp-stdio",
+    "authority_mode": "unsandboxed",
+    "command": "node",
+    "args": [
+      "backend/server.mjs"
+    ]
+  },
+  "data": {
+    "kind": "versioned",
+    "format_version": 1,
+    "migration": {
+      "protocol_version": 1,
+      "command": "node",
+      "entry": "backend/migrate.mjs",
+      "args": [
+        "backend/migrate.mjs"
+      ],
+      "transitions": []
+    }
+  },
+  "integrity": {
+    "algorithm": "sha256",
+    "assets": {
+      "backend/migrate.mjs": "sha256-0e9d760d93df082adef31990c1a34d6bec72b32447c184d16e46a5e733783f40",
+      "backend/server.mjs": "sha256-d1bb41c4342725263b1c1ae2a9d3b5a2adbd78c4ac8c1f34a0254a6d49c373eb"
+    }
+  }
+}

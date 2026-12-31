@@ -220,16 +220,16 @@ describe("remote owner session", () => {
 
   it("opens remote OAuth URLs with the browser instead of a Tauri plugin", async () => {
     sessionStorage.setItem("host.remote.url", "https://kestral.example");
-    const open = vi.fn().mockReturnValue({});
+    const page = { opener: window as Window | null, location: { replace: vi.fn() } };
+    const open = vi.fn().mockReturnValueOnce(page).mockReturnValueOnce(null);
     vi.stubGlobal("open", open);
 
     await openExternalUrl("https://login.example/oauth");
 
-    expect(open).toHaveBeenCalledWith(
-      "https://login.example/oauth",
-      "_blank",
-      "noopener,noreferrer",
-    );
+    expect(open).toHaveBeenCalledWith("about:blank", "_blank");
+    expect(page.opener).toBeNull();
+    expect(page.location.replace).toHaveBeenCalledWith("https://login.example/oauth");
+    await expect(openExternalUrl("https://login.example/oauth")).rejects.toThrow("blocked");
   });
 
   it("rejects non-HTTP sign-in URLs", async () => {

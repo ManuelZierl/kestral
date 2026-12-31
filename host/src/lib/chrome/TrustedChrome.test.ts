@@ -871,7 +871,8 @@ describe("TrustedChrome routine approval inbox", () => {
 
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
     expect(mocks.resolveRoutineApproval).not.toHaveBeenCalled();
-    expect(get(pendingChromeRequests)).toBe(1);
+    // Chat would otherwise say that its own reply waits for an approval.
+    expect(get(pendingChromeRequests)).toBe(0);
 
     await fireEvent.click(screen.getByRole("button", { name: /Review/ }));
     expect(await screen.findByRole("alertdialog", { name: "Allow this routine action?" })).toBeTruthy();

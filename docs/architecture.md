@@ -344,6 +344,14 @@ receive bounded event metadata. The host starts the scheduler after app
 bootstrap. The kernel supplies child Run limits and durable parking of prepared
 approval requests; it does not interpret cron expressions or execute workflows.
 
+Notifications about routines are sent by apps that offer `notification.send`.
+The host stores a notice with the routine before it calls such an app, repeats a
+failed attempt with the same ID and records what the app answered. The calls are
+ordinary Runs of a separate bundled principal, `routines.notices`, which declares
+no capability and holds only grants for these apps. Routines never react to its
+Runs, so a notification cannot cause another one. Web Push, ntfy and other
+services belong to the app, not to the host.
+
 An approval needed below a routine Run, by an agent tool call or a named
 identity's release step, is parked like the routine's own action instead of
 asking live trusted chrome. The host recognizes these requests by Run lineage,
@@ -399,11 +407,24 @@ interface and separately expose capabilities that Chat or other granted callers
 can use. Extension points add contextual presentation; they do not turn Chat
 into the host's product ontology.
 
+Calculations and file creation are external app concerns too. A tool can declare
+that it takes files attached to the current chat, or that its result contains
+files. The host moves the bytes between its file store and the app's backend; Runs
+and artifacts carry names and hashes. Kestral itself runs no model-written code.
+
 Transcription and speech synthesis are external app concerns. Chat's composer
 offers optional dictation: after an explicit **Dictate**, it records one bounded
 clip and sends it as ordinary capability input to a granted `speech.transcribe`
-provider through the action path, as a Chat-initiated Run. Kestral bundles no
-transcription or Media app, and app surfaces receive no microphone access. A
+provider through the action path, as a Chat-initiated Run. **Read aloud** on a
+reply works the same way: Chat turns the reply into short plain-text parts, sends
+them one after the other to a granted `speech.synthesize` provider and plays the
+returned audio, which nothing stores. No model or agent can call either
+capability. A voice conversation is made of the same two calls and ordinary
+messages: Chat finds the end of each utterance by its loudness and adds no
+capability, no host command and no other way to a model or a tool. Models that take and
+return speech directly are not supported, because they would need a second
+conversation path beside Chat's messages, tools and approvals.
+Kestral bundles no transcription, speech or Media app, and app surfaces receive no microphone access. A
 future external Media app must own its capture and processing flow through
 explicit app contracts; it cannot inherit device authority from Chat or bypass
 the sandbox and capability boundaries.
@@ -470,12 +491,17 @@ the specialized `agent-worker` adapter exists only because agent callbacks flow
 from the worker back through host-mediated model and tool invocations.
 
 Configured Streamable HTTP servers may carry one host-managed static secret
-header. Header metadata remains host config; the value remains in the OS
+header, or use the owner's OAuth sign-in at the provider the server names. Header metadata remains host config; the value remains in the OS
 credential vault and is resolved only during explicit connection setup. The
 adapter validates the final URL and header, disables redirects, and applies the
 header to the whole MCP session. It requests MCP `2025-06-18`, accepts negotiated
 `2025-03-26` sessions for compatibility, and applies revision-specific transport
-headers only when that revision defines them. Neither the credential nor HTTP
+headers only when that revision defines them. The adapter also owns the OAuth
+protocol: discovery, client registration, PKCE, renewal, and revocation. The host
+(`mcp/sign_in.rs`) keeps the result in the vault, gives the transport the current
+access token for each request, renews it once at a time per server, and receives
+the browser either at a loopback listener or, for a remote client, at
+`/api/mcp-oauth/callback`. Neither the credential nor HTTP
 authentication becomes a kernel primitive or packaged-app backend feature.
 
 A fresh profile seeds one ordinary unauthenticated Streamable HTTP configuration
@@ -517,8 +543,8 @@ The remaining stores are taken last, with no further host lock behind them: the
 conversation store, identities, file resources, dictation, MCP connection
 states, managed app data, surface state, remembered permission answers, trusted
 notices, and pending approvals.
-The MCP gateway slot and a profile's credential-refresh lock are taken before
-the configuration and never while another host lock is held.
+The MCP gateway slot, a profile's credential-refresh lock, and a tool server's
+sign-in turn are taken before the configuration and never while another host lock is held.
 
 Three reads combine the kernel with state that comes after it: the app list, a
 managed-app update plan, and a surface's managed-data request. They take the
@@ -528,6 +554,30 @@ kernel last, but only try it, and report a busy host instead of waiting.
 only the ones it uses: Chat, routines, dictation, identities, and the managed-app
 lifecycle each have their own handle, and the smaller operations take their
 stores as arguments. Only the command adapters and startup see the whole `Host`.
+
+## What a model gets of a long chat
+
+`chat_runtime/long_chats.rs` runs before every send. It estimates the size of the
+system prompt, tools, attached context and new message, subtracts them and the room
+for the reply from the model's context window, and fills the rest with the newest
+messages, at most the configured amount. Tokens are estimated from the text
+(`chat_app/context_budget.rs`), since each model counts differently. The window
+comes from the provider worker (`model_facts.rs` keeps it for the running host):
+from its model catalog, or from what an Ollama or OpenAI-compatible server says.
+An unknown size stays unknown.
+
+The rolling summary is an ordinary `llm.generate` invocation by the app or identity
+that answers, with the same model profile and data scope, in its own Run. The model
+writes notes of the next part of the chat, which are added to the notes so far.
+Letting it write all notes anew loses the first decisions, above all with small
+models. Only when the notes take more than a quarter of the room are they shortened.
+The first message sent moves on in steps rather than with every message, so that
+providers can reuse their cached beginning of the request. The thread stores the text with the last message it covers,
+its model and Run. The transcript is never changed. Failure or a missing permission
+leaves the older messages out and is stored as the thread's problem; a cancelled
+send ends without a reply. The model receives summary and pinned messages in one
+message marked as coming from the host. The composition receipt records the first
+message sent in full and how many were pinned, summarized and left out.
 
 ## Provider and agent runtimes
 
@@ -602,7 +652,7 @@ was consumed also requires restart. The previous durable snapshot remains
 authoritative, but Kestral cannot safely replay the external effect or user
 decision merely to recreate its missing terminal record.
 
-Chat, agent tool calls, surface actions, dictation, and the MCP gateway run
+Chat, agent tool calls, surface actions, dictation, reading aloud, and the MCP gateway run
 invocations through one host executor and report recording failures the same
 way. A failure before dispatch is an ordinary error: provider code did not run.
 A failure after dispatch, including a failure to close the Run, says the action
@@ -634,6 +684,13 @@ validates the candidate by starting the target backend against it, and atomicall
 replaces the host-owned active pointer. The old revision remains a configurable
 backup. App code interprets records; the host owns only revision identity,
 format metadata, lifecycle, and retention.
+
+What each model request used is stored outside the ledger, in a SQLite table of the
+host (`usage-v1.sqlite3`). The LLM Provider writes one row per request, also for a
+failed or cancelled one, with missing numbers left empty. Rows name the Run, and the
+host looks up its topmost ancestor to add up a chat, whose Runs it notes when they
+start. Budgets are kept in the same file, which lets the check before a request read
+their sum from an index.
 
 Backend-free apps may instead declare host-managed data contracts v1 or v2. This
 is a host runtime service, not a sixth kernel primitive: the host owns bounded

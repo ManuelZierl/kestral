@@ -167,6 +167,67 @@ waiting step: only that step runs, once, and the agent does not continue. Check
 the routine history before you choose **Resume**. A waiting request for a tool
 server's tool does not survive a restart, because tool servers disconnect.
 
+### Notifications from routines
+
+Kestral can tell you how a routine went while its window or tab is closed, as
+long as the Kestral host is running. An app sends the message. The
+[Push Notifications](https://github.com/ManuelZierl/kestral/tree/main/apps/notifications)
+app reaches browsers, including those on phones, the [ntfy](https://ntfy.sh) app
+and webhooks.
+
+1. Install the app from **Apps** and grant its permissions. They belong to
+   **Routine notifications**, a part of Kestral that can use nothing else. They do
+   not extend what a routine may do.
+2. Open **Routines → Notifications** on the device you want to be notified on.
+   Choose **Notify this browser** and allow notifications when the browser asks.
+   For ntfy or a webhook, choose **Settings** instead and enter the address.
+3. Choose **Send a test**.
+4. Edit a routine and choose under **Notify me when it** what you want to hear:
+   **finishes**, **fails or pauses**, **needs approval**.
+
+A message says only that a routine finished, did not finish or needs your
+approval. **Show the routine's name** adds the name. Inputs and results are never
+sent. Selecting the notification opens Kestral at that run. If the run waits for
+you, Kestral shows its usual approval dialog there; a notification itself approves
+nothing, and someone who is not signed in sees nothing.
+
+**Notifications** on the routine's card shows what became of each message:
+
+- **Accepted** means that the push service, ntfy or the webhook took it. Nobody
+  tells Kestral whether the device showed it.
+- If a service cannot be reached, Kestral tries again after 30 seconds, then after
+  longer pauses. It gives up after a day, or when the approval request expires.
+- **Not sent** gives the reason, for example that no browser is registered.
+
+Each routine sends at most 20 notifications an hour. Kestral does not notify you
+about a request you denied or a run you cancelled yourself.
+
+**Remove** in the same panel stops notifying a browser. **Sign out** stops this
+browser too. If you withdraw the permission in the browser, the app removes that
+browser when it next sends something.
+
+#### Requirements for browsers and phones
+
+- Open Kestral at an `https://` address with a certificate the device trusts, or
+  at `http://localhost` on the host itself. See
+  [Private-LAN access]({{ internal_link_prefix }}{% link lan-access.md %}) for a
+  home network or a VPN. Do not open Kestral to the internet for this: the host
+  only sends, so the notification itself arrives from anywhere. To open the run
+  from outside, the phone needs to reach Kestral, for example through your VPN.
+- The Kestral host and the device need internet access to the push service of the
+  browser's vendor. The service receives the message encrypted, but sees which
+  browser it is for and when.
+- On an iPhone or iPad (iOS or iPadOS 16.4 or later), add Kestral to the Home
+  Screen first and turn notifications on in the app opened from there. A Safari tab
+  cannot receive them.
+- On Android, battery saving can delay messages, and force-stopping the browser
+  stops them. On a computer, the browser must be running at least in the background.
+- The Kestral desktop window cannot receive notifications while it is closed. Open
+  Kestral in a browser for that, or use ntfy.
+
+Whoever knows the name of an ntfy topic on a public server can read its messages.
+Choose a long random name, or run your own server with an access token.
+
 ## How grants work
 
 A manifest permission request describes a need; it does not grant authority.
@@ -393,8 +454,8 @@ underlying file or folder.
 File-resource grants constrain calls through the File Broker. They cannot
 constrain an unsandboxed native backend that reads the filesystem directly.
 
-Audio capture is unrelated to the File Broker. Chat's optional dictation keeps
-its bounded clip in memory and sends it only to a granted `speech.transcribe`
-provider; it creates no file resource. App surfaces have no microphone access,
+Audio capture is unrelated to the File Broker. Chat's optional dictation and voice
+conversation keep each bounded clip in memory and send it only to a granted `speech.transcribe`
+provider; they create no file resource. App surfaces have no microphone access,
 and a future external Media app needs its own explicit device and data-access
 design.

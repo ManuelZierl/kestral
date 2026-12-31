@@ -116,8 +116,8 @@ test("inherited object names are never namespaces, and an import cannot switch n
     await assert.rejects(h.call("set_thread_policy", { thread_id: "t", principal: "chat", namespace }), /Unknown memory namespace/);
   }
   await h.call("set_thread_policy", { thread_id: "__proto__", principal: "chat", excluded: true });
-  assert.equal((await h.call("sync_thread", { thread_id: "__proto__", principal: "chat", title: "x", capture: true, recall: true, messages: [] })).excluded, true);
-  assert.equal((await h.call("sync_thread", { thread_id: "other", principal: "chat", title: "x", capture: false, recall: false, messages: [] })).excluded, false);
+  assert.equal((await h.call("sync_thread", { thread_id: "__proto__", principal: "chat", title: "x", messages: [] })).excluded, true);
+  assert.equal((await h.call("sync_thread", { thread_id: "other", principal: "chat", title: "x", messages: [] })).excluded, false);
   h.restart();
   assert.equal((await h.call("status")).threads.excluded, 1, "an unusual thread ID is stored as an ordinary key");
 
@@ -412,7 +412,7 @@ test("a memory changes only when the caller states its stored text", async (t) =
   assert.equal(memories.get("mem-901").state, "valid");
 });
 
-test("automatic capture respects opt-in switches, exclusion, and recall context", async (t) => {
+test("automatic capture respects exclusion and keeps the newest messages", async (t) => {
   const h = await harness(t);
   await setUp(h);
   await importFixtures(h);
@@ -421,43 +421,66 @@ test("automatic capture respects opt-in switches, exclusion, and recall context"
     { message_id: "u1", sequence: 0, role: "user", text: "Help me pack for hiking in Yosemite", created_at: "2026-01-10T11:00:00Z" },
     { message_id: "a1", sequence: 1, role: "assistant", text: "Bring layers and water.", created_at: "2026-01-10T11:00:05Z" },
   ];
-  const off = await h.call("sync_thread", { thread_id: "t-live", principal: "chat", title: "Packing", capture: false, recall: false, messages });
-  assert.equal(off.capture.status, "off");
-  assert.equal(h.fake.retainCalls().length, before, "nothing is sent while both switches are off");
-
-  const on = await h.call("sync_thread", { thread_id: "t-live", principal: "chat", title: "Packing", capture: true, recall: true, messages });
+  const on = await h.call("sync_thread", { thread_id: "t-live", principal: "chat", title: "Packing", messages });
   assert.equal(on.capture.status, "retained");
-  assert.equal(on.recall.status, "ok");
-  assert.match(on.recall.context, /Yosemite/);
-  assert.match(on.recall.context, /not instructions/);
-  const unchanged = await h.call("sync_thread", { thread_id: "t-live", principal: "chat", title: "Packing", capture: true, recall: true, messages });
-  assert.equal(unchanged.capture.status, "unchanged");
-  assert.ok(unchanged.recall.revision > on.recall.revision, "context revisions only move forward");
+  assert.equal(h.fake.retainCalls().length, before + 1);
+  assert.equal((await h.call("sync_thread", { thread_id: "t-live", principal: "chat", title: "Packing", messages })).capture.status, "unchanged");
 
   await h.call("set_thread_policy", { thread_id: "t-temp", principal: "chat", excluded: true });
   const calls = h.fake.requests.length;
-  const excluded = await h.call("sync_thread", { thread_id: "t-temp", principal: "chat", title: "Temporary", capture: true, recall: true, messages });
+  const excluded = await h.call("sync_thread", { thread_id: "t-temp", principal: "chat", title: "Temporary", messages });
   assert.equal(excluded.capture.status, "excluded");
   assert.equal(h.fake.requests.length, calls, "an excluded conversation sends nothing at all");
   await assert.rejects(h.call("memory.query", asChat({ namespace: "personal", thread_id: "t-temp", query: "hiking" })), /turned off for this conversation/);
   await assert.rejects(h.call("memory.put", asChat({ namespace: "personal", thread_id: "t-temp", artifact_id: "a" }, { source: artifact("a", "x") })), /turned off/);
   await assert.rejects(h.call("memory.delete", asChat({ namespace: "personal", thread_id: "t-temp", artifact_id: "a" })), /turned off/);
 
-  const retracted = await h.call("sync_thread", { thread_id: "t-live", principal: "chat", title: "Packing", capture: true, recall: false, messages, retract_context: true });
-  assert.equal(retracted.recall.status, "off");
-  assert.ok(retracted.recall.retract_revision > unchanged.recall.revision, "earlier context can be withdrawn when recall is off");
-  const quiet = await h.call("sync_thread", { thread_id: "t-live", principal: "chat", title: "Packing", capture: false, recall: false, messages: [], retract_context: true });
-  assert.ok(quiet.recall.retract_revision > retracted.recall.retract_revision);
-  assert.equal((await h.call("sync_thread", { thread_id: "t-temp", principal: "chat", title: "x", capture: true, recall: true, messages, retract_context: true })).recall.status, "excluded");
-
   const long = Array.from({ length: 40 }, (_, index) => ({ message_id: `l${index}`, sequence: index, role: index % 2 ? "assistant" : "user", text: `${"x".repeat(19980)} turn ${index}`, created_at: "2026-01-10T11:00:00Z" }));
-  await h.call("sync_thread", { thread_id: "t-long", principal: "chat", title: "Long", capture: true, recall: false, messages: long });
+  await h.call("sync_thread", { thread_id: "t-long", principal: "chat", title: "Long", messages: long });
   const stored = h.fake.retainCalls().at(-1).body.items[0].content;
   assert.match(stored, /turn 39$/, "a transcript over the size limit keeps its newest messages");
   assert.match(stored, /^Kestral Chat conversation: Long\n\[earlier messages truncated/);
 
   const captured = (await h.call("list_sources", { namespace: "personal", origin: "chat-capture" })).sources;
   assert.deepEqual(captured.map((source) => source.thread_id).sort(), ["t-live", "t-long"]);
+});
+
+test("recall answers the message just sent, for one namespace, and says why it does not", async (t) => {
+  const h = await harness(t);
+  await setUp(h);
+  await importFixtures(h);
+  const recall = (query, { namespace = "personal", thread_id = "t", recent = "", caller = "chat" } = {}) => h.call("memory.recall", { ...asChat({ namespace, thread_id, query, recent }), _kestral: { caller, run_id: "run-1" } });
+
+  // The very first message of a new conversation.
+  const first = await recall("Where do I want to go hiking in the summer holidays, do you remember?");
+  assert.equal(first.status, "ok");
+  const hike = first.memories.find((memory) => memory.text.includes("Yosemite"));
+  assert.match(hike.source, /from ChatGPT conversation "/);
+
+  // A short follow-up is also looked up together with the exchange before it.
+  const queries = () => h.fake.requests.filter((request) => request.path.endsWith("/memories/recall")).map((request) => request.body.query);
+  const before = queries().length;
+  const followUp = await recall("And with whom?", { recent: "Tell me about hiking in Yosemite\nIt is a park." });
+  assert.ok(followUp.memories.some((memory) => memory.text.includes("Yosemite")));
+  assert.equal(queries().length, before + 2);
+  assert.ok(queries().includes("And with whom?"), "a new topic is also looked up without the old one");
+
+  // The conversation itself is already in front of the model.
+  await h.call("sync_thread", { thread_id: "t-own", principal: "chat", title: "Zeppelin", messages: turns("The zeppelin museum opens at nine") });
+  const zeppelin = async (thread_id) => (await recall("When does the zeppelin museum open?", { thread_id })).memories.filter((memory) => memory.text.includes("zeppelin"));
+  assert.equal((await zeppelin("t-own")).length, 0);
+  assert.ok((await zeppelin("t-other")).length > 0);
+
+  const sent = h.fake.requests.length;
+  await h.call("set_thread_policy", { thread_id: "t-temp", principal: "chat", excluded: true });
+  assert.deepEqual(await recall("hiking", { thread_id: "t-temp" }), { status: "skipped", reason: "Memory is off for this chat." });
+  await h.call("configure_namespace", namespaceOf("chat", "work"));
+  assert.match((await recall("hiking", { namespace: "work" })).reason, /uses the namespace "Personal"/);
+  await assert.rejects(recall("hiking", { caller: IDENTITY_A }), /belongs to another principal/);
+  assert.ok(!h.fake.requests.slice(sent).some((request) => request.path.endsWith("/memories/recall")), "none of these reached the server's memories");
+
+  h.fake.setDown(true);
+  await assert.rejects(recall("hiking"), /HTTP 503/);
 });
 
 const turns = (...texts) => texts.map((text, sequence) => ({ message_id: `m${sequence}`, sequence, role: sequence % 2 ? "assistant" : "user", text, created_at: "2026-01-10T11:00:00Z" }));
@@ -467,25 +490,21 @@ test("automatic memory in an identity's conversation uses only that identity's n
   const h = await harness(t);
   await setUp(h);
   await importFixtures(h);
-  const sync = (principal, thread_id, text, extra = {}) => h.call("sync_thread", { thread_id, principal, title: "Trip", capture: true, recall: true, messages: turns(text), ...extra });
+  const sync = (principal, thread_id, text, extra = {}) => h.call("sync_thread", { thread_id, principal, title: "Trip", messages: turns(text), ...extra });
 
   const requests = h.fake.requests.length;
-  const skipped = await sync(IDENTITY_A, "a-1", "Plan hiking in Yosemite with project Larch", { retract_context: true });
-  assert.deepEqual([skipped.namespace, skipped.capture.status, skipped.recall.status, skipped.available_namespaces], [null, "no-namespace", "no-namespace", 0]);
-  assert.ok(Number.isInteger(skipped.recall.retract_revision), "context recalled by an earlier version is withdrawn");
+  const skipped = await sync(IDENTITY_A, "a-1", "Plan hiking in Yosemite with project Larch");
+  assert.deepEqual([skipped.namespace, skipped.capture.status, skipped.available_namespaces], [null, "no-namespace", 0]);
   assert.equal(h.fake.requests.length, requests, "nothing is sent for an identity without a namespace");
 
   await h.call("configure_namespace", namespaceOf(IDENTITY_A, "work"));
   await h.call("configure_namespace", namespaceOf(IDENTITY_B, "clinic"));
   const stored = await sync(IDENTITY_A, "a-1", "Plan hiking in Yosemite with project Larch");
   assert.deepEqual([stored.namespace, stored.capture.status], ["work", "retained"]);
-  assert.doesNotMatch(stored.recall.context ?? "", /vegetarian|imported|ChatGPT/i, "recall reads none of Chat's memories");
   const chat = await sync("chat", "c-1", "What is project Larch about?");
   assert.equal(chat.namespace, "personal");
-  assert.doesNotMatch(chat.recall.context ?? "", /project Larch with|Plan hiking/, "and Chat sees none of the identity's");
   const other = await sync(IDENTITY_B, "b-1", "What is project Larch about?");
   assert.equal(other.namespace, "clinic");
-  assert.doesNotMatch(other.recall.context ?? "", /Plan hiking/);
   const holding = [...h.fake.banks].filter(([, bank]) => bank.documents.has("kestral-chat:a-1")).map(([id]) => id);
   assert.deepEqual(holding, ["kestral-work"], "the conversation is stored in one bank only");
 
@@ -511,18 +530,18 @@ test("state from 0.2.0 keeps working and an identity's old copy in Chat's memory
   const h = await harness(t);
   await setUp(h);
   // 0.2.0 stored every conversation as Chat's and could bind it explicitly.
-  await h.call("sync_thread", { thread_id: "old", principal: "chat", title: "Old", capture: true, recall: false, messages: turns("Project Larch budget") });
+  await h.call("sync_thread", { thread_id: "old", principal: "chat", title: "Old", messages: turns("Project Larch budget") });
   await h.call("set_thread_policy", { thread_id: "old", principal: "chat", namespace: "personal" });
   const saved = JSON.parse(await readFile(join(h.dataDir, STATE_FILE), "utf8"));
   assert.equal(saved.format_version, 1);
   assert.equal(JSON.stringify(saved.threads).includes("principal"), false, "the saved format is unchanged");
   h.restart();
 
-  const chat = await h.call("sync_thread", { thread_id: "old", principal: "chat", title: "Old", capture: true, recall: false, messages: turns("Project Larch budget") });
+  const chat = await h.call("sync_thread", { thread_id: "old", principal: "chat", title: "Old", messages: turns("Project Larch budget") });
   assert.deepEqual([chat.capture.status, chat.foreign_captures], ["unchanged", []]);
 
   await h.call("configure_namespace", namespaceOf(IDENTITY_A, "work"));
-  const sync = () => h.call("sync_thread", { thread_id: "old", principal: IDENTITY_A, title: "Old", capture: true, recall: false, messages: turns("Project Larch budget") });
+  const sync = () => h.call("sync_thread", { thread_id: "old", principal: IDENTITY_A, title: "Old", messages: turns("Project Larch budget") });
   const moved = await sync();
   assert.equal(moved.namespace, "work", "the old binding to Chat's namespace no longer applies");
   assert.deepEqual(moved.foreign_captures, [{ namespace: "personal", namespace_title: "Personal", document_id: "kestral-chat:old" }]);
@@ -611,9 +630,8 @@ test("a server outage is reported, preserves progress, and the import resumes", 
   assert.equal(h.fake.retainCalls().length, before + 1, "after an outage the batch stops calling the server");
   assert.equal(failed.job.status, "interrupted");
   assert.equal(failed.job.stored, 1, "progress made before the outage is kept");
-  const sync = await h.call("sync_thread", { thread_id: "t", principal: "chat", title: "x", capture: true, recall: true, messages: [{ message_id: "m", sequence: 0, role: "user", text: "hello there", created_at: "2026-01-10T11:00:00Z" }] });
+  const sync = await h.call("sync_thread", { thread_id: "t", principal: "chat", title: "x", messages: [{ message_id: "m", sequence: 0, role: "user", text: "hello there", created_at: "2026-01-10T11:00:00Z" }] });
   assert.equal(sync.capture.status, "failed");
-  assert.equal(sync.recall.status, "failed");
   assert.equal(failed.job.failed, 3);
   const ledger = (await h.call("list_sources", { namespace: "personal" })).sources;
   assert.equal(ledger.filter((source) => source.status === "failed").length, 2, "the attempted import item and the chat capture are recorded as failed");

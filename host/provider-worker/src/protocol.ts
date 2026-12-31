@@ -33,9 +33,18 @@ export interface HostToolCall {
   function: { name: string; arguments: string };
 }
 
+export interface HostImage {
+  mime_type: string;
+  /** Base64. */
+  data: string;
+}
+
+/** `unknown`: nobody described this model, for example on a custom server. */
+export type ImageInput = "supported" | "unsupported" | "unknown";
+
 export type HostMessage =
   | { role: "system"; content: string }
-  | { role: "user"; content: string }
+  | { role: "user"; content: string; images?: HostImage[] }
   | { role: "assistant"; content: string; tool_calls?: HostToolCall[] }
   | { role: "tool"; content: string; tool_call_id: string; name?: string };
 
@@ -61,6 +70,7 @@ export type InboundCommand =
     }
   | { command: "models-list"; request_id: string; provider: ProviderConfig }
   | { command: "models-refresh"; request_id: string; provider: ProviderConfig }
+  | { command: "model-info"; request_id: string; provider: ProviderConfig; model: string }
   | { command: "oauth-login"; request_id: string; provider: OAuthProviderConfig }
   | { command: "oauth-prompt-response"; request_id: string; target_request_id: string; prompt_id: string; value?: string; cancelled?: true }
   | { command: "cancel"; request_id: string; target_request_id: string }
@@ -71,6 +81,7 @@ export class ProtocolError extends Error {
 }
 
 type JsonObject = Record<string, unknown>;
+const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
 const MAX_REQUEST_ID_LENGTH = 128;
 const MAX_PROMPT_VALUE_LENGTH = 16_384;
 const MAX_URL_LENGTH = 8_192;
@@ -245,13 +256,28 @@ function parseToolCall(value: unknown, label: string): HostToolCall {
   return { id: string(input.id, `${label}.id`), type: "function", function: { name: string(fn.name, `${label}.function.name`), arguments: args } };
 }
 
+function parseImage(value: unknown, label: string): HostImage {
+  const input = object(value, label);
+  exact(input, ["mime_type", "data"], label);
+  const mime_type = string(input.mime_type, `${label}.mime_type`);
+  if (!IMAGE_TYPES.includes(mime_type)) throw new ProtocolError(`${label}.mime_type is unsupported`);
+  const data = string(input.data, `${label}.data`);
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(data)) throw new ProtocolError(`${label}.data must be base64`);
+  return { mime_type, data };
+}
+
 function parseMessage(value: unknown, index: number): HostMessage {
   const label = `messages[${index}]`;
   const input = object(value, label);
   const role = string(input.role, `${label}.role`);
-  if (role === "system" || role === "user") {
+  if (role === "system") {
     exact(input, ["role", "content"], label);
     return { role, content: string(input.content, `${label}.content`, true) };
+  }
+  if (role === "user") {
+    exact(input, ["role", "content", "images"], label);
+    const images = input.images === undefined ? undefined : parseArray(input.images, `${label}.images`).map((image, i) => parseImage(image, `${label}.images[${i}]`));
+    return { role, content: string(input.content, `${label}.content`, true), ...(images?.length ? { images } : {}) };
   }
   if (role === "assistant") {
     exact(input, ["role", "content", "tool_calls"], label);
@@ -337,6 +363,10 @@ export function parseCommand(value: unknown): InboundCommand {
   if (command === "models-list" || command === "models-refresh") {
     exact(input, ["command", "request_id", "provider"], command);
     return { command, request_id, provider: parseProvider(input.provider) };
+  }
+  if (command === "model-info") {
+    exact(input, ["command", "request_id", "provider", "model"], command);
+    return { command, request_id, provider: parseProvider(input.provider), model: string(input.model, "model-info.model") };
   }
   if (command === "oauth-login") {
     exact(input, ["command", "request_id", "provider"], command);

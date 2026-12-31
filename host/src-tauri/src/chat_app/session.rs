@@ -4,7 +4,7 @@ use super::{
     capability_label, rejected_tool_call_note, tool_mapping, tool_refusal_message, AppId, Artifact,
     BTreeMap, CapabilityName, CapabilityRef, ChatInjectedContextReceipt, ChatMessage,
     ChatModelSettings, ChatPromptPreview, ChatPromptSkillStatus, ChatReply, DataScope, Duration,
-    Initiator, InvocationResult, JsonObject, Kernel, LlmChatMessage, LlmResponse,
+    ImageSource, Initiator, InvocationResult, JsonObject, Kernel, LlmChatMessage, LlmResponse,
     PrepareInvocation, PreparedInvocation, RefusalReason, RunId, RunTerminalState, ToolCall,
     ToolCallFunction, ToolDefinition, Value, VecDeque, LLM_GENERATE, LLM_PROVIDER,
 };
@@ -25,6 +25,15 @@ impl PreparedChatInvocation {
 
     pub fn is_agent_run(&self) -> bool {
         matches!(self.kind, ChatInvocationKind::AgentRun)
+    }
+
+    /// The app a tool call goes to. The model provider and an agent engine are
+    /// the reply itself.
+    pub fn tool_provider(&self) -> Option<&AppId> {
+        match &self.kind {
+            ChatInvocationKind::ToolCall(call) => Some(&call.capability.provider),
+            ChatInvocationKind::AgentRun | ChatInvocationKind::LlmGenerate => None,
+        }
     }
 
     pub fn uses_system_prompt(&self) -> bool {
@@ -81,6 +90,7 @@ pub struct ChatSession {
     pub(super) preparation_error: Option<String>,
     pub(super) failed: bool,
     pub(super) file_resources: Option<crate::file_resources::SharedFileResources>,
+    pub(super) images: Option<ImageSource>,
 }
 
 pub(super) enum ChatMode {
@@ -108,6 +118,10 @@ pub(super) struct PlainChatState {
 impl ChatSession {
     pub fn parent_run_id(&self) -> &RunId {
         &self.parent_run_id
+    }
+
+    pub(crate) fn images(&self) -> Option<ImageSource> {
+        self.images.clone()
     }
 
     pub fn status_message(&self) -> Option<ChatMessage> {
@@ -298,7 +312,7 @@ impl ChatSession {
                             input: tool_call.arguments.clone(),
                             data_scope,
                         },
-                        state.timeout,
+                        super::TOOL_TIMEOUT,
                     ) {
                         // The model can correct its own arguments; the
                         // iteration limit still bounds the retries.
@@ -316,6 +330,7 @@ impl ChatSession {
                                 child_run_id,
                             ));
                             state.transcript.push(LlmChatMessage {
+                                images: vec![],
                                 role: "tool".into(),
                                 content: format!("{label} rejected invalid arguments: {message}"),
                                 tool_calls: None,
@@ -351,6 +366,7 @@ impl ChatSession {
                                 refused => {
                                     let _ = kernel.end_run(&child_run_id, RunTerminalState::Failed);
                                     state.transcript.push(LlmChatMessage {
+                                        images: vec![],
                                         role: "tool".into(),
                                         content: refused.err().unwrap_or_default(),
                                         tool_calls: None,
@@ -398,6 +414,7 @@ impl ChatSession {
                                 }
                             };
                             state.transcript.push(LlmChatMessage {
+                                images: vec![],
                                 role: "tool".into(),
                                 content: message,
                                 tool_calls: None,
@@ -431,6 +448,11 @@ impl ChatSession {
                         truncated: false,
                     }));
                 }
+                let mut transcript = state.transcript.clone();
+                match &self.images {
+                    Some(images) => images.resolve(&mut transcript)?,
+                    None => crate::chat_attachments::require_no_references(&transcript)?,
+                }
                 let child_run_id = kernel
                     .start_run(
                         Initiator::Run {
@@ -440,11 +462,8 @@ impl ChatSession {
                         "chat fallback",
                     )
                     .map_err(|error| error.to_string())?;
-                let (capability, input) = llm_generate_input(
-                    &state.transcript,
-                    &state.tool_definitions,
-                    &state.model_settings,
-                );
+                let (capability, input) =
+                    llm_generate_input(&transcript, &state.tool_definitions, &state.model_settings);
                 let data_scope = crate::llm_provider::invocation_data_scope_for_target(
                     kernel,
                     &self.consumer_app_id,
@@ -616,9 +635,15 @@ impl ChatSession {
             (ChatInvocationKind::AgentRun, InvocationResult::Failed { error }) => {
                 self.failed = true;
                 let engine = &self.agent_engine_name;
-                let error: String = error.chars().take(600).collect();
+                let text = match crate::chat_attachments::agent_failure(&error) {
+                    Some(reason) => reason.into(),
+                    None => {
+                        let error: String = error.chars().take(600).collect();
+                        format!("{engine} could not complete this request. It reported: {error}")
+                    }
+                };
                 Ok(Some(ChatReply {
-                    text: format!("{engine} could not complete this request. It reported: {error}"),
+                    text,
                     reasoning: None,
                     run_id: Some(parent_run_id),
                     artifacts: vec![],
@@ -640,6 +665,7 @@ impl ChatSession {
                     if !tool_calls.is_empty() {
                         append_reasoning(&mut state.reasoning, reply.reasoning);
                         state.transcript.push(LlmChatMessage {
+                            images: vec![],
                             role: "assistant".into(),
                             content: reply.message.content,
                             tool_calls: Some(tool_calls.clone()),
@@ -681,8 +707,13 @@ impl ChatSession {
                 };
                 state.artifacts.extend(artifacts);
                 state.transcript.push(LlmChatMessage {
+                    images: vec![],
                     role: "tool".into(),
-                    content: crate::agent_worker::bounded_tool_result(&pending.tool_name, &result),
+                    content: crate::tool_mapping::result_for_model(
+                        &pending.capability,
+                        &pending.tool_name,
+                        result,
+                    ),
                     tool_calls: None,
                     tool_call_id: Some(pending.tool_call_id),
                     name: Some(pending.tool_name),
@@ -704,6 +735,7 @@ impl ChatSession {
                 }
                 let capability = &pending.capability;
                 state.transcript.push(LlmChatMessage {
+                    images: vec![],
                     role: "tool".into(),
                     content: tool_refusal_message(
                         &self.consumer_app_id,
@@ -722,6 +754,7 @@ impl ChatSession {
                     return Err("plain LLM state missing".into());
                 };
                 state.transcript.push(LlmChatMessage {
+                    images: vec![],
                     role: "tool".into(),
                     content: format!("{} failed: {error}", capability_label(&pending.capability)),
                     tool_calls: None,
@@ -778,6 +811,7 @@ fn queue_tool_calls(state: &mut PlainChatState, tool_calls: Vec<ToolCall>) {
         } = tool_call;
         let Some(binding) = state.tool_lookup.get(&tool_name).cloned() else {
             state.transcript.push(LlmChatMessage {
+                images: vec![],
                 role: "tool".into(),
                 content: format!("tool {tool_name} is not available"),
                 tool_calls: None,
@@ -790,6 +824,7 @@ fn queue_tool_calls(state: &mut PlainChatState, tool_calls: Vec<ToolCall>) {
             Ok(arguments) => arguments,
             Err(error) => {
                 state.transcript.push(LlmChatMessage {
+                    images: vec![],
                     role: "tool".into(),
                     content: format!(
                         "{} rejected invalid arguments: {error}",

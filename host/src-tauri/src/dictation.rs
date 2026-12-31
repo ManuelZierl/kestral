@@ -1,15 +1,11 @@
 //! A composer operation, independent of model generation and thread history.
-use crate::{chat_app::chat_app_id, invocation_executor};
-use app_host_kernel::ids::{AppId, CapabilityName, RunId};
-use app_host_kernel::invocation::{InvocationRequest, InvocationResult};
-use app_host_kernel::primitives::capability::CapabilityRef;
-use app_host_kernel::primitives::grant::DataScope;
-use app_host_kernel::primitives::run::{Initiator, RunTerminalState};
-use app_host_kernel::Kernel;
+use std::time::Duration;
+
+use app_host_kernel::ids::AppId;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+
+use crate::owner_calls::{OwnerCall, OwnerCalls};
 
 pub const CAPABILITY: &str = "speech.transcribe";
 
@@ -39,98 +35,31 @@ impl Recording {
     }
 }
 
-/// What dictation may touch: the kernel, and its own single active clip.
-pub(crate) struct DictationHost {
-    pub(crate) kernel: Arc<Mutex<Kernel>>,
-    pub(crate) active: Mutex<Active>,
-}
+const TRANSCRIBE: OwnerCall = OwnerCall {
+    capability: CAPABILITY,
+    reason: "Composer dictation",
+    goal: "Transcribe microphone recording",
+    busy: "Another transcription is already running",
+    refused: "Transcription was refused or cancelled",
+    timeout: Duration::from_secs(120),
+};
 
 pub(crate) fn transcribe(
-    host: Arc<DictationHost>,
+    calls: &OwnerCalls,
     provider: AppId,
     request_id: String,
     recording: Recording,
 ) -> Result<String, String> {
     recording.validate()?;
-    let input = serde_json::to_value(recording).map_err(|e| e.to_string())?;
-    let input = serde_json::from_value(input).map_err(|e| e.to_string())?;
-    let (run, prepared) = {
-        let mut kernel = host.kernel.lock().map_err(|_| "kernel lock poisoned")?;
-        let mut active = host.active.lock().map_err(|_| "dictation lock poisoned")?;
-        if active.is_some() {
-            return Err("Another transcription is already running".into());
-        }
-        if request_id.is_empty() || request_id.len() > 128 {
-            return Err("Invalid dictation request ID".into());
-        }
-        let run = kernel
-            .start_run(
-                Initiator::App {
-                    app_id: chat_app_id(),
-                    reason: "Composer dictation".into(),
-                },
-                "Transcribe microphone recording",
-            )
-            .map_err(|e| e.to_string())?;
-        let prepared = kernel
-            .prepare_invocation_with_timeout(
-                &run,
-                &CapabilityRef {
-                    provider,
-                    capability: CapabilityName::new(CAPABILITY),
-                },
-                InvocationRequest {
-                    input,
-                    data_scope: DataScope::None,
-                },
-                Duration::from_secs(120),
-            )
-            .map_err(|e| e.to_string());
-        *active = Some((request_id, run.clone()));
-        (run, prepared)
-    };
-    let result = invocation_executor::execute(
-        &host.kernel,
-        &run,
-        prepared,
-        RunTerminalState::Failed,
-        |token| token.execute(),
-    );
-    *host.active.lock().map_err(|_| "dictation lock poisoned")? = None;
-    match result
-        .map_err(invocation_executor::Failure::message)?
-        .result
-    {
-        InvocationResult::Completed { result, .. } => result
-            .get("text")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|text| !text.is_empty() && text.len() <= 32_000)
-            .map(str::to_owned)
-            .ok_or_else(|| "No usable transcript returned".into()),
-        InvocationResult::Refused { .. } => Err("Transcription was refused or cancelled".into()),
-        InvocationResult::Failed { error } => Err(error),
-    }
+    calls
+        .run(&TRANSCRIBE, provider, request_id, recording)?
+        .get("text")
+        .and_then(|text| text.as_str())
+        .map(str::trim)
+        .filter(|text| !text.is_empty() && text.len() <= 32_000)
+        .map(str::to_owned)
+        .ok_or_else(|| "No usable transcript returned".into())
 }
-
-/// Cancel the active transcription only while `request_id` still names it,
-/// so a stale cancel cannot stop a later clip. The caller holds the kernel
-/// lock, matching the kernel-then-dictation order used by [`transcribe`].
-pub(crate) fn cancel(
-    host: &DictationHost,
-    kernel: &mut Kernel,
-    request_id: &str,
-) -> Result<(), String> {
-    let active = host.active.lock().map_err(|_| "dictation lock poisoned")?;
-    if let Some((id, run)) = active.as_ref() {
-        if id == request_id {
-            kernel.cancel_pending_invocations_for_run(run);
-        }
-    }
-    Ok(())
-}
-
-pub(crate) type Active = Option<(String, RunId)>;
 
 #[cfg(test)]
 mod tests;

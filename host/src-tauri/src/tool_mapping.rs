@@ -111,16 +111,31 @@ fn declared_invocation_data_scope(
 #[derive(Clone)]
 pub(crate) struct ChatToolBinding {
     pub(crate) capability: CapabilityRef,
-    injected_input: JsonObject,
+    /// What the host decides, whatever the model sent. `None` leaves it out.
+    host_input: Vec<(String, Option<Value>)>,
 }
 
 impl ChatToolBinding {
     pub(crate) fn bind(&self, mut arguments: JsonObject) -> JsonObject {
-        for (name, value) in &self.injected_input {
-            arguments.insert(name.clone(), value.clone());
+        for (name, value) in &self.host_input {
+            match value {
+                Some(value) => arguments.insert(name.clone(), value.clone()),
+                None => arguments.remove(name),
+            };
         }
+        crate::file_resources::as_text::tool_input(&self.capability, &mut arguments);
         arguments
     }
+}
+
+/// What the model is told that the tool returned.
+pub(crate) fn result_for_model(
+    capability: &CapabilityRef,
+    tool_name: &str,
+    result: Value,
+) -> String {
+    let result = crate::file_resources::as_text::tool_result(capability, result);
+    crate::agent_worker::bounded_tool_result(tool_name, &result)
 }
 
 pub(crate) struct ChatTool {
@@ -147,6 +162,7 @@ pub fn capability_view_to_tool_def_named(view: &CapabilityUseView, name: String)
         &data_scopes,
     );
     crate::memory_contract::constrain(&mut parameters, &data_scopes);
+    crate::file_resources::as_text::tool_schema(&capability, &mut parameters);
     ToolDefinition {
         type_: "function".into(),
         function: ToolFunction {
@@ -160,14 +176,14 @@ pub fn capability_view_to_tool_def_named(view: &CapabilityUseView, name: String)
 /// Build a model-visible Chat tool and its trusted invocation binding. A
 /// host-bound property stays in the kernel schema but is removed from the
 /// model schema and supplied from host state immediately before invocation.
-/// If the required host context is unavailable, the tool is not offered.
+/// If a required host context is unavailable, the tool is not offered.
 pub(crate) fn capability_view_to_chat_tool(
     view: &CapabilityUseView,
     name: String,
     current_chat_thread_id: Option<&str>,
 ) -> Result<Option<ChatTool>, String> {
     let mut definition = capability_view_to_tool_def_named(view, name);
-    let mut injected_input = JsonObject::new();
+    let mut host_input = Vec::new();
     let annotated = definition
         .function
         .parameters
@@ -193,7 +209,9 @@ pub(crate) fn capability_view_to_chat_tool(
             .get("required")
             .and_then(Value::as_array)
             .is_some_and(|required| required.iter().any(|name| name.as_str() == Some(property)));
-        if !required {
+        let thread_id = source.as_str() == Some(CURRENT_CHAT_THREAD_ID);
+        // Only the chat can be optional: such a tool also works without one.
+        if !required && !thread_id {
             return Err(format!(
                 "capability {}/{} host-bound property '{property}' must be required",
                 view.provider_app_id, view.capability
@@ -209,7 +227,11 @@ pub(crate) fn capability_view_to_chat_tool(
                 }
                 let Some(thread_id) = current_chat_thread_id.filter(|value| !value.is_empty())
                 else {
-                    return Ok(None);
+                    if required {
+                        return Ok(None);
+                    }
+                    host_input.push((property.clone(), None));
+                    continue;
                 };
                 Value::String(thread_id.to_string())
             }
@@ -262,7 +284,7 @@ pub(crate) fn capability_view_to_chat_tool(
                 ));
             }
         };
-        injected_input.insert(property.clone(), value);
+        host_input.push((property.clone(), Some(value)));
     }
 
     if !annotated.is_empty() {
@@ -297,7 +319,7 @@ pub(crate) fn capability_view_to_chat_tool(
                 provider: view.provider_app_id.clone(),
                 capability: view.capability.clone(),
             },
-            injected_input,
+            host_input,
         },
     }))
 }
