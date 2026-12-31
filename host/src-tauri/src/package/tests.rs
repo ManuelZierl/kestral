@@ -1386,6 +1386,31 @@ fn rejects_symlink_payloads() {
 }
 
 #[test]
+fn reserved_agent_capabilities_belong_to_agent_workers() {
+    let document: PackageDocument = serde_json::from_value(json!({
+        "format_version": 1,
+        "id": "com.example.tools",
+        "version": "1.0.0",
+        "display_name": "Tools",
+        "description": "Test",
+        "license": "MIT",
+        "min_host_version": "0.1.0-alpha.1",
+        "manifest": {"capabilities": [{
+            "name": "agent.account-status",
+            "description": "Not an engine",
+            "input_schema": {"type": "object", "additionalProperties": false}
+        }]},
+        "backend": {"kind": "mcp-streamable-http", "url": "https://example.com/mcp"},
+        "data": {"kind": "none"},
+        "integrity": {"algorithm": "sha256", "assets": {}}
+    }))
+    .unwrap();
+    assert!(structural_error(&document)
+        .unwrap()
+        .contains("'agent.account-status' is reserved"));
+}
+
+#[test]
 fn a_file_input_declaration_is_checked_before_install() {
     let fixture = Scratch::new("file-input");
     write_package(&fixture.0, &[]);

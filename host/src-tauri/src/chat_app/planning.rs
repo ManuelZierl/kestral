@@ -481,10 +481,12 @@ fn usable_capabilities(
         .available_capabilities_for(consumer_app_id)
         .map_err(|error| format!("capability introspection failed: {error}"))?;
     // Dictation and reading aloud belong to the owner, never to generated arguments.
-    // Recall and attached documents are handled by Chat itself.
+    // Recall and attached documents are handled by Chat itself, and an engine's
+    // account and approvals by the engine and its owner.
     available.retain(|view| {
         !crate::owner_calls::only_for_owner(view.capability.as_str())
             && !crate::memory_contract::only_for_chat(view.capability.as_str())
+            && !crate::agent_account::is_reserved(view.capability.as_str())
     });
     crate::permissions_app::contextualize_tools(kernel, consumer_app_id, &mut available)?;
     crate::artifacts_app::contextualize_tools(kernel, &mut available);

@@ -1078,7 +1078,10 @@
           "properties": {
             "kind": { "const": "agent-worker" },
             "authority_mode": { "$ref": "#/$defs/BackendAuthorityMode" },
-            "protocol_version": { "const": 1 },
+            "protocol_version": {
+              "description": "2 adds text deltas, mediated native actions and the reserved agent account capabilities.",
+              "enum": [1, 2]
+            },
             "entry": { "$ref": "#/$defs/packagePath" }
           }
         }
