@@ -1525,11 +1525,12 @@ its own. Both markers go at the root of its input schema.
   the checksums of the input. The owner sees it; the caller does not.
 - The caller gets your answer with name, type and size of each file, but not the
   content. Put what a model needs to know into other fields.
-- Chat and **Artifacts** show pictures, preview text and offer every file as a
+- Chat, form surfaces and **Artifacts** show pictures, preview text and offer every file as a
   download. Purging the artifact deletes the files.
 
 The [Analysis app](https://github.com/ManuelZierl/kestral/tree/main/apps/analysis)
-uses both.
+and the [Images app](https://github.com/ManuelZierl/kestral/tree/main/apps/images)
+use both.
 
 ### The Scoped Memory app
 
@@ -1597,6 +1598,13 @@ absolute. An owner may explicitly choose the visible **Connect without
 isolation** action when that policy cannot run. See
 [Backend sandbox]({{ internal_link_prefix }}{% link trust-model.md %}#backend-sandbox)
 for the exact boundary and its limits.
+
+A tool call to an `mcp-stdio` or `executable` backend ends after 60 seconds
+without a sign of life. Work that takes longer reports progress: send
+`notifications/progress` with the `progressToken` from `params._meta` at least
+every 30 seconds. Each report starts the 60 seconds again, up to ten minutes in
+total. Kestral does not show the reported values. Always handle
+`notifications/cancelled`.
 
 At activation, MCP-backed packages must advertise tools matching their static
 capability declarations. A mismatch blocks activation.

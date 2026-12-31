@@ -775,7 +775,7 @@ the content: it writes a program, and only what the program prints reaches the
 model.
 
 The files appear below the reply. Pictures show at once, **Preview** opens text,
-and **Download** saves a file. **How these files were made** shows the program and
+**Attach** puts a picture into your next message, and **Download** saves a file. **How these files were made** shows the program and
 the files it read, so you can check a calculation. The model can still ask the
 wrong question of your data.
 
@@ -791,6 +791,47 @@ wrong question of your data.
 
 It does not create Word or PowerPoint files, PNG pictures or charts that Excel can
 edit, and its PDF fonts have no Chinese, Japanese or Korean characters.
+
+### Optional images
+
+The [Images app](https://github.com/ManuelZierl/kestral/tree/main/apps/images)
+creates a picture from a description and changes pictures you attach. In **Apps →
+Install an app → Public Git URL**, enter
+`https://github.com/ManuelZierl/kestral/tree/main/apps/images`. It needs Node.js 22
+on the Kestral host and runs unsandboxed.
+
+It brings no model. It needs an image server that offers the OpenAI-compatible
+`/images/generations` and, for changes, `/images/edits`:
+
+- **On the same computer**, for example the server of
+  [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp), whose
+  default address `http://127.0.0.1:1234/v1` is preset. Nothing leaves the
+  computer. Without a suitable graphics card one picture takes minutes.
+- **A provider.** Under **Settings → Apps → Images**, enter its address and a
+  model, save the API key, and turn on **Send prompts and images to another
+  computer**. The app never picks a model or a provider for you. The provider can
+  charge you, and its terms decide what you may create and what it keeps.
+
+Ask in Chat, for example "Draw a lighthouse at dusk, as a woodcut", or use the
+form under **Images**. Every picture needs your **Allow once**, which shows the
+exact description and the names of the pictures that are sent. If you prefer
+fewer questions, change that under **Settings → Permissions**.
+
+To change a picture, attach it and say what should be different. For one that was
+created in the chat, choose **Attach** below it. The app sends the pictures the
+model names, up to four and 6 MB together, and never others. The chat model must
+accept images.
+
+- **Most images per month** stops requests to a provider at a number you choose.
+  A request that fails without a clear refusal counts, because it may be charged.
+- **Price per image** is your own entry. It is shown with each picture and is not
+  part of **Settings → Usage**, which counts model requests only.
+- **How these files were made** shows the description, server, model and the usage
+  the server reported.
+- **Cancel** stops waiting. The server may still finish the picture, and a
+  provider may charge for it. The app waits at most nine minutes.
+- Pictures belong to an artifact. They stay when you delete the chat; **Purge
+  content** on its card in **Artifacts** deletes them.
 
 ### Search local documents
 

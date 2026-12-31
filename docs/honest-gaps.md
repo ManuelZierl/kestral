@@ -231,8 +231,27 @@ These limits apply to the optional Analysis app (`apps/analysis`).
 - Created files leave the workspace only through **Download**; there is no way to
   write them to a folder on the host.
 
+## Images
+
+These limits apply to the optional Images app (`apps/images`).
+
+- Creating and changing a picture was tested with a local stable-diffusion.cpp
+  server and a small model. No provider was tested, neither its answers nor what
+  it charges.
+- The app knows no prices. The cost is the owner's own entry, and the monthly
+  limit counts requests, not money.
+- Only servers with the OpenAI-compatible image API work. The interfaces of
+  ComfyUI and Stable Diffusion WebUI do not.
+- There are no masks: a change always applies to the whole picture.
+- A chat model without image support cannot be asked to change an attached
+  picture, because Chat does not send it such a message.
+- Kestral does not mark a picture as made by a model once it was downloaded. What
+  the server writes into the file stays.
+
 ## Protocols and remote access
 
+- Progress reports extend the time for a tool call only for servers Kestral
+  starts itself. A call to a server over HTTP ends after 60 seconds.
 - MCP consumption imports tools only, not MCP resources, prompts, or MCP Apps
   UI.
 - MCP consumers support static Bearer or custom secret headers and signing in

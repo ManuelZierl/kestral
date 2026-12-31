@@ -62,6 +62,8 @@
 
   interface Props {
     message: ChatMessageView;
+    /** Attaches a picture of this message to the next one. */
+    onAttach?: (file: File) => void;
     threadId?: string;
     threadResourceId?: string;
     assistantMessageNumber?: number;
@@ -104,6 +106,7 @@
 
   let {
     message,
+    onAttach,
     authorName = null,
     threadId = "",
     threadResourceId = "",
@@ -790,7 +793,7 @@
       {/if}
 
       {#each created as files (files.artifactId)}
-        <CreatedFiles created={files} openArtifact={() => openArtifact(files.artifactId)} />
+        <CreatedFiles created={files} openArtifact={() => openArtifact(files.artifactId)} attach={onAttach} />
       {/each}
       {#each artifactCards as artifact (artifact.id)}
         <ArtifactInlineCard {artifact} openArtifacts={() => openArtifact(artifact.id)} />

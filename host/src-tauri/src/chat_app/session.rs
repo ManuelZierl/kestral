@@ -312,7 +312,7 @@ impl ChatSession {
                             input: tool_call.arguments.clone(),
                             data_scope,
                         },
-                        state.timeout,
+                        super::TOOL_TIMEOUT,
                     ) {
                         // The model can correct its own arguments; the
                         // iteration limit still bounds the retries.

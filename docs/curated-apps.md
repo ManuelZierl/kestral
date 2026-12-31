@@ -41,6 +41,7 @@ the full authority of your operating-system account outside Kestral's grants.
 | Daily Review | Keep daily notes and nested tasks, with optional AI suggestions to review. | [apps/daily-review](https://github.com/ManuelZierl/kestral/tree/main/apps/daily-review) |
 | Web Search | Answer questions from the web with sources: Wikipedia, Stack Overflow, your own SearXNG instance or Brave Search, and pages or PDFs you name. | [apps/web-search](https://github.com/ManuelZierl/kestral/tree/main/apps/web-search) |
 | Analysis | Calculate with files attached to a chat and create charts, spreadsheets, PDF documents and archives. | [apps/analysis](https://github.com/ManuelZierl/kestral/tree/main/apps/analysis) |
+| Images | Create and change pictures with an image server you run or choose. | [apps/images](https://github.com/ManuelZierl/kestral/tree/main/apps/images) |
 | Local Dictation | Turn recordings from Chat into text with a speech server on the same host. | [apps/dictation](https://github.com/ManuelZierl/kestral/tree/main/apps/dictation) |
 | Read Aloud | Listen to replies in Chat through a speech server you run or choose. | [apps/read-aloud](https://github.com/ManuelZierl/kestral/tree/main/apps/read-aloud) |
 | Push Notifications | Hear how routines went while Kestral is closed, in browsers, phones, the ntfy app or through a webhook. | [apps/notifications](https://github.com/ManuelZierl/kestral/tree/main/apps/notifications) |

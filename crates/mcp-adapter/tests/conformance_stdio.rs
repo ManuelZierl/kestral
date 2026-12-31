@@ -141,6 +141,36 @@ fn stdio_timeout_bounds_a_silent_server() {
 }
 
 #[test]
+fn stdio_progress_extends_the_wait_for_a_tool_call() {
+    // Reports progress for longer than the timeout. The second call reports
+    // under a token of its own, which counts as silence.
+    let transport = StdioTransport::spawn(
+        "node",
+        &[
+            "-e",
+            "let calls = 0;
+             require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+               const { id, method, params } = JSON.parse(line);
+               if (method !== 'tools/call') return;
+               const progressToken = calls++ ? 'other' : params._meta.progressToken;
+               const send = message => console.log(JSON.stringify({ jsonrpc: '2.0', ...message }));
+               const report = setInterval(() => send({ method: 'notifications/progress', params: { progressToken, progress: 1 } }), 100);
+               setTimeout(() => { clearInterval(report); send({ id, result: { kept: params._meta.kept } }); }, 1500);
+             })",
+        ],
+    )
+    .expect("spawns");
+    let options = RequestOptions::with_timeout(Duration::from_millis(700));
+    let call = json!({"name": "slow", "_meta": {"kept": true}});
+    let result = transport
+        .request("tools/call", call.clone(), &options)
+        .unwrap();
+    assert_eq!(result["kept"], true);
+    let error = transport.request("tools/call", call, &options).unwrap_err();
+    assert!(matches!(error, McpError::Timeout { .. }));
+}
+
+#[test]
 fn stdio_rejects_malformed_server_output() {
     let transport = StdioTransport::spawn(
         "node",

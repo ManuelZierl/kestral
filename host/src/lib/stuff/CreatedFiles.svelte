@@ -1,10 +1,17 @@
 <script lang="ts">
   import { getArtifactFile } from "$lib/api";
   import { byteSize } from "$lib/chat/documents";
+  import { isImageFile } from "$lib/chat/images";
   import { bytesOf, download, previewKind, type CreatedFile, type CreatedFiles } from "$lib/stuff/createdFiles";
 
   const PREVIEW_CHARACTERS = 20_000;
-  let { created, openArtifact }: { created: CreatedFiles; openArtifact?: () => void } = $props();
+  interface Props {
+    created: CreatedFiles;
+    openArtifact?: () => void;
+    /** Puts a picture into the message being written. */
+    attach?: (file: File) => void;
+  }
+  let { created, openArtifact, attach }: Props = $props();
   let errors = $state<Record<string, string>>({});
   let texts = $state<Record<string, string>>({});
   let attempt = $state(0);
@@ -27,6 +34,9 @@
   const save = (file: CreatedFile) =>
     // The type would let a browser open the file inside this page.
     run(file, async () => download(file.name, bytesOf(await content(file)), "application/octet-stream"));
+
+  const attachPicture = (file: CreatedFile) =>
+    run(file, async () => attach?.(new File([bytesOf(await content(file))], file.name, { type: file.mime_type })));
 
   function togglePreview(file: CreatedFile) {
     if (file.name in texts) return void delete texts[file.name];
@@ -57,6 +67,9 @@
         {#if previewKind(file) === "text"}
           <button type="button" aria-expanded={file.name in texts} aria-label={`Preview ${file.name}`}
             onclick={() => togglePreview(file)}>{file.name in texts ? "Hide" : "Preview"}</button>
+        {/if}
+        {#if attach && isImageFile({ type: file.mime_type })}
+          <button type="button" aria-label={`Attach ${file.name} to the message`} onclick={() => void attachPicture(file)}>Attach</button>
         {/if}
         <button type="button" aria-label={`Download ${file.name}`} onclick={() => void save(file)}>Download</button>
       </div>

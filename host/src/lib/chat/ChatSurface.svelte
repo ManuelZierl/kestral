@@ -1672,6 +1672,7 @@
                     {showThinking}
                     {readingObservation}
                     incompleteNote={note}
+                    onAttach={chatInstalled ? (file) => attachFiles([file]) : undefined}
                     onSendAgain={!activeThreadWorking && chatInstalled && messageIndex === lastUserMessageIndex
                       ? () => void resend(message)
                       : undefined}

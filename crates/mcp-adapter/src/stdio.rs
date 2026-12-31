@@ -55,6 +55,8 @@ mod containment_probe;
 /// How long a cancel probe can go unchecked while waiting on the channel.
 const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const WRITE_QUEUE_POLL_INTERVAL: Duration = Duration::from_millis(10);
+/// Longest time a server that reports progress can take for one tool call.
+const MAX_PROGRESS_TIME: Duration = Duration::from_secs(10 * 60);
 const NOTIFY_TIMEOUT: Duration = Duration::from_secs(10);
 /// A cancelled caller waits at most this long for the announcement to be sent.
 const CANCEL_ANNOUNCE_TIMEOUT: Duration = Duration::from_secs(1);
@@ -481,7 +483,7 @@ impl McpTransport for StdioTransport {
     fn request(
         &self,
         method: &str,
-        params: Value,
+        mut params: Value,
         options: &RequestOptions,
     ) -> Result<Value, McpError> {
         if options.is_cancelled() {
@@ -497,14 +499,18 @@ impl McpTransport for StdioTransport {
             .incoming
             .lock()
             .map_err(|_| McpError::Transport("stdio transport poisoned".into()))?;
-        let deadline =
-            Instant::now()
+        let started = Instant::now();
+        let mut deadline =
+            started
                 .checked_add(options.timeout)
                 .ok_or_else(|| McpError::Timeout {
                     method: method.to_string(),
                     timeout: options.timeout,
                 })?;
         let request_id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
+        if method == "tools/call" {
+            params["_meta"]["progressToken"] = request_id.into();
+        }
         self.send_until(
             json!({
                 "jsonrpc": "2.0",
@@ -554,6 +560,13 @@ impl McpTransport for StdioTransport {
                     )))
                 }
             };
+            if message["method"] == "notifications/progress"
+                && message["params"]["progressToken"] == request_id
+            {
+                // It is still working, so the wait starts again.
+                deadline = (Instant::now() + options.timeout).min(started + MAX_PROGRESS_TIME);
+                continue;
+            }
             if message.get("id").and_then(Value::as_u64) != Some(request_id) {
                 continue; // stale response to an abandoned request
             }
@@ -585,7 +598,8 @@ impl Drop for StdioTransport {
 
 /// Spawns the reader thread that owns `stdout` for a stdio backend: responses
 /// go to `sender`, server-initiated pings are answered inline over
-/// `ping_stdin`, and notifications/anything unexpected are dropped. Ends
+/// `ping_stdin`, progress reports are passed on, and other notifications and
+/// anything unexpected are dropped. Ends
 /// when the pipe closes. Shared by the plain-child and sandboxed launch paths.
 fn spawn_reader_thread(
     stdout: impl Read + Send + 'static,
@@ -633,10 +647,11 @@ fn spawn_reader_thread(
                 }
                 continue;
             }
-            if message.get("id").is_some()
-                && message.get("method").is_none()
-                && sender.send(IncomingMessage::Message(message)).is_err()
-            {
+            let answer = message.get("id").is_some() && message.get("method").is_none();
+            // A full queue shows that the server is alive just as well.
+            if message["method"] == "notifications/progress" {
+                let _ = sender.try_send(IncomingMessage::Message(message));
+            } else if answer && sender.send(IncomingMessage::Message(message)).is_err() {
                 break; // transport gone
             }
         }

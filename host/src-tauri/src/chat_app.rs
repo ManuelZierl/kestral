@@ -81,6 +81,9 @@ use crate::tool_mapping;
 use std::sync::{Arc, Mutex};
 
 pub const DEFAULT_MAX_LLM_ITERATIONS: usize = 10;
+/// For a tool the model calls. The owner can stop it, and an app that does not
+/// answer has a shorter limit of its own.
+const TOOL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const FALLBACK_LLM_TIMEOUT: Duration = crate::llm_client::INVOCATION_TIMEOUT;
 const AGENT_RUN: &str = "agent.run";
 const LLM_PROVIDER: &str = "llm-provider";

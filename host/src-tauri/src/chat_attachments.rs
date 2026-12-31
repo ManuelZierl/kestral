@@ -427,7 +427,7 @@ pub(crate) fn references(attachments: &[ChatAttachment]) -> Vec<ChatImage> {
 }
 
 /// The text of a message as the model reads it. It names the documents, whose
-/// passages arrive separately, and the files that only a tool can use.
+/// passages arrive separately, and what a tool gets by its name.
 pub(crate) fn with_document_names(text: &str, attachments: &[ChatAttachment]) -> String {
     let names = |wanted: fn(&ChatAttachment) -> bool| {
         let names: Vec<_> = attachments
@@ -438,6 +438,11 @@ pub(crate) fn with_document_names(text: &str, attachments: &[ChatAttachment]) ->
         (!names.is_empty()).then(|| names.join(", "))
     };
     let mut text = text.to_owned();
+    if let Some(names) = names(ChatAttachment::is_image) {
+        text += &format!(
+            "\n\n[attached images: {names}. A tool that takes attached files gets them by these names.]"
+        );
+    }
     if let Some(names) = names(|attachment| matches!(attachment, ChatAttachment::Document { .. })) {
         text += &format!(
             "\n\n[attached documents: {names}. The host supplies their text; no tool is needed to read them.]"

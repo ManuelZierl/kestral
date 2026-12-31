@@ -45,7 +45,8 @@ export async function startFakeModel(replies: Record<string, string>) {
     };
     const content = messages.findLast((message) => message.role === "user")!.content;
     const parts: ContentPart[] = typeof content === "string" ? [{ type: "text", text: content }] : content;
-    const prompt = parts.map((part) => part.text ?? "").join("");
+    // Without Kestral's note that names attached images for tools.
+    const prompt = parts.map((part) => part.text ?? "").join("").replace(/\n\n\[attached images: .*\]$/s, "");
     prompts.push(prompt);
     requests.push(messages.flatMap(({ content }) => typeof content === "string" ? content : content?.map((part) => part.text ?? "") ?? []).join("\n\n"));
     images.push(messages.flatMap((message) => Array.isArray(message.content) ? message.content : [])

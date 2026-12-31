@@ -25,6 +25,8 @@
   } from "$lib/settings/jsonSchemaFormModel";
   import { readableResult } from "$lib/apps/toolResult";
   import { isRemoteTransport } from "$lib/hostTransport";
+  import CreatedFiles from "$lib/stuff/CreatedFiles.svelte";
+  import { createdFiles } from "$lib/stuff/createdFiles";
   import { grantsRevision } from "$lib/stores/grants";
   import { openActivity, openArtifact } from "$lib/stores/navigation";
 
@@ -356,6 +358,10 @@
         </span>
       </div>
       {#if lastOutcome.result.kind === "completed"}
+        {#each lastOutcome.result.artifacts as artifact (artifact.artifact_id)}
+          {@const created = createdFiles(artifact)}
+          {#if created}<CreatedFiles {created} />{/if}
+        {/each}
         {#if readable?.kind === "text"}
           <p class="result-text">{readable.text}</p>
         {:else if readable?.kind === "links"}
