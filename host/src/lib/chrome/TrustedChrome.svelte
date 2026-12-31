@@ -574,7 +574,8 @@
   });
 
   $effect(() => {
-    setPendingChromeRequests(queue.length + oauthQueue.length + routineApprovals.length);
+    // A parked routine request keeps nobody waiting until its dialog is open.
+    setPendingChromeRequests(queue.length + oauthQueue.length + (currentRoutineApproval ? 1 : 0));
   });
 
   $effect(() => {

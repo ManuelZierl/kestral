@@ -1,7 +1,7 @@
 <script lang="ts">
   import { getArtifactFile } from "$lib/api";
   import { byteSize } from "$lib/chat/documents";
-  import { isImageFile } from "$lib/chat/images";
+  import { IMAGE_TYPES } from "$lib/chat/images";
   import { bytesOf, download, previewKind, type CreatedFile, type CreatedFiles } from "$lib/stuff/createdFiles";
 
   const PREVIEW_CHARACTERS = 20_000;
@@ -68,7 +68,7 @@
           <button type="button" aria-expanded={file.name in texts} aria-label={`Preview ${file.name}`}
             onclick={() => togglePreview(file)}>{file.name in texts ? "Hide" : "Preview"}</button>
         {/if}
-        {#if attach && isImageFile({ type: file.mime_type })}
+        {#if attach && IMAGE_TYPES.includes(file.mime_type)}
           <button type="button" aria-label={`Attach ${file.name} to the message`} onclick={() => void attachPicture(file)}>Attach</button>
         {/if}
         <button type="button" aria-label={`Download ${file.name}`} onclick={() => void save(file)}>Download</button>
