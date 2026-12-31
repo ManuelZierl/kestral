@@ -229,6 +229,20 @@ async function webDriver(command, capabilities) {
   };
 }
 
+let appGroup;
+
+// What every thread of the app was doing. A webview that stopped answering
+// cannot say so itself, and closing the app loses the evidence.
+async function saveStacks(file) {
+  const found = spawnSync("pgrep", ["-g", String(appGroup)], { encoding: "utf8" });
+  const stacks = (found.stdout ?? "").split("\n").filter(Boolean).map(pid => {
+    const { stdout, stderr, error } = spawnSync("sudo", ["-n", "gdb", "-p", pid, "-batch", "-ex", "thread apply all bt 30"],
+      { encoding: "utf8", timeout: 60_000, maxBuffer: 1 << 26 });
+    return `=== process ${pid}\n${error ?? ""}${stdout || stderr || ""}`;
+  });
+  await writeFile(file, stacks.join("\n"));
+}
+
 // The desktop app with its webview's remote inspector. WebDriver is not an
 // option for WebKitGTK: it grants every capture request under automation, which
 // would skip the permission handler under test.
@@ -240,6 +254,7 @@ async function desktopApp(environment, inspectorPort, connectTo) {
     detached: !windows, // An AppImage leaves its children behind otherwise.
   });
   if (!windows) cleanup.push(() => { try { process.kill(-app.pid); } catch { /* already gone */ } });
+  appGroup = app.pid;
   const url = await until("the webview inspector", () => connectTo(`127.0.0.1:${inspectorPort}`), 60_000)
     .catch(error => { throw new Error(`${error.message}: ${app.log}`, { cause: error.cause }); });
   const socket = new WebSocket(url);
@@ -450,8 +465,10 @@ const microphoneReleased = () => until("released microphone", async () => {
   throw new Error(`track states: ${JSON.stringify(states)}`);
 });
 
+// The first chat is created last, so no startup permission can still come up.
 const ready = () => until("the shell", async () =>
-  !await approvePermissions() && find(`//*[@aria-label="App navigation"]`), 60_000);
+  !await approvePermissions() && await find(`//*[@aria-label="App navigation"]`) &&
+  (await hostCall("list_chat_threads", {})).length > 0, 60_000);
 
 // --- Checks -----------------------------------------------------------------
 
@@ -675,6 +692,7 @@ try {
   evidence.error = String(error);
   if (control) {
     evidence.page = await run("return document.body.innerText").catch(String);
+    if (engine === "webkitgtk" && options.evidence && /no inspector reply/.test(evidence.page)) await saveStacks(`${options.evidence}.stacks.txt`);
     console.error(evidence.page);
     const screenshot = await control.screenshot?.().catch(() => undefined);
     if (screenshot && options.evidence) await writeFile(`${options.evidence}.png`, screenshot);
