@@ -151,9 +151,8 @@ hidden fallback behavior.
   which Chat states through `thread-principal-actions`. Copies of identity
   conversations that version 0.2.0 stored in Chat's memory stay until the owner
   forgets them. The app reports a source as stored when Hindsight accepts it and
-  does not see a later extraction failure. Automatic recall applies to the
-  next Chat turn. Scheduled retention needs an owner-created routine and runs
-  only while Kestral runs. Its backend has been run against a real
+  does not see a later extraction failure. Scheduled retention needs an
+  owner-created routine and runs only while Kestral runs. Its backend has been run against a real
   Hindsight 1.3.3 server with API-key authentication and a small local model,
   with synthetic exports only: import, recall, identity isolation and forgetting
   worked, while `memory.summarize` exceeded the app's two-minute limit on that

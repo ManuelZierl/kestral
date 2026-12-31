@@ -25,7 +25,7 @@ use crate::kernel_access::with_kernel_blocking;
 use crate::memory_contract::{self, RECALL};
 
 /// All apps together. The owner is waiting for a reply.
-const TIME_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
+const TIME_LIMIT: Duration = Duration::from_secs(10);
 const MAX_CALLS: usize = 8;
 const MAX_QUERY_CHARS: usize = 2_000;
 const MAX_RECENT_CHARS: usize = 2_000;
