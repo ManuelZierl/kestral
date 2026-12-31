@@ -380,6 +380,14 @@ These limits apply to the optional Images app (`apps/images`).
   iPhone, with a locked screen or in the background, was not checked, nor in the
   desktop webviews. The language is guessed from frequent words, so a very short
   message can get the wrong voice.
+- Voice conversations were tried in Chromium with synthetic speech through a
+  simulated microphone, faster-whisper `small` and Piper on four CPU cores. From
+  the end of a sentence to the first sound took about four seconds without the
+  model's own time: 1.3 to notice the pause, 2.2 to transcribe and 0.3 to start
+  speaking. Interrupting a reply took 0.7 seconds, also in loud steady noise. No
+  person, room, loudspeaker, phone or desktop webview was involved, so echo, other
+  voices and accents are unknown. The end of speech is found by loudness alone,
+  and a reply is spoken only once it is complete.
 - Reading-opportunity observation is a coarse upper bound and has real blind
   spots. It cannot observe a response reached through a screen reader, a
   reader-mode view, or any path that does not scroll it through Chat's own log,

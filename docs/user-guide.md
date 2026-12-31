@@ -659,13 +659,38 @@ unsandboxed authority and grant Chat the permission it asks for.
   recognizes German, English, French, Spanish, Italian, Portuguese and Dutch;
   otherwise it uses the server's default voice. Enter a **Voice** in the app's
   settings to always use that one.
-- Nothing is read automatically, and Kestral stores no audio.
+- Only a [conversation](#talk-with-chat) reads replies without a press. Kestral
+  stores no audio.
 
 The app's settings also accept any server that offers the OpenAI-compatible
 `/audio/speech`, with its address, voice, model and API key. For an address that
 is not the Kestral host you must turn on **Send messages to another computer** and
 use `https://`: the text of every reply you listen to then leaves your device, and
 that provider's terms decide what happens to it.
+
+### Talk with Chat
+
+With an app for dictation and one for reading aloud, **Talk** appears next to
+**Dictate**. It is a trial: you speak, Kestral sends what you said as a message
+after a pause of about a second, reads the reply aloud and listens again.
+
+1. Choose the language next to **Talk**. Short sentences are often misheard with
+   **Detect language**.
+2. Local Dictation asks for every recording. To talk without touching the screen,
+   choose **Change permission** and set it to **Tell me** or **Don’t ask**.
+3. Choose **Start**. The microphone stays on until you choose **End conversation**,
+   open another chat or view, hide the window, lock the phone, or say nothing for a
+   minute.
+
+- The bar says whether the microphone is on or paused. It is paused while your
+  words are written down and the reply is made, so nothing you say then is sent,
+  and speaking never answers a permission request.
+- Speak to interrupt the reply. If it was only a noise, the reply goes on. If the
+  reply keeps interrupting itself, Kestral stops reacting to sound; press
+  **Stop**, or use headphones.
+- **Send now** does not wait for the pause. One turn can last two minutes.
+- What you say and the replies stay in the chat as ordinary messages. Kestral
+  keeps no sound. You can type at any time.
 
 ### Optional web search
 

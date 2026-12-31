@@ -2,7 +2,8 @@ import { fireEvent, render, screen } from "@testing-library/svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("$lib/api", () => ({ cancelChatAudio: vi.fn(async () => {}), transcribeChatAudio: vi.fn() }));
-vi.mock("./recording", () => ({
+vi.mock("./recording", async (original) => ({
+  ...(await original<typeof import("./recording")>()),
   record: vi.fn((_signal: AbortSignal, started: (stop: () => void) => void) => {
     started(() => {});
     return new Promise(() => {});

@@ -3,7 +3,8 @@
 //! The engines decide capture through a host callback: WebKitGTK denies every
 //! request nobody handles, and WebView2 shows its own prompt and stores the
 //! answer in the webview profile. Kestral answers instead, only for the shell
-//! document and only right after the owner pressed Dictate. Nothing is stored,
+//! document and only right after the owner pressed Dictate, or Start for a voice
+//! conversation. Nothing is stored,
 //! so no grant outlives the running webview. Sandboxed app frames are refused
 //! by the engine's permissions policy before they reach this callback.
 //!
@@ -12,10 +13,10 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tauri::Url;
 
-/// Time for the engine to raise its request after Dictate was pressed.
+/// Time for the engine to raise its request after the press.
 const ARMED_FOR: Duration = Duration::from_secs(10);
 
-/// A single-use permission, armed by Dictate and spent by one engine request.
+/// A single-use permission, armed by that press and spent by one engine request.
 #[derive(Default)]
 pub(crate) struct MicrophoneGate(Mutex<Option<Instant>>);
 

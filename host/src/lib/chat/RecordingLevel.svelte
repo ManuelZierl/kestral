@@ -1,7 +1,7 @@
 <script lang="ts">
   import { SOUND, watchLevel } from "./microphoneLevel";
 
-  let { stream }: { stream: MediaStream } = $props();
+  let { stream, words = true }: { stream: MediaStream; words?: boolean } = $props();
 
   // Longer than a pause between two sentences.
   const QUIET_MS = 4_000;
@@ -27,11 +27,13 @@
   <span class="bar" aria-hidden="true"><span style:inline-size="{Math.round(level * 100)}%"></span></span>
 {/if}
 <!-- The state in words, for anyone who cannot see the bar or has motion turned off. -->
-<span class="state" role="status">
-  {#if sound === "heard"}Microphone hears sound
-  {:else if sound === "quiet"}No sound. Check your microphone.
-  {/if}
-</span>
+{#if words}
+  <span class="state" role="status">
+    {#if sound === "heard"}Microphone hears sound
+    {:else if sound === "quiet"}No sound. Check your microphone.
+    {/if}
+  </span>
+{/if}
 
 <style>
   .bar {

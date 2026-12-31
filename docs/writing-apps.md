@@ -1142,7 +1142,8 @@ or a two-letter lowercase code). The result must contain a non-empty `text`
 string of at most 32,000 bytes. The input is always owner-recorded composer
 audio: `speech.transcribe` is never offered to Chat's model or a delegated
 agent as a tool. Request `requires-approval` and describe in the capability
-where audio is sent.
+where audio is sent. In a [voice conversation]({{ internal_link_prefix }}{% link user-guide.md %}#talk-with-chat)
+Chat calls the same capability once for each utterance.
 
 ### Speech synthesis providers
 

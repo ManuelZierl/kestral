@@ -419,7 +419,12 @@ provider through the action path, as a Chat-initiated Run. **Read aloud** on a
 reply works the same way: Chat turns the reply into short plain-text parts, sends
 them one after the other to a granted `speech.synthesize` provider and plays the
 returned audio, which nothing stores. No model or agent can call either
-capability. Kestral bundles no transcription, speech or Media app, and app surfaces receive no microphone access. A
+capability. A voice conversation is made of the same two calls and ordinary
+messages: Chat finds the end of each utterance by its loudness and adds no
+capability, no host command and no other way to a model or a tool. Models that take and
+return speech directly are not supported, because they would need a second
+conversation path beside Chat's messages, tools and approvals.
+Kestral bundles no transcription, speech or Media app, and app surfaces receive no microphone access. A
 future external Media app must own its capture and processing flow through
 explicit app contracts; it cannot inherit device authority from Chat or bypass
 the sandbox and capability boundaries.

@@ -30,6 +30,7 @@
   import { DOCUMENT_EXTENSIONS } from "$lib/chat/documents";
   import { IMAGE_TYPES, isImageFile } from "$lib/chat/images";
   import Dictation from "$lib/chat/Dictation.svelte";
+  import VoiceConversation from "$lib/chat/VoiceConversation.svelte";
   import ReadAloudBar from "$lib/chat/ReadAloudBar.svelte";
   import { readAloud, reading, stopReading } from "$lib/stores/readAloud";
   import { newChatEngine, setNewChatEngine } from "$lib/stores/newChatEngine";
@@ -116,7 +117,9 @@
   let availableTools = $state<CapabilityUseView[]>([]);
   let speechProviders = $state<CapabilityUseView[]>([]);
   /** The app that reads messages aloud. */
-  let voiceProvider = $state<string>();
+  let voiceProvider = $state<CapabilityUseView>();
+  /** The voice conversation that is open in this chat. */
+  let talking = $state<{ threadId: string; listener: CapabilityUseView; language: string } | null>(null);
   let toolsError = $state<string | null>(null);
   let toolsOpen = $state(false);
   let modelContextOpen = $state(false);
@@ -187,6 +190,7 @@
   onDestroy(stopReading);
   $effect(() => {
     if ($reading && $reading.threadId !== $activeChatThread?.id) stopReading();
+    if (talking && talking.threadId !== $activeChatThread?.id) talking = null;
   });
 
   onDestroy(() => {
@@ -647,7 +651,7 @@
       const speech = (capability: string) => chatTools.filter(tool => tool.capability === capability &&
         tool.authorizations.some(grant => grant.data_scope.kind === "none"));
       speechProviders = speech("speech.transcribe");
-      voiceProvider = speech("speech.synthesize")[0]?.provider_app_id;
+      voiceProvider = speech("speech.synthesize")[0];
       availableTools = result.filter(tool => !["speech.transcribe", "speech.synthesize"].includes(tool.capability));
       toolsError = null;
     } catch (error) {
@@ -815,6 +819,19 @@
     } finally {
       if (session === workspaceSession()) await refreshHost();
     }
+  }
+
+  /** Send what the owner said. Words that could not be sent end up in the message box. */
+  async function sendSpoken(text: string): Promise<ChatMessageView | null> {
+    const threadId = $activeChatThread?.id;
+    if (!threadId || $sendingChatThreadIds.has(threadId) || imagesBlocked || filesPending(threadId)) {
+      insertTranscript(text);
+      return null;
+    }
+    const before = $activeChatThread?.messages.at(-1)?.id;
+    await sendAgain(text);
+    const reply = $activeChatThread?.id === threadId ? $activeChatThread.messages.at(-1) : undefined;
+    return reply && reply.id !== before && reply.role === "assistant" && reply.status === "completed" ? reply : null;
   }
 
   /** Send a message of this conversation again, with the attachments it had. */
@@ -1700,7 +1717,7 @@
                     onReadAloud={$reading?.messageId === message.id
                       ? stopReading
                       : voiceProvider && message.role === "assistant" && message.status === "completed" && message.text.trim()
-                        ? () => readAloud(voiceProvider!, $activeChatThread?.id ?? "", message)
+                        ? () => readAloud(voiceProvider!.provider_app_id, $activeChatThread?.id ?? "", message)
                         : undefined}
                   />
                   {#if message.role === "user"}
@@ -1849,6 +1866,9 @@
           {/each}
         </div>
       {/if}
+      {#if talking && voiceProvider}
+        <VoiceConversation {...talking} speaker={voiceProvider} send={sendSpoken} onClose={() => (talking = null)} />
+      {/if}
       {#if $reading}<ReadAloudBar reading={$reading} />{/if}
       {#if composerThreadId && $activeChatThread}
         <ComposerImages
@@ -1989,7 +2009,14 @@
           {/if}
           {#if $activeChatThread && speechProviders.length}
             {#key JSON.stringify([$activeChatThread.id, speechProviders.map(item => item.provider_app_id)])}
-              <Dictation providers={speechProviders} insert={insertTranscript} />
+              <Dictation
+                providers={speechProviders}
+                insert={insertTranscript}
+                onTalk={voiceProvider ? (listener, language) => {
+                  talking = { threadId: $activeChatThread.id, listener, language };
+                  optionsOpen = false;
+                } : undefined}
+              />
             {/key}
           {/if}
           {#if $activeChatThread}

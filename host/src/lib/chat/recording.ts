@@ -25,11 +25,17 @@ export interface Clip {
   mime_type: string;
 }
 
-export async function record(
-  signal: AbortSignal,
-  started: (stop: () => void, stream: MediaStream) => void,
-  requestAccess?: () => Promise<void>,
-): Promise<Clip> {
+/** The open microphone, and how this browser can record it. */
+export interface Microphone {
+  stream: MediaStream;
+  format: string;
+}
+
+export function closeMicrophone({ stream }: Microphone) {
+  stream.getTracks().forEach(track => track.stop());
+}
+
+export async function openMicrophone(signal: AbortSignal, requestAccess?: () => Promise<void>): Promise<Microphone> {
   if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
     throw new Error("Microphone recording needs a supported browser and secure connection.");
   }
@@ -40,14 +46,38 @@ export async function record(
       ? " On Linux, install the GStreamer \"bad\" plugins (gstreamer1.0-plugins-bad) and restart." : "";
     throw new Error(`This browser or webview cannot record a supported audio format (WebM, MP4 or Ogg).${hint}`);
   }
-  // Providers receive the container type alone.
-  let mimeType = format.split(";")[0];
   signal.throwIfAborted();
   if (requestAccess) {
     await requestAccess();
     signal.throwIfAborted();
   }
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  const microphone = { stream: await navigator.mediaDevices.getUserMedia({ audio: true }), format };
+  if (signal.aborted) closeMicrophone(microphone);
+  signal.throwIfAborted();
+  return microphone;
+}
+
+export async function record(
+  signal: AbortSignal,
+  started: (stop: () => void, stream: MediaStream) => void,
+  requestAccess?: () => Promise<void>,
+): Promise<Clip> {
+  const microphone = await openMicrophone(signal, requestAccess);
+  try {
+    return await recordClip(microphone, signal, started);
+  } finally {
+    closeMicrophone(microphone);
+  }
+}
+
+/** Record until `started`'s stop is called or the limit is reached. The microphone stays open. */
+export async function recordClip(
+  { stream, format }: Microphone,
+  signal: AbortSignal,
+  started: (stop: () => void, stream: MediaStream) => void,
+): Promise<Clip> {
+  // Providers receive the container type alone.
+  let mimeType = format.split(";")[0];
   let timer: ReturnType<typeof setTimeout> | undefined;
   let tail: ReturnType<typeof setTimeout> | undefined;
   let recorder: MediaRecorder | undefined;
@@ -95,6 +125,20 @@ export async function record(
     clearTimeout(timer);
     clearTimeout(tail);
     signal.removeEventListener("abort", stop);
-    stream.getTracks().forEach(track => track.stop());
   }
+}
+
+/** Why recording failed, in a sentence for the owner. */
+export function recordingFailure(error: unknown): string {
+  const name = error instanceof DOMException || error instanceof Error ? error.name : "";
+  if (name === "NotAllowedError") {
+    return "Microphone permission denied. Check your browser or system settings.";
+  }
+  // WebKitGTK reports a missing device as an unsatisfiable constraint.
+  if (name === "NotFoundError" || name === "OverconstrainedError") {
+    return "No microphone was found. Connect one and try again.";
+  }
+  // Kestral's own sentences are plain errors; everything else is the browser's.
+  if (name === "Error" || name === "") return String(error).replace(/^Error: /, "");
+  return "The microphone could not be used. Close other programs that use it, then try again.";
 }

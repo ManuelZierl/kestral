@@ -229,7 +229,8 @@ authority. A sandboxed app surface does not sandbox its backend.
 - **Microphone access:** only the Kestral shell can open the microphone, for
   Chat dictation. In the desktop app the host answers the webview's permission
   request itself on Windows and Linux: it allows one audio-only request from
-  the shell document within ten seconds of a **Dictate** press, refuses every
+  the shell document within ten seconds of pressing **Dictate**, or **Start** for a
+  voice conversation, refuses every
   other microphone request, and stores no permission. No second dialog appears,
   so the press is the consent; the shell is trusted to report it. A macOS build,
   which Kestral does not ship, has no such check. WebKitGTK remembers an allowed
@@ -237,11 +238,18 @@ authority. A sandboxed app surface does not sandbox its backend.
   again before then without another press. App frames have an opaque origin and
   an empty `allow` attribute, and the webviews refused them even while the
   shell's permission was armed. In a browser, the browser owns the permission.
+- **Voice conversation:** the microphone stays open from **Start** until the
+  conversation ends, which leaving the chat, hiding the window and a minute without
+  speech also do. Sound without speech is dropped in the page every few seconds.
+  Each utterance goes to the transcription app under Chat's permission for it, and
+  its text is sent without review as the owner's message, so a loudspeaker or
+  another person in the room can write messages too. They cannot approve anything:
+  approvals need a press in trusted chrome, and the microphone is off meanwhile.
 - **Reading aloud:** pressing **Read aloud** sends the text of that reply, in
   parts, to the app that holds `speech.synthesize`, and a longer piece of the same
   reply so that it can tell the language. The app's own setting decides where the
-  text goes from there. Only the owner's press starts it: Chat never offers the
-  capability to a model or an agent, and nothing is read automatically. The audio
+  text goes from there. Only the owner's press starts it, or the start of a voice
+  conversation: Chat never offers the capability to a model or an agent. The audio
   stays in the memory of the page until its part is over, and the Run keeps only
   the input's and the result's digest.
 - **Chat message presenters:** a `message-presentation` surface renders
