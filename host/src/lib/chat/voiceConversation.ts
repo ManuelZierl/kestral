@@ -8,10 +8,10 @@ import { TURN_END_MS, turnDetector, type TurnDetector } from "./voiceTurns";
 export const SILENCE_LIMIT_MS = 60_000;
 /** Silence is recorded in pieces this long, and each piece is dropped. */
 const PIECE_MS = 5_000;
-/** Loud moments, 100 ms apart, that count as speech. */
-const SPEECH = 3;
+/** This much sound counts as speech. */
+const SPEECH_MS = 250;
 /** A reply is only interrupted by a longer sound, because it can hear itself. */
-const INTERRUPTION = 4;
+const INTERRUPTION_MS = 350;
 /** After a reply is paused, its last sound may still come from the speaker. */
 const ECHO_MS = 400;
 /** How long someone who interrupts has to go on speaking. */
@@ -127,7 +127,7 @@ async function recordPiece(talk: Conversation): Promise<{ clip?: Clip; active: b
         const phase = get(reading)?.phase;
         if (pausedAt !== null) {
           if (phase !== "paused") pausedAt = null; // The owner used the controls.
-          else if (now - pausedAt > ECHO_MS && detector.loudWithin(now - pausedAt - ECHO_MS, now) >= SPEECH) {
+          else if (now - pausedAt > ECHO_MS && detector.loudWithin(now - pausedAt - ECHO_MS, now) >= SPEECH_MS) {
             stopReading();
             speak();
           } else if (now - pausedAt > CONFIRM_MS) {
@@ -142,13 +142,13 @@ async function recordPiece(talk: Conversation): Promise<{ clip?: Clip; active: b
         if (phase === "playing" || phase === "loading") {
           active = true;
           if (phase === "playing" && talk.falseInterruptions < MAX_FALSE_INTERRUPTIONS
-            && detector.loudWithin(600, now) >= INTERRUPTION) {
+            && detector.loudWithin(600, now) >= INTERRUPTION_MS) {
             pausedAt = now;
             togglePause();
           } else if (now - started >= PIECE_MS && detector.quietFor(now) > 600) piece.abort();
           return;
         }
-        if (detector.loudWithin(500, now) >= SPEECH) speak();
+        if (detector.loudWithin(500, now) >= SPEECH_MS) speak();
         else if (now - started >= PIECE_MS && detector.quietFor(now) > 500) piece.abort();
       });
     });

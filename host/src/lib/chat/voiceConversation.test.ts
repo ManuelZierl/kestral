@@ -1,11 +1,11 @@
 import { get } from "svelte/store";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const heard = vi.hoisted(() => ({ level: 0 }));
+const heard = vi.hoisted(() => ({ level: 0, every: 100 }));
 vi.mock("./microphoneLevel", () => ({
   SOUND: 0.06,
   watchLevel: (_stream: unknown, listener: (level: number) => void) => {
-    const timer = setInterval(() => listener(heard.level), 100);
+    const timer = setInterval(() => listener(heard.level), heard.every);
     return () => clearInterval(timer);
   },
 }));
@@ -69,6 +69,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.stubGlobal("MediaRecorder", Recorder);
   heard.level = 0.01;
+  heard.every = 100;
   track.enabled = true;
   setReading(null);
 });
@@ -120,6 +121,15 @@ it("stops the reply for someone who goes on speaking", async () => {
   expect(get(reading)).toBeNull();
   await sound(0.01, 1_500);
   expect(talk.answer).toHaveBeenCalledOnce();
+});
+
+it("can be interrupted on a device that measures only every 200 ms", async () => {
+  heard.every = 200;
+  const talk = await begin();
+  setReading("playing");
+  await sound(0.3, 1_500);
+  expect(get(reading)).toBeNull();
+  expect(talk.phases.at(-1)).toBe("hearing");
 });
 
 it("continues the reply after a cough, and gives up after two", async () => {

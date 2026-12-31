@@ -26,13 +26,16 @@ function wav(seconds: number, sample: (time: number) => number): Buffer {
   return Buffer.concat([header, data]);
 }
 
-/** Syllables of a hoarse voice: two seconds of them, then a pause. Chrome plays the file in a loop. */
+/**
+ * Syllables of a hoarse voice: two seconds of them, then a pause. As in real speech, the
+ * voice only drops between syllables. Chrome plays the file in a loop.
+ */
 const folder = mkdtempSync(join(tmpdir(), "kestral-voice-"));
 const spoken = join(folder, "spoken.wav");
 writeFileSync(spoken, wav(9, (time) => {
   const at = time - 3;
   if (at < 0 || at > 2.1) return 0;
-  const syllable = Math.max(0, Math.sin(at * 2 * Math.PI * 3.3));
+  const syllable = 0.25 + 0.75 * Math.max(0, Math.sin(at * 2 * Math.PI * 3.3));
   const pitch = 130 + 30 * Math.sin(at * 5);
   return syllable * 0.5 * (((time * pitch) % 1) - 0.5 + 0.3 * (Math.random() - 0.5));
 }));
