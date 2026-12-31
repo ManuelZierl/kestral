@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 
-import { command, expect, send, test } from "./fixtures";
+import { command, expect, installApp, send, test } from "./fixtures";
 import { expectSoundLayout } from "./layout";
 
 const packageDir = join(import.meta.dirname, "../../apps/web-search/dist");
@@ -23,10 +23,7 @@ test("one approval covers a research run, whose sources and failures are listed"
   await once(search, "listening");
   const { toolUses } = kestral.model;
   try {
-    const inspected = await command<{ staged_id: string; package_digest: string }>(page, "inspect_package", { packageDir });
-    const installing = command(page, "install_app", { stagedId: inspected.staged_id, packageDigest: inspected.package_digest });
-    await page.getByRole("button", { name: "Grant selected" }).click();
-    await installing;
+    await installApp(page, packageDir);
     await command(page, "update_app_config", { appId: APP, config: {
       backend: "searxng", searxng_url: `http://127.0.0.1:${(search.address() as AddressInfo).port}`,
       max_results: 3, timeout_seconds: 10, max_response_kib: 512, max_page_characters: 6000,

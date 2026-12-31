@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import type { Page } from "@playwright/test";
 
-import { command, expect, send, test } from "./fixtures";
+import { command, expect, installApp, send, test } from "./fixtures";
 import { expectSoundLayout } from "./layout";
 
 const packageDir = join(import.meta.dirname, "../../apps/read-aloud/dist");
@@ -43,10 +43,7 @@ const button = (page: Page, name: string) => bar(page).getByRole("button", { nam
 test("a reply is read aloud, paused, sped up, continued after a failure and stopped", async ({ chat: page }) => {
   const speech = await speechServer();
   try {
-    const inspected = await command<{ staged_id: string; package_digest: string }>(page, "inspect_package", { packageDir });
-    const installing = command(page, "install_app", { stagedId: inspected.staged_id, packageDigest: inspected.package_digest });
-    await page.getByRole("button", { name: "Grant selected" }).click();
-    await installing;
+    await installApp(page, packageDir);
     await command(page, "update_app_config", {
       appId: APP, config: { server: "piper", url: speech.url, voice: "", model: "", other_computer: false },
     });

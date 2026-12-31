@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
 
-import { command, expect, send, test } from "./fixtures";
+import { command, expect, installApp, send, test } from "./fixtures";
 import { expectSoundLayout } from "./layout";
 
 const packageDir = join(import.meta.dirname, "../../apps/images/dist");
@@ -44,11 +44,9 @@ test("a described picture is created after approval, changed, kept and removed",
   const server = await imageServer(page);
   const prompts = ["Paint a boat", "Paint a second boat", "Make it blue", "Paint something else"];
   try {
-    const inspected = await command<{ staged_id: string; package_digest: string }>(page, "inspect_package", { packageDir });
-    const installing = command(page, "install_app", { stagedId: inspected.staged_id, packageDigest: inspected.package_digest });
-    if (shot) await page.getByRole("alertdialog").screenshot({ path: `${shot}/images-install.png` });
-    await page.getByRole("button", { name: "Grant selected" }).click();
-    await installing;
+    await installApp(page, packageDir, async () => {
+      if (shot) await page.getByRole("alertdialog").screenshot({ path: `${shot}/images-install.png` });
+    });
     await command(page, "update_app_config", { appId: APP, config: {
       url: REAL_SERVER ?? server.url, model: "", other_computer: false, size: "512", quality: "server default", price_per_image: 0, images_per_month: 50,
     } });

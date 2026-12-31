@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import type { CDPSession, Page } from "@playwright/test";
 
-import { command, expect, test } from "./fixtures";
+import { command, expect, installApp, test } from "./fixtures";
 import { expectSoundLayout } from "./layout";
 
 const packageDir = join(import.meta.dirname, "../../apps/notifications/dist");
@@ -91,14 +91,9 @@ test("a browser is told how routines went and leads to the run", async ({ page, 
     await page.getByRole("button", { name: "Notifications" }).click();
     await expect(page.getByText("No installed app can send notifications")).toBeVisible();
 
-    const inspected = await command<{ staged_id: string; package_digest: string }>(page, "inspect_package", { packageDir });
-    const installing = command(page, "install_app", { stagedId: inspected.staged_id, packageDigest: inspected.package_digest });
-    if (shot) {
-      await expect(page.getByRole("button", { name: "Grant selected" })).toBeVisible();
-      await page.screenshot({ path: `${shot}/notify-install.png` });
-    }
-    await page.getByRole("button", { name: "Grant selected" }).click();
-    await installing;
+    await installApp(page, packageDir, async () => {
+      if (shot) await page.screenshot({ path: `${shot}/notify-install.png` });
+    });
     await page.reload();
     await page.getByRole("button", { name: "Notifications" }).click();
     const panel = page.getByRole("region", { name: "Notifications" });

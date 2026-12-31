@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { Page } from "@playwright/test";
 
 import { DOCUMENT_APP, writeDocumentApp } from "./documentApp";
-import { command, expect, send, test } from "./fixtures";
+import { command, expect, installApp, send, test } from "./fixtures";
 import { expectSoundLayout } from "./layout";
 
 const attached = (page: Page) => page.getByRole("list", { name: "Attached documents" });
@@ -23,10 +23,7 @@ test("documents are read by an app, sent with every question, and forgotten when
 
   const directory = await mkdtemp(join(tmpdir(), "kestral-documents-"));
   try {
-    const inspected = await command<{ staged_id: string; package_digest: string }>(page, "inspect_package", { packageDir: await writeDocumentApp(directory) });
-    const installing = command(page, "install_app", { stagedId: inspected.staged_id, packageDigest: inspected.package_digest });
-    await page.getByRole("button", { name: "Grant selected" }).click();
-    await installing;
+    await installApp(page, await writeDocumentApp(directory));
 
     await attach(page, text("report.pdf", "Harbour annual report\nThe revenue was 4.7 million euro\nStaff: 214"), text("locked.pdf", "%broken"));
     await expect(attached(page).getByText("read by Paper Reader")).toBeVisible();

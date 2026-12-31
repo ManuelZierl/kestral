@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { command, expect, send, test } from "./fixtures";
+import { command, expect, installApp, send, test } from "./fixtures";
 import { expectSoundLayout } from "./layout";
 
 const packageDir = join(import.meta.dirname, "../../apps/analysis/dist");
@@ -31,10 +31,7 @@ test("an attached table becomes a chart and files that can be saved and removed"
     await expect(attached.getByRole("alert")).toContainText("No installed app can use this file");
     await attached.getByRole("button", { name: "Dismiss sales.tsv" }).click();
 
-    const inspected = await command<{ staged_id: string; package_digest: string }>(page, "inspect_package", { packageDir });
-    const installing = command(page, "install_app", { stagedId: inspected.staged_id, packageDigest: inspected.package_digest });
-    await page.getByRole("button", { name: "Grant selected" }).click();
-    await installing;
+    await installApp(page, packageDir);
 
     await attach.setInputFiles(table);
     await expect(attached.getByText("The model does not see the content")).toBeVisible();

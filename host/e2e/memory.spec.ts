@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
 
-import { command, expect, send, test } from "./fixtures";
+import { command, expect, installApp, send, test } from "./fixtures";
 import { expectSoundLayout } from "./layout";
 
 const app = join(import.meta.dirname, "../../apps/hindsight-memory");
@@ -21,10 +21,7 @@ test("a new chat gets related memories before the first answer, and says when it
   const { startFakeHindsight } = await import(join(app, "test/fake-hindsight.mjs"));
   const hindsight = await startFakeHindsight();
   try {
-    const inspected = await command<{ staged_id: string; package_digest: string }>(page, "inspect_package", { packageDir: join(app, "dist") });
-    const installing = command(page, "install_app", { stagedId: inspected.staged_id, packageDigest: inspected.package_digest });
-    await page.getByRole("button", { name: "Grant selected" }).click();
-    await installing;
+    await installApp(page, join(app, "dist"));
     await act(page, "configure", { server_url: hindsight.url, processing: { acknowledged: true, location: "local", description: "test" } });
     hindsight.plantMemory("kestral-personal", {
       id: "mem-1",

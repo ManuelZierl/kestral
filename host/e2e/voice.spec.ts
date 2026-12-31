@@ -7,7 +7,7 @@ import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import type { Page } from "@playwright/test";
 
-import { command, composer, expect, test } from "./fixtures";
+import { command, composer, expect, installApp, test } from "./fixtures";
 import { expectSoundLayout } from "./layout";
 
 const apps = join(import.meta.dirname, "../../apps");
@@ -63,10 +63,7 @@ async function speechServer() {
 }
 
 async function install(page: Page, packageDir: string) {
-  const inspected = await command<{ staged_id: string; package_digest: string }>(page, "inspect_package", { packageDir });
-  const installing = command(page, "install_app", { stagedId: inspected.staged_id, packageDigest: inspected.package_digest });
-  await page.getByRole("button", { name: "Grant selected" }).click();
-  await installing;
+  await installApp(page, packageDir);
 }
 
 test("a spoken conversation takes turns, can be interrupted and ends when Kestral is hidden", async ({ chat: page }) => {

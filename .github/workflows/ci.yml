@@ -299,6 +299,20 @@ jobs:
           npm run tauri build -- --bundles appimage,deb --config src-tauri/tauri.appimage.conf.json
       - name: Smoke-test backend-only remote transport
         run: node scripts/smoke-host-server.mjs target/release/host-server
+      # Sandboxed apps need Bubblewrap 0.8 or newer; Ubuntu 22.04 has 0.6.
+      - name: Install the Bubblewrap that sandboxed apps need
+        env:
+          VERSION: 0.11.0
+          SHA256: 988fd6b232dafa04b8b8198723efeaccdb3c6aa9c1c7936219d5791a8b7a8646
+        run: |
+          sudo apt-get install -y meson ninja-build libcap-dev
+          cd "$RUNNER_TEMP"
+          curl -sSfL --retry 3 -o bubblewrap.tar.xz "https://github.com/containers/bubblewrap/releases/download/v$VERSION/bubblewrap-$VERSION.tar.xz"
+          echo "$SHA256  bubblewrap.tar.xz" | sha256sum --check
+          tar xJf bubblewrap.tar.xz
+          meson setup -Dman=disabled -Dtests=false bubblewrap-build "bubblewrap-$VERSION"
+          ninja -C bubblewrap-build
+          sudo install -m 755 bubblewrap-build/bwrap /usr/bin/bwrap
       # Uses the binary and client built above and the Chrome of the runner image.
       - name: Test the browser client on phone viewports
         working-directory: host
