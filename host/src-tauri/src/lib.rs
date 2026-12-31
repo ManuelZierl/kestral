@@ -102,7 +102,7 @@ use file_resources::{
     file_resource_grant_request, file_resource_registry_path, FileResourceGrantOperation,
     FileResourceRegistryService, FileResourceView, FileResourceWatcher, TrustedFileResourceView,
 };
-use mcp::{McpConnections, McpServerStatusView};
+use mcp::{sign_in::McpSignInRequest, McpConnections, McpServerStatusView};
 use mcp_gateway::{AuditLog, BearerProfileAuth, GatewayContext, RunningGateway};
 use serde::Serialize;
 use serde_json::Value;
@@ -180,6 +180,7 @@ pub(crate) struct Host {
     permission_memory: Arc<startup_grants::PermissionMemory>,
     mcp_export_transition: tauri::async_runtime::Mutex<()>,
     mcp_connections: Arc<McpConnections>,
+    mcp_sign_ins: Arc<mcp::sign_in::McpSignIns>,
     mcp_gateway: Mutex<Option<RunningGateway>>,
     /// Shared MCP-gateway audit log. Owned by the Host (not the transient
     /// running gateway) so its in-memory recent-activity window survives
@@ -1575,12 +1576,12 @@ async fn submit_permission_proposal(
 
 #[tauri::command]
 fn list_mcp_servers(host: HostState<'_>) -> Result<Vec<McpServerStatusView>, String> {
-    let config = host
+    let servers = host
         .config
         .lock()
-        .map_err(|_| "config lock poisoned".to_string())?;
-    config
-        .list_mcp_servers()
+        .map_err(|_| "config lock poisoned".to_string())?
+        .list_mcp_servers();
+    servers
         .into_iter()
         .map(|server| {
             Ok(McpServerStatusView {
@@ -1590,6 +1591,7 @@ fn list_mcp_servers(host: HostState<'_>) -> Result<Vec<McpServerStatusView>, Str
                     .try_lock()
                     .ok()
                     .and_then(|kernel| mcp::tool_access(&kernel, &server.id)),
+                sign_in: host.mcp_sign_ins.status(&server.id, &server.transport),
                 id: server.id,
                 display_name: server.display_name,
                 transport: server.transport,
@@ -1604,15 +1606,20 @@ fn upsert_mcp_server(
     server: McpServerConfigView,
 ) -> Result<McpServerConfigView, String> {
     let _reservation = host.mcp_connections.reserve(&server.id)?;
+    let leaving = host.mcp_sign_ins.leaving(&server.id);
     let mut config = host
         .config
         .lock()
         .map_err(|_| "config lock poisoned".to_string())?;
     let previous = config.mcp_server(&server.id);
     let saved = config.upsert_mcp_server(server)?;
+    drop(config);
     // A different command or address is a different server: whatever another
     // app could do with the old one is not offered for it.
     if previous.is_some_and(|previous| previous.transport != saved.transport) {
+        if let Some(leaving) = leaving {
+            host.mcp_sign_ins.forget(leaving);
+        }
         mcp::remembered_access::forget(host.paths.root(), &saved.id)?;
     }
     Ok(saved)
@@ -1621,10 +1628,14 @@ fn upsert_mcp_server(
 #[tauri::command]
 fn delete_mcp_server(host: HostState<'_>, server_id: String) -> Result<(), String> {
     let _reservation = host.mcp_connections.reserve(&server_id)?;
+    let leaving = host.mcp_sign_ins.leaving(&server_id);
     host.config
         .lock()
         .map_err(|_| "config lock poisoned".to_string())?
         .delete_mcp_server(&server_id)?;
+    if let Some(leaving) = leaving {
+        host.mcp_sign_ins.forget(leaving);
+    }
     mcp::remembered_access::forget(host.paths.root(), &server_id)
 }
 
@@ -1658,6 +1669,43 @@ fn has_mcp_http_auth_secret(host: HostState<'_>, server_id: String) -> Result<bo
         .has_mcp_http_auth_secret(&server_id)
 }
 
+/// Find out where to sign in. The page opens only when the owner asks for it.
+/// Allowed while the server is connected: its tools then use the new sign-in.
+#[tauri::command]
+async fn start_mcp_sign_in(
+    host: HostState<'_>,
+    server_id: String,
+) -> Result<McpSignInRequest, String> {
+    let sign_ins = host.mcp_sign_ins.clone();
+    tauri::async_runtime::spawn_blocking(move || sign_ins.start(&server_id))
+        .await
+        .map_err(|error| format!("MCP sign-in task failed: {error}"))?
+}
+
+#[tauri::command]
+fn cancel_mcp_sign_in(host: HostState<'_>, server_id: String) {
+    host.mcp_sign_ins.cancel(&server_id);
+}
+
+/// Returns whether the provider confirmed that the access is over.
+#[tauri::command]
+async fn sign_out_mcp_server(host: HostState<'_>, server_id: String) -> Result<bool, String> {
+    let reservation = host.mcp_connections.reserve(&server_id)?;
+    let sign_ins = host.mcp_sign_ins.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _reservation = reservation;
+        sign_ins.sign_out(&server_id)
+    })
+    .await
+    .map_err(|error| format!("MCP sign-out task failed: {error}"))?
+}
+
+/// What the owner enters at a provider to get a client ID for Kestral.
+#[tauri::command]
+fn get_mcp_sign_in_return_address(host: HostState<'_>) -> String {
+    host.mcp_sign_ins.return_address()
+}
+
 #[tauri::command]
 async fn connect_mcp_server(
     host: HostState<'_>,
@@ -1668,6 +1716,7 @@ async fn connect_mcp_server(
         host.kernel.clone(),
         host.config.clone(),
         host.mcp_connections.clone(),
+        host.mcp_sign_ins.clone(),
         host.paths.root().to_path_buf(),
         server_id,
         allow_unsafe_stdio,
@@ -2838,6 +2887,7 @@ fn build_host_with_lock(
         }),
         identities,
         kernel,
+        mcp_sign_ins: Arc::new(mcp::sign_in::McpSignIns::new(config.clone())),
         config,
         usage,
         chat_store,
@@ -3020,6 +3070,10 @@ pub fn run() {
             resolve_routine_approval,
             attach_chat_artifact,
             clear_secret,
+            start_mcp_sign_in,
+            cancel_mcp_sign_in,
+            sign_out_mcp_server,
+            get_mcp_sign_in_return_address,
             connect_mcp_server,
             cancel_mcp_connect,
             create_chat_thread,

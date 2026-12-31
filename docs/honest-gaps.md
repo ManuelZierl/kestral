@@ -235,9 +235,15 @@ These limits apply to the optional Analysis app (`apps/analysis`).
 
 - MCP consumption imports tools only, not MCP resources, prompts, or MCP Apps
   UI.
-- MCP consumers support explicitly configured static Bearer or custom secret
-  headers. MCP OAuth protected-resource discovery, PKCE/DCR, token refresh,
-  mTLS, cookies, and signed per-request authentication are not implemented.
+- MCP consumers support static Bearer or custom secret headers and signing in
+  with OAuth. The sign-in is tested against Kestral's own conforming test
+  server, not against the providers of hosted MCP servers. Client ID Metadata
+  Documents, servers without protected resource metadata, client credentials,
+  signed client assertions, mTLS, cookies, and signed per-request authentication
+  are not implemented.
+- Behind an HTTP proxy, Kestral leaves the lookup of names to that proxy. A
+  sign-in provider's name that leads into the private network is then not
+  noticed; addresses written as numbers still are.
 - Outbound MCP uses bearer-token profiles. OAuth protected-resource and
   audience validation are not implemented.
 - Backend/client split mode is single-owner and has no tenant isolation.

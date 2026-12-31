@@ -87,6 +87,10 @@ export interface HostCommands {
     args: { serverId: string };
     result: void;
   };
+  cancel_mcp_sign_in: {
+    args: { serverId: string };
+    result: void;
+  };
   cancel_surface_action: {
     args: { binding: SurfaceBinding; runId: string };
     result: void;
@@ -283,6 +287,10 @@ export interface HostCommands {
   get_host_config: {
     args: {};
     result: HostConfig;
+  };
+  get_mcp_sign_in_return_address: {
+    args: {};
+    result: string;
   };
   get_portable_recovery_status: {
     args: {};
@@ -694,6 +702,11 @@ export interface HostCommands {
     args: { profile: string; budget?: UsageBudget | null };
     result: void;
   };
+  sign_out_mcp_server: {
+    args: { serverId: string };
+    result: boolean;
+    refreshes: ["config"];
+  };
   start_llm_oauth: {
     args: { connectorId: string };
     result: string;
@@ -702,6 +715,10 @@ export interface HostCommands {
     args: {};
     result: McpGatewayStatus;
     refreshes: ["mcp-export"];
+  };
+  start_mcp_sign_in: {
+    args: { serverId: string };
+    result: McpSignInRequest;
   };
   stop_mcp_gateway: {
     args: {};
@@ -1678,6 +1695,7 @@ export type CommandErrorCode =
   | "kernel_busy"
   | "mcp_authentication_failed"
   | "mcp_isolated_start_failed"
+  | "mcp_sign_in_required"
   | "mcp_sandbox_unavailable"
   | "origin_not_allowed"
   | "pairing_code_rejected";
@@ -2286,7 +2304,8 @@ export interface McpGatewayStatus {
 
 export type McpHttpAuthentication =
   | { kind: "none" }
-  | { kind: "static-header"; header_name: string; value_prefix: string };
+  | { kind: "static-header"; header_name: string; value_prefix: string }
+  | { kind: "oauth"; client_id: string | null };
 
 export interface McpServerConfig {
   display_name: string;
@@ -2305,6 +2324,25 @@ export interface McpServerStatusView {
   transport: McpTransportConfig;
   connected: boolean;
   access: McpToolAccess | null;
+  sign_in: McpSignInStatus | null;
+}
+
+export interface McpSignInRequest {
+  url: string;
+  resource: string;
+  scopes: string[];
+}
+
+export interface McpSignInStatus {
+  account: McpSignedIn | null;
+  waiting: boolean;
+  error: string | null;
+  missing_scopes: string[];
+}
+
+export interface McpSignedIn {
+  issuer: string;
+  scopes: string[];
 }
 
 export interface McpToolAccess {

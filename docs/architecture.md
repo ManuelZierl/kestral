@@ -486,12 +486,17 @@ the specialized `agent-worker` adapter exists only because agent callbacks flow
 from the worker back through host-mediated model and tool invocations.
 
 Configured Streamable HTTP servers may carry one host-managed static secret
-header. Header metadata remains host config; the value remains in the OS
+header, or use the owner's OAuth sign-in at the provider the server names. Header metadata remains host config; the value remains in the OS
 credential vault and is resolved only during explicit connection setup. The
 adapter validates the final URL and header, disables redirects, and applies the
 header to the whole MCP session. It requests MCP `2025-06-18`, accepts negotiated
 `2025-03-26` sessions for compatibility, and applies revision-specific transport
-headers only when that revision defines them. Neither the credential nor HTTP
+headers only when that revision defines them. The adapter also owns the OAuth
+protocol: discovery, client registration, PKCE, renewal, and revocation. The host
+(`mcp/sign_in.rs`) keeps the result in the vault, gives the transport the current
+access token for each request, renews it once at a time per server, and receives
+the browser either at a loopback listener or, for a remote client, at
+`/api/mcp-oauth/callback`. Neither the credential nor HTTP
 authentication becomes a kernel primitive or packaged-app backend feature.
 
 A fresh profile seeds one ordinary unauthenticated Streamable HTTP configuration
@@ -533,8 +538,8 @@ The remaining stores are taken last, with no further host lock behind them: the
 conversation store, identities, file resources, dictation, MCP connection
 states, managed app data, surface state, remembered permission answers, trusted
 notices, and pending approvals.
-The MCP gateway slot and a profile's credential-refresh lock are taken before
-the configuration and never while another host lock is held.
+The MCP gateway slot, a profile's credential-refresh lock, and a tool server's
+sign-in turn are taken before the configuration and never while another host lock is held.
 
 Three reads combine the kernel with state that comes after it: the app list, a
 managed-app update plan, and a surface's managed-data request. They take the

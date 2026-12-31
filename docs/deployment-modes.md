@@ -305,6 +305,10 @@ browser-client ZIP is built without this override, so its default remains the
 page origin. The setting supplies only a UI default, never an owner credential;
 it does not configure the backend, allowed browser origin, or proxy.
 
+Signing in to a tool server ends on `/api/mcp-oauth/callback` of the page origin.
+If the page and the API have different origins, forward that path from the page
+origin to the backend.
+
 ## Minimal Windows-to-Ubuntu release test
 
 An SSH tunnel is the smallest safe test before configuring DNS and HTTPS. It

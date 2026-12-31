@@ -53,6 +53,8 @@ import type {
   UsageRow,
   UsageSums,
   ChatMessageOrigin,
+  McpSignInRequest,
+  McpSignInStatus,
 } from "./hostContract";
 
 // Bundled app adapters may use the same typed host transport without
@@ -106,6 +108,8 @@ export type {
   UsageRow,
   UsageSums,
   ChatMessageOrigin,
+  McpSignInRequest,
+  McpSignInStatus,
 } from "./hostContract";
 
 export type JsonValue =
@@ -373,7 +377,8 @@ export type McpTransportConfig =
 
 export type McpHttpAuthentication =
   | { kind: "none" }
-  | { kind: "static-header"; header_name: string; value_prefix: string };
+  | { kind: "static-header"; header_name: string; value_prefix: string }
+  | { kind: "oauth"; client_id: string | null };
 
 export interface McpServerConfig {
   display_name: string;
@@ -423,6 +428,8 @@ export interface McpServerStatusView extends McpServerConfigView {
   connected: boolean;
   /** For a connected server: how many of its tools its app may still use. */
   access?: { tools: number; allowed: number } | null;
+  /** Only for a server the owner signs in to. */
+  sign_in?: McpSignInStatus | null;
 }
 
 export type ConnectorKind =
@@ -1821,6 +1828,15 @@ export const hasMcpHttpAuthSecret = (serverId: string) =>
   invoke<boolean>("has_mcp_http_auth_secret", { serverId });
 export const connectMcpServer = (serverId: string, allowUnsafeStdio = false) =>
   invoke<void>("connect_mcp_server", { serverId, allowUnsafeStdio });
+export const startMcpSignIn = (serverId: string) =>
+  invoke<McpSignInRequest>("start_mcp_sign_in", { serverId });
+export const cancelMcpSignIn = (serverId: string) =>
+  invoke<void>("cancel_mcp_sign_in", { serverId });
+/** Whether the provider confirmed that the access is over. */
+export const signOutMcpServer = (serverId: string) =>
+  invoke<boolean>("sign_out_mcp_server", { serverId });
+export const getMcpSignInReturnAddress = () =>
+  invoke<string>("get_mcp_sign_in_return_address");
 export const cancelMcpConnect = (serverId: string) =>
   invoke<void>("cancel_mcp_connect", { serverId });
 export const disconnectMcpServer = (serverId: string) =>

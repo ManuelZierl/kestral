@@ -151,7 +151,7 @@ fn validate_public_git_url(url: Url) -> Result<ValidatedGitUrl, String> {
     })
 }
 
-fn is_public_ip(address: IpAddr) -> bool {
+pub(crate) fn is_public_ip(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(ip) => {
             let octets = ip.octets();

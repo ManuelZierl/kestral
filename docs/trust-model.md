@@ -201,6 +201,19 @@ authority. A sandboxed app surface does not sandbox its backend.
   in the OS credential vault. They are resolved only for an explicit connect,
   marked sensitive in the HTTP client, applied to every request, and never
   copied into the kernel broker, frontend stores, config JSON, ledger, or logs.
+- **Tool server sign-ins:** tokens and the registered client live in the same
+  vault under the server's ID and never reach the frontend, an app, a Run, or
+  the ledger. The frontend sees the provider's address, the access, and the page
+  to open. A token is bound to one server address by a resource indicator and
+  goes to that address only; changing it or the authentication removes the token.
+  Metadata, redirects, and answers are untrusted: addresses must be HTTPS and,
+  for a server on the internet, public; the issuer and resource must match; PKCE
+  S256 is required; an answer counts once, for ten minutes, and only with the
+  random state of that sign-in. The return address of a remote client needs no
+  owner session, because the provider's redirect carries none, and accepts
+  nothing else. A sign-in is not authority inside Kestral: tools still need their
+  exact grants. It is authority at the provider, and Kestral's grants do not
+  narrow it there.
 - **Teardown:** uninstall revokes grants in both directions, closes surfaces,
   cancels active Runs, releases leases, and drops event inboxes. Reinstalling
   the same ID inherits no kernel authority by identity alone.

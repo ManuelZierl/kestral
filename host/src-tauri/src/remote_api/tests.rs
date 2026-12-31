@@ -827,6 +827,8 @@ fn commands_without_refresh_scopes_are_reads_or_deliberate_exceptions() {
         "put_surface_state",
         // Ends in the result of the `connect_mcp_server` it stops.
         "cancel_mcp_connect",
+        "cancel_mcp_sign_in",
+        "start_mcp_sign_in",
         // Reported on their own event channel.
         "cancel_llm_oauth",
         // The composer that uploads it knows.

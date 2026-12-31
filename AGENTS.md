@@ -200,6 +200,7 @@ kernel/
 │   │   ├── stdio.rs        # child-process stdio transport (newline JSON-RPC)
 │   │   ├── stdio/          # process launch + one OS sandbox launcher per platform
 │   │   ├── http.rs         # MCP Streamable HTTP: sessions, version headers, JSON+SSE
+│   │   ├── oauth.rs        # signing in to an HTTP server: discovery, registration, PKCE, renewal, revocation
 │   │   ├── client.rs       # session: initialize handshake, paginated tools/list, calls
 │   │   ├── bridge.rs       # degraded-mode bridge: tools → sealed manifest + handlers
 │   │   └── errors.rs       # McpError; all remote failures contained as invocation failures
@@ -278,14 +279,14 @@ kernel/
 │   │   │   ├── node_worker.rs   # generic bounded invocation-scoped Node worker transport
 │   │   │   ├── agent_worker_protocol.rs  # strict credential-free agent-worker bridge
 │   │   │   ├── agent_worker.rs  # agent.run adapter + phased child-invocation dispatcher
-│   │   │   ├── mcp.rs           # live MCP consumer connections; mcp/lifecycle.rs is the explicit connect/disconnect flow
+│   │   │   ├── mcp.rs           # live MCP consumer connections; mcp/lifecycle.rs is the explicit connect/disconnect flow, mcp/sign_in.rs the owner's OAuth sign-ins
 │   │   │   ├── mcp_export.rs    # outbound MCP virtual-principal grants; mcp_export/lifecycle.rs edits and enables profiles
 │   │   │   ├── mcp_gateway.rs   # authenticated outbound Streamable HTTP MCP provider
 │   │   │   └── tool_mapping.rs  # CapabilityRef ↔ LLM tool name mapping (sanitized)
 │   │   └── tests/           # integration suites: chat.rs (E2E fake-LLM chat), app_manager.rs,
 │   │                        # mcp_gateway.rs, os_credentials.rs, packaged_app_lifecycle.rs, support/
 │   ├── provider-worker/    # bundled pi-ai Node worker: checksum-verified runtime, no ambient auth
-│   └── demo-mcp-server/server.mjs  # ~100-line zero-dep Node MCP server, test-only for mcp-adapter stdio conformance
+│   └── demo-mcp-server/    # test-only, no dependencies: server.mjs (stdio conformance), oauth-server.mjs (HTTP server with a sign-in)
 │
 ├── apps/                   # the maintainer's installable apps; each one builds and tests on its own
 ├── examples/action-script  # experimental script runner; its engine tests use the kernel crate, so it is not in apps/

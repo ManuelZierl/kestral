@@ -80,7 +80,9 @@ npm run test:e2e
 Set `KESTRAL_E2E_HOST_SERVER` to test another binary,
 `KESTRAL_E2E_CHANNEL=chrome` to use an installed Chrome instead of a download,
 and `KESTRAL_E2E_SCREENSHOTS` to an existing directory to keep a picture of
-every view.
+every view. The tool server sign-in test needs a credential store. On a Linux
+computer without a desktop session, install `dbus` and `gnome-keyring` and run
+`../scripts/with-keyring.sh npm run test:e2e`.
 
 The **Qualify Chat on phone browsers** workflow repeats the main paths in
 Safari on simulated iPhones and in Chrome on emulated Android phones, through

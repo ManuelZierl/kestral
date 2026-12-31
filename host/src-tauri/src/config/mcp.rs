@@ -30,6 +30,13 @@ pub enum McpHttpAuthentication {
         header_name: String,
         value_prefix: String,
     },
+    /// The owner signs in at the provider the server names (`mcp::sign_in`).
+    #[serde(rename = "oauth")]
+    OAuth {
+        /// For providers that do not register Kestral by themselves.
+        #[serde(deserialize_with = "deserialize_required_option")]
+        client_id: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -202,7 +209,8 @@ impl HostConfigService {
         if !matches!(
             server.transport,
             McpTransportConfig::StreamableHttp {
-                authentication: McpHttpAuthentication::StaticHeader { .. },
+                authentication: McpHttpAuthentication::StaticHeader { .. }
+                    | McpHttpAuthentication::OAuth { client_id: Some(_) },
                 ..
             }
         ) {
@@ -227,26 +235,80 @@ impl HostConfigService {
         self.secrets.check(&mcp_http_auth_ref(server_id))
     }
 
+    /// The secret that belongs to an entered client ID, if there is one.
+    pub(crate) fn mcp_client_secret(&self, server_id: &str) -> Result<Option<String>, String> {
+        self.secrets.read(&mcp_http_auth_ref(server_id))
+    }
+
+    pub(crate) fn mcp_sign_in(&self, server_id: &str) -> Result<Option<String>, String> {
+        self.secrets.read(&mcp_sign_in_ref(server_id))
+    }
+
+    /// Keep or, with None, delete the sign-in, unless the server was changed
+    /// since it was made for `transport`.
+    pub(crate) fn store_mcp_sign_in(
+        &mut self,
+        server_id: &str,
+        transport: &McpTransportConfig,
+        sign_in: Option<String>,
+    ) -> Result<(), String> {
+        let unchanged = self
+            .document
+            .mcp_servers
+            .get(server_id)
+            .is_some_and(|server| &server.transport == transport);
+        if !unchanged {
+            return Err("the tool server was changed or deleted meanwhile".into());
+        }
+        match sign_in {
+            Some(value) => self.secrets.write(&mcp_sign_in_ref(server_id), value),
+            None => self.secrets.clear(&mcp_sign_in_ref(server_id)),
+        }
+    }
+
+    /// Remove what belongs to a server's present address and authentication.
+    fn take_mcp_credentials(
+        &mut self,
+        server_id: &str,
+    ) -> Result<Vec<(SecretRef, String)>, String> {
+        let mut taken = Vec::new();
+        for ref_ in [mcp_http_auth_ref(server_id), mcp_sign_in_ref(server_id)] {
+            if let Some(value) = self.secrets.read(&ref_)? {
+                self.secrets.clear(&ref_)?;
+                taken.push((ref_, value));
+            }
+        }
+        Ok(taken)
+    }
+
+    fn restore_mcp_credentials(
+        &mut self,
+        error: String,
+        taken: Vec<(SecretRef, String)>,
+    ) -> String {
+        for (ref_, value) in taken {
+            if let Err(restore_error) = self.secrets.write(&ref_, value) {
+                return format!("{error}; restoring MCP HTTP credential failed: {restore_error}");
+            }
+        }
+        error
+    }
+
     pub fn upsert_mcp_server(
         &mut self,
         server: McpServerConfigView,
     ) -> Result<McpServerConfigView, String> {
         validate_mcp_server_view(&server)?;
         let previous = self.document.clone();
-        let previous_secret = if self
+        let previous_credentials = if self
             .document
             .mcp_servers
             .get(&server.id)
             .is_some_and(|existing| existing.transport != server.transport)
         {
-            let ref_ = mcp_http_auth_ref(&server.id);
-            let value = self.secrets.read(&ref_)?;
-            if value.is_some() {
-                self.secrets.clear(&ref_)?;
-            }
-            value
+            self.take_mcp_credentials(&server.id)?
         } else {
-            None
+            Vec::new()
         };
         self.document.mcp_servers.insert(
             server.id.clone(),
@@ -260,15 +322,7 @@ impl HostConfigService {
                 return Err(error.into_message());
             }
             self.document = previous;
-            let error = error.into_message();
-            if let Some(value) = previous_secret {
-                self.secrets
-                    .write(&mcp_http_auth_ref(&server.id), value)
-                    .map_err(|restore_error| {
-                        format!("{error}; restoring MCP HTTP credential failed: {restore_error}")
-                    })?;
-            }
-            return Err(error);
+            return Err(self.restore_mcp_credentials(error.into_message(), previous_credentials));
         }
         Ok(server)
     }
@@ -278,24 +332,14 @@ impl HostConfigService {
             return Err(format!("unknown MCP server: {server_id}"));
         }
         let previous = self.document.clone();
-        let ref_ = mcp_http_auth_ref(server_id);
-        let previous_secret = self.secrets.read(&ref_)?;
-        if previous_secret.is_some() {
-            self.secrets.clear(&ref_)?;
-        }
+        let previous_credentials = self.take_mcp_credentials(server_id)?;
         self.document.mcp_servers.remove(server_id);
         if let Err(error) = self.persist() {
             if error.is_indeterminate() {
                 return Err(error.into_message());
             }
             self.document = previous;
-            let error = error.into_message();
-            if let Some(value) = previous_secret {
-                self.secrets.write(&ref_, value).map_err(|restore_error| {
-                    format!("{error}; restoring MCP HTTP credential failed: {restore_error}")
-                })?;
-            }
-            return Err(error);
+            return Err(self.restore_mcp_credentials(error.into_message(), previous_credentials));
         }
         Ok(())
     }
@@ -541,6 +585,12 @@ pub(super) fn validate_mcp_server_view(server: &McpServerConfigView) -> Result<(
                     header_name,
                     value_prefix,
                 } => vec![(header_name.clone(), format!("{value_prefix}credential"))],
+                McpHttpAuthentication::OAuth { client_id } => {
+                    if client_id.as_ref().is_some_and(|id| id.trim().is_empty()) {
+                        return Err(format!("MCP server '{}' has an empty client ID", server.id));
+                    }
+                    vec![("Authorization".into(), "Bearer credential".into())]
+                }
             };
             mcp_adapter::StreamableHttpTransport::validate_settings(url, &headers).map_err(
                 |error| {
@@ -559,6 +609,13 @@ fn mcp_http_auth_ref(server_id: &str) -> SecretRef {
     SecretRef {
         owner: mcp_http_auth_owner(),
         name: SecretName::new(format!("{server_id}/http-auth")),
+    }
+}
+
+fn mcp_sign_in_ref(server_id: &str) -> SecretRef {
+    SecretRef {
+        owner: mcp_http_auth_owner(),
+        name: SecretName::new(format!("{server_id}/oauth")),
     }
 }
 

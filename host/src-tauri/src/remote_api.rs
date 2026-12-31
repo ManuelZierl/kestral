@@ -1004,6 +1004,17 @@ async fn dispatch(
                 .await
             )
         }
+        "start_mcp_sign_in" => {
+            done!(crate::start_mcp_sign_in(state!(), argument(&arguments, "serverId")?).await)
+        }
+        "cancel_mcp_sign_in" => {
+            crate::cancel_mcp_sign_in(state!(), argument(&arguments, "serverId")?);
+            Ok(Value::Null)
+        }
+        "sign_out_mcp_server" => {
+            done!(crate::sign_out_mcp_server(state!(), argument(&arguments, "serverId")?).await)
+        }
+        "get_mcp_sign_in_return_address" => output(crate::get_mcp_sign_in_return_address(state!())),
         "cancel_mcp_connect" => done!(crate::cancel_mcp_connect(
             state!(),
             argument(&arguments, "serverId")?
@@ -1256,6 +1267,9 @@ async fn dispatch(
     }
 }
 
+/// Where a provider sends the browser after a tool server sign-in.
+const MCP_SIGN_IN_PATH: &str = "/api/mcp-oauth/callback";
+
 struct ServerState {
     host: Arc<Host>,
     events: Arc<RemoteEventHub>,
@@ -1352,7 +1366,8 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "upsert_mcp_server"
         | "delete_mcp_server"
         | "put_mcp_http_auth_secret"
-        | "clear_mcp_http_auth_secret" => Some(&["config"]),
+        | "clear_mcp_http_auth_secret"
+        | "sign_out_mcp_server" => Some(&["config"]),
         "register_file_resource"
         | "remove_file_resource"
         | "grant_file_resource_access"
@@ -1391,6 +1406,9 @@ fn state_change_scopes(command: &str) -> Option<&'static [&'static str]> {
         | "available_capabilities_for"
         | "cancel_llm_oauth"
         | "cancel_mcp_connect"
+        | "start_mcp_sign_in"
+        | "cancel_mcp_sign_in"
+        | "get_mcp_sign_in_return_address"
         | "close_surface"
         | "discover_connector_models_draft"
         | "drain_event_inbox"
@@ -1515,6 +1533,23 @@ fn json_response_with_headers(
     *response.status_mut() = StatusCode::from_u16(status).expect("valid response status");
     *response.headers_mut() = headers;
     response
+}
+
+async fn mcp_sign_in_response(state: &Arc<ServerState>, query: &str) -> Response<Body> {
+    use crate::mcp::sign_in::{page_html, Page, PAGE_HEADERS};
+    let sign_ins = state.host.mcp_sign_ins.clone();
+    let callback = mcp_adapter::oauth::Callback::from_query(query);
+    let page = tokio::task::spawn_blocking(move || sign_ins.complete(callback))
+        .await
+        .unwrap_or_else(|_| Page::Failed("Try again.".into()));
+    PAGE_HEADERS
+        .iter()
+        .fold(
+            Response::builder().status(page.status()),
+            |response, (name, value)| response.header(*name, *value),
+        )
+        .body(Body::from(page_html(&page)))
+        .expect("host-authored page headers are valid")
 }
 
 fn request_origin(state: &ServerState, headers: &HeaderMap) -> Result<Option<String>, ()> {
@@ -1701,6 +1736,12 @@ async fn route_request(
     parts: axum::http::request::Parts,
     body: &mut Body,
 ) -> Response<Body> {
+    // The provider sends the browser here from its own page, so neither the
+    // owner's cookie nor an origin comes along. The secret in the address is
+    // what names the sign-in.
+    if parts.method == Method::GET && parts.uri.path() == MCP_SIGN_IN_PATH {
+        return mcp_sign_in_response(state, parts.uri.query().unwrap_or_default()).await;
+    }
     let origin = match request_origin(state, &parts.headers) {
         Ok(origin) => origin,
         Err(()) => {
@@ -2005,6 +2046,7 @@ async fn route_request(
             | "resolve_llm_oauth_prompt"
             | "cancel_llm_oauth"
             | "cancel_mcp_connect"
+            | "cancel_mcp_sign_in"
     ) {
         None
     } else {
@@ -2109,6 +2151,8 @@ pub fn run_from_env() -> Result<(), String> {
     let oauth_events = events.clone();
     host.oauth
         .set_publisher(Arc::new(move |event| oauth_events.publish_oauth(event)))?;
+    host.mcp_sign_ins
+        .use_page(format!("{allowed_origin}{MCP_SIGN_IN_PATH}"));
     let state = Arc::new(ServerState {
         host,
         events,

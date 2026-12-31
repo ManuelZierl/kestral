@@ -264,9 +264,11 @@ whose internal domain version is v2. Its app, connector, MCP, transition,
 gateway, and cloud-egress collections are required. Provider profiles require
 `default_variant` and `default_text_verbosity`; `null` means to use the
 provider's default for that independent control. Streamable HTTP MCP entries
-require an explicit authentication shape: `none` or static-header metadata.
-Secret header values remain only in the OS credential vault and are not part of
-the document. `host.default_llm_profile` is also required and nullable: `null`
+require an explicit authentication shape: `none`, static-header metadata, or, new
+after alpha.1, `oauth` with a required nullable `client_id`. Kestral
+0.1.0-alpha.1 refuses a config that has an `oauth` server and leaves it untouched.
+Secret header values, client secrets, and sign-ins remain only in the OS
+credential vault and are not part of the document. `host.default_llm_profile` is also required and nullable: `null`
 means Chat has no selected model provider. A fresh config uses `null` and an
 empty connector map; a string must resolve to a configured profile.
 
@@ -577,7 +579,10 @@ The v2 secret store is a status-only owner/name reference index. Values live in
 Windows Credential Manager, macOS Keychain, or Linux Secret Service through one
 host storage boundary. Secret values are never persisted in profile JSON. A
 headless Linux host does not fall back to plaintext when Secret Service is
-unavailable or locked; it reports an error.
+unavailable or locked; it reports an error. Windows accepts at most 2,560 bytes
+per credential, so a longer value is kept there as several credentials, and the
+first one names them. A tool server sign-in is one JSON value; one that a later
+version cannot read counts as signed out.
 
 ## App code and data
 

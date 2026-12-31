@@ -107,6 +107,96 @@ impl CredentialBackend for OsCredentialBackend {
     }
 }
 
+/// Splits a value that the credential store takes only in pieces. Windows
+/// refuses more than 2560 bytes, and a sign-in is often longer. The entry then
+/// names the set of pieces, so a write cut off halfway leaves the old value.
+#[cfg(any(windows, test))]
+struct LongValues<B> {
+    backend: B,
+    max_units: usize,
+}
+
+#[cfg(any(windows, test))]
+const PIECES: char = '\u{1}';
+
+#[cfg(any(windows, test))]
+impl<B: CredentialBackend> LongValues<B> {
+    /// The entries behind `entry`, when it names pieces.
+    fn pieces(account: &str, entry: &str) -> Option<Vec<String>> {
+        let (set, count) = entry.strip_prefix(PIECES)?.split_once(' ')?;
+        let count: usize = count.parse().ok()?;
+        Some(
+            (0..count)
+                .map(|index| format!("{account}-{set}-{index}"))
+                .collect(),
+        )
+    }
+
+    fn clear_pieces(&self, account: &str, entry: Option<&str>) -> Result<(), String> {
+        entry
+            .and_then(|entry| Self::pieces(account, entry))
+            .into_iter()
+            .flatten()
+            .try_for_each(|piece| self.backend.clear(&piece))
+    }
+}
+
+#[cfg(any(windows, test))]
+impl<B: CredentialBackend> CredentialBackend for LongValues<B> {
+    fn read(&self, account: &str) -> Result<Option<String>, String> {
+        let Some(entry) = self.backend.read(account)? else {
+            return Ok(None);
+        };
+        match Self::pieces(account, &entry) {
+            // A missing piece makes the whole value useless.
+            Some(pieces) => pieces
+                .iter()
+                .map(|piece| self.backend.read(piece))
+                .collect(),
+            None => Ok(Some(entry)),
+        }
+    }
+
+    fn write(&self, account: &str, value: &str) -> Result<(), String> {
+        let old = self.backend.read(account)?;
+        if value.encode_utf16().count() <= self.max_units {
+            self.backend.write(account, value)?;
+        } else {
+            let mut pieces = vec![String::new()];
+            let mut units = 0;
+            for character in value.chars() {
+                units += character.len_utf16();
+                if units > self.max_units {
+                    pieces.push(String::new());
+                    units = character.len_utf16();
+                }
+                pieces.last_mut().expect("never empty").push(character);
+            }
+            let entry = format!("{PIECES}{} {}", uuid::Uuid::new_v4().simple(), pieces.len());
+            let accounts = Self::pieces(account, &entry).expect("written above");
+            let written = accounts
+                .iter()
+                .zip(&pieces)
+                .try_for_each(|(piece, text)| self.backend.write(piece, text))
+                .and_then(|()| self.backend.write(account, &entry));
+            if let Err(error) = written {
+                let _ = self.clear_pieces(account, Some(&entry));
+                return Err(error);
+            }
+        }
+        if let Err(error) = self.clear_pieces(account, old.as_deref()) {
+            eprintln!("could not remove a replaced credential: {error}");
+        }
+        Ok(())
+    }
+
+    fn clear(&self, account: &str) -> Result<(), String> {
+        let old = self.backend.read(account)?;
+        self.clear_pieces(account, old.as_deref())?;
+        self.backend.clear(account)
+    }
+}
+
 #[cfg(test)]
 struct OsCredentialBackend;
 
@@ -153,7 +243,15 @@ impl OsProtectedSecretStore {
     }
 
     pub fn with_namespace(path: PathBuf, namespace: String) -> Result<Self, String> {
-        Self::with_backend(path, namespace, Box::new(OsCredentialBackend))
+        #[cfg(windows)]
+        let backend = LongValues {
+            backend: OsCredentialBackend,
+            // 2560 bytes of UTF-16, less some room.
+            max_units: 1200,
+        };
+        #[cfg(not(windows))]
+        let backend = OsCredentialBackend;
+        Self::with_backend(path, namespace, Box::new(backend))
     }
 
     fn with_backend(

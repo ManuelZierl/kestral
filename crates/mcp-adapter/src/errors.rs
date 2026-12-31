@@ -14,6 +14,14 @@ pub enum McpError {
     #[error("MCP transport failure: MCP endpoint answered HTTP {0}")]
     HttpStatus(reqwest::StatusCode),
 
+    /// The sign-in is missing, ended or was withdrawn. Only the owner can help.
+    #[error("the sign-in to this tool server is no longer valid; sign in again under Settings → Tool servers")]
+    SignInRequired,
+
+    /// The sign-in is valid but does not cover this request.
+    #[error("the sign-in to this tool server does not cover this ({}); sign in again under Settings → Tool servers to allow more", if .scopes.is_empty() { "the server did not say what is missing".to_string() } else { .scopes.join(", ") })]
+    MoreAccessRequired { scopes: Vec<String> },
+
     /// The server answered, but not in the shape the protocol requires.
     #[error("MCP protocol violation: {0}")]
     Protocol(String),
