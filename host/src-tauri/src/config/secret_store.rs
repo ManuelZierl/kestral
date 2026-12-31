@@ -12,6 +12,11 @@ use app_host_kernel::ids::{AppId, SecretName, SecretRef};
 
 use crate::atomic_json::{persist_json_document, standard_writer, AtomicJsonError};
 
+#[cfg(all(not(test), not(target_os = "linux")))]
+use keyring::{Entry, Error};
+#[cfg(all(not(test), target_os = "linux"))]
+use keyring_core::{api::CredentialStoreApi, Entry, Error};
+
 /// Port for host secret storage, designed for a future OS keyring adapter.
 /// Every operation is keyed by `SecretRef` (owner app + local name).
 /// Mutation failures must leave the stored value unchanged.
@@ -77,9 +82,13 @@ struct OsCredentialBackend;
 
 #[cfg(not(test))]
 impl OsCredentialBackend {
-    fn entry(account: &str) -> Result<keyring::Entry, String> {
-        keyring::Entry::new("ai-app-host", account)
-            .map_err(|error| format!("open OS credential failed: {error}"))
+    fn entry(account: &str) -> Result<Entry, String> {
+        #[cfg(target_os = "linux")]
+        let entry = dbus_secret_service_keyring_store::Store::new()
+            .and_then(|store| store.build("ai-app-host", account, None));
+        #[cfg(not(target_os = "linux"))]
+        let entry = Entry::new("ai-app-host", account);
+        entry.map_err(|error| format!("open OS credential failed: {error}"))
     }
 }
 
@@ -88,7 +97,7 @@ impl CredentialBackend for OsCredentialBackend {
     fn read(&self, account: &str) -> Result<Option<String>, String> {
         match Self::entry(account)?.get_password() {
             Ok(value) => Ok(Some(value)),
-            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(Error::NoEntry) => Ok(None),
             Err(error) => Err(format!("read OS credential failed: {error}")),
         }
     }
@@ -101,7 +110,7 @@ impl CredentialBackend for OsCredentialBackend {
 
     fn clear(&self, account: &str) -> Result<(), String> {
         match Self::entry(account)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Ok(()) | Err(Error::NoEntry) => Ok(()),
             Err(error) => Err(format!("delete OS credential failed: {error}")),
         }
     }
