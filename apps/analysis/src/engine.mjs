@@ -70,10 +70,11 @@ async function run() {
   host.dispose();
   vm.newFunction("__font", name => font(vm.getString(name))).consume(made => vm.setProp(vm.global, "__font", made));
 
+  const tooLong = `The program ran longer than ${limits.seconds} seconds and was stopped.`;
   const failure = handle => {
     const error = vm.dump(handle);
     handle.dispose();
-    if (performance.now() > deadline) return `The program ran longer than ${limits.seconds} seconds and was stopped.`;
+    if (performance.now() > deadline) return tooLong;
     if (!error || typeof error !== "object") return String(error ?? "The program failed.");
     if (/out of memory/i.test(error.message ?? "")) return `The program needed more than ${limits.memoryBytes / 1048576} MiB of memory and was stopped.`;
     const line = /program\.js:(\d+)/.exec(error.stack ?? "")?.[1];
@@ -98,6 +99,8 @@ async function run() {
       const more = evaluate("__tick()", "runtime.js");
       const ran = vm.dump(more);
       more.dispose();
+      // An interrupted job can vanish without an error, as if nothing was left to do.
+      if (performance.now() > deadline) throw new Error(tooLong);
       if (!ran && !runtime.hasPendingJob()) throw new Error("The program waits for something that never happens.");
     }
   } catch (error) {
