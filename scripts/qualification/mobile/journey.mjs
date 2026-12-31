@@ -126,6 +126,16 @@ async function newChat() {
   await phone.open(origin);
   await until("the page to load again", () => phone.web(() =>
     !window.leaving && document.body.innerText.includes("Host connected")));
+  // iOS drops the click of a tap while visible content changes, and the page is
+  // still opening the last chat.
+  let shown;
+  await until("the page to settle", async () => {
+    const before = shown;
+    shown = await phone.web(() => document.body.innerText);
+    if (shown === before) return true;
+    await sleep(1_000);
+    return false;
+  });
   await phone.press("New chat");
   await phone.sees("Ask anything");
 }
