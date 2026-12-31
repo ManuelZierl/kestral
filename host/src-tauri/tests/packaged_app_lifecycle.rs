@@ -6,6 +6,7 @@
 //!   capability, produces an artifact, survives a simulated restart, and
 //!   disables + uninstalls cleanly.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -15,6 +16,7 @@ use serde_json::{json, Map, Value};
 use app_host_kernel::ids::{AppId, CapabilityName, SurfaceInstanceId, SurfaceName};
 use app_host_kernel::invocation::InvocationResult;
 use app_host_kernel::kernel::Kernel;
+use app_host_kernel::manifest::seal;
 use app_host_kernel::primitives::capability::CapabilityRef;
 use app_host_kernel::primitives::surface::ActionIntent;
 use app_host_kernel::services::chrome::{
@@ -122,6 +124,11 @@ fn submit(
 fn documents_preview_and_index_through_packaged_surface() {
     let scratch = Scratch::new();
     let mut kernel = Kernel::new(Arc::new(ApproveAll));
+    // The package asks for permissions that Chat holds, so Chat must be there.
+    let chat = json!({ "app_id": "chat", "version": "0.0.0", "display_name": "Chat", "description": "Holds the permissions." });
+    kernel
+        .install(seal(serde_json::from_value(chat).unwrap()), BTreeMap::new())
+        .unwrap();
     let mut ui = SurfaceUiRegistry::new();
     let mut manager = AppManager::new(
         scratch.root.join("store.json"),
