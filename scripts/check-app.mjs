@@ -62,7 +62,8 @@ function check(name) {
       if (packaged !== version) throw new Error(`package.json says ${version}, dist/app.json says ${packaged}`);
     }
   } finally {
-    rmSync(copy, { recursive: true, force: true });
+    // Windows keeps a program that has just ended locked for a moment.
+    rmSync(copy, { recursive: true, force: true, maxRetries: 40, retryDelay: 250 });
   }
 }
 
