@@ -14,8 +14,10 @@ function text(content) {
   return content.map((part) => (typeof part?.text === "string" ? part.text : "")).join("");
 }
 
-/** The file text from a File Broker `file.read` result, wherever it is nested. */
+/** The file text from a File Broker `file.read` result, wherever it is nested. alpha.1 shows it as Base64. */
 function brokeredText(toolContent) {
+  const plain = toolContent.match(/"content_text"\s*:\s*("(?:[^"\\]|\\.)*")/)?.[1];
+  if (plain !== undefined) return JSON.parse(plain).trim();
   const encoded = toolContent.match(/"content_base64"\s*:\s*"([^"]*)"/)?.[1];
   return encoded === undefined ? null : Buffer.from(encoded, "base64").toString("utf8").trim();
 }
